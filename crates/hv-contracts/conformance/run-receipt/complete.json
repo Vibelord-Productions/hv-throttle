@@ -9,7 +9,15 @@
   "candidate_revision": "9f3e5a1b2c4d6e8f0a1b2c3d4e5f60718293a4b5",
   "verdict": "pass",
   "unverified_reason": null,
-  "disposition": "accepted",
+  "disposition": {
+    "decision": "accepted",
+    "receiver": {
+      "kind": "person",
+      "id": "p-7611",
+      "org": "org-1"
+    },
+    "candidate": "9f3e5a1b2c4d6e8f0a1b2c3d4e5f60718293a4b5"
+  },
   "attempts": [
     {
       "attempt": "att-1",

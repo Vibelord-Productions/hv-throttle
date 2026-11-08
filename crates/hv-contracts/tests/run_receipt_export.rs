@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use hv_contracts::ident::is_token_byte;
 use hv_contracts::run_receipt::{RunReceipt, assemble, decode, schema};
-use run_receipt_fixtures::{complete_run, incomplete_run};
+use run_receipt_fixtures::{complete_run, incomplete_run, rejected_run};
 use serde_json::{Value, json};
 
 const SUBDIR: &str = "run-receipt";
@@ -49,6 +49,7 @@ fn goldens() -> BTreeMap<String, (RunReceipt, String)> {
     [
         ("complete.json", complete_run()),
         ("incomplete.json", incomplete_run()),
+        ("rejected.json", rejected_run()),
     ]
     .into_iter()
     .map(|(name, (run, usage, jobs))| {
@@ -404,40 +405,45 @@ fn as_integer(value: &Value) -> Option<i128> {
         .or_else(|| value.as_u64().map(i128::from))
 }
 
-/// A named edit of a valid receipt that both the schema and the decoder
-/// must refuse.
-type Sabotage = (&'static str, fn(&mut Value));
+/// A named edit of a golden receipt that both the schema and the decoder
+/// must refuse: the golden's file name, the case and the edit.
+type Sabotage = (&'static str, &'static str, fn(&mut Value));
 
 /// The validator refuses what the decoder refuses: an amount on an unknown
 /// line, a missing verdict member, a spelling outside the vocabulary, an
-/// over-long id, and an unknown member.
+/// over-long id, an unknown member, and a rejection with an unknown category
+/// or an over-bound text.
 #[test]
 fn the_validator_refuses_what_the_decoder_refuses() {
     let schema = schema::document();
-    let (_, (receipt, _)) = goldens()
-        .into_iter()
-        .find(|(name, _)| name == "incomplete.json")
-        .expect("the incomplete golden");
-    let base = serde_json::to_value(&receipt).expect("serialize");
-    assert!(valid(&schema, &base));
-    let edits: [Sabotage; 5] = [
-        ("an amount on an unknown line", |v| {
+    let goldens = goldens();
+    let edits: [Sabotage; 7] = [
+        ("incomplete.json", "an amount on an unknown line", |v| {
             v["attempts"][1]["lines"][0]["cost"]["micros"] = json!(0);
         }),
-        ("a missing verdict", |v| {
+        ("incomplete.json", "a missing verdict", |v| {
             v.as_object_mut().expect("object").remove("verdict");
         }),
-        ("a verdict outside the vocabulary", |v| {
+        ("incomplete.json", "a verdict outside the vocabulary", |v| {
             v["verdict"] = json!("passed");
         }),
-        ("an over-long attempt id", |v| {
+        ("incomplete.json", "an over-long attempt id", |v| {
             v["attempts"][0]["attempt"] = json!("a".repeat(129));
         }),
-        ("an unknown member", |v| {
+        ("incomplete.json", "an unknown member", |v| {
             v["totals"]["total_micros"] = json!(0);
         }),
+        ("rejected.json", "an unknown rejection category", |v| {
+            v["disposition"]["reason"] = json!("too_slow");
+        }),
+        ("rejected.json", "an over-bound rejection text", |v| {
+            v["disposition"]["text"] = json!("a".repeat(4097));
+        }),
     ];
-    for (case, edit) in edits {
+    for (golden, case, edit) in edits {
+        let (receipt, _) = goldens.get(golden).expect("the golden");
+        let base = serde_json::to_value(receipt).expect("serialize");
+        assert!(valid(&schema, &base), "{golden} validates");
         let mut value = base.clone();
         edit(&mut value);
         assert!(!valid(&schema, &value), "the schema accepts {case}");

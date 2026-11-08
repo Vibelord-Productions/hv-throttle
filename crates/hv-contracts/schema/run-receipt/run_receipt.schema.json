@@ -658,11 +658,145 @@
     "disposition": {
       "oneOf": [
         {
-          "enum": [
-            "accepted",
-            "rejected"
-          ],
-          "type": "string"
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "candidate": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                },
+                "decision": {
+                  "const": "accepted"
+                },
+                "receiver": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "kind": {
+                      "enum": [
+                        "person",
+                        "device",
+                        "machine",
+                        "lane_agent"
+                      ],
+                      "type": "string"
+                    },
+                    "org": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id",
+                    "org"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "decision",
+                "receiver",
+                "candidate"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "candidate": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                },
+                "decision": {
+                  "const": "rejected"
+                },
+                "reason": {
+                  "enum": [
+                    "needs_revision",
+                    "incorrect",
+                    "wrong_target",
+                    "insufficient_evidence",
+                    "not_needed",
+                    "other"
+                  ],
+                  "type": "string"
+                },
+                "receiver": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "kind": {
+                      "enum": [
+                        "person",
+                        "device",
+                        "machine",
+                        "lane_agent"
+                      ],
+                      "type": "string"
+                    },
+                    "org": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id",
+                    "org"
+                  ],
+                  "type": "object"
+                },
+                "text": {
+                  "oneOf": [
+                    {
+                      "maxLength": 4096,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "text",
+                      "x-lanes-max-bytes": 4096
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "decision",
+                "receiver",
+                "candidate",
+                "reason",
+                "text"
+              ],
+              "type": "object"
+            }
+          ]
         },
         {
           "type": "null"

@@ -47,8 +47,11 @@
 //!   checks every line rule, so a decoded receipt cannot claim a complete or
 //!   a smaller total than its lines give.
 //!
-//! The verdict, disposition, run and task identities are receipt-side types
-//! until their owners publish theirs (verdicts BEY-7593, Work BEY-7596). The
+//! The verdict, the disposition and the run and task identities are
+//! receipt-side types until their owners publish theirs: the verdict becomes
+//! Reactor's `eval::Outcome` (hypervibe PR 182, BEY-7593) with the same
+//! spellings, the disposition the Disposition record of BEY-7593 (typed here
+//! by integration ruling C-10), and the identities Work's (BEY-7596). The
 //! error class is the five-value v1 vocabulary of buildctl receipts; the
 //! error cause mirrors `receipt-error-cause-v1` (BEY-7534 ruling 1).
 
@@ -56,7 +59,8 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ident::{BoundError, BoundedVec, Id, Name, OperationId, PAGE_MAX_ITEMS};
+use crate::ident::{BoundError, BoundedVec, Id, Name, OperationId, PAGE_MAX_ITEMS, ShortText};
+use crate::identity::PrincipalRef;
 use crate::model::{RequestClass, wire_enum};
 use crate::money::MicroDollars;
 use crate::ports::inference::Usage;
@@ -102,7 +106,8 @@ pub struct RunReceipt {
     /// Why there is no verdict; `null` exactly when there is one.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub unverified_reason: Option<UnverifiedReason>,
-    /// The named receiver's disposition. `null` means not decided yet.
+    /// The named receiver's decision on the candidate. `null` means not
+    /// decided yet, which reads "awaiting acceptance".
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub disposition: Option<Disposition>,
     /// Every attempt of the run, by ascending number.
@@ -170,15 +175,76 @@ impl UnverifiedReason {
     }
 }
 
+/// The named receiver's decision on the exact candidate (integration ruling
+/// C-10): accepted or rejected, each naming the receiver and the candidate.
+/// The receipt's `None` reads "awaiting acceptance". Receipt-side until the
+/// Disposition record of BEY-7593 lands, with these two values only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Disposition {
+    /// The receiver accepted the candidate.
+    Accepted {
+        /// Who decided.
+        receiver: PrincipalRef,
+        /// The exact candidate decided on.
+        candidate: Name,
+    },
+    /// The receiver rejected the candidate.
+    Rejected {
+        /// Who decided.
+        receiver: PrincipalRef,
+        /// The exact candidate decided on.
+        candidate: Name,
+        /// Why, as a closed category.
+        reason: RejectionReason,
+        /// The receiver's own words, when given.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        text: Option<ShortText>,
+    },
+}
+
+impl Disposition {
+    /// Whether the receiver accepted the candidate.
+    pub fn is_accepted(&self) -> bool {
+        matches!(self, Disposition::Accepted { .. })
+    }
+
+    /// The receiver who decided.
+    pub fn receiver(&self) -> &PrincipalRef {
+        match self {
+            Disposition::Accepted { receiver, .. } | Disposition::Rejected { receiver, .. } => {
+                receiver
+            }
+        }
+    }
+
+    /// The exact candidate decided on.
+    pub fn candidate(&self) -> &Name {
+        match self {
+            Disposition::Accepted { candidate, .. } | Disposition::Rejected { candidate, .. } => {
+                candidate
+            }
+        }
+    }
+}
+
 wire_enum! {
-    /// The named receiver's disposition of the exact candidate. A
-    /// receipt-side vocabulary until Work publishes its acceptance type
-    /// (BEY-7593).
-    pub enum Disposition {
-        /// The receiver accepted the candidate.
-        Accepted = "accepted",
-        /// The receiver rejected the candidate.
-        Rejected = "rejected",
+    /// Why a receiver rejected a candidate (coordinator, extending C-10). A
+    /// surface that cannot pick a category sends `other`.
+    pub enum RejectionReason {
+        /// The candidate needs changes; a new revision of the commission
+        /// follows.
+        NeedsRevision = "needs_revision",
+        /// The candidate is wrong.
+        Incorrect = "incorrect",
+        /// The candidate answers another target than the one commissioned.
+        WrongTarget = "wrong_target",
+        /// The evidence does not let the receiver decide.
+        InsufficientEvidence = "insufficient_evidence",
+        /// The work is no longer needed.
+        NotNeeded = "not_needed",
+        /// None of the above.
+        Other = "other",
     }
 }
 
@@ -733,9 +799,9 @@ pub enum ReceiptError {
         /// The cause.
         cause: ErrorCause,
     },
-    /// The disposition accepts a candidate the receipt does not name.
-    #[error("run receipt: accepted without a candidate revision")]
-    AcceptedWithoutCandidate,
+    /// The disposition decides on a candidate other than the receipt's.
+    #[error("run receipt: the disposition names another candidate than the receipt")]
+    DispositionCandidateMismatch,
     /// A verdict on a candidate the receipt does not name.
     #[error("run receipt: a verdict without a candidate revision")]
     VerdictWithoutCandidate,
@@ -792,8 +858,10 @@ impl RunReceipt {
                 found: self.schema.clone(),
             });
         }
-        if self.disposition == Some(Disposition::Accepted) && self.candidate_revision.is_none() {
-            return Err(ReceiptError::AcceptedWithoutCandidate);
+        if let Some(disposition) = &self.disposition
+            && self.candidate_revision.as_ref() != Some(disposition.candidate())
+        {
+            return Err(ReceiptError::DispositionCandidateMismatch);
         }
         if self.verdict.is_some() && self.candidate_revision.is_none() {
             return Err(ReceiptError::VerdictWithoutCandidate);

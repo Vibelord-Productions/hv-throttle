@@ -6,7 +6,8 @@
 
 mod run_receipt_fixtures;
 
-use hv_contracts::ident::{BoundError, ID_MAX_BYTES, NAME_MAX_BYTES};
+use hv_contracts::ident::{BoundError, ID_MAX_BYTES, NAME_MAX_BYTES, ShortText, TEXT_MAX_BYTES};
+use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::{RequestClass, WireEnum};
 use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::inference::Usage;
@@ -526,16 +527,53 @@ fn duplicates_are_refused() {
     );
 }
 
-/// An accepted disposition needs the candidate it accepts.
+/// A disposition decides on the receipt's exact candidate, and a verdict
+/// is given on one.
 #[test]
-fn accepted_needs_a_candidate() {
+fn a_disposition_names_the_receipts_candidate() {
     let mut records = run(vec![attempt(1, &[])]);
-    records.candidate_revision = None;
+    let receipt = assembled(records.clone(), Vec::new(), Vec::new());
+    assert!(
+        receipt
+            .disposition
+            .as_ref()
+            .is_some_and(Disposition::is_accepted)
+    );
+    assert_eq!(
+        receipt.disposition.as_ref().map(|d| d.receiver()),
+        Some(&receiver())
+    );
+
+    records.disposition = Some(rejected(RejectionReason::Other, None));
+    let receipt = assembled(records.clone(), Vec::new(), Vec::new());
+    assert_eq!(
+        to_value(&receipt)["disposition"],
+        json!({
+            "decision": "rejected",
+            "receiver": { "kind": "person", "id": "p-7611", "org": "org-1" },
+            "candidate": CANDIDATE,
+            "reason": "other",
+            "text": null
+        })
+    );
+
+    let mut elsewhere = rejected(RejectionReason::WrongTarget, None);
+    if let Disposition::Rejected { candidate, .. } = &mut elsewhere {
+        *candidate = name("0123456789abcdef");
+    }
+    records.disposition = Some(elsewhere);
     assert_eq!(
         assemble(records.clone(), Vec::new(), Vec::new()),
-        Err(ReceiptError::AcceptedWithoutCandidate)
+        Err(ReceiptError::DispositionCandidateMismatch)
     );
-    records.disposition = Some(Disposition::Rejected);
+
+    records.candidate_revision = None;
+    records.disposition = Some(accepted());
+    assert_eq!(
+        assemble(records.clone(), Vec::new(), Vec::new()),
+        Err(ReceiptError::DispositionCandidateMismatch)
+    );
+    records.disposition = None;
     assert_eq!(
         assemble(records.clone(), Vec::new(), Vec::new()),
         Err(ReceiptError::VerdictWithoutCandidate),
@@ -547,6 +585,7 @@ fn accepted_needs_a_candidate() {
         receipt.unverified_reason,
         Some(UnverifiedReason::NoCandidate)
     );
+    assert_eq!(receipt.disposition, None);
 }
 
 /// Not checked is not a pass: only a `pass` verdict passes, and a missing
@@ -684,6 +723,17 @@ fn the_largest_receipt_fits_its_bound() {
     let mut records = run(attempts);
     records.base_revision = Some(name(&"b".repeat(NAME_MAX_BYTES)));
     records.candidate_revision = Some(name(&"c".repeat(NAME_MAX_BYTES)));
+    records.disposition = Some(Disposition::Rejected {
+        receiver: PrincipalRef::new(
+            PrincipalKind::LaneAgent,
+            &"p".repeat(ID_MAX_BYTES),
+            &"o".repeat(ID_MAX_BYTES),
+        )
+        .expect("receiver"),
+        candidate: name(&"c".repeat(NAME_MAX_BYTES)),
+        reason: RejectionReason::InsufficientEvidence,
+        text: Some(ShortText::new(&"t".repeat(TEXT_MAX_BYTES)).expect("text")),
+    });
     records.task = id(&"t".repeat(ID_MAX_BYTES));
     records.run = id(&"r".repeat(ID_MAX_BYTES));
     let receipt = assembled(records, usage, Vec::new());
@@ -1030,6 +1080,60 @@ fn the_decoder_refuses_a_forged_receipt() {
     ));
 }
 
+fn forged_rejection(edit: impl FnOnce(&mut Value)) -> Result<RunReceipt, ReceiptError> {
+    let (records, usage, jobs) = rejected_run();
+    let mut value = to_value(&assembled(records, usage, jobs));
+    edit(&mut value);
+    decode(&serde_json::to_vec(&value).expect("bytes"))
+}
+
+/// A rejection's reason is one of the six categories and its text a
+/// bounded `ShortText`: an unknown category, an over-bound, empty or
+/// control-character text, an unknown member and a missing member are
+/// refused, as is a rejection of another candidate.
+#[test]
+fn a_rejection_is_refused_outside_its_bounds() {
+    assert!(
+        forged_rejection(|_| {}).is_ok(),
+        "the unmodified rejection decodes"
+    );
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]["reason"] = json!("too_slow");
+    })));
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]["text"] = json!("a".repeat(TEXT_MAX_BYTES + 1));
+    })));
+    assert!(
+        forged_rejection(|v| v["disposition"]["text"] = json!("a".repeat(TEXT_MAX_BYTES))).is_ok(),
+        "text at its bound is accepted"
+    );
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]["text"] = json!("");
+    })));
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]["text"] = json!("bell\u{7}");
+    })));
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]["severity"] = json!("high");
+    })));
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]
+            .as_object_mut()
+            .expect("object")
+            .remove("text");
+    })));
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]["decision"] = json!("rework");
+    })));
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]["decision"] = json!("accepted");
+    })));
+    assert_eq!(
+        forged_rejection(|v| v["disposition"]["candidate"] = json!("0123456789abcdef")),
+        Err(ReceiptError::DispositionCandidateMismatch)
+    );
+}
+
 /// Every closed vocabulary reads and writes exactly its wire spellings and
 /// refuses any other.
 #[test]
@@ -1046,7 +1150,8 @@ fn every_vocabulary_is_closed() {
         assert!(serde_json::from_value::<E>(json!("not-a-value")).is_err());
     }
     closed::<Verdict>();
-    closed::<Disposition>();
+    closed::<RejectionReason>();
+    closed::<UnverifiedReason>();
     closed::<AttemptState>();
     closed::<JobPurpose>();
     closed::<JobState>();

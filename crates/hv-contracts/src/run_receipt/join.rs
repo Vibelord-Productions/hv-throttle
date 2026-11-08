@@ -38,7 +38,7 @@ pub struct RunRecord {
     pub candidate_revision: Option<Name>,
     /// The verifier's verdict; `None` when no verifier checked the candidate.
     pub verdict: Option<Verdict>,
-    /// The receiver's disposition; `None` when not decided.
+    /// The receiver's decision on the candidate; `None` when not decided.
     pub disposition: Option<Disposition>,
     /// Every attempt of the run.
     pub attempts: Vec<AttemptRecord>,
@@ -244,7 +244,7 @@ struct Slot {
 /// or job id; a job named by two attempts; a reported error cause that does
 /// not refine its class; an out-of-bound attempt id; more than
 /// [`RUN_RECEIPT_LINES_MAX`] lines; a total outside the microdollar range;
-/// an accepted disposition or a verdict without a candidate. With no
+/// a verdict without a candidate; a disposition on another candidate. With no
 /// verdict, the receipt's [`UnverifiedReason`] says whether there was a
 /// candidate to check.
 pub fn assemble(

@@ -12,11 +12,14 @@
 use serde_json::{Map, Value, json};
 
 use super::{
-    AttemptState, Disposition, ErrorCause, ErrorClass, EstimateBasis, JobPurpose, JobState,
-    RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, UnknownReason,
-    UnverifiedReason, Verdict,
+    AttemptState, ErrorCause, ErrorClass, EstimateBasis, JobPurpose, JobState,
+    RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, RejectionReason,
+    UnknownReason, UnverifiedReason, Verdict,
 };
-use crate::ident::{ALPHABET_TOKEN, ID_MAX_BYTES, NAME_MAX_BYTES, OPERATION_ID_BYTES};
+use crate::ident::{
+    ALPHABET_TEXT, ALPHABET_TOKEN, ID_MAX_BYTES, NAME_MAX_BYTES, OPERATION_ID_BYTES, TEXT_MAX_BYTES,
+};
+use crate::identity::PrincipalKind;
 use crate::model::{RequestClass, WireEnum};
 
 /// The JSON Schema dialect the export declares.
@@ -42,6 +45,16 @@ fn id() -> Value {
 
 fn name() -> Value {
     token(NAME_MAX_BYTES)
+}
+
+fn short_text() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": TEXT_MAX_BYTES,
+        "x-lanes-max-bytes": TEXT_MAX_BYTES,
+        "x-lanes-alphabet": ALPHABET_TEXT
+    })
 }
 
 fn operation_id() -> Value {
@@ -104,6 +117,35 @@ fn object(fields: Vec<(&str, Value)>) -> Value {
         "required": Value::Array(required),
         "additionalProperties": false
     })
+}
+
+fn principal() -> Value {
+    let kinds: Vec<Value> = PrincipalKind::ALL
+        .iter()
+        .map(|kind| Value::from(kind.as_str()))
+        .collect();
+    object(vec![
+        ("kind", json!({ "type": "string", "enum": kinds })),
+        ("id", id()),
+        ("org", id()),
+    ])
+}
+
+fn disposition() -> Value {
+    json!({ "oneOf": [
+        object(vec![
+            ("decision", constant("accepted")),
+            ("receiver", principal()),
+            ("candidate", name()),
+        ]),
+        object(vec![
+            ("decision", constant("rejected")),
+            ("receiver", principal()),
+            ("candidate", name()),
+            ("reason", wire::<RejectionReason>()),
+            ("text", nullable(short_text())),
+        ]),
+    ]})
 }
 
 fn tokens() -> Value {
@@ -207,7 +249,7 @@ pub fn document() -> Value {
         ("candidate_revision", nullable(name())),
         ("verdict", nullable(wire::<Verdict>())),
         ("unverified_reason", nullable(wire::<UnverifiedReason>())),
-        ("disposition", nullable(wire::<Disposition>())),
+        ("disposition", nullable(disposition())),
         ("attempts", array(attempt(), RUN_RECEIPT_ATTEMPTS_MAX)),
         ("orphans", array(cost_line(), RUN_RECEIPT_LINES_MAX)),
         ("totals", totals()),

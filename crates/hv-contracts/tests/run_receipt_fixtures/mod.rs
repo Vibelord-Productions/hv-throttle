@@ -3,7 +3,8 @@
 //! illustrative fixture values, not defaults of anything.
 #![allow(dead_code)]
 
-use hv_contracts::ident::{Id, Name, OperationId};
+use hv_contracts::ident::{Id, Name, OperationId, ShortText};
+use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::RequestClass;
 use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::inference::Usage;
@@ -52,6 +53,32 @@ pub fn attempt(n: u32, jobs: &[(&str, JobPurpose)]) -> AttemptRecord {
     }
 }
 
+/// The candidate every fixture run produces.
+pub const CANDIDATE: &str = "9f3e5a1b2c4d6e8f0a1b2c3d4e5f60718293a4b5";
+
+/// The named receiver of the fixture runs.
+pub fn receiver() -> PrincipalRef {
+    PrincipalRef::new(PrincipalKind::Person, "p-7611", "org-1").expect("fixture receiver")
+}
+
+/// The receiver's acceptance of [`CANDIDATE`].
+pub fn accepted() -> Disposition {
+    Disposition::Accepted {
+        receiver: receiver(),
+        candidate: name(CANDIDATE),
+    }
+}
+
+/// The receiver's rejection of [`CANDIDATE`] for `reason`.
+pub fn rejected(reason: RejectionReason, text: Option<&str>) -> Disposition {
+    Disposition::Rejected {
+        receiver: receiver(),
+        candidate: name(CANDIDATE),
+        reason,
+        text: text.map(|text| ShortText::new(text).expect("fixture text")),
+    }
+}
+
 /// A run with `attempts`, a base and a candidate, passed and accepted.
 pub fn run(attempts: Vec<AttemptRecord>) -> RunRecord {
     RunRecord {
@@ -59,9 +86,9 @@ pub fn run(attempts: Vec<AttemptRecord>) -> RunRecord {
         run: id("run-1"),
         operation_id: op(0x100),
         base_revision: Some(name("277102c8a1f0e3b4c5d6e7f8091a2b3c4d5e6f70")),
-        candidate_revision: Some(name("9f3e5a1b2c4d6e8f0a1b2c3d4e5f60718293a4b5")),
+        candidate_revision: Some(name(CANDIDATE)),
         verdict: Some(Verdict::Pass),
-        disposition: Some(Disposition::Accepted),
+        disposition: Some(accepted()),
         attempts,
     }
 }
@@ -137,6 +164,17 @@ pub fn complete_run() -> (RunRecord, Vec<UsageRecord>, Vec<JobRecord>) {
         job("job-build-1", JobState::Passed, Some(0), None, Some(9_600)),
         job("job-verify-1", JobState::Passed, Some(0), None, Some(4_800)),
     ];
+    (run, usage, jobs)
+}
+
+/// The complete run, passed and then rejected: the receiver wants a test
+/// for the retry budget before accepting.
+pub fn rejected_run() -> (RunRecord, Vec<UsageRecord>, Vec<JobRecord>) {
+    let (mut run, usage, jobs) = complete_run();
+    run.disposition = Some(rejected(
+        RejectionReason::NeedsRevision,
+        Some("Add a test for the retry budget, then resubmit."),
+    ));
     (run, usage, jobs)
 }
 
