@@ -126,7 +126,7 @@ pub struct PromptMessage {
 /// `child_report` (PRD section 5B.7: a subagent's result is an untrusted
 /// item) and `model` (the model's own words). Untrusted text is never
 /// consent, and only `human` passes a gate that needs a person (RKT-SF-4:
-/// budget and permission escalation, `/ultracode`).
+/// budget and permission escalation, `/hypercode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Provenance {

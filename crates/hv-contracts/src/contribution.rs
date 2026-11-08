@@ -54,7 +54,8 @@ pub const ROLES: &[&str] = &[
 pub const HOOK_BLOCK_EXIT_CODE: i32 = 2;
 
 /// The slash words a package may not alias: the ones the Rocket! closure
-/// (`docs/implementation/closure/rocket.json`) maps to canonical rows.
+/// (`docs/implementation/closure/rocket.json`) maps to canonical rows,
+/// spelled as the command registry (0.9.0) names them.
 pub const RESERVED_SLASH_WORDS: &[&str] = &[
     "config",
     "context",
@@ -68,7 +69,7 @@ pub const RESERVED_SLASH_WORDS: &[&str] = &[
     "compact",
     "side",
     "settings",
-    "ultracode",
+    "hypercode",
     "set",
 ];
 
