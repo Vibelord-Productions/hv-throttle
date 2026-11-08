@@ -8,6 +8,32 @@
 //!
 //! All non-trivial logic lives in free functions so it is unit-testable with
 //! synthetic [`client::Fetched`] payloads (see the tests at the bottom).
+//!
+//! # The Operations dock read model
+//!
+//! The Operations section of the Lanes cockpit reads two row types from this
+//! module: [`PoolCapacityRow`] for each pool and [`AccountRow`] for each
+//! account. It never reads [`FleetCapacity`]'s sums: pools are separately
+//! routable and are never added together. The dock reads these fields:
+//!
+//! - Quota per account: `AccountRow::limiting`, an [`AccountWindowLeft`]
+//!   naming the reported window with the least quota left, its whole percent
+//!   left and its reset in epoch milliseconds. `None` is Unknown, never 0% or
+//!   100% left.
+//! - State per account: `AccountRow::availability`, an
+//!   [`AccountAvailability`] (Available, Cooling until a known reset,
+//!   Unavailable with no known reset, or Failed). Unavailable is the same
+//!   predicate the capacity-returns curve counts as
+//!   [`CapacityReturnsView::blocked_unknown`].
+//! - Pool window: `PoolCapacityRow::worst_window`, carried by consumers as
+//!   [`BindingWindow::id`].
+//! - Money per pool: [`PaidLaneView`] with settled, held, budget, ceiling and
+//!   effective budget, its [`MoneyPeriod`], and `PaidLaneView::remaining_usd`.
+//!
+//! Window evidence is the provider's `rate_limit` slot only. A slot the
+//! transport omitted (a null utilization) reads Unknown, and an account is
+//! available only on the daemon's `available` verdict. This read model is
+//! not a persisted schema.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -446,19 +472,106 @@ pub struct AccountRow {
     pub cool_note: Option<String>,
     pub quarantine_note: Option<String>,
     pub paid_lane: bool,
+    /// Provider-reported five-hour utilization (`rate_limit.utilization_5h`).
+    /// `None` means the provider sent no reading: Unknown, never 0. The flat
+    /// `AccountStatus::utilization_5h` zero-fills an unreported window on the
+    /// wire and is never read here.
     pub util_5h: Option<f64>,
+    /// Epoch SECONDS the five-hour window resets (`rate_limit.reset_5h`).
     pub reset_5h: Option<u64>,
+    /// Provider-reported seven-day utilization; see [`Self::util_5h`].
     pub util_7d: Option<f64>,
+    /// Epoch SECONDS the seven-day window resets (`rate_limit.reset_7d`).
     pub reset_7d: Option<u64>,
+    /// The window that limits this account now: the reported window with the
+    /// least quota left, chosen by the rule the pool fold uses for its binding
+    /// window. `None` when no window reported a utilization: Unknown, never
+    /// 0% or 100% left.
+    pub limiting: Option<AccountWindowLeft>,
+    /// Whether the account can serve now, from the daemon's verdicts only
+    /// (classified against the row's own clock).
+    pub availability: AccountAvailability,
     pub subscription: bool,
 }
 
+/// The Accounts tab's glyph rule, kept as drawn. The dock's account state is
+/// [`AccountAvailability`], which adds the Unavailable state this glyph
+/// folds into Cooling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountGlyph {
     Ok,
     Cooling,
     Failed,
     Paid,
+}
+
+/// One account's limiting window: the reported window with the highest
+/// utilization, so the least quota left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountWindowLeft {
+    pub window: BindingWindow,
+    /// Whole percent of the window's allowance left, `0..=100`:
+    /// `100 - round(utilization * 100)` with the utilization clamped to
+    /// `[0, 1]`, so it and the bar's rounded used percent sum to 100. A
+    /// reading at or past the limit is 0.
+    pub percent_left: u8,
+    /// Epoch MILLISECONDS the window resets, when the provider reported a
+    /// reset. The wire carries epoch seconds; this converts them once.
+    pub reset_ms: Option<u64>,
+}
+
+impl AccountWindowLeft {
+    /// From one binding selection. A non-finite utilization is no reading,
+    /// so it yields `None` rather than a percentage.
+    fn from_binding(
+        (util, window, reset_secs): (f64, BindingWindow, Option<u64>),
+    ) -> Option<AccountWindowLeft> {
+        if !util.is_finite() {
+            return None;
+        }
+        let used = (util.clamp(0.0, 1.0) * 100.0).round() as u8;
+        Some(AccountWindowLeft {
+            window,
+            percent_left: 100u8.saturating_sub(used),
+            reset_ms: reset_secs.map(|secs| secs.saturating_mul(1_000)),
+        })
+    }
+}
+
+/// Whether one account can serve now, read from the daemon's canonical
+/// verdicts (`available`, `quota_exhausted` with `exhaustion_reset`, and the
+/// hard failures), never from window utilization.
+///
+/// One predicate, `account_availability`, classifies every account row and
+/// every account the capacity-returns curve examines, so the two always
+/// agree: Available is counted in [`CapacityReturnsView::available_now`],
+/// Cooling in [`CapacityReturnsView::returns`], Unavailable in
+/// [`CapacityReturnsView::blocked_unknown`] and Failed in
+/// [`CapacityReturnsView::excluded`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Rule (coordinator decision on #69, 8 November): `Cooling` requires a
+/// known reset time; an account blocked without one is `Unavailable`, which
+/// is exactly the returns curve's `blocked_unknown` (a burst cooldown with
+/// no retry-after included). If burst cooldowns later carry a retry-after,
+/// they move to `Cooling { reset }` in the curve and the rows together.
+pub enum AccountAvailability {
+    /// The daemon's `available` verdict: usable right now.
+    Available,
+    /// Out of routing until a known future window reset: `quota_exhausted`
+    /// with an `exhaustion_reset` after the clock.
+    Cooling {
+        /// Epoch SECONDS of the reset, verbatim from `exhaustion_reset`.
+        reset_secs: u64,
+    },
+    /// Not usable now, not hard-failed, and with no known future reset:
+    /// exhausted with no reset or an elapsed one, exhausted only in the flat
+    /// legacy window fields, or held by a burst cooldown with no exhausted
+    /// window. Never folded into Cooling, which needs a known reset, or into
+    /// Failed, which needs a hard failure.
+    Unavailable,
+    /// A hard, operator-gated failure (authentication, billing, disable or a
+    /// blocking access state) that never returns on its own.
+    Failed,
 }
 
 #[derive(Debug, Clone)]
@@ -522,20 +635,105 @@ pub const CAPACITY_STALE_AFTER_MS: u64 = 10 * 60 * 1_000;
 /// flat-rate subscription plans and join the fleet line.
 pub const SUBSCRIPTION_POOLS: [&str; 5] = ["claude", "codex", "kimi", "muse-code", "zai"];
 
-/// Which provider window binds a subscription meter.
+/// Which provider window binds a meter: the reported window with the highest
+/// use, so the least quota left.
+///
+/// Only [`FiveHour`](Self::FiveHour) and [`SevenDay`](Self::SevenDay) are
+/// ever selected: they are the only windows the monitor snapshot carries
+/// evidence for (the `rate_limit` 5h and 7d slots). The other variants name
+/// provider windows that reach the edge but not this snapshot, so a consumer
+/// has one id for each; they are not selected until the snapshot carries
+/// their evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindingWindow {
+    /// The five-hour window: the `rate_limit` 5h slot.
     FiveHour,
+    /// The seven-day window: the `rate_limit` 7d slot.
     SevenDay,
+    /// A window that resets daily: the Codex daily window and the DeepSeek
+    /// daily budget. Not selected: the edge places a Codex window in the 5h
+    /// or 7d slot by its declared duration and the snapshot omits that
+    /// duration, and the DeepSeek pool's whole-pool `daily_budget_usd` is not
+    /// on the pool status.
+    Daily,
+    /// The Codex weekly window (`window_minutes = 10080`). Not selected: it
+    /// reaches the snapshot in the 7d slot without its declared duration, so
+    /// the fold names it [`SevenDay`](Self::SevenDay).
+    Weekly,
+    /// The Kimi request window (request-denominated `/usages` limits). Not
+    /// selected: Kimi's five-hour and weekly request windows reach the
+    /// snapshot in the 5h and 7d slots without their unit, and the parser
+    /// keeps no other `limits[]` window.
+    Requests,
 }
 
 impl BindingWindow {
+    /// Every window in selection order. On equal use the later window binds,
+    /// so 7d outranks 5h, as the pool fold has always ranked them.
+    pub const ALL: [BindingWindow; 5] = [
+        BindingWindow::FiveHour,
+        BindingWindow::SevenDay,
+        BindingWindow::Daily,
+        BindingWindow::Weekly,
+        BindingWindow::Requests,
+    ];
+
+    /// The short label the monitor draws.
     pub fn label(self) -> &'static str {
         match self {
             BindingWindow::FiveHour => "5h",
             BindingWindow::SevenDay => "7d",
+            BindingWindow::Daily => "1d",
+            BindingWindow::Weekly => "1w",
+            BindingWindow::Requests => "req",
         }
     }
+
+    /// The stable lowercase id a consumer carries, such as the Lanes capacity
+    /// row's `worst_window`. The 5h and 7d ids are the server's
+    /// `representative_claim` spellings.
+    pub fn id(self) -> &'static str {
+        match self {
+            BindingWindow::FiveHour => "five_hour",
+            BindingWindow::SevenDay => "seven_day",
+            BindingWindow::Daily => "daily",
+            BindingWindow::Weekly => "weekly",
+            BindingWindow::Requests => "requests",
+        }
+    }
+}
+
+/// One window's provider evidence on an account's `rate_limit`: its
+/// utilization and its reset in epoch SECONDS. `None` for a slot the
+/// transport left null and for every window the snapshot does not carry.
+fn rate_limit_window(
+    rate: &client::RateLimit,
+    window: BindingWindow,
+) -> Option<(f64, Option<u64>)> {
+    match window {
+        BindingWindow::FiveHour => rate.utilization_5h.map(|util| (util, rate.reset_5h)),
+        BindingWindow::SevenDay => rate.utilization_7d.map(|util| (util, rate.reset_7d)),
+        // Declared only: the snapshot carries no evidence for these windows
+        // (see the variant docs), so none is ever invented here.
+        BindingWindow::Daily | BindingWindow::Weekly | BindingWindow::Requests => None,
+    }
+}
+
+/// The binding window of one account's evidence: the highest utilization,
+/// with ties going to the window later in [`BindingWindow::ALL`]. The reset
+/// travels WITH the window that binds. The pool fold and the account rows
+/// both select through here, so an account and its pool name the same
+/// window.
+fn binding_window(rate: &client::RateLimit) -> Option<(f64, BindingWindow, Option<u64>)> {
+    let mut binding: Option<(f64, BindingWindow, Option<u64>)> = None;
+    for window in BindingWindow::ALL {
+        if let Some((util, reset_secs)) = rate_limit_window(rate, window) {
+            if binding.is_none_or(|(bound, _, _)| util >= bound) {
+                binding = Some((util, window, reset_secs));
+            }
+        }
+    }
+    binding
 }
 
 /// Countdown until the binding window's reset. Provider resets are epoch
@@ -575,6 +773,20 @@ pub struct BoosterChip {
     pub currency: Option<String>,
 }
 
+/// The period a paid lane's money figures cover.
+///
+/// The snapshot carries no period boundary, so the model names the rule
+/// instead of a start time. The server keys `spend_today_usd`,
+/// `reserved_today_usd` and the daily budget on one budget day: the UTC
+/// calendar day, 00:00 to 24:00 UTC, unless the operator set
+/// `pools.<pool>.overflow.budget_reset_offset_secs`, which shifts that one
+/// boundary for every pool. The offset is not on the wire, so a consumer says
+/// "UTC day" and does not compute a start of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoneyPeriod {
+    UtcDay,
+}
+
 /// One pool's paid/API overflow lane. Present only when the lane is real:
 /// `enabled || account.is_some()` — the kimi/deepseek wire carries a fake
 /// disabled default struct that must never render as a $0/$X meter.
@@ -582,14 +794,41 @@ pub struct BoosterChip {
 pub struct PaidLaneView {
     pub enabled: bool,
     pub account: Option<String>,
-    /// Settled + reserved dollars today (the committed figure).
+    /// Settled dollars today: final spend from receipts (`spend_today_usd`).
+    pub settled_usd: f64,
+    /// Held dollars today: money reserved on active holds
+    /// (`reserved_today_usd`).
+    pub held_usd: f64,
+    /// Settled + held dollars today (the committed figure the bar fills with).
     pub committed_usd: f64,
     /// The bar denominator: the server's enforced `effective_daily_budget_usd`
     /// when present, else the configured `daily_budget_usd`.
     pub budget_usd: f64,
+    /// The operator's emergency ceiling (`emergency_ceiling_usd`). It can only
+    /// lower the budget, and `Some(0.0)` turns paid dispatch off. `None` when
+    /// unset or on older servers.
+    pub ceiling_usd: Option<f64>,
+    /// Today's limit, the lower of the budget and the ceiling: the server's
+    /// `effective_daily_budget_usd` when it reports one. An older server that
+    /// omits it gets the server's own rule applied to the figures it does
+    /// send: `min(daily_budget_usd, ceiling)` for a finite, non-negative
+    /// ceiling, else `daily_budget_usd`.
+    pub effective_budget_usd: f64,
+    /// The period every figure above covers.
+    pub period: MoneyPeriod,
     /// Highest 50/80/100% threshold already alerted today (0 = none); the
     /// ok/WARN word comes from this, never from color alone.
     pub alert_level_pct: u8,
+}
+
+impl PaidLaneView {
+    /// What is left of today's limit:
+    /// `max(0, effective_budget_usd - settled_usd - held_usd)`. Surfaces show
+    /// it as remaining (the vocabulary's settled, held and remaining). It is
+    /// never negative, and a non-finite input reads 0.
+    pub fn remaining_usd(&self) -> f64 {
+        (self.effective_budget_usd - self.settled_usd - self.held_usd).max(0.0)
+    }
 }
 
 /// One CAPACITY row. Every fold input is per-account provider evidence
@@ -643,6 +882,8 @@ pub struct FleetSegment {
 
 /// The FLEET bundle. Dollars and request counts are single units and
 /// summable; utilization is not — segments carry each pool's own worst.
+/// The Operations dock never reads these sums; it reads [`PoolCapacityRow`]
+/// and [`AccountRow`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FleetCapacity {
     /// Σ `effective_free` over subscription pools only.
@@ -865,6 +1106,31 @@ fn account_hard_failed(account: &client::AccountStatus) -> bool {
         )
 }
 
+/// The one availability predicate (see [`AccountAvailability`]): the account
+/// rows and the capacity-returns curve both classify through here. `now_secs`
+/// is epoch SECONDS; a reset at or before it is no known future reset.
+fn account_availability(account: &client::AccountStatus, now_secs: u64) -> AccountAvailability {
+    if account_hard_failed(account) {
+        return AccountAvailability::Failed;
+    }
+    if account.available {
+        // The daemon's authoritative "usable right now" verdict wins over any
+        // stale reset left from an earlier window.
+        return AccountAvailability::Available;
+    }
+    // Not usable now and not hard-failed: is there a canonical future reset
+    // to schedule? `exhaustion_reset` is only meaningful while
+    // `quota_exhausted` holds.
+    match account
+        .exhaustion_reset
+        .filter(|_| account.quota_exhausted)
+        .filter(|&reset| reset > now_secs)
+    {
+        Some(reset_secs) => AccountAvailability::Cooling { reset_secs },
+        None => AccountAvailability::Unavailable,
+    }
+}
+
 /// Fold the authoritative Fleet snapshot into the forward-looking
 /// capacity-returns curve. A pure function of the snapshot, mirroring
 /// [`compute_capacity_cockpit`]'s evidence discipline: classification and the
@@ -893,30 +1159,17 @@ pub fn compute_capacity_returns(fleet: &client::FleetMonitorSnapshot) -> Capacit
                 continue;
             }
             view.total += 1;
-            if account_hard_failed(account) {
-                view.excluded += 1;
-                continue;
-            }
-            if account.available {
-                // The daemon's authoritative "usable right now" verdict wins
-                // over any stale reset left from an earlier window.
-                view.available_now += 1;
-                continue;
-            }
-            // Not usable now and not hard-failed: is there a canonical future
-            // reset to schedule? `exhaustion_reset` is only meaningful while
-            // `quota_exhausted` holds.
-            let future_reset = account
-                .exhaustion_reset
-                .filter(|_| account.quota_exhausted)
-                .filter(|&reset| reset > now_secs);
-            match future_reset {
-                Some(reset_secs) => view.returns.push(ReturnEvent {
+            // The account rows classify through the same predicate, so each
+            // count below is exactly the rows in that state.
+            match account_availability(account, now_secs) {
+                AccountAvailability::Failed => view.excluded += 1,
+                AccountAvailability::Available => view.available_now += 1,
+                AccountAvailability::Cooling { reset_secs } => view.returns.push(ReturnEvent {
                     reset_secs,
                     pool: pool_name.to_owned(),
                     label: account_return_label(pool_name, &account.name),
                 }),
-                None => view.blocked_unknown += 1,
+                AccountAvailability::Unavailable => view.blocked_unknown += 1,
             }
         }
     }
@@ -1002,14 +1255,7 @@ fn fold_capacity_pool(
         }
         // Binding = the tighter of the account's reported windows; the reset
         // travels WITH the window that binds.
-        let binding = match (rate.utilization_5h, rate.utilization_7d) {
-            (Some(u5), Some(u7)) if u7 >= u5 => Some((u7, BindingWindow::SevenDay, rate.reset_7d)),
-            (Some(u5), Some(_)) => Some((u5, BindingWindow::FiveHour, rate.reset_5h)),
-            (Some(u5), None) => Some((u5, BindingWindow::FiveHour, rate.reset_5h)),
-            (None, Some(u7)) => Some((u7, BindingWindow::SevenDay, rate.reset_7d)),
-            (None, None) => None,
-        };
-        let Some((util, window, reset_secs)) = binding else {
+        let Some((util, window, reset_secs)) = binding_window(rate) else {
             continue;
         };
         reported += 1;
@@ -1075,11 +1321,26 @@ fn capacity_paid_lane(status: &StatusResponse) -> Option<PaidLaneView> {
     if !o.enabled && o.account.is_none() {
         return None;
     }
+    // The server's figure wins. An older server that omits it gets the
+    // server's own rule (`ApiOverflowConfig::effective_daily_budget_usd`)
+    // applied to the figures it does send.
+    let effective_budget_usd = match (o.effective_daily_budget_usd, o.emergency_ceiling_usd) {
+        (Some(effective), _) => effective,
+        (None, Some(ceiling)) if ceiling.is_finite() && ceiling >= 0.0 => {
+            ceiling.min(o.daily_budget_usd)
+        }
+        (None, _) => o.daily_budget_usd,
+    };
     Some(PaidLaneView {
         enabled: o.enabled,
         account: o.account.clone(),
+        settled_usd: o.spend_today_usd,
+        held_usd: o.reserved_today_usd,
         committed_usd: o.spend_today_usd + o.reserved_today_usd,
         budget_usd: o.effective_daily_budget_usd.unwrap_or(o.daily_budget_usd),
+        ceiling_usd: o.emergency_ceiling_usd,
+        effective_budget_usd,
+        period: MoneyPeriod::UtcDay,
         alert_level_pct: o.budget_alert_level_pct,
     })
 }
@@ -3252,8 +3513,15 @@ fn build_account_rows(
                 None
             };
 
-            let has_5h = a.reset_5h.is_some() || a.utilization_5h > 0.0;
-            let has_7d = a.reset_7d.is_some() || a.utilization_7d > 0.0;
+            // Window evidence is the provider's `rate_limit` slot, as the pool
+            // fold and the Accounts tab read it. The flat `utilization_*`
+            // fields zero-fill an unreported window on the wire, so reading
+            // them would turn a slot with a reset but no readable utilization
+            // into "0% used", that is 100% left.
+            let rate = a.rate_limit.as_ref();
+            let limiting = rate
+                .and_then(binding_window)
+                .and_then(AccountWindowLeft::from_binding);
 
             AccountRow {
                 glyph,
@@ -3274,10 +3542,12 @@ fn build_account_rows(
                 cool_note,
                 quarantine_note,
                 paid_lane,
-                util_5h: has_5h.then_some(a.utilization_5h),
-                reset_5h: a.reset_5h,
-                util_7d: has_7d.then_some(a.utilization_7d),
-                reset_7d: a.reset_7d,
+                util_5h: rate.and_then(|r| r.utilization_5h),
+                reset_5h: rate.and_then(|r| r.reset_5h),
+                util_7d: rate.and_then(|r| r.utilization_7d),
+                reset_7d: rate.and_then(|r| r.reset_7d),
+                limiting,
+                availability: account_availability(a, now_ms / 1_000),
                 subscription,
             }
         })
@@ -6140,5 +6410,402 @@ mod tests {
         assert_eq!(view.available_now, 1);
         assert_eq!(view.returns.len(), 1);
         assert_eq!(view.generated_ms, NOW);
+    }
+
+    // ---- Operations dock read model ----------------------------------------
+
+    #[test]
+    fn binding_window_labels_ids_and_declared_only_variants() {
+        let expected = [
+            (BindingWindow::FiveHour, "5h", "five_hour"),
+            (BindingWindow::SevenDay, "7d", "seven_day"),
+            (BindingWindow::Daily, "1d", "daily"),
+            (BindingWindow::Weekly, "1w", "weekly"),
+            (BindingWindow::Requests, "req", "requests"),
+        ];
+        assert_eq!(BindingWindow::ALL.len(), expected.len());
+        for (window, (want, label, id)) in BindingWindow::ALL.into_iter().zip(expected) {
+            assert_eq!(window, want, "selection order");
+            assert_eq!(window.label(), label);
+            assert_eq!(window.id(), id);
+            assert!(
+                id.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+                "{id}: the id is lowercase"
+            );
+        }
+        // A fully reported record still never selects a declared-only window:
+        // the snapshot carries evidence for the 5h and 7d slots alone.
+        let rate = client::RateLimit {
+            utilization_5h: Some(0.2),
+            reset_5h: Some(1),
+            utilization_7d: Some(0.9),
+            reset_7d: Some(2),
+            parallel_limit: Some(30),
+            parallel_in_flight: Some(29),
+            updated_ms: NOW,
+            ..Default::default()
+        };
+        for window in [
+            BindingWindow::Daily,
+            BindingWindow::Weekly,
+            BindingWindow::Requests,
+        ] {
+            assert_eq!(rate_limit_window(&rate, window), None, "{window:?}");
+        }
+        assert_eq!(
+            binding_window(&rate),
+            Some((0.9, BindingWindow::SevenDay, Some(2)))
+        );
+    }
+
+    #[test]
+    fn account_row_limiting_window_has_the_least_quota_left() {
+        let reset_5h = NOW / 1_000 + 2 * 3_600;
+        let reset_7d = NOW / 1_000 + 3 * 24 * 3_600;
+        let accounts = vec![
+            windowed_account(
+                "claude/seven-day-binds",
+                Some(0.30),
+                Some(0.62),
+                Some(reset_5h),
+                Some(reset_7d),
+            ),
+            windowed_account(
+                "claude/five-hour-binds",
+                Some(0.81),
+                Some(0.40),
+                Some(reset_5h),
+                Some(reset_7d),
+            ),
+            windowed_account(
+                "claude/tie",
+                Some(0.50),
+                Some(0.50),
+                Some(reset_5h),
+                Some(reset_7d),
+            ),
+            windowed_account("claude/five-hour-only", Some(0.10), None, None, None),
+            windowed_account(
+                "claude/past-limit",
+                Some(1.20),
+                Some(0.30),
+                Some(reset_5h),
+                Some(reset_7d),
+            ),
+        ];
+        let response = status(|s| s.accounts = accounts.clone());
+        let rows = build_account_rows(&response, &HashMap::new(), NOW);
+        let limiting = |name: &str| {
+            rows.iter()
+                .find(|row| row.name == name)
+                .unwrap_or_else(|| panic!("{name} row missing"))
+                .limiting
+        };
+        assert_eq!(
+            limiting("claude/seven-day-binds"),
+            Some(AccountWindowLeft {
+                window: BindingWindow::SevenDay,
+                percent_left: 38,
+                reset_ms: Some(reset_7d * 1_000),
+            }),
+            "62% used in 7d is the least quota left; the reset travels with it in ms"
+        );
+        assert_eq!(
+            limiting("claude/five-hour-binds"),
+            Some(AccountWindowLeft {
+                window: BindingWindow::FiveHour,
+                percent_left: 19,
+                reset_ms: Some(reset_5h * 1_000),
+            })
+        );
+        assert_eq!(
+            limiting("claude/five-hour-only"),
+            Some(AccountWindowLeft {
+                window: BindingWindow::FiveHour,
+                percent_left: 90,
+                reset_ms: None,
+            }),
+            "an unreported reset stays None"
+        );
+        assert_eq!(
+            limiting("claude/past-limit").map(|left| left.percent_left),
+            Some(0),
+            "a reading past the limit is 0% left, never negative"
+        );
+
+        // An account row and its pool row name the same window, ties included.
+        let tie = limiting("claude/tie").expect("both windows reported");
+        assert_eq!(tie.window, BindingWindow::SevenDay, "on equal use 7d binds");
+        let fleet = capacity_fleet(|s| {
+            s.pools.get_mut("claude").unwrap().status.accounts = vec![accounts[2].clone()];
+        });
+        assert_eq!(
+            cockpit_row(&compute_capacity_cockpit(&fleet), "claude").worst_window,
+            Some(tie.window)
+        );
+    }
+
+    #[test]
+    fn account_unavailable_is_exactly_the_returns_curve_blocked_unknown() {
+        let now_secs = NOW / 1_000;
+        let mut exhausted_no_reset = bare_account("claude-no-reset");
+        exhausted_no_reset.quota_exhausted = true;
+        let mut residue = bare_account("claude-residue");
+        residue.status_7d = Some("exhausted".to_owned());
+        residue.reset_7d = Some(now_secs + 4 * 24 * 3_600);
+        let mut burst = bare_account("claude-burst");
+        burst.status = "cooling".to_owned();
+        burst.cooldown_until_ms = NOW + 3_000;
+        let mut auth = bare_account("claude-auth");
+        auth.auth_failed = true;
+        auth.status = "reauth_required".to_owned();
+        let mut plan_reauth = bare_account("claude-plan-reauth");
+        plan_reauth.plan_health = Some(crate::plan_health::PlanHealth::ReauthRequired);
+        let accounts = vec![
+            available_account("claude-ok"),
+            returning_account("claude-returns", now_secs + 3_600),
+            returning_account("claude-stale", now_secs.saturating_sub(10)),
+            exhausted_no_reset,
+            residue,
+            burst,
+            auth,
+            plan_reauth,
+        ];
+        let fleet = capacity_fleet(|s| {
+            s.pools.get_mut("claude").unwrap().status.accounts = accounts;
+        });
+        let curve = compute_capacity_returns(&fleet);
+        let rows = build_account_rows(&fleet.pools["claude"].status, &HashMap::new(), NOW);
+        let row = |name: &str| {
+            rows.iter()
+                .find(|row| row.name == name)
+                .unwrap_or_else(|| panic!("{name} row missing"))
+        };
+
+        assert_eq!(
+            row("claude-ok").availability,
+            AccountAvailability::Available
+        );
+        assert_eq!(
+            row("claude-returns").availability,
+            AccountAvailability::Cooling {
+                reset_secs: now_secs + 3_600
+            },
+            "Cooling needs a known future reset"
+        );
+        assert_eq!(curve.blocked_unknown, 4);
+        for name in [
+            "claude-stale",
+            "claude-no-reset",
+            "claude-residue",
+            "claude-burst",
+        ] {
+            assert_eq!(
+                row(name).availability,
+                AccountAvailability::Unavailable,
+                "{name} is counted in blocked_unknown, so it is Unavailable"
+            );
+        }
+        for name in ["claude-auth", "claude-plan-reauth"] {
+            assert_eq!(
+                row(name).availability,
+                AccountAvailability::Failed,
+                "{name}: a hard failure is Failed, never Unavailable"
+            );
+        }
+        assert_eq!(row("claude-auth").glyph, AccountGlyph::Failed);
+        assert_eq!(
+            row("claude-burst").glyph,
+            AccountGlyph::Cooling,
+            "the Accounts tab's glyph rule is unchanged; the dock reads availability"
+        );
+
+        // Account for account, the states and the curve's counts agree.
+        let count = |want: AccountAvailability| {
+            rows.iter().filter(|row| row.availability == want).count() as u32
+        };
+        assert_eq!(
+            count(AccountAvailability::Unavailable),
+            curve.blocked_unknown
+        );
+        assert_eq!(count(AccountAvailability::Failed), curve.excluded);
+        assert_eq!(count(AccountAvailability::Available), curve.available_now);
+        let cooling = rows
+            .iter()
+            .filter(|row| matches!(row.availability, AccountAvailability::Cooling { .. }))
+            .count();
+        assert_eq!(cooling, curve.returns.len());
+        assert_eq!(rows.len() as u32, curve.total);
+    }
+
+    #[test]
+    fn paid_lane_carries_settled_held_ceiling_period_and_headroom() {
+        let fleet = capacity_fleet(|s| {
+            // claude: the ceiling lowers the 1,500 budget to 300.
+            s.pools.get_mut("claude").unwrap().status.overflow = Some(Overflow {
+                enabled: true,
+                daily_budget_usd: 1_500.0,
+                emergency_ceiling_usd: Some(300.0),
+                effective_daily_budget_usd: Some(300.0),
+                spend_today_usd: 100.0,
+                reserved_today_usd: 12.0,
+                ..Default::default()
+            });
+            // codex: settled + held already exceed today's limit.
+            s.pools.get_mut("codex").unwrap().status.overflow = Some(Overflow {
+                enabled: true,
+                daily_budget_usd: 50.0,
+                effective_daily_budget_usd: Some(50.0),
+                spend_today_usd: 41.0,
+                reserved_today_usd: 13.5,
+                ..Default::default()
+            });
+            // kimi: an older server that reports the ceiling but not the
+            // enforced figure.
+            s.pools.get_mut("kimi").unwrap().status.overflow = Some(Overflow {
+                enabled: true,
+                daily_budget_usd: 500.0,
+                emergency_ceiling_usd: Some(200.0),
+                spend_today_usd: 20.0,
+                reserved_today_usd: 5.0,
+                ..Default::default()
+            });
+        });
+        let view = compute_capacity_cockpit(&fleet);
+        let paid = |pool: &str| {
+            cockpit_row(&view, pool)
+                .paid
+                .clone()
+                .unwrap_or_else(|| panic!("{pool} lane is real"))
+        };
+
+        let claude = paid("claude");
+        assert_eq!(claude.settled_usd, 100.0);
+        assert_eq!(claude.held_usd, 12.0);
+        assert_eq!(claude.committed_usd, 112.0, "kept for the bar");
+        assert_eq!(claude.budget_usd, 300.0, "kept for the bar");
+        assert_eq!(claude.ceiling_usd, Some(300.0));
+        assert_eq!(claude.effective_budget_usd, 300.0);
+        assert_eq!(claude.period, MoneyPeriod::UtcDay);
+        assert_eq!(
+            claude.remaining_usd(),
+            188.0,
+            "the ceiling, not the 1,500 budget, bounds what is left"
+        );
+
+        let codex = paid("codex");
+        assert_eq!(codex.committed_usd, 54.5);
+        assert_eq!(codex.remaining_usd(), 0.0, "clamped at zero, never -4.5");
+
+        let kimi = paid("kimi");
+        assert_eq!(
+            kimi.effective_budget_usd, 200.0,
+            "the server's rule lowers the budget to the reported ceiling"
+        );
+        assert_eq!(
+            kimi.budget_usd, 500.0,
+            "the bar keeps its existing older-server fallback"
+        );
+        assert_eq!(kimi.remaining_usd(), 175.0);
+
+        // A zero ceiling turns paid dispatch off: nothing is left.
+        let off = capacity_paid_lane(&status(|s| {
+            s.overflow = Some(Overflow {
+                enabled: true,
+                daily_budget_usd: 500.0,
+                emergency_ceiling_usd: Some(0.0),
+                effective_daily_budget_usd: Some(0.0),
+                ..Default::default()
+            });
+        }))
+        .expect("an enabled lane is real");
+        assert_eq!(off.effective_budget_usd, 0.0);
+        assert_eq!(off.remaining_usd(), 0.0);
+    }
+
+    #[test]
+    fn omitted_window_slot_never_counts_toward_quota_left_or_available() {
+        use crate::quota_observation::{SentUtilization, SlotEvidence};
+
+        // What the SEC-01 observation contract records as
+        // `SlotEvidence::Omitted` reaches this snapshot as a null `rate_limit`
+        // slot beside the flat zero-fill (`utilization_5h: 0`). A slot whose
+        // utilization was unreadable is a reading with no number: a null
+        // utilization beside a real reset and status.
+        let now_secs = NOW / 1_000;
+        let omitted = windowed_account("claude/omitted", None, None, None, None);
+        let omitted_7d_reported = windowed_account(
+            "claude/omitted-5h",
+            None,
+            Some(0.40),
+            None,
+            Some(now_secs + 3_600),
+        );
+        let mut unreadable = windowed_account(
+            "claude/unreadable-5h",
+            None,
+            None,
+            Some(now_secs + 600),
+            None,
+        );
+        if let Some(rate) = unreadable.rate_limit.as_mut() {
+            rate.status_5h = Some("allowed".to_owned());
+        }
+        unreadable.reset_5h = Some(now_secs + 600);
+        unreadable.status_5h = Some("allowed".to_owned());
+
+        let slot = |account: &AccountStatus, sent: SentUtilization| {
+            let rate = account.rate_limit.as_ref().expect("rate_limit present");
+            SlotEvidence::from_window(sent, rate.reset_5h, rate.status_5h.as_deref())
+        };
+        assert!(
+            slot(&omitted, SentUtilization::of(None, false)).is_omitted(),
+            "the null slot is the shape the observation contract calls Omitted"
+        );
+        assert!(!slot(&unreadable, SentUtilization::Unreadable).is_omitted());
+
+        let fleet = capacity_fleet(|s| {
+            let claude = s.pools.get_mut("claude").unwrap();
+            claude.status.accounts = vec![omitted, omitted_7d_reported, unreadable];
+            claude.status.effective_free = 0;
+        });
+
+        let pool = compute_capacity_cockpit(&fleet);
+        let claude = cockpit_row(&pool, "claude");
+        assert_eq!(claude.reported, 1, "only the 7d reading enters the fold");
+        assert_eq!(claude.unreported, 2);
+        assert_eq!(claude.worst_util, Some(0.40));
+        assert_eq!(claude.worst_window, Some(BindingWindow::SevenDay));
+
+        let rows = build_account_rows(&fleet.pools["claude"].status, &HashMap::new(), NOW);
+        let row = |name: &str| {
+            rows.iter()
+                .find(|row| row.name == name)
+                .unwrap_or_else(|| panic!("{name} row missing"))
+        };
+        for name in ["claude/omitted", "claude/unreadable-5h"] {
+            assert_eq!(row(name).util_5h, None, "{name}: no reading, never 0% used");
+            assert_eq!(row(name).limiting, None, "{name}: Unknown, never 100% left");
+        }
+        assert_eq!(
+            row("claude/omitted-5h")
+                .limiting
+                .map(|left| (left.window, left.percent_left)),
+            Some((BindingWindow::SevenDay, 60))
+        );
+
+        // No window evidence makes an account available; only the daemon's
+        // verdict does.
+        for row in &rows {
+            assert_eq!(
+                row.availability,
+                AccountAvailability::Unavailable,
+                "{}",
+                row.name
+            );
+        }
+        let curve = compute_capacity_returns(&fleet);
+        assert_eq!(curve.available_now, 0);
+        assert_eq!(curve.blocked_unknown, 3);
     }
 }

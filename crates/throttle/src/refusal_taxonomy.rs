@@ -800,7 +800,8 @@ mod tests {
             status: SiteStatus::Typed,
         },
         // Refinery execution seam (card P2.5): `RefusalCode::http_status`, the
-        // contracts §8 code → HTTP status lookup in the worker crate. The same
+        // contracts §8 code → HTTP status lookup of the attempt executor
+        // (moved from `throttle-worker` into hv-node-runtime). The same
         // shape as the two rows above — a total function from the typed
         // `RefusalCode` enum to a number — and again not an emission site: the
         // worker relay renders `capacity_wait`/`budget_exhausted` only as the
@@ -809,7 +810,7 @@ mod tests {
         // linked by the serve path. Registered, not reworded (same reasoning
         // as the platform row); the table pins the line in both directions.
         RegisteredSite {
-            file: "crates/throttle-worker/src/lib.rs",
+            file: "crates/hv-node-runtime/src/attempt/refusal.rs",
             line: "Self::CapacityWait | Self::BudgetExhausted => 429,",
             count: 1,
             status: SiteStatus::Typed,

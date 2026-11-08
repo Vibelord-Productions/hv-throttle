@@ -187,7 +187,7 @@ pub struct ExecutionGrantClaims {
     /// The convention fixed by card B1 of Refineries 0.6 P2 (P2-D2): a
     /// DESCRIPTOR digest is taken over the descriptor's
     /// `world.record-json/1` canonical bytes, and at `WorkerAttempt/2`
-    /// (`throttle_worker::descriptor`) those bytes EMBED
+    /// (`hv_node_runtime::attempt::descriptor`) those bytes EMBED
     /// `semantic.input_manifest_digest`. The controller's input-manifest
     /// digest is therefore a MEMBER of the closure a descriptor digest
     /// covers and is never a substitute for it — the confusion `DEF-1377`
