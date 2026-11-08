@@ -924,11 +924,15 @@ pub enum ValueType {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         upper_from: Option<SettingKey>,
     },
-    /// Text of at most `max_chars` characters, without control characters,
-    /// in the declared format when there is one.
+    /// Text of `min_chars` to `max_chars` characters, without control
+    /// characters, in the declared format when there is one.
     Text {
         /// The character bound.
         max_chars: u32,
+        /// The least number of characters, 1 to `max_chars`; absent for no
+        /// minimum.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_chars: Option<u32>,
         /// The form the text takes; absent for plain text.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         format: Option<TextFormat>,
@@ -1422,8 +1426,15 @@ fn check_type(value_type: &ValueType) -> Result<(), DescriptorError> {
             }
             bound("max_items", *max_items, INTEGER_LIST_MAX_ITEMS)
         }
-        ValueType::Text { max_chars, format } => {
+        ValueType::Text {
+            max_chars,
+            min_chars,
+            format,
+        } => {
             bound("max_chars", *max_chars, TEXT_MAX_CHARS)?;
+            if let Some(min) = min_chars {
+                bound("min_chars", *min, *max_chars)?;
+            }
             format.as_ref().map_or(Ok(()), check_format)
         }
         ValueType::Choice { values } | ValueType::ChoiceSet { values } => check_choices(values),
@@ -1579,11 +1590,21 @@ fn check_typed(value_type: &ValueType, value: &Value) -> Result<(), ValueError> 
             }
             Ok(())
         }
-        ValueType::Text { max_chars, format } => {
+        ValueType::Text {
+            max_chars,
+            min_chars,
+            format,
+        } => {
             let text = value.as_str().ok_or(ValueError::WrongType("a string"))?;
-            if text.chars().count() > *max_chars as usize {
+            let chars = text.chars().count();
+            if chars > *max_chars as usize {
                 Err(ValueError::OutOfRange(format!(
                     "the text is longer than {max_chars} characters"
+                )))
+            } else if min_chars.is_some_and(|min| chars < min as usize) {
+                Err(ValueError::OutOfRange(format!(
+                    "the text is shorter than {} characters",
+                    min_chars.unwrap_or_default()
                 )))
             } else if text.chars().any(char::is_control) {
                 Err(ValueError::OutOfRange(

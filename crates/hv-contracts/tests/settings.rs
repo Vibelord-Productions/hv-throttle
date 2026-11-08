@@ -520,6 +520,7 @@ fn text_and_structured_values_keep_their_bounds() {
     text.unit = Unit::None;
     text.value_type = ValueType::Text {
         max_chars: 4,
+        min_chars: None,
         format: None,
     };
     text.default = json!("main");
@@ -1758,6 +1759,7 @@ fn each_text_format_accepts_and_refuses() {
     assert_eq!(
         serde_json::to_value(ValueType::Text {
             max_chars: 4,
+            min_chars: None,
             format: None
         })
         .expect("serialize"),
@@ -1771,6 +1773,7 @@ fn each_text_format_accepts_and_refuses() {
         prefix,
         ValueType::Text {
             max_chars: 8,
+            min_chars: None,
             format: Some(TextFormat::Prefix {
                 forbidden_prefixes: vec!["/".into()]
             })
@@ -2206,5 +2209,71 @@ fn a_rocket_shaped_document_with_families_bounds_formats_and_lists_loads() {
     assert_eq!(
         effort["parameters"],
         json!({ "role": { "kind": "open", "max_chars": 32 } })
+    );
+}
+
+#[test]
+fn text_may_declare_a_minimum_length() {
+    // `composer.intent_prefix`: `!r` is legal, a bare `!` and empty are not.
+    let ty: ValueType = serde_json::from_value(json!({
+        "kind": "text", "max_chars": 8, "min_chars": 2,
+        "format": { "kind": "prefix", "forbidden_prefixes": ["!hyper", "/", "@"] }
+    }))
+    .expect("type");
+    let mut d = base();
+    d.key = SettingKey::parse("composer.intent_prefix").expect("key");
+    d.unit = Unit::None;
+    d.value_type = ty.clone();
+    d.default = json!("!r");
+    let registry = Registry::from_document(RegistryDocument {
+        schema: REGISTRY_SCHEMA.to_owned(),
+        settings: vec![d],
+    })
+    .expect("registry");
+    let scope = registry
+        .get("composer.intent_prefix")
+        .expect("descriptor")
+        .scopes[0];
+    assert!(
+        registry
+            .check("composer.intent_prefix", scope, &json!("!r"))
+            .is_ok()
+    );
+    for bad in ["!", "", "/r", "!hyper"] {
+        assert!(
+            registry
+                .check("composer.intent_prefix", scope, &json!(bad))
+                .is_err(),
+            "{bad:?} accepted"
+        );
+    }
+    // A minimum above the maximum, or zero, is refused.
+    for min in [0, 9] {
+        let mut d = base();
+        d.unit = Unit::None;
+        d.value_type = ValueType::Text {
+            max_chars: 8,
+            min_chars: Some(min),
+            format: None,
+        };
+        d.default = json!("abcd");
+        assert!(
+            Registry::from_document(RegistryDocument {
+                schema: REGISTRY_SCHEMA.to_owned(),
+                settings: vec![d],
+            })
+            .is_err(),
+            "min_chars {min} accepted"
+        );
+    }
+    // Absent, it is not written.
+    let plain = ValueType::Text {
+        max_chars: 4,
+        min_chars: None,
+        format: None,
+    };
+    assert_eq!(
+        serde_json::to_value(plain).expect("serialize"),
+        json!({ "kind": "text", "max_chars": 4 })
     );
 }
