@@ -19,17 +19,23 @@
 //! * [`account_identity`], the physical-account keys and their rank that a
 //!   usage observation names (HVT-EDGE-03), whose evidence classifiers stay
 //!   with the credential owner;
+//! * [`refusal`], the contracts §8 refusal codes and document (HVT-WORKER-02):
+//!   one taxonomy for the worker, with the edge's `DispatchRefusal` delta pinned
+//!   beside it in `throttle` until it unifies;
+//! * [`attempt`], the admitted-attempt carrier header the relay injects and the
+//!   edge reads (contracts §4), where the attempt descriptor arrives later;
 //! * [`ident`], bounded wire strings, lists and the identities every contract
 //!   shares (the lanes2 bounds and alphabets);
 //! * [`model`], model references, engine kinds, request classes and the other
 //!   contract enums the ports and protocols name;
+//! * [`ports`], the small transport-neutral ports the Rocket! engine drives,
+//!   each a trait plus the plain values that cross it (A21, Rocket! plan
+//!   section 4): work, inference and the model catalog, policy,
+//!   capabilities, the generic inbox, session identity, the context store,
+//!   settings reads and instruction documents;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
-//!   5B.22 rule 1, O-HC5 option (c));
-//! * [`ports`], the small transport-neutral ports the Rocket! engine drives:
-//!   work, inference and the model catalog, policy, capabilities, the
-//!   generic inbox, session identity, the context store, settings reads and
-//!   instruction documents.
+//!   5B.22 rule 1, O-HC5 option (c)).
 //!
 //! The crate does no I/O and starts no process. Its root denies
 //! `clippy::disallowed_methods`, as every production crate root does.
@@ -37,6 +43,7 @@
 #![forbid(unsafe_code)]
 
 pub mod account_identity;
+pub mod attempt;
 pub mod command;
 pub mod contribution;
 pub mod conversation;
@@ -44,5 +51,6 @@ pub mod ident;
 pub mod model;
 pub mod money;
 pub mod ports;
+pub mod refusal;
 pub mod settings;
 pub mod usage;
