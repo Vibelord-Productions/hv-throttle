@@ -20,6 +20,14 @@
 //! remain byte-identical to their former definitions; the only active policies
 //! are injectable time (the [`clock`] module) and removing two fixed names from
 //! a child-command environment.
+//!
+//! The OS mechanisms under those policies live in the `hv-sys` leaf, this
+//! crate's only workspace dependency: the child pre-exec primitives, the
+//! process-group kill, process-state hardening and the system clock readings.
+//! This crate keeps the policies (the reserved-name scrub, the RC11 child
+//! constructors and the [`clock::Clock`] trait) and re-exports
+//! [`kill_process_group`] and [`deny_same_uid_process_state_inspection`] at
+//! their historic paths.
 
 use anyhow::{bail, Context, Result};
 use std::ffi::OsStr;
@@ -78,84 +86,10 @@ pub fn reserved_provider_env_residue() -> [(&'static str, bool); 2] {
     RESERVED_PROVIDER_ENV_NAMES.map(|name| (name, std::env::var_os(name).is_some()))
 }
 
-/// Deny same-UID process-state inspection of this process on the shipped
-/// platforms.
-///
-/// Linux: `PR_SET_DUMPABLE = 0` makes `/proc/<pid>/{environ,mem,maps}`
-/// root-only and denies same-UID `ptrace`/`process_vm_readv` (a non-dumpable
-/// target requires `CAP_SYS_PTRACE`). This is deliberately independent of
-/// Yama `ptrace_scope`: `/proc/<pid>/environ` reads are gated by a
-/// `PTRACE_MODE_READ` check that Yama does not govern at any scope, so
-/// dumpable=0 is the operative denial. macOS: `PT_DENY_ATTACH` refuses future
-/// debugger attachment; this arm is compile-proved by the release-shape lane
-/// while its runtime effect is inferred. Children are unaffected because
-/// dumpable resets to 1 on `execve`. Other platforms are a no-op.
-pub fn deny_same_uid_process_state_inspection() -> std::io::Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: prctl(PR_SET_DUMPABLE, 0) takes only integer arguments,
-        // touches no memory, and affects only this process's dumpable flag.
-        let rc = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0_u64, 0_u64, 0_u64, 0_u64) };
-        if rc != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // SAFETY: ptrace(PT_DENY_ATTACH) takes only integer/null arguments,
-        // touches no memory, and affects only this process's traceability.
-        let rc = unsafe { libc::ptrace(libc::PT_DENY_ATTACH, 0, std::ptr::null_mut(), 0) };
-        if rc != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-    }
-    Ok(())
-}
-
-/// Send `SIGKILL` to every process in the process GROUP `pgid`, in-process.
-///
-/// A child spawned with `process_group(0)` leads a group whose id is its own
-/// pid, and a timed-out child's helpers belong to that group. This is the
-/// in-process `killpg(2)`: no `kill` binary is looked up on `PATH` — the
-/// deployed RC runtime image carries none (no `procps`), and a spawn of a
-/// missing binary is exactly the silent no-op this replaces. `ESRCH` (the
-/// group is already gone) is success; any other failure is returned so the
-/// caller can say so. Non-unix: an `Unsupported` error.
-pub fn kill_process_group(pgid: u32) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        let pgid = libc::pid_t::try_from(pgid).map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "pgid out of range")
-        })?;
-        // A pgid of 0 or 1 would signal this process's own group or init's;
-        // neither is a child's group, so neither is ever signalled here.
-        if pgid <= 1 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "refusing to signal process group 0 or 1",
-            ));
-        }
-        // SAFETY: killpg takes two integers, touches no memory, and signals
-        // only the named process group.
-        let rc = unsafe { libc::killpg(pgid, libc::SIGKILL) };
-        if rc == 0 {
-            return Ok(());
-        }
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ESRCH) {
-            return Ok(());
-        }
-        Err(error)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pgid;
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "process groups are a unix facility",
-        ))
-    }
-}
+// The `prctl`/`ptrace` process-state hardening and the in-process
+// `killpg(2)` are OS primitives; they moved to `hv-sys` with their tests and
+// stay exported here at their historic paths.
+pub use hv_sys::process::{deny_same_uid_process_state_inspection, kill_process_group};
 
 /// Remove local reserved-provider authority from a child before it is spawned.
 ///
@@ -265,21 +199,12 @@ impl OrdinaryChildCommand {
     }
 
     /// Install the one reviewed pre-exec policy needed by detached ordinary
-    /// workers. Arbitrary caller callbacks are intentionally not exposed.
+    /// workers. Arbitrary caller callbacks are intentionally not exposed. The
+    /// `setsid` primitive is
+    /// [`hv_sys::process::ChildCommandExt::create_new_session`].
     #[cfg(unix)]
     pub fn create_new_session(&mut self) -> &mut Self {
-        use std::os::unix::process::CommandExt as _;
-        // SAFETY: `setsid` is async-signal-safe and performs no allocation or
-        // Rust runtime work between fork and exec.
-        unsafe {
-            self.command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    Err(std::io::Error::last_os_error())
-                } else {
-                    Ok(())
-                }
-            });
-        }
+        hv_sys::process::ChildCommandExt::create_new_session(&mut self.command);
         self
     }
 
@@ -293,37 +218,12 @@ impl OrdinaryChildCommand {
     /// reaps every helper it owns before it ends). PDEATHSIG protects the
     /// direct child only, subject to signal delivery; it proves nothing about
     /// descendants the child forked, which the caller contains (process
-    /// group) and proves gone separately.
+    /// group) and proves gone separately. The primitive, including its check
+    /// for a parent that died between fork and `prctl`, is
+    /// [`hv_sys::process::ChildCommandExt::die_with_parent`].
     #[cfg(unix)]
     pub fn die_with_parent(&mut self) -> &mut Self {
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::process::CommandExt as _;
-            // Read in the parent before fork: the pid whose death the child
-            // watches for.
-            let parent = std::process::id();
-            // SAFETY: the callback runs in the forked child before exec and
-            // calls only `prctl(PR_SET_PDEATHSIG, SIGKILL)` and `getppid`,
-            // both async-signal-safe raw syscalls with integer arguments; it
-            // allocates nothing, takes no lock and touches no Rust runtime
-            // state. `parent` is a plain `u32` copied into the closure. The
-            // `getppid` check closes the race in which the parent died
-            // between fork and `prctl` (the child was already reparented and
-            // would never get the signal): the child then fails its exec.
-            unsafe {
-                self.command.pre_exec(move || {
-                    let unused: libc::c_ulong = 0;
-                    let signal = libc::SIGKILL as libc::c_ulong;
-                    if libc::prctl(libc::PR_SET_PDEATHSIG, signal, unused, unused, unused) == -1 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    if u32::try_from(libc::getppid()).ok() != Some(parent) {
-                        return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
-                    }
-                    Ok(())
-                });
-            }
-        }
+        hv_sys::process::ChildCommandExt::die_with_parent(&mut self.command);
         self
     }
 
@@ -359,19 +259,14 @@ pub struct OrdinaryTokioChildCommand {
 impl OrdinaryTokioChildCommand {
     /// Carry an already-held owner lock into an unattended child. The fixed
     /// pre-exec operation only clears CLOEXEC on a private duplicate; it cannot
-    /// edit environment custody or run a caller-provided callback.
+    /// edit environment custody or run a caller-provided callback. Tokio's
+    /// `pre_exec` installs its callback on the inner standard-library command,
+    /// so the primitive
+    /// [`hv_sys::process::ChildCommandExt::inherit_liveness_lock`] applies
+    /// through `as_std_mut` unchanged.
     #[cfg(unix)]
     pub fn inherit_liveness_lock(&mut self, file: &std::fs::File) -> std::io::Result<&mut Self> {
-        use std::os::fd::AsRawFd;
-        let inherited = file.try_clone()?;
-        unsafe {
-            self.command.pre_exec(move || {
-                if libc::fcntl(inherited.as_raw_fd(), libc::F_SETFD, 0) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        hv_sys::process::ChildCommandExt::inherit_liveness_lock(self.command.as_std_mut(), file)?;
         Ok(self)
     }
 
@@ -2569,6 +2464,79 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
         assert_eq!(status.signal(), Some(libc::SIGKILL), "{status:?}");
+    }
+
+    /// The ordinary constructor's `create_new_session` reaches the `hv-sys`
+    /// primitive: the child leads its own session, which a child that never
+    /// called `setsid` cannot do (the `hv-sys` test also runs that control).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_ordinary_child_with_a_new_session_leads_it() {
+        let mut command = ordinary_child_command("sleep");
+        let mut child = command
+            .arg("300")
+            .create_new_session()
+            .spawn()
+            .expect("sleep spawns");
+        let pid = libc::pid_t::try_from(child.id()).expect("a child pid fits pid_t");
+        // SAFETY: getsid takes one integer and touches no memory.
+        let session = unsafe { libc::getsid(pid) };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(session, pid, "the ordinary child must lead its own session");
+    }
+
+    /// The Tokio constructor's `inherit_liveness_lock` reaches the `hv-sys`
+    /// primitive through `as_std_mut`: the lock descriptor survives `exec`
+    /// into the child, while a plain Tokio child (the control) cannot see the
+    /// close-on-exec original.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_ordinary_tokio_child_inherits_the_liveness_lock() {
+        let path = std::env::temp_dir().join(format!(
+            "throttle-base-liveness-lock-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let lock = std::fs::File::create(&path).expect("create the lock file");
+        let target = std::fs::canonicalize(&path)
+            .expect("canonical lock path")
+            .into_os_string()
+            .into_string()
+            .expect("UTF-8 temp path");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build current-thread Tokio runtime");
+        let descriptor_targets = |inherit: bool| -> Vec<String> {
+            runtime.block_on(async {
+                let mut command = ordinary_tokio_child_command("sh");
+                command.args(["-c", "for fd in /proc/$$/fd/*; do readlink \"$fd\"; done"]);
+                if inherit {
+                    command
+                        .inherit_liveness_lock(&lock)
+                        .expect("duplicate the lock descriptor");
+                }
+                let output = command.output().await.expect("sh lists its descriptors");
+                assert!(output.status.success(), "{output:?}");
+                String::from_utf8(output.stdout)
+                    .expect("descriptor listing is UTF-8")
+                    .lines()
+                    .map(str::to_owned)
+                    .collect()
+            })
+        };
+        let inherited = descriptor_targets(true);
+        let plain = descriptor_targets(false);
+        drop(lock);
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            inherited.contains(&target),
+            "the liveness lock did not reach the Tokio child: {inherited:?}"
+        );
+        assert!(
+            !plain.contains(&target),
+            "control: a close-on-exec descriptor leaked into the Tokio child: {plain:?}"
+        );
     }
 
     const CANONICAL_INSTALL_ID: &str = "123e4567-e89b-12d3-a456-426614174000";
