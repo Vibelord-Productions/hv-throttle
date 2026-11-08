@@ -23,6 +23,7 @@ use crate::credential::Credential;
 use crate::forwarder::Forwarder;
 use crate::model_catalog::{resolve_model, CatalogService};
 use crate::plan_health::PlanHealth;
+use crate::pricing::TokenSpendFromUsage;
 use crate::provider::{KimiDeviceIdentity, Provider};
 use crate::quota;
 use crate::refusal_taxonomy::{local_429_reason_snapshot, record_local_429_reason, Local429Reason};

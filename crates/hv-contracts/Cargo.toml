@@ -3,7 +3,7 @@ name = "hv-contracts"
 version.workspace = true
 edition = "2024"
 publish = false
-description = "Hypervibe shared contracts: `settings`, the one settings descriptor model (decision R10, HVT-DUP-02), and `command`, the typed command descriptors and handler port (A03)."
+description = "Hypervibe shared contracts: `settings`, the one settings descriptor model (decision R10, HVT-DUP-02); `command`, the typed command descriptors and handler port (A03); and `money`, the money types and arithmetic over supplied rates (HVT-EDGE-03)."
 
 [lints]
 workspace = true
