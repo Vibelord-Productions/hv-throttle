@@ -37,6 +37,11 @@
 //!   bindings, activation receipt, `doctor/1` and the setup outcome, plus
 //!   the owner migration contract (`hypervibe.migration/1`, installer
 //!   gate 3) in [`installation::migration`];
+//! * [`run_receipt`], the run receipt `hypervibe.run-receipt/1`: one
+//!   commissioned run's full cost, joined from the service store,
+//!   hv-inference's usage store and Reactor's job receipts by a pure
+//!   [`run_receipt::assemble`], where an unknown cost is never zero (HV-06,
+//!   BEY-7611);
 //! * [`ports`], the small transport-neutral ports the Rocket! engine drives,
 //!   each a trait plus the plain values that cross it (A21, Rocket! plan
 //!   section 4): work, inference and the model catalog, policy,
@@ -63,5 +68,6 @@ pub mod model;
 pub mod money;
 pub mod ports;
 pub mod refusal;
+pub mod run_receipt;
 pub mod settings;
 pub mod usage;
