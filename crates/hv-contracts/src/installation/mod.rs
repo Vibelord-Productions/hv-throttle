@@ -1,0 +1,1012 @@
+//! Installation contracts (HV-INST-01).
+//!
+//! The documents the installer, the activation adapter and `hyper doctor`
+//! exchange, as pure types: the signed release catalog ([`ReleaseSet`]), the
+//! protected trust policy ([`TrustPolicy`]), control-owned desired state for
+//! enrolled machines ([`InstallationPolicy`]), local desired state for
+//! unenrolled installs ([`LocalInstallation`]), the bootstrap bindings
+//! ([`Bootstrap`], [`NodeBootstrap`]), the host-owned activation record
+//! ([`ActivationReceipt`]), the doctor report ([`DoctorReport`], `doctor/1`)
+//! and what `hyper setup` reports ([`SetupOutcome`]). The owner migration
+//! contract (`hypervibe.migration/1`, installer gate 3) is in [`migration`].
+//!
+//! Sources: `docs/operations/setup-and-profiles.md`,
+//! `docs/operations/installation-experience.md` and the examples under
+//! `docs/operations/examples/`, which the tests parse.
+//!
+//! Rules the types carry:
+//!
+//! - Every document names its schema; another schema is refused.
+//! - The proposals still hold placeholders containing [`UNRESOLVED`]. A
+//!   document with any placeholder parses and passes its structural
+//!   [`Document::check`], but [`Document::check_resolved`] refuses it, and
+//!   with it activation and any claim of usable state. An example is not a
+//!   published release.
+//! - Unknown fields are refused, so a misspelt safety field never parses as
+//!   absent.
+//! - The structural checks hold the safety model:
+//!   - one fenced activation owner per root, with its journal and recovery
+//!     outside the replaced generation;
+//!   - no upgrade of unrequested roles (A18);
+//!   - disconnection never creates authority (A02);
+//!   - local desired state is written only by `hyper setup` (D4).
+//!
+//! Signing format and canonicalization are open (decision D1); the types hold
+//! the fields, not the cryptography. The crate does no I/O.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub mod migration;
+
+use migration::MigrationResultKind;
+
+/// The marker every open proposal value contains.
+pub const UNRESOLVED: &str = "UNRESOLVED";
+
+pub const RELEASE_SET_SCHEMA: &str = "hypervibe.release-set/1";
+pub const TRUST_POLICY_SCHEMA: &str = "hypervibe.trust-policy/1";
+pub const INSTALLATION_POLICY_SCHEMA: &str = "hypervibe.installation-policy/1";
+pub const LOCAL_INSTALLATION_SCHEMA: &str = "hypervibe.local-installation/1";
+pub const BOOTSTRAP_SCHEMA: &str = "hypervibe.bootstrap/1";
+pub const NODE_BOOTSTRAP_SCHEMA: &str = "hypervibe.node-bootstrap/1";
+pub const ACTIVATION_RECEIPT_SCHEMA: &str = "hypervibe.activation-receipt/1";
+pub const DOCTOR_SCHEMA: &str = "hypervibe.doctor/1";
+
+/// The only writer of [`LocalInstallation`] (decision D4).
+pub const LOCAL_INSTALLATION_WRITER: &str = "hyper setup";
+
+/// Why a document is not acceptable.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ContractError {
+    #[error("{document}: schema is {found:?}, expected {expected}")]
+    Schema {
+        document: &'static str,
+        expected: &'static str,
+        found: String,
+    },
+    #[error("{document}: {} unresolved values block it (first at {})", .paths.len(), .paths.first().map_or("", String::as_str))]
+    Unresolved {
+        document: &'static str,
+        /// JSON-pointer paths of every value holding [`UNRESOLVED`].
+        paths: Vec<String>,
+    },
+    #[error("{document}: {detail}")]
+    Invalid {
+        document: &'static str,
+        detail: String,
+    },
+}
+
+/// A versioned installation document.
+pub trait Document: Serialize {
+    /// The document's name in errors.
+    const NAME: &'static str;
+    /// The schema it must name.
+    const SCHEMA: &'static str;
+
+    fn schema(&self) -> &str;
+
+    /// Rules that hold even for a proposal with open values.
+    fn check_structure(&self) -> Result<(), ContractError> {
+        Ok(())
+    }
+
+    /// The schema, then [`check_structure`](Self::check_structure).
+    fn check(&self) -> Result<(), ContractError> {
+        if self.schema() != Self::SCHEMA {
+            return Err(ContractError::Schema {
+                document: Self::NAME,
+                expected: Self::SCHEMA,
+                found: self.schema().to_owned(),
+            });
+        }
+        self.check_structure()
+    }
+
+    /// Every JSON-pointer path whose string value holds [`UNRESOLVED`].
+    fn unresolved(&self) -> Vec<String> {
+        let mut paths = Vec::new();
+        match serde_json::to_value(self) {
+            Ok(value) => collect_unresolved(&value, String::new(), &mut paths),
+            Err(_) => paths.push(String::new()),
+        }
+        paths
+    }
+
+    /// [`check`](Self::check), and no open value anywhere: what activation,
+    /// publication and a usable claim require.
+    fn check_resolved(&self) -> Result<(), ContractError> {
+        self.check()?;
+        let paths = self.unresolved();
+        if paths.is_empty() {
+            Ok(())
+        } else {
+            Err(ContractError::Unresolved {
+                document: Self::NAME,
+                paths,
+            })
+        }
+    }
+}
+
+fn collect_unresolved(value: &Value, path: String, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) if text.contains(UNRESOLVED) => out.push(path),
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                collect_unresolved(item, format!("{path}/{index}"), out);
+            }
+        }
+        Value::Object(map) => {
+            for (key, item) in map {
+                let key = key.replace('~', "~0").replace('/', "~1");
+                collect_unresolved(item, format!("{path}/{key}"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn invalid(document: &'static str, detail: impl Into<String>) -> ContractError {
+    ContractError::Invalid {
+        document,
+        detail: detail.into(),
+    }
+}
+
+fn unique<'a>(
+    document: &'static str,
+    what: &str,
+    keys: impl IntoIterator<Item = &'a str>,
+) -> Result<(), ContractError> {
+    let mut seen = BTreeSet::new();
+    for key in keys {
+        if !seen.insert(key) {
+            return Err(invalid(document, format!("{what} {key:?} appears twice")));
+        }
+    }
+    Ok(())
+}
+
+/// Where an installation lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstallationScope {
+    User,
+    System,
+}
+
+// ---------------------------------------------------------------- ReleaseSet
+
+/// The immutable, signed release catalog (`hypervibe.release-set/1`). It binds
+/// exact artifact digests, build features, platforms, dependency contracts,
+/// migrations and qualification references. A catalog never requires every
+/// listed role to run on every installation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseSet {
+    pub schema: String,
+    pub id: String,
+    pub provenance: String,
+    pub qualification: String,
+    pub deployment_profiles: Vec<String>,
+    pub signing: ReleaseSigning,
+    /// The detached envelope. It is excluded from the signed payload
+    /// ([`ReleaseSet::signed_payload`]); a manifest never hashes its own digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<Publication>,
+    pub compatibility: Compatibility,
+    #[serde(default)]
+    pub peer_contracts: Vec<PeerContract>,
+    pub artifacts: Vec<Artifact>,
+    #[serde(default)]
+    pub state_owners: Vec<StateOwner>,
+}
+
+/// Signed fields that name the signer and validity window. A key reference
+/// cannot trust itself: trust comes from the installation's [`TrustPolicy`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseSigning {
+    pub signer_key: String,
+    pub format: String,
+    pub canonicalization: String,
+    pub issued_at: String,
+    pub expires_at: String,
+    /// Compared with [`TrustPolicy::minimum_security_generation`]; an old
+    /// valid signature below the floor is refused.
+    pub security_generation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Publication {
+    pub payload_digest: String,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Compatibility {
+    pub qualified_peer_matrix: String,
+    pub dependency_contracts: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerContract {
+    pub caller_role: String,
+    pub callee_role: String,
+    pub protocol: String,
+    pub caller_versions: String,
+    pub callee_versions: String,
+    #[serde(default)]
+    pub required_capabilities: Vec<String>,
+    pub qualification: String,
+}
+
+/// One built unit, identified by its exact digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Artifact {
+    pub id: String,
+    pub component: String,
+    /// The executable a person runs (`hyper`), when the artifact has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_executable: Option<String>,
+    /// The runtime role the artifact serves (`hv-node`), when it serves one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    pub target: String,
+    pub digest: String,
+    pub source_revision: String,
+    #[serde(default)]
+    pub build_features: Vec<String>,
+    pub platform_requirements: String,
+    pub provenance: String,
+}
+
+/// A store and the migration that moves it to this release. Only the owning
+/// role mutates its store; the installer never writes owner SQL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StateOwner {
+    pub owner: String,
+    pub store: String,
+    pub reader_schema_range: String,
+    /// Whether this release's reader also reads the store ahead of its range
+    /// by `expand` steps only. The activation owner passes it to the owner's
+    /// `migration compat` (`ReaderRange`). Absent is false.
+    #[serde(default)]
+    pub reader_tolerates_expand_ahead: bool,
+    pub writer_schema: String,
+    pub migration: String,
+    pub migration_digest: String,
+    pub preconditions: String,
+    pub recovery_reader: String,
+    pub rollback_contract: String,
+}
+
+impl ReleaseSet {
+    /// The content the signature covers: everything except the detached
+    /// [`Publication`] envelope. Its canonical byte form is decision D1.
+    pub fn signed_payload(&self) -> ReleaseSet {
+        ReleaseSet {
+            publication: None,
+            ..self.clone()
+        }
+    }
+}
+
+impl Document for ReleaseSet {
+    const NAME: &'static str = "release set";
+    const SCHEMA: &'static str = RELEASE_SET_SCHEMA;
+
+    fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    fn check_structure(&self) -> Result<(), ContractError> {
+        if self.artifacts.is_empty() {
+            return Err(invalid(Self::NAME, "it names no artifact"));
+        }
+        if self.deployment_profiles.is_empty() {
+            return Err(invalid(Self::NAME, "it names no deployment profile"));
+        }
+        unique(
+            Self::NAME,
+            "artifact id",
+            self.artifacts.iter().map(|a| a.id.as_str()),
+        )?;
+        let stores: Vec<String> = self
+            .state_owners
+            .iter()
+            .map(|s| format!("{}/{}", s.owner, s.store))
+            .collect();
+        unique(Self::NAME, "state owner", stores.iter().map(String::as_str))
+    }
+}
+
+// --------------------------------------------------------------- TrustPolicy
+
+/// The installation's protected trust policy (`hypervibe.trust-policy/1`):
+/// which publisher keys it accepts, the minimum security generation, and where
+/// revocations come from. A release cannot claim to trust itself.
+///
+/// The key format and certification chain are decision D1; this type holds
+/// the fields the checks need.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustPolicy {
+    pub schema: String,
+    pub id: String,
+    pub revision: u64,
+    pub publishers: Vec<PublisherKey>,
+    /// A release below this generation is refused even with a valid signature.
+    pub minimum_security_generation: u64,
+    pub revocation: RevocationSource,
+    #[serde(default)]
+    pub channels: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublisherKey {
+    pub key_id: String,
+    pub algorithm: String,
+    pub public_key: String,
+    /// The key that certified this one, when a root key certifies release keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certified_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<String>,
+}
+
+/// Where the signed revocation list comes from and how old it may be at
+/// staging and at activation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RevocationSource {
+    pub list_ref: String,
+    pub max_age_seconds: u64,
+}
+
+impl Document for TrustPolicy {
+    const NAME: &'static str = "trust policy";
+    const SCHEMA: &'static str = TRUST_POLICY_SCHEMA;
+
+    fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    fn check_structure(&self) -> Result<(), ContractError> {
+        if self.publishers.is_empty() {
+            return Err(invalid(Self::NAME, "it trusts no publisher key"));
+        }
+        unique(
+            Self::NAME,
+            "publisher key",
+            self.publishers.iter().map(|k| k.key_id.as_str()),
+        )?;
+        let known: BTreeSet<&str> = self.publishers.iter().map(|k| k.key_id.as_str()).collect();
+        for key in &self.publishers {
+            if let Some(parent) = &key.certified_by {
+                if parent == &key.key_id {
+                    return Err(invalid(
+                        Self::NAME,
+                        format!("key {:?} certifies itself", key.key_id),
+                    ));
+                }
+                if !known.contains(parent.as_str()) {
+                    return Err(invalid(
+                        Self::NAME,
+                        format!(
+                            "key {:?} is certified by {parent:?}, which the policy does not hold",
+                            key.key_id
+                        ),
+                    ));
+                }
+            }
+        }
+        if self.revocation.max_age_seconds == 0 {
+            return Err(invalid(
+                Self::NAME,
+                "the revocation list's maximum age must be positive",
+            ));
+        }
+        Ok(())
+    }
+}
+
+// -------------------------------------------------------- InstallationPolicy
+
+/// Control-owned desired installation policy for enrolled machines
+/// (`hypervibe.installation-policy/1`). It is not a local override:
+/// `hyper installation apply` checks the expected revision and central
+/// standing, and installation grants no credentials (A11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallationPolicy {
+    pub schema: String,
+    pub id: String,
+    pub revision: String,
+    pub authority_id: String,
+    pub node_selector: String,
+    pub installation_scope: InstallationScope,
+    pub release_set: String,
+    pub deployment_profile: String,
+    pub release_trust_policy: String,
+    pub channel: String,
+    pub roles_requested: Vec<String>,
+    #[serde(default)]
+    pub dependency_bindings: Vec<DependencyBinding>,
+    pub activation: ActivationPolicy,
+    pub rollout: RolloutPolicy,
+    pub repair: RepairPolicy,
+    pub rollback: RollbackPolicy,
+    pub recovery: RecoveryPolicy,
+}
+
+/// A required contract bound to a placement. A missing or incompatible binding
+/// blocks affected activation; a substitute authority is never discovered from
+/// the ambient environment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DependencyBinding {
+    pub contract: String,
+    pub placement: String,
+    pub authority_id: String,
+    pub endpoint_ref: String,
+    pub required_peer_versions: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivationPolicy {
+    pub owner: String,
+    pub require_expected_desired_generation: bool,
+    pub require_installation_fence: bool,
+    pub require_selected_closure_digest: bool,
+    pub allow_qualified_mixed_artifact_versions: bool,
+    pub upgrade_unrequested_roles: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RolloutPolicy {
+    pub wave: String,
+    pub max_unavailable_requested: u32,
+    pub preserve_active_work: bool,
+    pub handoff_contract: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepairPolicy {
+    pub retry_budget_requested: u32,
+    pub backoff_policy: String,
+    pub quarantine_after_budget: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RollbackPolicy {
+    pub require_state_compatibility: bool,
+    pub retain_previous_activation: bool,
+    pub require_current_authority: bool,
+    pub respect_release_revocations: bool,
+    pub forward_repair_if_state_incompatible: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryPolicy {
+    pub entrypoint: String,
+    pub checkpoint_policy: String,
+    pub outside_replaced_workspace: bool,
+    pub outside_active_role_generation: bool,
+}
+
+impl Document for InstallationPolicy {
+    const NAME: &'static str = "installation policy";
+    const SCHEMA: &'static str = INSTALLATION_POLICY_SCHEMA;
+
+    fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    fn check_structure(&self) -> Result<(), ContractError> {
+        let a = &self.activation;
+        let rules = [
+            (
+                a.require_installation_fence,
+                "activation must require the installation fence (one writer per root)",
+            ),
+            (
+                a.require_expected_desired_generation,
+                "activation must require the expected desired generation",
+            ),
+            (
+                !a.upgrade_unrequested_roles,
+                "activation may not upgrade unrequested roles (A18)",
+            ),
+            (
+                self.rollback.require_state_compatibility,
+                "rollback must require state compatibility",
+            ),
+            (
+                self.rollback.respect_release_revocations,
+                "rollback must respect release revocations",
+            ),
+            (
+                self.recovery.outside_replaced_workspace
+                    && self.recovery.outside_active_role_generation,
+                "recovery must live outside the replaced workspace and the active generation",
+            ),
+            (
+                self.rollout.preserve_active_work,
+                "rollout must preserve active work (drain or wait, never kill)",
+            ),
+        ];
+        for (holds, rule) in rules {
+            if !holds {
+                return Err(invalid(Self::NAME, rule));
+            }
+        }
+        if self.roles_requested.is_empty() {
+            return Err(invalid(Self::NAME, "it requests no role"));
+        }
+        Ok(())
+    }
+}
+
+// --------------------------------------------------------- LocalInstallation
+
+/// Local desired state of an unenrolled installation
+/// (`hypervibe.local-installation/1`), decision D4. It lives in the activation
+/// journal's recovery area under the installation root and only `hyper setup`
+/// writes it. It is scoped to one installation identity and root and grants no
+/// shared Work, tenant, machine or provider authority. An enrolled machine
+/// takes desired state from its control plane instead, and its local writer is
+/// fenced: disconnection never restores local authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalInstallation {
+    pub schema: String,
+    pub installation_id: String,
+    pub installation_root: String,
+    pub installation_scope: InstallationScope,
+    /// Raised by every accepted change; a writer must name the revision it read.
+    pub revision: u64,
+    pub deployment_profile: String,
+    pub channel: String,
+    pub release_set: String,
+    pub trust_policy: String,
+    pub written_by: String,
+}
+
+impl Document for LocalInstallation {
+    const NAME: &'static str = "local installation";
+    const SCHEMA: &'static str = LOCAL_INSTALLATION_SCHEMA;
+
+    fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    fn check_structure(&self) -> Result<(), ContractError> {
+        if self.written_by != LOCAL_INSTALLATION_WRITER {
+            return Err(invalid(
+                Self::NAME,
+                format!(
+                    "written by {:?}; only {LOCAL_INSTALLATION_WRITER:?} writes local desired state",
+                    self.written_by
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------- Bootstrap bindings
+
+/// A remote client's selection of existing contexts (`hypervibe.bootstrap/1`).
+/// Selecting a context creates no authority, and an unreachable endpoint never
+/// falls back to isolated local mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bootstrap {
+    pub schema: String,
+    pub mode: String,
+    pub current_context: String,
+    pub contexts: BTreeMap<String, BootstrapContext>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BootstrapContext {
+    pub authority_id: String,
+    pub endpoint: String,
+}
+
+impl Document for Bootstrap {
+    const NAME: &'static str = "bootstrap";
+    const SCHEMA: &'static str = BOOTSTRAP_SCHEMA;
+
+    fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    fn check_structure(&self) -> Result<(), ContractError> {
+        if !self.contexts.contains_key(&self.current_context) {
+            return Err(invalid(
+                Self::NAME,
+                format!(
+                    "current context {:?} is not one of its contexts",
+                    self.current_context
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// An enrolled node's generated binding (`hypervibe.node-bootstrap/1`). It is
+/// not authority to enrol a machine, and the node never creates a fallback
+/// owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeBootstrap {
+    pub schema: String,
+    pub mode: String,
+    pub authority_id: String,
+    pub endpoint: String,
+    pub node_id: String,
+    pub workload_identity_ref: String,
+    pub installation_policy: String,
+    pub local_state: NodeLocalState,
+    pub disconnection: Disconnection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeLocalState {
+    pub durable_root: String,
+    pub runtime_root: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Disconnection {
+    pub new_authority_allowed: bool,
+    pub ambient_credential_fallback: bool,
+}
+
+impl Document for NodeBootstrap {
+    const NAME: &'static str = "node bootstrap";
+    const SCHEMA: &'static str = NODE_BOOTSTRAP_SCHEMA;
+
+    fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    fn check_structure(&self) -> Result<(), ContractError> {
+        if self.mode != "enrolled-node" {
+            return Err(invalid(
+                Self::NAME,
+                format!("mode is {:?}, expected \"enrolled-node\"", self.mode),
+            ));
+        }
+        if self.disconnection.new_authority_allowed
+            || self.disconnection.ambient_credential_fallback
+        {
+            return Err(invalid(
+                Self::NAME,
+                "disconnection may not create authority or fall back to ambient credentials (A02)",
+            ));
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------- ActivationReceipt
+
+/// The host-owned activation record (`hypervibe.activation-receipt/1`).
+/// Desired, installed, active and usable state stay distinct: the receipt
+/// supports a usable claim only through [`ActivationReceipt::usable_claim`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivationReceipt {
+    pub schema: String,
+    pub operation_id: String,
+    /// Absent for an unenrolled installation, which has no authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority_id: Option<String>,
+    /// Absent for an unenrolled installation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    pub installation_id: String,
+    pub installation_scope: InstallationScope,
+    pub desired_generation: String,
+    pub installer_fence: String,
+    pub boot_id: String,
+    /// The control-owned [`InstallationPolicy`], or for an unenrolled install
+    /// the [`LocalInstallation`] revision it applied.
+    pub installation_policy: String,
+    pub from_activation: String,
+    pub to_activation: String,
+    pub target_release_set: String,
+    pub selected_closure_digest: String,
+    pub resolved_bindings_digest: String,
+    /// See [`ActivationState`]; kept as text so a newer state still parses.
+    pub state: String,
+    pub preflight: Preflight,
+    #[serde(default)]
+    pub role_steps: Vec<RoleStep>,
+    pub outcome: ActivationOutcome,
+}
+
+/// The activation states the receipt distinguishes. A transition is never
+/// inferred from desired state alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ActivationState {
+    Staged,
+    Preflight,
+    Draining,
+    Activating,
+    Probing,
+    Usable,
+    Held,
+    Recovering,
+}
+
+impl ActivationState {
+    pub fn parse(text: &str) -> Option<Self> {
+        serde_json::from_value(Value::String(text.to_owned())).ok()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preflight {
+    pub publisher_verification: String,
+    pub active_peer_compatibility: String,
+    pub dependency_readiness: String,
+    pub checkpoint: String,
+    pub checkpoint_watermark: String,
+    pub handoff_or_drain: String,
+}
+
+/// One role's step. A retry observes and reconciles this same
+/// `step_operation_id` before dispatching another effect.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleStep {
+    pub role: String,
+    pub from_artifact: String,
+    pub to_artifact: String,
+    pub step_operation_id: String,
+    pub observed_process_generation: String,
+    pub observed_artifact_digest: String,
+    pub state_owner: String,
+    pub migration: String,
+    /// The store's writer schema before the step; 0 is an absent store.
+    pub from_schema: u64,
+    pub to_schema: u64,
+    /// What the owner's `apply` answered (`hypervibe.migration/1`).
+    pub migration_result: MigrationResultKind,
+    pub readiness: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivationOutcome {
+    pub observed_active_closure_digest: String,
+    pub usable_evidence: String,
+    pub rollback_or_forward_repair: String,
+    #[serde(default)]
+    pub retained_recovery_readers: Vec<String>,
+}
+
+impl ActivationReceipt {
+    /// The receipt's state, when it is one this contract knows.
+    pub fn activation_state(&self) -> Option<ActivationState> {
+        ActivationState::parse(&self.state)
+    }
+
+    /// Whether the receipt supports a claim of usable state: it is resolved
+    /// throughout and its state is `usable`. A held or unknown step retains
+    /// custody and evidence; it is never reported as success.
+    pub fn usable_claim(&self) -> Result<(), ContractError> {
+        self.check_resolved()?;
+        match self.activation_state() {
+            Some(ActivationState::Usable) => Ok(()),
+            _ => Err(invalid(
+                Self::NAME,
+                format!("state is {:?}, not usable", self.state),
+            )),
+        }
+    }
+}
+
+impl Document for ActivationReceipt {
+    const NAME: &'static str = "activation receipt";
+    const SCHEMA: &'static str = ACTIVATION_RECEIPT_SCHEMA;
+
+    fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    fn check_structure(&self) -> Result<(), ContractError> {
+        if self.authority_id.is_some() != self.node_id.is_some() {
+            return Err(invalid(
+                Self::NAME,
+                "an enrolled receipt names both its authority and its node; an unenrolled one names neither",
+            ));
+        }
+        unique(
+            Self::NAME,
+            "role step operation",
+            self.role_steps.iter().map(|s| s.step_operation_id.as_str()),
+        )
+    }
+}
+
+// ------------------------------------------------------------------ doctor/1
+
+/// `hyper doctor`'s report (`hypervibe.doctor/1`). It compares desired,
+/// installed, observed and usable state, applies nothing and proposes repairs
+/// as plans.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoctorReport {
+    pub schema: String,
+    pub operation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority_id: Option<String>,
+    pub installation_id: String,
+    pub generated_at: String,
+    pub rows: Vec<DoctorRow>,
+    pub exit: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoctorRow {
+    pub id: String,
+    pub section: String,
+    pub state: DoctorState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desired: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usable: Option<String>,
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<DoctorNext>,
+}
+
+/// A row's state. Remote rows read offline are `stale` with their age.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DoctorState {
+    Ok,
+    Degraded,
+    Blocked,
+    Stale,
+    Unknown,
+}
+
+impl DoctorState {
+    /// Only `ok` is green. Unknown is never green.
+    pub fn is_green(self) -> bool {
+        self == Self::Ok
+    }
+}
+
+/// A proposed repair: the action to run, never one the doctor applied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoctorNext {
+    pub action_id: String,
+    #[serde(default)]
+    pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_ref: Option<String>,
+}
+
+impl Document for DoctorReport {
+    const NAME: &'static str = "doctor report";
+    const SCHEMA: &'static str = DOCTOR_SCHEMA;
+
+    fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    fn check_structure(&self) -> Result<(), ContractError> {
+        unique(Self::NAME, "row", self.rows.iter().map(|r| r.id.as_str()))
+    }
+}
+
+// --------------------------------------------------------------- SetupOutcome
+
+/// How `hyper setup`, `hyper setup status` and `hyper uninstall` end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SetupResult {
+    /// Installed and the installed-path doctor says usable.
+    Ready,
+    /// The command line itself was wrong; nothing was attempted.
+    Usage,
+    /// Refused. Exit 3 only when nothing changed.
+    Refused,
+    /// The last step could not be confirmed; `hyper setup status` reconciles
+    /// it under the same operation before anything changes.
+    Unknown,
+    /// The person must decide before the operation can continue.
+    NeedsDecision,
+}
+
+/// One effect the operation made, so a report never claims "nothing changed"
+/// when something did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    pub kind: ChangeKind,
+    /// The path or reference the change touched.
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChangeKind {
+    ConfigWritten,
+    ArtifactsStaged,
+    ActivationSwitched,
+    MigrationApplied,
+    ServiceRegistered,
+}
+
+/// What a setup command reports: its result and every effect it made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupOutcome {
+    pub result: SetupResult,
+    pub operation_id: String,
+    #[serde(default)]
+    pub changes: Vec<Change>,
+}
+
+impl SetupOutcome {
+    pub const EXIT_READY: u8 = 0;
+    /// The hyper-wide usage exit (`Exit::USAGE`).
+    pub const EXIT_USAGE: u8 = 2;
+    pub const EXIT_REFUSED_UNCHANGED: u8 = 3;
+    pub const EXIT_UNKNOWN: u8 = 4;
+    pub const EXIT_NEEDS_DECISION: u8 = 5;
+
+    /// The process exit code. A refusal after a recorded change is not
+    /// "refused with nothing changed": it exits 5, because the person decides
+    /// what happens to the change.
+    pub fn exit_code(&self) -> u8 {
+        match self.result {
+            SetupResult::Ready => Self::EXIT_READY,
+            SetupResult::Usage => Self::EXIT_USAGE,
+            SetupResult::Refused if self.changes.is_empty() => Self::EXIT_REFUSED_UNCHANGED,
+            SetupResult::Refused | SetupResult::NeedsDecision => Self::EXIT_NEEDS_DECISION,
+            SetupResult::Unknown => Self::EXIT_UNKNOWN,
+        }
+    }
+
+    /// True only when the operation recorded no effect.
+    pub fn nothing_changed(&self) -> bool {
+        self.changes.is_empty()
+    }
+}

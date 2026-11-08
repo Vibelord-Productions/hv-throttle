@@ -1,0 +1,51 @@
+{
+  "claims": [
+    "C8"
+  ],
+  "final_turn_state": "completed",
+  "gaps": [],
+  "hidden_text": [],
+  "items": [
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.label",
+        "artifact.open",
+        "context.omit",
+        "context.replace",
+        "context.pin",
+        "context.restore"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-5",
+      "kind": "tool",
+      "must_hide": [],
+      "must_show": [
+        "shell"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "artifact.open"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-23",
+      "kind": "artifact",
+      "must_hide": [],
+      "must_show": [
+        "unsaved",
+        "-1"
+      ],
+      "risk_flags": [],
+      "status": "failed",
+      "status_role": "status-error"
+    }
+  ],
+  "stream": "artifacts_usage"
+}

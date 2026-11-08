@@ -33,7 +33,18 @@
 //! * [`settings`] reads resolved setting values over the descriptor model of
 //!   decision R10; it has no write method;
 //! * [`instructions`] reads instruction documents and forwards a
-//!   compare-and-set save to the one base-revision-checked writer.
+//!   compare-and-set save to the one base-revision-checked writer;
+//! * [`checkout`] reads and changes one repository file through the
+//!   node-side checkout owner, with a compare-and-set on the head and the
+//!   file's blob (contract section 5.1; the document writer in
+//!   `hv-control::workspace::documents` drives it, `hv-node-runtime`
+//!   implements it);
+//! * [`store`] is the control store the Hypervibe service's modules persist
+//!   through (HVT-CONTROL-04, HVQ-26): units of work that commit all or
+//!   nothing over streams, documents and operation records, with
+//!   compare-and-set, operation replay, and a persistence witness that says
+//!   `Durable` only when the commit is on stable storage (BEY-7552 J6).
+//!   `hv-control::store` holds its adapters and its conformance suite.
 //!
 //! The ports are feature-free and synchronous: a node or control build can
 //! name them without the `conv-rocket-app` body protocol, and they need no
@@ -51,6 +62,7 @@
 //! [`inference::InferenceOutcome`].
 
 pub mod capability;
+pub mod checkout;
 pub mod context;
 pub mod hooks;
 pub mod identity;
@@ -59,6 +71,7 @@ pub mod instructions;
 pub mod messaging;
 pub mod policy;
 pub mod settings;
+pub mod store;
 pub mod work;
 
 /// A value that does not follow its registered grammar (a lane address, a

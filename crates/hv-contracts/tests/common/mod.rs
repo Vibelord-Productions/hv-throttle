@@ -82,6 +82,9 @@ pub fn thread() -> Thread {
         created_at_unix_ms: T0,
         head: Some(item_id(8)),
         active_turn: None,
+        archived_at_unix_ms: None,
+        custom_name: Some(label("pool selector")),
+        lineage: None,
     }
 }
 
@@ -96,6 +99,27 @@ pub fn bare_thread() -> Thread {
         created_at_unix_ms: T0,
         head: None,
         active_turn: None,
+        archived_at_unix_ms: None,
+        custom_name: None,
+        lineage: None,
+    }
+}
+
+/// A thread forked from [`thread`] at item 6, then archived.
+pub fn forked_thread() -> Thread {
+    Thread {
+        id: ThreadId(id("t-3")),
+        revision: Revision(3),
+        title: Some(label("Rocket start, fork")),
+        head: Some(item_id(6)),
+        archived_at_unix_ms: Some(T0 + 9_000),
+        custom_name: None,
+        lineage: Some(Lineage {
+            parent: thread_id(),
+            fork_item: item_id(6),
+            parent_writer_epoch: 4,
+        }),
+        ..thread()
     }
 }
 
@@ -147,25 +171,53 @@ pub fn turn_interrupted() -> Turn {
     }
 }
 
-fn actions(kind: ItemKind) -> BoundedVec<ActionId, LIST_MAX> {
-    if kind == ItemKind::Approval {
-        names(&[ACTION_ITEM_EXPAND, ACTION_ITEM_COPY, ACTION_APPROVAL_ANSWER])
-    } else {
-        names(&[ACTION_ITEM_EXPAND, ACTION_ITEM_COPY])
+/// Usage reported for a model-produced item: the cache-write count is
+/// unknown, never zero.
+pub fn usage() -> ItemUsage {
+    ItemUsage {
+        tokens: TokenUsage {
+            input_tokens: Some(1_200),
+            output_tokens: Some(340),
+            cache_read_tokens: Some(9_800),
+            cache_write_tokens: None,
+            reasoning_tokens: Some(120),
+        },
+        request_id: Some(id("req_0193")),
+        turn_key: Some(id("tk-1")),
+    }
+}
+
+/// The action ids the presentation declaration offers for `kind`: every
+/// fixture item offers exactly those.
+pub fn actions(kind: ItemKind) -> BoundedVec<ActionId, LIST_MAX> {
+    presentation()
+        .declaration(kind)
+        .expect("every kind is declared")
+        .actions
+        .clone()
+}
+
+/// The request class of the call that produced an item of this body; `None`
+/// for items no model produced.
+fn produced_by(body: &ItemBody) -> Option<RequestClass> {
+    match body {
+        ItemBody::Reasoning(_)
+        | ItemBody::Tool(_)
+        | ItemBody::FileChange(_)
+        | ItemBody::Message(MessageBody {
+            role: MessageRole::Assistant,
+            ..
+        }) => Some(RequestClass::Main),
+        ItemBody::Agent(_) => Some(RequestClass::Subagent),
+        ItemBody::Compaction(_) => Some(RequestClass::Compaction),
+        ItemBody::Plan(_) => Some(RequestClass::Workflow),
+        _ => None,
     }
 }
 
 pub fn item(n: u32, status: ItemStatus, body: ItemBody) -> Item {
-    let produced_by_model = matches!(
-        &body,
-        ItemBody::Reasoning(_)
-            | ItemBody::Tool(_)
-            | ItemBody::FileChange(_)
-            | ItemBody::Message(MessageBody {
-                role: MessageRole::Assistant,
-                ..
-            })
-    );
+    let request_class = produced_by(&body);
+    let produced_by_model = request_class.is_some();
     Item {
         id: item_id(n),
         thread: thread_id(),
@@ -174,6 +226,8 @@ pub fn item(n: u32, status: ItemStatus, body: ItemBody) -> Item {
         engine: Engine::Native,
         requested_model: produced_by_model.then(model),
         served_model: (produced_by_model && status.is_terminal()).then(model),
+        request_class,
+        usage: (produced_by_model && status.is_terminal()).then(usage),
         started_at_unix_ms: T0 + u64::from(n) * 100,
         completed_at_unix_ms: status.is_terminal().then_some(T0 + u64::from(n) * 100 + 50),
         status,
@@ -209,6 +263,35 @@ pub fn reasoning(form: ReasoningForm) -> ItemBody {
     })
 }
 
+pub fn labels<const MAX: usize>(texts: &[&str]) -> BoundedVec<Label, MAX> {
+    BoundedVec::new(texts.iter().map(|text| label(text)).collect()).expect("fixture labels")
+}
+
+/// Content of `bytes` bytes held by reference, with `inline` as its first
+/// chunk.
+pub fn content_ref(kind: BodyKind, part: PagePart, bytes: u64, inline: Option<&str>) -> ContentRef {
+    ContentRef::new(kind, part, bytes, None, inline.map(content)).expect("fixture content ref")
+}
+
+/// The test summary as a two-row table whose third row is paged.
+pub fn test_table() -> TableBody {
+    TableBody::new(
+        labels(&["suite", "passed", "failed"]),
+        BoundedVec::new(vec![
+            labels(&["select", "14", "0"]),
+            labels(&["window", "6", "0"]),
+        ])
+        .expect("rows"),
+        Some(content_ref(
+            BodyKind::Table,
+            PagePart::Structured,
+            48,
+            Some("monitor\t3\t0"),
+        )),
+    )
+    .expect("fixture table")
+}
+
 pub fn tool() -> ItemBody {
     ItemBody::Tool(ToolBody {
         tool: name("shell"),
@@ -219,19 +302,25 @@ pub fn tool() -> ItemBody {
         duration_ms: Some(4_200),
         truncated: false,
         attempt: Some(id("attempt-1")),
+        mcp_outcome: None,
+        structured: Some(test_table()),
+        attempt_owner: Some(AttemptOwner::Throttle),
     })
 }
 
 pub fn failed_tool() -> ItemBody {
     ItemBody::Tool(ToolBody {
-        tool: name("shell"),
-        summary: label("false"),
+        tool: name("linear.search"),
+        summary: label("search team:Platform"),
         call_id: id("call-2"),
         output: None,
         exit_code: Some(-1),
         duration_ms: None,
         truncated: true,
         attempt: None,
+        mcp_outcome: Some(McpCallOutcome::ToolError),
+        structured: None,
+        attempt_owner: None,
     })
 }
 
@@ -245,21 +334,250 @@ pub fn file_change() -> ItemBody {
     })
 }
 
-pub fn approval(decision: Option<ApprovalDecision>) -> ItemBody {
+/// The operation server request `n` decides.
+pub fn request_op(n: u32) -> OperationId {
+    op(0x20 + n as u8)
+}
+
+/// The approval item of server request `n` is item `7 + n`.
+pub fn approval_item_id(n: u32) -> ItemId {
+    item_id(7 + n)
+}
+
+/// The approval item body of server request `n` of kind `kind`.
+pub fn approval_of(n: u32, kind: ApprovalKind, decision: Option<ApprovalDecision>) -> ItemBody {
     ItemBody::Approval(ApprovalBody {
-        request: request_id(1),
+        request: request_id(n),
+        operation_id: request_op(n),
         revision: Revision(1),
-        kind: ApprovalKind::Command,
+        generation: Generation(1),
+        kind,
         summary: label("cargo test -p pool select::"),
         risk_flags: BoundedVec::new(vec![RiskFlag::Network]).expect("flags"),
         decision,
     })
 }
 
+pub fn approval(decision: Option<ApprovalDecision>) -> ItemBody {
+    approval_of(1, ApprovalKind::Command, decision)
+}
+
 pub fn error_item() -> ItemBody {
     ItemBody::Error(ErrorBody {
         code: name("pool_refused"),
         message: short("codex refused: 5h window full until 16:00 UTC"),
+    })
+}
+
+/// A digest fixture: `sha256:` and 64 hex digits of `nibble`.
+pub fn digest(nibble: char) -> Digest {
+    Digest::new(&format!("sha256:{}", nibble.to_string().repeat(64))).expect("fixture digest")
+}
+
+pub fn agent_id() -> AgentId {
+    AgentId(id("agent-1"))
+}
+
+pub fn run_id() -> RunId {
+    RunId(id("run-1"))
+}
+
+/// An inline terminal block that exited 0, its ANSI output by reference.
+pub fn pty_block() -> ItemBody {
+    ItemBody::PtyBlock(PtyBlockBody {
+        command: label("cargo build -p pool"),
+        cwd: Some(label("/workspace/pool")),
+        shell_session: id("shell-1"),
+        owner_state: BackgroundOwnerState::Completed,
+        exit_code: Some(0),
+        duration_ms: Some(31_000),
+        cols: Some(120),
+        rows: Some(40),
+        background: false,
+        monitor: None,
+        ansi: Some(content_ref(
+            BodyKind::AnsiRef,
+            PagePart::Ansi,
+            9_000,
+            Some("   Compiling pool v0.1.0"),
+        )),
+        to_context: name("summary"),
+    })
+}
+
+/// A delegated reviewer's card in owner state `state`.
+pub fn agent_card(state: BackgroundOwnerState) -> AgentCard {
+    let settled = state != BackgroundOwnerState::Running;
+    AgentCard {
+        agent: agent_id(),
+        parent_thread: thread_id(),
+        thread: Some(ThreadId(id("t-child-1"))),
+        role: name("review"),
+        consequence: ConsequenceClass::V,
+        task_class: Some(name("review.diff")),
+        engine: Engine::Native,
+        requested_model: Some(model()),
+        served_model: settled.then(model),
+        isolation: Isolation::Worktree,
+        budget_tokens: Some(200_000),
+        owner_state: state,
+        started_at_unix_ms: T0 + 1_000,
+        completed_at_unix_ms: settled.then_some(T0 + 61_000),
+        completion: (state == BackgroundOwnerState::Completed).then(|| item_id(24)),
+        rationale: Some(short("Independent review of the select diff.")),
+        attempts: 1,
+    }
+}
+
+/// Stage 2 of run 1, running under its verifier.
+pub fn workflow_stage_body() -> WorkflowStageBody {
+    WorkflowStageBody {
+        run: run_id(),
+        ordinal: 2,
+        name: label("Implement the window selector"),
+        consequence: ConsequenceClass::D3,
+        task_class: Some(name("implement.rust")),
+        role: Some(name("implement")),
+        candidate: Some(model()),
+        state: StageState::Verifying,
+        prerequisites: BoundedVec::new(vec![1]).expect("prerequisites"),
+        verifier: Some(label("cargo test -p pool")),
+        receipt: Some(id("receipt-2")),
+        reasoning_digest: Some(short("The 7-day window needs no new index.")),
+        agent: Some(agent_id()),
+    }
+}
+
+/// A proposed plan of two stages.
+pub fn plan_body() -> PlanBody {
+    PlanBody {
+        run: None,
+        revision: Revision(1),
+        goal: short("Make pool selection use the 7-day window"),
+        estimate_low_turns: Some(4),
+        estimate_high_turns: Some(9),
+        confidence: Some(name("medium")),
+        stages: BoundedVec::new(vec![
+            PlanStage {
+                ordinal: 1,
+                name: label("Map the selector"),
+                consequence: ConsequenceClass::D1,
+                candidate: Some(model()),
+                receipt_reason: Some(short("Read-only survey.")),
+                rejected: BoundedVec::empty(),
+            },
+            PlanStage {
+                ordinal: 2,
+                name: label("Implement the window selector"),
+                consequence: ConsequenceClass::D3,
+                candidate: Some(model()),
+                receipt_reason: None,
+                rejected: BoundedVec::new(vec![ModelRef {
+                    pool: name("codex"),
+                    model: name("gpt-6"),
+                    effort: None,
+                }])
+                .expect("rejected"),
+            },
+        ])
+        .expect("stages"),
+        alternatives: labels(&["leaner: one stage", "thorough: add a benchmark stage"]),
+        risks: BoundedVec::new(vec![short("The window boundary is untested.")]).expect("risks"),
+        script_path: None,
+    }
+}
+
+pub fn checkpoint() -> ItemBody {
+    ItemBody::Checkpoint(CheckpointBody {
+        reason: CheckpointReason::TurnStart,
+        snapshot: Some(digest('a')),
+        head: item_id(1),
+    })
+}
+
+pub fn compaction() -> ItemBody {
+    ItemBody::Compaction(CompactionBody {
+        reason: CompactionReason::Threshold,
+        supersedes_from: item_id(2),
+        supersedes_to: item_id(7),
+        summary: content_ref(
+            BodyKind::Markdown,
+            PagePart::Summary,
+            24,
+            Some("Select now reads 7 days."),
+        ),
+        ledger: BoundedVec::new(vec![item_id(2)]).expect("ledger"),
+        tokens_before: Some(48_000),
+        tokens_after: Some(1_900),
+        served_model: Some(model()),
+    })
+}
+
+pub fn context_edit() -> ItemBody {
+    ItemBody::ContextEdit(ContextEditBody {
+        target: item_id(6),
+        op: ContextEditOp::Replace,
+        proposed_by: ContextEditor::You,
+        approval: None,
+        replacement: Some(content_ref(
+            BodyKind::Markdown,
+            PagePart::Replacement,
+            31,
+            Some("linear.search failed; skipped."),
+        )),
+        cache_cost_tokens: None,
+        saving_tokens: Some(2_400),
+    })
+}
+
+pub fn label_body() -> ItemBody {
+    ItemBody::Label(LabelBody {
+        target: item_id(7),
+        label: label("first green build"),
+    })
+}
+
+pub fn branch_summary() -> ItemBody {
+    ItemBody::BranchSummary(BranchSummaryBody {
+        left_head: item_id(11),
+        entered_head: item_id(7),
+        summary: content_ref(
+            BodyKind::Markdown,
+            PagePart::Summary,
+            40,
+            Some("Tried a cache; reverted it as too slow."),
+        ),
+        files_read: labels(&["src/pool/select.rs"]),
+        files_changed: labels(&["src/pool/cache.rs"]),
+    })
+}
+
+pub fn omission() -> ItemBody {
+    ItemBody::Omission(OmissionBody {
+        omitted: BoundedVec::new(vec![item_id(4)]).expect("omitted"),
+        reason: OmissionReason::ModelChanged,
+        from_model: Some(model()),
+        to_model: Some(ModelRef {
+            pool: name("codex"),
+            model: name("gpt-6"),
+            effort: Some(name("high")),
+        }),
+        lowered_to: name("summary"),
+    })
+}
+
+/// An artifact whose save failed: `unsaved` keeps the tool's exit status.
+pub fn artifact() -> ItemBody {
+    ItemBody::Artifact(ArtifactBody {
+        handle: id("artifact-1"),
+        state: ArtifactState::Unsaved,
+        path: None,
+        mime_class: Some(name("text")),
+        bytes: Some(52_000),
+        digest: None,
+        source: Some(item_id(6)),
+        exit_code: Some(-1),
+        content: None,
     })
 }
 
@@ -281,7 +599,11 @@ pub fn items_every_kind() -> Vec<Item> {
         item(
             9,
             ItemStatus::Completed,
-            approval(Some(ApprovalDecision::AllowOnce)),
+            approval_of(
+                2,
+                ApprovalKind::FileChange,
+                Some(ApprovalDecision::AllowOnce),
+            ),
         ),
         item(10, ItemStatus::Failed, error_item()),
         item(
@@ -294,18 +616,56 @@ pub fn items_every_kind() -> Vec<Item> {
             ItemStatus::Completed,
             message(MessageRole::System, Some("input requested")),
         ),
+        item(13, ItemStatus::Completed, pty_block()),
+        item(
+            14,
+            ItemStatus::Running,
+            ItemBody::Agent(agent_card(BackgroundOwnerState::Running)),
+        ),
+        item(
+            15,
+            ItemStatus::Running,
+            ItemBody::WorkflowStage(workflow_stage_body()),
+        ),
+        item(16, ItemStatus::AwaitingInput, ItemBody::Plan(plan_body())),
+        item(17, ItemStatus::Completed, checkpoint()),
+        item(18, ItemStatus::Completed, compaction()),
+        item(19, ItemStatus::Completed, context_edit()),
+        item(20, ItemStatus::Completed, label_body()),
+        item(21, ItemStatus::Completed, branch_summary()),
+        item(22, ItemStatus::Completed, omission()),
+        item(23, ItemStatus::Failed, artifact()),
     ]
 }
 
 fn server_request(n: u32, payload: ServerRequestPayload) -> ServerRequest {
+    let decision = match n {
+        // A command with every decision field: it expires to `deny`.
+        1 => DecisionFields {
+            recommended: Some(name("allow_once")),
+            effect: Some(label("runs a command · network")),
+            blocks: Some(label("turn turn-1")),
+            undoable: Some(false),
+            expires_at_unix_ms: Some(T0 + 600_000),
+            fallback: Some(name("deny")),
+        },
+        // A question whose recommended choice is the second.
+        4 => DecisionFields {
+            recommended: Some(name("1")),
+            ..DecisionFields::default()
+        },
+        _ => DecisionFields::default(),
+    };
     ServerRequest {
         request: request_id(n),
+        operation_id: request_op(n),
         revision: Revision(1),
         thread: thread_id(),
         turn: turn_id(),
-        item: if n == 1 { Some(item_id(8)) } else { None },
+        item: approval_item_id(n),
         generation: Generation(1),
         opened_at_unix_ms: T0 + 800,
+        decision,
         payload,
     }
 }
@@ -374,7 +734,586 @@ pub fn answer(n: u32, body: AnswerBody) -> Answer {
     }
 }
 
-/// One request per method: the ten client methods and the five server
+/// The disposition of `turn/queue` operation 6.
+pub fn queued_view() -> InputDispositionView {
+    InputDispositionView {
+        operation_id: op(6),
+        method: MethodName::TurnQueue,
+        disposition: InboxDisposition::Queued,
+        cancel_reason: None,
+        item: None,
+        committed_at_unix_ms: None,
+    }
+}
+
+/// The disposition of a steer that was absorbed into the running turn.
+pub fn absorbed_view() -> InputDispositionView {
+    InputDispositionView {
+        operation_id: op(3),
+        method: MethodName::TurnSteer,
+        disposition: InboxDisposition::Absorbed,
+        cancel_reason: None,
+        item: Some(item_id(12)),
+        committed_at_unix_ms: Some(T0 + 2_400),
+    }
+}
+
+/// The client methods added after the first cut, one request each.
+pub fn added_requests() -> Vec<Params> {
+    vec![
+        Params::ThreadFork(ThreadForkParams {
+            operation_id: op(5),
+            thread: thread_id(),
+            at: item_id(7),
+            expected_revision: Revision(2),
+            expected_generation: Generation(1),
+            title: Some(label("Rocket start, fork")),
+            custom_name: None,
+        }),
+        Params::ThreadList(ThreadListParams {
+            after: None,
+            limit: PageLimit::new(50).expect("limit"),
+            include_archived: true,
+        }),
+        Params::ThreadArchive(ThreadArchiveParams {
+            operation_id: op(7),
+            thread: ThreadId(id("t-3")),
+            expected_revision: Revision(2),
+            archive: true,
+        }),
+        Params::ThreadPageFrom(ThreadPageFromParams {
+            thread: thread_id(),
+            item: item_id(6),
+            direction: PageDirection::Backward,
+            scope: BranchScope::ActivePath,
+            limit: PageLimit::new(20).expect("limit"),
+        }),
+        Params::ThreadUpdate(ThreadUpdateParams {
+            operation_id: op(8),
+            thread: thread_id(),
+            expected_revision: Revision(2),
+            model: Some(model()),
+            effort: None,
+            title: None,
+            custom_name: None,
+            clear_model: false,
+            clear_effort: true,
+        }),
+        Params::TurnQueue(TurnStartParams {
+            operation_id: op(6),
+            thread: thread_id(),
+            expected_revision: Revision(2),
+            expected_generation: Generation(1),
+            text: content("Then update the monitor golden"),
+            model: None,
+            effort: None,
+        }),
+        Params::InputAcquire(InputAcquireParams {
+            operation_id: op(9),
+            thread: thread_id(),
+            expected_generation: Generation(1),
+        }),
+        Params::InputRelease(InputAcquireParams {
+            operation_id: op(10),
+            thread: thread_id(),
+            expected_generation: Generation(1),
+        }),
+        Params::InputTransfer(InputTransferParams {
+            operation_id: op(11),
+            thread: thread_id(),
+            expected_generation: Generation(1),
+            to: ConnectionId(id("conn-b")),
+        }),
+        Params::InputStatus(InputStatusParams {
+            operation_id: op(6),
+        }),
+        Params::ConnectionClose(ConnectionCloseParams {
+            operation_id: op(12),
+            mode: CloseMode::Drain,
+        }),
+        review_start(ReviewScope::Range {
+            base: id("8a5dde1"),
+            head: id("91ed149"),
+        }),
+        Params::AgentSpawn(AgentSpawnParams {
+            operation_id: op(13),
+            thread: thread_id(),
+            expected_generation: Generation(1),
+            role: name("review"),
+            task: content("Review the select diff against its tests."),
+            consequence: Some(ConsequenceClass::V),
+            task_class: Some(name("review.diff")),
+            model: Some(model()),
+            engine: Some(Engine::Native),
+            effort: Some(name("high")),
+            isolation: Isolation::Worktree,
+            budget_tokens: Some(200_000),
+        }),
+        Params::AgentSend(AgentSendParams {
+            operation_id: op(14),
+            agent: agent_id(),
+            expected_generation: Generation(1),
+            text: content("Check the window boundary too."),
+        }),
+        Params::AgentWait(AgentWaitParams {
+            agent: agent_id(),
+            bound_ms: 30_000,
+        }),
+        Params::AgentInterrupt(AgentInterruptParams {
+            operation_id: op(15),
+            agent: agent_id(),
+            expected_generation: Generation(1),
+        }),
+        Params::AgentList(AgentListParams {
+            thread: thread_id(),
+            include_finished: true,
+        }),
+        workflow_start(WorkflowSource::Goal {
+            text: short("Make pool selection use the 7-day window"),
+            preset: Some(name("lean")),
+        }),
+        Params::WorkflowStatus(WorkflowStatusParams { run: run_id() }),
+        Params::WorkflowResume(WorkflowResumeParams {
+            operation_id: op(17),
+            run: run_id(),
+            expected_generation: Generation(1),
+        }),
+        Params::WorkflowCancel(WorkflowResumeParams {
+            operation_id: op(18),
+            run: run_id(),
+            expected_generation: Generation(1),
+        }),
+        Params::WorkflowList(WorkflowListParams {
+            thread: Some(thread_id()),
+            after: None,
+            limit: PageLimit::new(20).expect("limit"),
+            include_finished: false,
+        }),
+        Params::WorkflowSave(WorkflowSaveParams {
+            operation_id: op(19),
+            run: run_id(),
+            path: label("window-selector.ts"),
+        }),
+        Params::ModelList(ModelListParams {
+            pool: None,
+            include_unqualified: true,
+        }),
+        Params::ModelCapabilities(ModelCapabilitiesParams {
+            model: ModelRef {
+                effort: None,
+                ..model()
+            },
+        }),
+        Params::UsageRead(UsageReadParams {
+            thread: thread_id(),
+            view: UsageView::Turn,
+            turn: Some(turn_id()),
+        }),
+        Params::SkillsList(ThreadScopeParams {
+            thread: thread_id(),
+        }),
+        Params::McpStatus(ThreadScopeParams {
+            thread: thread_id(),
+        }),
+        Params::HooksList(ThreadScopeParams {
+            thread: thread_id(),
+        }),
+    ]
+}
+
+/// A `review/start` of `scope`.
+pub fn review_start(scope: ReviewScope) -> Params {
+    Params::ReviewStart(ReviewStartParams {
+        operation_id: op(20),
+        thread: thread_id(),
+        expected_revision: Revision(2),
+        expected_generation: Generation(1),
+        scope,
+        instructions: Some(short("Focus on the window boundary.")),
+        model: None,
+        effort: None,
+    })
+}
+
+/// A `workflow/start` from `source`.
+pub fn workflow_start(source: WorkflowSource) -> Params {
+    Params::WorkflowStart(WorkflowStartParams {
+        operation_id: op(16),
+        thread: thread_id(),
+        expected_generation: Generation(1),
+        source,
+        args: BoundedVec::empty(),
+        plan_only: true,
+    })
+}
+
+/// Requests for the review scopes and workflow sources the one request per
+/// method does not take, so every tagged variant has a fixture.
+pub fn variant_requests() -> Vec<Params> {
+    vec![
+        review_start(ReviewScope::Uncommitted {}),
+        review_start(ReviewScope::Commit { sha: id("91ed149") }),
+        review_start(ReviewScope::Paths {
+            paths: labels(&["src/pool/select.rs"]),
+        }),
+        workflow_start(WorkflowSource::Script {
+            path: label("window-selector.ts"),
+        }),
+        workflow_start(WorkflowSource::Template {
+            name: name("fix-and-verify"),
+        }),
+    ]
+}
+
+/// Run 1 as Work reports it: running stage 2 of a two-stage plan.
+pub fn workflow_run_view() -> WorkflowRunView {
+    let mut first = workflow_stage_body();
+    first.ordinal = 1;
+    first.name = label("Map the selector");
+    first.consequence = ConsequenceClass::D1;
+    first.state = StageState::Completed;
+    first.prerequisites = BoundedVec::empty();
+    first.agent = None;
+    WorkflowRunView {
+        run: run_id(),
+        thread: thread_id(),
+        state: WorkflowRunState::Running,
+        plan: Some(item_id(16)),
+        plan_revision: Revision(1),
+        stages: BoundedVec::new(vec![first, workflow_stage_body()]).expect("stages"),
+        started_at_unix_ms: Some(T0 + 2_000),
+        completed_at_unix_ms: None,
+        outcome: None,
+        lineage: None,
+    }
+}
+
+/// A qualified catalog entry and an unqualified one.
+pub fn model_entries() -> Vec<ModelEntry> {
+    vec![
+        ModelEntry {
+            model: ModelRef {
+                effort: None,
+                ..model()
+            },
+            display: label("Fable"),
+            provider: name("anthropic"),
+            aliases: names(&["fable-latest"]),
+            qualified: true,
+            qualification: Some(id("qual-fable-1")),
+            why_not: None,
+            admitted: Some(true),
+            pinned_by: Some(name("control")),
+        },
+        ModelEntry {
+            model: ModelRef {
+                pool: name("codex"),
+                model: name("gpt-6"),
+                effort: None,
+            },
+            display: label("GPT-6"),
+            provider: name("openai"),
+            aliases: BoundedVec::empty(),
+            qualified: false,
+            qualification: None,
+            why_not: Some(short("no qualified model adapter")),
+            admitted: None,
+            pinned_by: None,
+        },
+    ]
+}
+
+pub fn model_capabilities() -> ModelCapabilities {
+    ModelCapabilities {
+        model: ModelRef {
+            effort: None,
+            ..model()
+        },
+        context_window: Some(1_000_000),
+        max_output_tokens: None,
+        reasoning_forms: BoundedVec::new(vec![ReasoningForm::Summary, ReasoningForm::Opaque])
+            .expect("forms"),
+        efforts: names(&["low", "medium", "high"]),
+        wire_family: name("anthropic"),
+        tools: true,
+        vision: true,
+        as_of_unix_ms: T0,
+    }
+}
+
+/// A turn's usage with one unknown count: coverage is partial, and the
+/// unknown cache-write count stays unknown, never zero.
+pub fn usage_report() -> UsageReport {
+    UsageReport {
+        thread: thread_id(),
+        view: UsageView::Turn,
+        coverage: Coverage::Partial,
+        tokens: usage().tokens,
+        by_class: BoundedVec::new(vec![
+            ClassUsage {
+                request_class: RequestClass::Main,
+                calls: 3,
+                tokens: usage().tokens,
+            },
+            ClassUsage {
+                request_class: RequestClass::Title,
+                calls: 1,
+                tokens: TokenUsage {
+                    input_tokens: Some(220),
+                    output_tokens: Some(9),
+                    cache_read_tokens: Some(0),
+                    cache_write_tokens: Some(0),
+                    reasoning_tokens: Some(0),
+                },
+            },
+        ])
+        .expect("classes"),
+        context_used_tokens: Some(41_000),
+        context_window: Some(1_000_000),
+        cache_read_share_permille: None,
+        as_of_unix_ms: T0 + 4_200,
+        stale: false,
+    }
+}
+
+/// The results of the client methods added after the first cut.
+pub fn added_results() -> Vec<ResultBody> {
+    let ownership = |ownership: InputOwnership, holders: u32| InputOwnershipResult {
+        thread: thread_id(),
+        connection: ConnectionId(id("conn-a")),
+        ownership,
+        holders,
+    };
+    vec![
+        ResultBody::ThreadFork(ThreadForkResult {
+            thread: forked_thread(),
+            snapped_from: Some(item_id(7)),
+        }),
+        ResultBody::ThreadList(ThreadListResult {
+            threads: BoundedVec::new(vec![
+                ThreadSummary {
+                    thread: thread(),
+                    item_count: 12,
+                    last_activity_unix_ms: T0 + 4_200,
+                    open_requests: 1,
+                    owner_state: None,
+                },
+                ThreadSummary {
+                    thread: forked_thread(),
+                    item_count: 6,
+                    last_activity_unix_ms: T0 + 9_000,
+                    open_requests: 0,
+                    owner_state: Some(BackgroundOwnerState::Completed),
+                },
+            ])
+            .expect("threads"),
+            next: None,
+        }),
+        ResultBody::ThreadArchive(ThreadResult {
+            thread: forked_thread(),
+        }),
+        ResultBody::ThreadPageFrom(ThreadReadResult {
+            thread: thread(),
+            items: BoundedVec::new(items_every_kind().into_iter().take(6).rev().collect())
+                .expect("items"),
+            next: None,
+        }),
+        ResultBody::ThreadUpdate(ThreadResult {
+            thread: Thread {
+                revision: Revision(3),
+                effort: None,
+                ..thread()
+            },
+        }),
+        ResultBody::TurnQueue(TurnQueueResult {
+            view: queued_view(),
+        }),
+        ResultBody::InputAcquire(ownership(InputOwnership::Input, 2)),
+        ResultBody::InputRelease(ownership(InputOwnership::ReadOnly, 1)),
+        ResultBody::InputTransfer(ownership(InputOwnership::ReadOnly, 1)),
+        ResultBody::InputStatus(absorbed_view()),
+        ResultBody::ConnectionClose(ConnectionCloseResult {
+            connection: ConnectionId(id("conn-a")),
+            mode: CloseMode::Drain,
+            queued: 1,
+        }),
+        ResultBody::ReviewStart(TurnResult {
+            turn: turn_running(),
+        }),
+        ResultBody::AgentSpawn(AgentResult {
+            agent: agent_card(BackgroundOwnerState::Running),
+        }),
+        ResultBody::AgentSend(AgentSendResult {
+            agent: agent_id(),
+            disposition: InboxDisposition::Delivered,
+            item: Some(ItemId(id("i-child-4"))),
+        }),
+        ResultBody::AgentWait(AgentWaitResult {
+            agent: agent_card(BackgroundOwnerState::Completed),
+            settled: true,
+        }),
+        ResultBody::AgentInterrupt(AgentResult {
+            agent: agent_card(BackgroundOwnerState::Stopped),
+        }),
+        ResultBody::AgentList(AgentListResult {
+            agents: BoundedVec::new(vec![
+                agent_card(BackgroundOwnerState::Running),
+                agent_card(BackgroundOwnerState::Abandoned),
+            ])
+            .expect("agents"),
+        }),
+        ResultBody::WorkflowStart(WorkflowResult {
+            run: WorkflowRunView {
+                state: WorkflowRunState::Planned,
+                stages: BoundedVec::empty(),
+                started_at_unix_ms: None,
+                ..workflow_run_view()
+            },
+        }),
+        ResultBody::WorkflowStatus(WorkflowResult {
+            run: workflow_run_view(),
+        }),
+        ResultBody::WorkflowResume(WorkflowResult {
+            run: workflow_run_view(),
+        }),
+        ResultBody::WorkflowCancel(WorkflowResult {
+            run: WorkflowRunView {
+                state: WorkflowRunState::Cancelling,
+                ..workflow_run_view()
+            },
+        }),
+        ResultBody::WorkflowList(WorkflowListResult {
+            runs: BoundedVec::new(vec![workflow_run_view()]).expect("runs"),
+            next: None,
+        }),
+        ResultBody::WorkflowSave(WorkflowSaveResult {
+            run: run_id(),
+            path: label("window-selector.ts"),
+            plan_revision: Revision(1),
+            digest: digest('b'),
+        }),
+        ResultBody::ModelList(ModelListResult {
+            models: BoundedVec::new(model_entries()).expect("models"),
+            as_of_unix_ms: T0,
+            source: name("throttle"),
+        }),
+        ResultBody::ModelCapabilities(model_capabilities()),
+        ResultBody::UsageRead(usage_report()),
+        ResultBody::SkillsList(SkillsListResult {
+            skills: BoundedVec::new(vec![SkillEntry {
+                name: name("rust-review"),
+                root: label(".rocket/skills"),
+                digest: digest('c'),
+                description: Some(short("Review Rust diffs.")),
+                visible: true,
+                enabled: true,
+            }])
+            .expect("skills"),
+        }),
+        ResultBody::McpStatus(McpStatusResult {
+            servers: BoundedVec::new(vec![
+                McpServerStatus {
+                    server: name("linear"),
+                    transport: name("http"),
+                    generation: Generation(2),
+                    connected: true,
+                    tools: 14,
+                    discovery_empty_reason: None,
+                    tool_list_cached_until_unix_ms: Some(T0 + 300_000),
+                    last_call_outcome: Some(McpCallOutcome::ToolError),
+                    authorized: Some(true),
+                },
+                McpServerStatus {
+                    server: name("docs"),
+                    transport: name("stdio"),
+                    generation: Generation(1),
+                    connected: false,
+                    tools: 0,
+                    discovery_empty_reason: Some(DiscoveryEmptyReason::Connecting),
+                    tool_list_cached_until_unix_ms: None,
+                    last_call_outcome: None,
+                    authorized: None,
+                },
+            ])
+            .expect("servers"),
+        }),
+        ResultBody::HooksList(HooksListResult {
+            hooks: BoundedVec::new(vec![HookEntry {
+                event: name("Stop"),
+                source: label(".rocket/settings.json"),
+                matcher: None,
+                kind: name("command"),
+                blocking: true,
+                enabled: true,
+            }])
+            .expect("hooks"),
+            stop_limit: Some(3),
+        }),
+    ]
+}
+
+/// A whole `rocket exec` stream: started, one durable event, a request the
+/// policy decided, the output and the one result.
+pub fn exec_lines() -> Vec<ExecLine> {
+    let mut stream = ExecStream::new();
+    let request = server_requests().remove(0);
+    let done = item(
+        11,
+        ItemStatus::Completed,
+        message(MessageRole::Assistant, Some("Select now reads 7 days.")),
+    );
+    let payloads = [
+        ExecPayload::Started {
+            thread: thread_id(),
+            turn: turn_id(),
+            generation: Generation(1),
+            requested_model: Some(model()),
+            wait_bound_s: 600,
+        },
+        ExecPayload::Event {
+            event: Box::new(Event {
+                cursor: Some(cursor(5)),
+                generation: Generation(1),
+                thread: thread_id(),
+                payload: EventPayload::ItemCompleted { item: done },
+            }),
+        },
+        ExecPayload::Request {
+            request,
+            handling: HeadlessHandling::Policy,
+        },
+        ExecPayload::Output {
+            text: content("Select now reads 7 days."),
+            truncated: false,
+            item: item_id(11),
+        },
+        ExecPayload::Result {
+            result: exec_result(),
+        },
+    ];
+    payloads
+        .into_iter()
+        .enumerate()
+        .map(|(index, payload)| {
+            stream
+                .line(T0 + index as u64 * 1_000, payload)
+                .expect("a well-formed stream")
+        })
+        .collect()
+}
+
+/// A successful exec result with usage.
+pub fn exec_result() -> ExecResult {
+    ExecResult {
+        final_item: Some(item_id(11)),
+        usage: Some(usage_report()),
+        ..ExecResult::new(success(), None, thread_id(), 1).expect("a consistent result")
+    }
+    .checked()
+    .expect("still consistent")
+}
+
+/// One request per method: the client methods and the five server
 /// requests.
 pub fn requests() -> Vec<(String, Request)> {
     let mut requests = vec![
@@ -401,6 +1340,7 @@ pub fn requests() -> Vec<(String, Request)> {
         }),
         Params::ItemPage(ItemPageParams {
             item: item_id(5),
+            part: Some(PagePart::Structured),
             offset: 0,
             limit: ByteLimit::new(4096).expect("limit"),
         }),
@@ -435,6 +1375,8 @@ pub fn requests() -> Vec<(String, Request)> {
             after: None,
         }),
     ];
+    requests.extend(added_requests());
+    requests.extend(variant_requests());
     requests.extend(
         server_requests()
             .into_iter()
@@ -455,7 +1397,7 @@ pub fn responses() -> Vec<(String, Response)> {
     let answers = [
         AnswerBody::Approval(ApprovalDecision::AllowOnce),
         AnswerBody::Approval(ApprovalDecision::Deny),
-        AnswerBody::Cancel {},
+        AnswerBody::Approval(ApprovalDecision::Edit),
         AnswerBody::Input {
             choice: Some(1),
             text: None,
@@ -506,6 +1448,7 @@ pub fn responses() -> Vec<(String, Response)> {
         }),
         ResultBody::RequestAnswer(AnswerResult {
             request: request_id(1),
+            operation_id: request_op(1),
             revision: Revision(1),
             outcome: AnswerOutcome::Committed {},
         }),
@@ -515,6 +1458,7 @@ pub fn responses() -> Vec<(String, Response)> {
             replayed: 9,
         }),
     ];
+    results.extend(added_results());
     for (request, body) in server_requests().iter().zip(answers) {
         let n = match request.request.as_str() {
             "req-1" => 1,
@@ -541,6 +1485,7 @@ pub fn responses() -> Vec<(String, Response)> {
     ] {
         results.push(ResultBody::RequestAnswer(AnswerResult {
             request: request_id(1),
+            operation_id: request_op(1),
             revision: Revision(1),
             outcome,
         }));
@@ -572,6 +1517,7 @@ pub fn errors() -> Vec<(String, ErrorResponse)> {
                         reason: name("generation_stale"),
                         generation: Some(Generation(2)),
                         revision: None,
+                        operation_id: Some(op(2)),
                     }),
                 },
             ),
@@ -614,6 +1560,7 @@ pub fn events() -> Vec<Event> {
         Some("Implement now routes to codex."),
     );
     let request = server_requests().remove(0);
+    let request_copy = request.clone();
     vec![
         durable(1, EventPayload::ThreadUpdated { thread: thread() }),
         durable(
@@ -639,11 +1586,11 @@ pub fn events() -> Vec<Event> {
         durable(
             7,
             EventPayload::RequestClosed {
-                withdrawal: Withdrawal {
-                    request: request_id(1),
-                    revision: Revision(1),
-                    reason: WithdrawalReason::Answered,
-                },
+                withdrawal: Withdrawal::new(
+                    &DecisionIdentity::of_request(&request_copy),
+                    WithdrawalReason::Answered,
+                )
+                .expect("withdrawal"),
             },
         ),
         durable(
@@ -658,6 +1605,44 @@ pub fn events() -> Vec<Event> {
                 reason: name("lagged"),
             },
         ),
+        durable(
+            10,
+            EventPayload::InputDisposition {
+                view: absorbed_view(),
+            },
+        ),
+        durable(
+            11,
+            EventPayload::InputOwnership {
+                connection: ConnectionId(id("conn-a")),
+                ownership: InputOwnership::ReadOnly,
+                transition: OwnershipTransition::Revoke,
+                cancel_reason: Some(CancelReason::Revoked),
+            },
+        ),
+        durable(
+            12,
+            EventPayload::AgentUpdated {
+                agent: agent_card(BackgroundOwnerState::Completed),
+            },
+        ),
+        durable(
+            13,
+            EventPayload::WorkflowUpdated {
+                run: workflow_run_view(),
+            },
+        ),
+        Event {
+            cursor: None,
+            generation: Generation(1),
+            thread: thread_id(),
+            payload: EventPayload::UsageUpdated {
+                report: UsageReport {
+                    view: UsageView::Cumulative,
+                    ..usage_report()
+                },
+            },
+        },
     ]
 }
 

@@ -32,6 +32,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "the rocket.app/1 schema export builds JSON Schema documents",
     ),
     (
+        "crates/hv-contracts/src/installation/mod.rs",
+        "HV-INST-01, the installer's: a document is walked as JSON for unresolved placeholders",
+    ),
+    (
         "crates/hv-engine/src/config.rs",
         "SPEC-TOOLS section 10.2: the one typed read of a resolved setting",
     ),

@@ -1,0 +1,137 @@
+{
+  "claims": [
+    "C1"
+  ],
+  "final_turn_state": "completed",
+  "gaps": [],
+  "hidden_text": [],
+  "items": [
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.edit",
+        "item.restore",
+        "item.fork_here",
+        "item.label",
+        "context.omit",
+        "context.replace",
+        "context.pin",
+        "context.restore"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-1",
+      "kind": "message",
+      "must_hide": [],
+      "must_show": [
+        "Make select faster"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.edit",
+        "item.restore",
+        "item.fork_here",
+        "item.label",
+        "context.omit",
+        "context.replace",
+        "context.pin",
+        "context.restore"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-2",
+      "kind": "message",
+      "must_hide": [],
+      "must_show": [
+        "Select now reads"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.label",
+        "artifact.open",
+        "context.omit",
+        "context.replace",
+        "context.pin",
+        "context.restore"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-3",
+      "kind": "tool",
+      "must_hide": [],
+      "must_show": [
+        "shell"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.label",
+        "artifact.open",
+        "context.omit",
+        "context.replace",
+        "context.pin",
+        "context.restore"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-4",
+      "kind": "tool",
+      "must_hide": [],
+      "must_show": [
+        "linear.search"
+      ],
+      "risk_flags": [],
+      "status": "failed",
+      "status_role": "status-error"
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.label"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-5",
+      "kind": "file_change",
+      "must_hide": [],
+      "must_show": [
+        "select.rs",
+        "+14"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-6",
+      "kind": "error",
+      "must_hide": [],
+      "must_show": [
+        "The stream was cut"
+      ],
+      "risk_flags": [],
+      "status": "failed",
+      "status_role": "status-error"
+    }
+  ],
+  "stream": "transcript"
+}
