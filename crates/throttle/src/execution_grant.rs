@@ -57,10 +57,11 @@ pub const EXECUTION_GRANT_AUDIENCE: &str = "execution-gateway";
 /// Hard ceiling on `exp - iat`. Renewal issues a new grant; it never stretches
 /// one (v1 plan D10: renew extends expiry without changing the epoch).
 pub const MAX_LIFETIME_SECS: u64 = 900;
-/// The request header a worker relay injects with the grant token. The
-/// forwarder's Codex allowlist (`forwarder.rs` `codex_header_allowed`) does not
-/// name it, so it is dropped before upstream by construction.
-pub const ATTEMPT_CARRIER_HEADER: &str = "x-throttle-attempt";
+/// The request header a worker relay injects with the grant token, declared
+/// once in `hv_contracts::attempt` and re-exported here. The forwarder's Codex
+/// allowlist (`forwarder.rs` `codex_header_allowed`) does not name it, so it is
+/// dropped before upstream by construction.
+pub use hv_contracts::attempt::ATTEMPT_CARRIER_HEADER;
 /// Tolerated clock disagreement between issuer and verifier, in seconds.
 pub const CLOCK_SKEW_SECS: u64 = 30;
 /// Upper bound on `max_outstanding`; a grant asking for more is malformed.
@@ -497,6 +498,13 @@ impl From<ExecutionGrantError> for DispatchRefusal {
 /// The refusal codes of contracts §8 (the dispatch-authorization subset; the
 /// bearer-level `unauthenticated` and the control-plane `revision_conflict`
 /// are not dispatch refusals). Serializes as the wire `code`.
+///
+/// Not unified with the contracts taxonomy `hv_contracts::refusal::RefusalCode`:
+/// the ten shared codes agree in wire spelling, status and retryability, but
+/// this enum omits the two codes above, orders its variants (and so its `Ord`)
+/// in §8 table order, and carries the edge's own methods. The test
+/// `dispatch_refusal_delta_from_the_contracts_refusal_code_is_pinned` pins
+/// that delta.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Ord, PartialOrd, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum DispatchRefusal {
@@ -3169,6 +3177,139 @@ mod tests {
             serde_json::from_value::<DispatchRefusal>(serde_json::json!("unauthenticated"))
                 .is_err()
         );
+    }
+
+    /// The edge's dispatch subset and the contracts taxonomy
+    /// (`hv_contracts::refusal::RefusalCode`) are not unified (port-architecture
+    /// worker.md §4). This pins the exact delta, so closing it is a reviewed
+    /// change: the ten shared codes agree in wire spelling (both directions),
+    /// status and retryability; `unauthenticated` and `revision_conflict` exist
+    /// only in the contracts taxonomy and the edge refuses to decode them; and
+    /// the two enums declare the shared codes in different orders, which is the
+    /// order of the edge's derived `Ord`.
+    #[test]
+    fn dispatch_refusal_delta_from_the_contracts_refusal_code_is_pinned() {
+        use hv_contracts::refusal::RefusalCode;
+
+        // Both matches are exhaustive: a code added to either enum does not
+        // compile until this delta is reviewed.
+        fn edge_counterpart(code: RefusalCode) -> Option<DispatchRefusal> {
+            match code {
+                RefusalCode::Unauthenticated | RefusalCode::RevisionConflict => None,
+                RefusalCode::AuthorityForbidden => Some(DispatchRefusal::AuthorityForbidden),
+                RefusalCode::ProfileUnqualified => Some(DispatchRefusal::ProfileUnqualified),
+                RefusalCode::StaleEpoch => Some(DispatchRefusal::StaleEpoch),
+                RefusalCode::GrantExpired => Some(DispatchRefusal::GrantExpired),
+                RefusalCode::GrantRevoked => Some(DispatchRefusal::GrantRevoked),
+                RefusalCode::CapacityWait => Some(DispatchRefusal::CapacityWait),
+                RefusalCode::BudgetExhausted => Some(DispatchRefusal::BudgetExhausted),
+                RefusalCode::AuthorityUnavailable => Some(DispatchRefusal::AuthorityUnavailable),
+                RefusalCode::OutcomeUnknown => Some(DispatchRefusal::OutcomeUnknown),
+                RefusalCode::ReceiptConflict => Some(DispatchRefusal::ReceiptConflict),
+            }
+        }
+        fn contracts_counterpart(refusal: DispatchRefusal) -> RefusalCode {
+            match refusal {
+                DispatchRefusal::ProfileUnqualified => RefusalCode::ProfileUnqualified,
+                DispatchRefusal::AuthorityForbidden => RefusalCode::AuthorityForbidden,
+                DispatchRefusal::StaleEpoch => RefusalCode::StaleEpoch,
+                DispatchRefusal::GrantExpired => RefusalCode::GrantExpired,
+                DispatchRefusal::GrantRevoked => RefusalCode::GrantRevoked,
+                DispatchRefusal::AuthorityUnavailable => RefusalCode::AuthorityUnavailable,
+                DispatchRefusal::CapacityWait => RefusalCode::CapacityWait,
+                DispatchRefusal::BudgetExhausted => RefusalCode::BudgetExhausted,
+                DispatchRefusal::OutcomeUnknown => RefusalCode::OutcomeUnknown,
+                DispatchRefusal::ReceiptConflict => RefusalCode::ReceiptConflict,
+            }
+        }
+
+        // Every contracts code, in its declaration order.
+        let contracts = [
+            RefusalCode::Unauthenticated,
+            RefusalCode::AuthorityForbidden,
+            RefusalCode::ProfileUnqualified,
+            RefusalCode::RevisionConflict,
+            RefusalCode::StaleEpoch,
+            RefusalCode::GrantExpired,
+            RefusalCode::GrantRevoked,
+            RefusalCode::CapacityWait,
+            RefusalCode::BudgetExhausted,
+            RefusalCode::AuthorityUnavailable,
+            RefusalCode::OutcomeUnknown,
+            RefusalCode::ReceiptConflict,
+        ];
+        let mut contracts_only = Vec::new();
+        let mut shared_in_contracts_order = Vec::new();
+        for code in contracts {
+            let wire = serde_json::to_value(code).unwrap();
+            assert_eq!(wire, serde_json::json!(code.as_str()));
+            let Some(refusal) = edge_counterpart(code) else {
+                assert!(
+                    serde_json::from_value::<DispatchRefusal>(wire).is_err(),
+                    "the edge decoded the contracts-only code {code:?}"
+                );
+                contracts_only.push(code.as_str());
+                continue;
+            };
+            assert_eq!(contracts_counterpart(refusal), code);
+            assert_eq!(serde_json::to_value(refusal).unwrap(), wire, "{code:?}");
+            assert_eq!(
+                serde_json::from_value::<DispatchRefusal>(wire).unwrap(),
+                refusal
+            );
+            assert_eq!(
+                serde_json::from_value::<RefusalCode>(serde_json::to_value(refusal).unwrap())
+                    .unwrap(),
+                code
+            );
+            assert_eq!(refusal.code(), code.as_str());
+            assert_eq!(refusal.http_status(), code.http_status(), "{code:?}");
+            assert_eq!(refusal.retryable(), code.retryable(), "{code:?}");
+            shared_in_contracts_order.push(refusal.code());
+        }
+        // The variant delta: two contracts codes the edge does not have, and no
+        // edge code outside the contracts taxonomy.
+        assert_eq!(contracts_only, ["unauthenticated", "revision_conflict"]);
+        assert_eq!(shared_in_contracts_order.len(), DispatchRefusal::ALL.len());
+        for refusal in DispatchRefusal::ALL {
+            assert_eq!(
+                edge_counterpart(contracts_counterpart(refusal)),
+                Some(refusal)
+            );
+        }
+        // The order delta: the same ten codes, declared in different orders.
+        assert_eq!(
+            shared_in_contracts_order,
+            [
+                "authority_forbidden",
+                "profile_unqualified",
+                "stale_epoch",
+                "grant_expired",
+                "grant_revoked",
+                "capacity_wait",
+                "budget_exhausted",
+                "authority_unavailable",
+                "outcome_unknown",
+                "receipt_conflict",
+            ]
+        );
+        assert_eq!(
+            DispatchRefusal::ALL.map(DispatchRefusal::code),
+            [
+                "profile_unqualified",
+                "authority_forbidden",
+                "stale_epoch",
+                "grant_expired",
+                "grant_revoked",
+                "authority_unavailable",
+                "capacity_wait",
+                "budget_exhausted",
+                "outcome_unknown",
+                "receipt_conflict",
+            ]
+        );
+        assert!(DispatchRefusal::ProfileUnqualified < DispatchRefusal::AuthorityForbidden);
+        assert!(DispatchRefusal::AuthorityUnavailable < DispatchRefusal::CapacityWait);
     }
 
     #[test]
