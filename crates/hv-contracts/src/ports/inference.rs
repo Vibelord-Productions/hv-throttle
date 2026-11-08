@@ -98,8 +98,8 @@ use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
 use crate::ident::{
-    BoundError, BoundedVec, CONTENT_MAX_BYTES, Content, Digest, Id, LIST_MAX, Name, Opaque,
-    OperationId, PAGE_MAX_ITEMS, ShortText,
+    BoundError, BoundedVec, Content, Digest, Id, LIST_MAX, Name, Opaque, OperationId,
+    PAGE_MAX_ITEMS, ShortText,
 };
 use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, wire_enum};
 
@@ -120,8 +120,8 @@ pub const ATTACHMENT_MAX_ENCODED_BYTES: usize = 4 * ATTACHMENT_MAX_BYTES.div_cei
 /// Largest encoded [`Part`], in bytes: an attachment at
 /// [`ATTACHMENT_MAX_ENCODED_BYTES`] plus 1,024 bytes for its tag, media type
 /// and digest. Every other part is smaller: a content chunk with every byte
-/// escaped is at most twice [`CONTENT_MAX_BYTES`] plus its tag, ids and
-/// names.
+/// escaped is at most twice [`crate::ident::CONTENT_MAX_BYTES`] plus its
+/// tag, ids and names.
 pub const PROMPT_PART_MAX_BYTES: usize = ATTACHMENT_MAX_ENCODED_BYTES + 1024;
 /// Largest encoded [`PromptMessage`], in bytes: [`PROMPT_PARTS_MAX`] parts of
 /// [`PROMPT_PART_MAX_BYTES`] plus 1,024 bytes for the role and framing,
