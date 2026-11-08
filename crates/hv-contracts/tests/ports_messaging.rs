@@ -98,6 +98,16 @@ fn the_inbox_result_is_tagged_by_outcome() {
         refused,
         serde_json::json!({ "outcome": "refused", "reason": "queue_full" })
     );
+    // An append the context store cannot commit refuses the delivery, so
+    // `accepted` is always durable (HC-4 item 2).
+    let unavailable = serde_json::to_value(InboxOutcome::Refused {
+        reason: InboxRefusal::StoreUnavailable,
+    })
+    .unwrap();
+    assert_eq!(
+        unavailable,
+        serde_json::json!({ "outcome": "refused", "reason": "store_unavailable" })
+    );
     let delivery = InboxDelivery {
         message_id: "m-1".to_owned(),
         from: LaneAddress::parse("hypervibe.coordinator").unwrap(),

@@ -12,17 +12,32 @@
 //! engine encodes each durable `rocket.app/1` event with the body codec
 //! under the negotiated bound and appends the bytes; nothing here decodes a
 //! body (decision A24).
+//!
+//! Records that belong to no thread (an operation answer, an instruction
+//! edit, an inbox delivery held before the first thread starts) are
+//! session-level: their `thread` is [`SESSION_THREAD`], the empty string. A
+//! store keeps that key like any other thread, lists it from
+//! [`ContextStorePort::threads`] and reads it back, because recovery folds
+//! the session-level records too.
 
 use serde::{Deserialize, Serialize};
+
+/// The `thread` of a session-level record: the empty string. It is a
+/// contract value of this port, not a missing value; a store must accept,
+/// list and read it.
+pub const SESSION_THREAD: &str = "";
 
 /// One durable record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreRecord {
     /// The record's place in its thread, assigned by the store on append
-    /// and strictly increasing per thread. The engine sends 0.
+    /// and strictly increasing per thread. The engine sends 0. It is the
+    /// store's own count: the engine's event cursors are minted separately
+    /// and are not the same number.
     pub seq: u64,
-    /// The `rocket.app/1` thread id, as text.
+    /// The `rocket.app/1` thread id, as text, or [`SESSION_THREAD`] (the
+    /// empty string) for a session-level record that belongs to no thread.
     pub thread: String,
     /// Who appended it.
     pub origin: RecordOrigin,
@@ -103,12 +118,14 @@ pub trait ContextStorePort {
     fn append(&mut self, record: StoreRecord) -> Result<u64, StoreError>;
 
     /// At most `limit` records of `thread` after `after` (from the first
-    /// when `None`).
+    /// when `None`). `thread` may be [`SESSION_THREAD`]: the session-level
+    /// records.
     fn read(&self, thread: &str, after: Option<u64>, limit: u32) -> Result<ReadPage, StoreError>;
 
     /// The last committed `seq` of `thread`; `None` when it has none.
     fn head(&self, thread: &str) -> Result<Option<u64>, StoreError>;
 
-    /// Every thread with a record.
+    /// Every thread with a record, including [`SESSION_THREAD`] when a
+    /// session-level record exists.
     fn threads(&self) -> Result<Vec<String>, StoreError>;
 }

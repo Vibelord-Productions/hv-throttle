@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ident::Generation;
 use crate::ports::GrammarError;
+use crate::ports::context::ContextStorePort;
 
 /// The most characters one lane address segment may have.
 const SEGMENT_MAX_CHARS: usize = 64;
@@ -149,6 +150,10 @@ pub enum InboxRefusal {
     /// The engine has no thread yet and holds nothing without one (setting
     /// `engine.inbox_hold_without_session`).
     NoSession,
+    /// The context store could not commit the delivery's record, so the
+    /// engine did not take it (PRD section 5B.20, "Journal cannot commit").
+    /// The message stays with the sender's delivery chain.
+    StoreUnavailable,
 }
 
 /// A delivery's life inside the engine: the contract value
@@ -212,7 +217,18 @@ pub struct InboxResult {
 /// answers its first outcome again and changes nothing. A lane message is
 /// data for the model: it never answers a request and never changes policy
 /// (PRD RKT-SF-4).
+///
+/// `accepted` is durable. HC-4 item 2 lets the sender drop the message text
+/// once the outcome is `accepted`, so the implementation appends the
+/// delivery's record to the context store before it answers, and answers
+/// [`InboxRefusal::StoreUnavailable`] when the store cannot commit it.
 pub trait InboxPort {
-    /// Accept or refuse one delivery received at `now_unix_ms`.
-    fn deliver(&mut self, now_unix_ms: u64, delivery: InboxDelivery) -> InboxResult;
+    /// Accept or refuse one delivery received at `now_unix_ms`, appending
+    /// its record to `store` before an `accepted` answer.
+    fn deliver(
+        &mut self,
+        now_unix_ms: u64,
+        delivery: InboxDelivery,
+        store: &mut dyn ContextStorePort,
+    ) -> InboxResult;
 }
