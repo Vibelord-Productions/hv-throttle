@@ -17,9 +17,34 @@
         }
       ]
     },
+    "archived_at_unix_ms": {
+      "oneOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "created_at_unix_ms": {
       "minimum": 0,
       "type": "integer"
+    },
+    "custom_name": {
+      "oneOf": [
+        {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "text",
+          "x-lanes-max-bytes": 256
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "effort": {
       "oneOf": [
@@ -59,6 +84,42 @@
       "type": "string",
       "x-lanes-alphabet": "token",
       "x-lanes-max-bytes": 128
+    },
+    "lineage": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fork_item": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 128
+            },
+            "parent": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 128
+            },
+            "parent_writer_epoch": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "parent",
+            "fork_item",
+            "parent_writer_epoch"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "model": {
       "oneOf": [
@@ -134,7 +195,10 @@
     "effort",
     "created_at_unix_ms",
     "head",
-    "active_turn"
+    "active_turn",
+    "archived_at_unix_ms",
+    "custom_name",
+    "lineage"
   ],
   "title": "Thread rocket.app/1 (PRD 5B.12)",
   "type": "object"

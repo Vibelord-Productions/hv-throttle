@@ -2,8 +2,9 @@
 //! `schema::documents` renders, modelled on `lanes-protocol`
 //! `tests/schema_drift.rs`.
 //!
-//! A missing, differing or stale extra file fails. `DIGEST` must hold
-//! `registration::schema_digest()`. `HV_SCHEMA_BLESS=1` rewrites the
+//! A missing, differing or stale extra file fails. The export holds every
+//! document's schema, every exported value (`presentation.json`) and
+//! `DIGEST`, which must hold `registration::schema_digest()`. `HV_SCHEMA_BLESS=1` rewrites the
 //! directory; `HV_SCHEMA_OUT=<dir>` also writes a copy there (a buildctl job
 //! artifact), since a managed job cannot write the source tree back.
 #![cfg(feature = "conv-rocket-app")]
@@ -22,6 +23,7 @@ fn export_dir() -> PathBuf {
 fn expected() -> BTreeMap<String, String> {
     let mut files: BTreeMap<String, String> = schema::documents()
         .into_iter()
+        .chain(schema::values())
         .map(|(name, document)| (name, schema::render(&document)))
         .collect();
     files.insert(
@@ -42,7 +44,11 @@ fn write_all(dir: &Path, files: &BTreeMap<String, String>) {
 fn checked_in_export_matches_the_generated_documents() {
     let dir = export_dir();
     let files = expected();
-    assert_eq!(files.len(), 13, "twelve documents and DIGEST");
+    assert_eq!(
+        files.len(),
+        27,
+        "twenty-five documents, the presentation value and DIGEST"
+    );
     if std::env::var_os("HV_SCHEMA_BLESS").is_some() {
         if dir.exists() {
             for entry in fs::read_dir(&dir).expect("read the export directory") {
@@ -114,9 +120,24 @@ fn the_digest_covers_every_document_in_order() {
             "server_request",
             "answer",
             "withdrawal",
+            "input_disposition",
+            "decision_identity",
+            "agent_card",
+            "workflow_stage",
+            "plan",
+            "presentation",
+            "workflow_run",
+            "model_entry",
+            "model_capabilities",
+            "usage_report",
+            "exec_line",
+            "exec_result",
+            "conformance_expectation",
         ]
         .map(schema::file_name)
     );
+    let values: Vec<String> = schema::values().into_iter().map(|(name, _)| name).collect();
+    assert_eq!(values, ["presentation.json"]);
     for (name, document) in schema::documents() {
         assert_eq!(document["$id"], name.as_str());
         assert_eq!(document["$schema"], schema::DIALECT);

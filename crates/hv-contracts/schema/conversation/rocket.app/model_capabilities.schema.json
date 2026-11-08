@@ -1,0 +1,121 @@
+{
+  "$id": "model_capabilities.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "as_of_unix_ms": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "context_window": {
+      "oneOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "efforts": {
+      "items": {
+        "maxLength": 64,
+        "minLength": 1,
+        "type": "string",
+        "x-lanes-alphabet": "token",
+        "x-lanes-max-bytes": 64
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
+    "max_output_tokens": {
+      "oneOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "model": {
+      "additionalProperties": false,
+      "properties": {
+        "effort": {
+          "oneOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 64
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 64
+        },
+        "pool": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 64
+        }
+      },
+      "required": [
+        "pool",
+        "model",
+        "effort"
+      ],
+      "type": "object"
+    },
+    "reasoning_forms": {
+      "items": {
+        "enum": [
+          "readable",
+          "summary",
+          "opaque"
+        ],
+        "type": "string"
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
+    "tools": {
+      "type": "boolean"
+    },
+    "vision": {
+      "type": "boolean"
+    },
+    "wire_family": {
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 64
+    }
+  },
+  "required": [
+    "model",
+    "context_window",
+    "max_output_tokens",
+    "reasoning_forms",
+    "efforts",
+    "wire_family",
+    "tools",
+    "vision",
+    "as_of_unix_ms"
+  ],
+  "title": "Model capabilities rocket.app/1 (PRD 5B.12)",
+  "type": "object"
+}

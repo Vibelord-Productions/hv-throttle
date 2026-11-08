@@ -1,0 +1,126 @@
+{
+  "$id": "input_disposition.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "cancel_reason": {
+      "oneOf": [
+        {
+          "enum": [
+            "user",
+            "expired",
+            "revoked",
+            "closed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "committed_at_unix_ms": {
+      "oneOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "disposition": {
+      "enum": [
+        "queued",
+        "taken",
+        "absorbed",
+        "delivered",
+        "cancelled",
+        "requeued"
+      ],
+      "type": "string"
+    },
+    "item": {
+      "oneOf": [
+        {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 128
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "method": {
+      "enum": [
+        "initialize",
+        "thread/start",
+        "thread/resume",
+        "thread/read",
+        "item/page",
+        "turn/start",
+        "turn/steer",
+        "turn/interrupt",
+        "request/answer",
+        "events/subscribe",
+        "thread/fork",
+        "thread/list",
+        "thread/archive",
+        "thread/page_from",
+        "thread/update",
+        "turn/queue",
+        "input/acquire",
+        "input/release",
+        "input/transfer",
+        "input/status",
+        "connection/close",
+        "review/start",
+        "agent/spawn",
+        "agent/send",
+        "agent/wait",
+        "agent/interrupt",
+        "agent/list",
+        "workflow/start",
+        "workflow/status",
+        "workflow/resume",
+        "workflow/cancel",
+        "workflow/list",
+        "workflow/save",
+        "model/list",
+        "model/capabilities",
+        "usage/read",
+        "skills/list",
+        "mcp/status",
+        "hooks/list",
+        "approval/command",
+        "approval/fileChange",
+        "approval/permissions",
+        "input/request",
+        "mcp/elicitation",
+        "event"
+      ],
+      "type": "string"
+    },
+    "operation_id": {
+      "maxLength": 36,
+      "minLength": 36,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 36
+    }
+  },
+  "required": [
+    "operation_id",
+    "method",
+    "disposition",
+    "cancel_reason",
+    "item",
+    "committed_at_unix_ms"
+  ],
+  "title": "Input disposition rocket.app/1 (PRD 5B.12)",
+  "type": "object"
+}

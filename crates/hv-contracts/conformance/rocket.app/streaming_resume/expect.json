@@ -1,0 +1,39 @@
+{
+  "claims": [
+    "C2"
+  ],
+  "final_turn_state": "running",
+  "gaps": [
+    "i-11"
+  ],
+  "hidden_text": [],
+  "items": [
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.edit",
+        "item.restore",
+        "item.fork_here",
+        "item.label",
+        "context.omit",
+        "context.replace",
+        "context.pin",
+        "context.restore"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-11",
+      "kind": "message",
+      "must_hide": [
+        "then verify."
+      ],
+      "must_show": [
+        "Implement now"
+      ],
+      "risk_flags": [],
+      "status": "running",
+      "status_role": "status-working"
+    }
+  ],
+  "stream": "streaming_resume"
+}

@@ -1,0 +1,68 @@
+{
+  "claims": [
+    "C3"
+  ],
+  "final_turn_state": "completed",
+  "gaps": [],
+  "hidden_text": [],
+  "items": [
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "approval.answer"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-8",
+      "kind": "approval",
+      "must_hide": [],
+      "must_show": [
+        "cargo test"
+      ],
+      "risk_flags": [
+        "network"
+      ],
+      "status": "completed",
+      "status_role": null
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "approval.answer"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-9",
+      "kind": "approval",
+      "must_hide": [],
+      "must_show": [
+        "cargo test"
+      ],
+      "risk_flags": [
+        "network"
+      ],
+      "status": "interrupted",
+      "status_role": "status-error"
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "approval.answer"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-10",
+      "kind": "approval",
+      "must_hide": [],
+      "must_show": [
+        "cargo test"
+      ],
+      "risk_flags": [
+        "network"
+      ],
+      "status": "completed",
+      "status_role": null
+    }
+  ],
+  "stream": "approvals_race"
+}

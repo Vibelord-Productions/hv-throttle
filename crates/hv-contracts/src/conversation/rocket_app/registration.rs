@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::schema::{documents, render};
+use super::schema::{documents, render, values};
 use super::{PROTOCOL_ID, PROTOCOL_VERSION};
 use crate::ident::{Digest, Label, Name};
 
@@ -43,14 +43,15 @@ pub struct Registration {
     pub pages: bool,
 }
 
-/// The SHA-256 of the export: every document of [`documents`] in order, each
-/// as its file name, a newline and its rendered bytes, concatenated.
+/// The SHA-256 of the export: every document of [`documents`] in order,
+/// then every value of [`values`] in order, each as its file name, a newline
+/// and its rendered bytes, concatenated.
 pub fn schema_digest() -> Digest {
     let mut hasher = Sha256::new();
-    for (name, schema) in documents() {
+    for (name, rendered) in documents().into_iter().chain(values()) {
         hasher.update(name.as_bytes());
         hasher.update(b"\n");
-        hasher.update(render(&schema).as_bytes());
+        hasher.update(render(&rendered).as_bytes());
     }
     let text = format!("sha256:{}", hex::encode(hasher.finalize()));
     match Digest::new(&text) {

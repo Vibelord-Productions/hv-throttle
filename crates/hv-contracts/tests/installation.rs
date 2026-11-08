@@ -1,0 +1,415 @@
+//! The installation contracts (HV-INST-01) against the examples under
+//! `docs/operations/examples/`, plus the safety rules each document carries.
+
+use hv_contracts::installation::{
+    ActivationReceipt, Bootstrap, Change, ChangeKind, ContractError, DoctorReport, DoctorState,
+    Document, InstallationPolicy, LocalInstallation, NodeBootstrap, ReleaseSet, SetupOutcome,
+    SetupResult, TrustPolicy, UNRESOLVED,
+};
+use serde::de::DeserializeOwned;
+
+fn example(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/operations/examples")
+        .join(format!("{name}.toml.example"));
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn parse<T: DeserializeOwned>(text: &str) -> T {
+    toml::from_str(text).unwrap_or_else(|e| panic!("parse: {e}"))
+}
+
+/// `text` with one exact substring replaced; the substring must be present.
+fn edit(text: &str, old: &str, new: &str) -> String {
+    assert!(text.contains(old), "the example no longer contains {old:?}");
+    text.replacen(old, new, 1)
+}
+
+/// Every quoted value holding the marker replaced by a distinct resolved value.
+fn resolve_all(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut n = 0;
+    while let Some(start) = rest.find('"') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('"') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let value = &after[..end];
+        if value.contains(UNRESOLVED) {
+            n += 1;
+            out.push_str(&format!("\"resolved-{n}\""));
+        } else {
+            out.push('"');
+            out.push_str(value);
+            out.push('"');
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn invalid<T: std::fmt::Debug>(result: Result<T, ContractError>) -> String {
+    match result {
+        Err(ContractError::Invalid { detail, .. }) => detail,
+        other => panic!("expected an invalid document, got {other:?}"),
+    }
+}
+
+#[test]
+fn every_installation_example_parses_and_passes_its_structural_check() {
+    parse::<ReleaseSet>(&example("release-set"))
+        .check()
+        .expect("release set");
+    parse::<InstallationPolicy>(&example("installation-policy"))
+        .check()
+        .expect("installation policy");
+    parse::<ActivationReceipt>(&example("activation-receipt"))
+        .check()
+        .expect("activation receipt");
+    parse::<Bootstrap>(&example("bootstrap"))
+        .check()
+        .expect("bootstrap");
+    parse::<NodeBootstrap>(&example("node-bootstrap"))
+        .check()
+        .expect("node bootstrap");
+}
+
+#[test]
+fn an_example_is_not_a_published_release() {
+    let release: ReleaseSet = parse(&example("release-set"));
+    match release.check_resolved() {
+        Err(ContractError::Unresolved { paths, .. }) => {
+            assert!(paths.contains(&"/id".to_owned()), "{paths:?}");
+            assert!(
+                paths.contains(&"/artifacts/0/digest".to_owned()),
+                "{paths:?}"
+            );
+            assert!(
+                paths.contains(&"/signing/signer_key".to_owned()),
+                "{paths:?}"
+            );
+        }
+        other => panic!("an example must not resolve: {other:?}"),
+    }
+    for unresolved in [
+        parse::<InstallationPolicy>(&example("installation-policy")).unresolved(),
+        parse::<ActivationReceipt>(&example("activation-receipt")).unresolved(),
+        parse::<NodeBootstrap>(&example("node-bootstrap")).unresolved(),
+    ] {
+        assert!(!unresolved.is_empty());
+    }
+    assert!(
+        parse::<Bootstrap>(&example("bootstrap"))
+            .unresolved()
+            .is_empty(),
+        "the bootstrap example holds no placeholder"
+    );
+}
+
+#[test]
+fn resolving_every_placeholder_is_all_a_release_set_lacks_and_its_payload_omits_the_envelope() {
+    let release: ReleaseSet = parse(&resolve_all(&example("release-set")));
+    release.check_resolved().expect("resolved release set");
+    assert!(release.publication.is_some());
+    let payload = release.signed_payload();
+    assert!(payload.publication.is_none());
+    let json = serde_json::to_value(&payload).expect("payload");
+    assert!(json.get("publication").is_none(), "{json}");
+    assert_eq!(
+        ReleaseSet {
+            publication: release.publication.clone(),
+            ..payload
+        },
+        release,
+        "only the envelope differs"
+    );
+}
+
+#[test]
+fn unknown_fields_and_other_schemas_are_refused() {
+    let release = example("release-set");
+    let surprise = edit(&release, "schema = ", "surprise = 1\nschema = ");
+    assert!(toml::from_str::<ReleaseSet>(&surprise).is_err());
+    let misspelt = edit(
+        &example("installation-policy"),
+        "require_installation_fence = true",
+        "require_instalation_fence = true",
+    );
+    assert!(
+        toml::from_str::<InstallationPolicy>(&misspelt).is_err(),
+        "a misspelt safety field never parses as absent"
+    );
+    let other: ReleaseSet = parse(&edit(
+        &release,
+        "hypervibe.release-set/1",
+        "hypervibe.release-set/2",
+    ));
+    assert!(matches!(other.check(), Err(ContractError::Schema { .. })));
+}
+
+#[test]
+fn a_release_set_names_artifacts_once() {
+    let text = resolve_all(&example("release-set"));
+    let mut release: ReleaseSet = parse(&text);
+    release.artifacts[1].id = release.artifacts[0].id.clone();
+    assert!(invalid(release.check()).contains("appears twice"));
+    let mut empty: ReleaseSet = parse(&text);
+    empty.artifacts.clear();
+    assert!(invalid(empty.check()).contains("no artifact"));
+}
+
+#[test]
+fn the_installation_policy_keeps_the_safety_model() {
+    let policy = example("installation-policy");
+    for (old, new, rule) in [
+        (
+            "require_installation_fence = true",
+            "require_installation_fence = false",
+            "installation fence",
+        ),
+        (
+            "require_expected_desired_generation = true",
+            "require_expected_desired_generation = false",
+            "desired generation",
+        ),
+        (
+            "upgrade_unrequested_roles = false",
+            "upgrade_unrequested_roles = true",
+            "A18",
+        ),
+        (
+            "require_state_compatibility = true",
+            "require_state_compatibility = false",
+            "state compatibility",
+        ),
+        (
+            "respect_release_revocations = true",
+            "respect_release_revocations = false",
+            "revocations",
+        ),
+        (
+            "outside_active_role_generation = true",
+            "outside_active_role_generation = false",
+            "outside",
+        ),
+        (
+            "preserve_active_work = true",
+            "preserve_active_work = false",
+            "active work",
+        ),
+    ] {
+        let mutated: InstallationPolicy = parse(&edit(&policy, old, new));
+        let detail = invalid(mutated.check());
+        assert!(detail.contains(rule), "{old} -> {detail}");
+    }
+}
+
+#[test]
+fn disconnection_never_creates_authority() {
+    let node = example("node-bootstrap");
+    for (old, new) in [
+        (
+            "new_authority_allowed = false",
+            "new_authority_allowed = true",
+        ),
+        (
+            "ambient_credential_fallback = false",
+            "ambient_credential_fallback = true",
+        ),
+    ] {
+        let mutated: NodeBootstrap = parse(&edit(&node, old, new));
+        assert!(invalid(mutated.check()).contains("A02"));
+    }
+    let local: NodeBootstrap = parse(&edit(
+        &node,
+        "mode = \"enrolled-node\"",
+        "mode = \"isolated-local\"",
+    ));
+    assert!(invalid(local.check()).contains("enrolled-node"));
+}
+
+#[test]
+fn a_bootstrap_selects_one_of_its_own_contexts() {
+    let bootstrap: Bootstrap = parse(&edit(
+        &example("bootstrap"),
+        "current_context = \"example-org\"",
+        "current_context = \"elsewhere\"",
+    ));
+    assert!(invalid(bootstrap.check()).contains("elsewhere"));
+}
+
+#[test]
+fn a_receipt_supports_a_usable_claim_only_when_resolved_and_usable() {
+    let receipt = example("activation-receipt");
+    let open: ActivationReceipt = parse(&receipt);
+    assert!(matches!(
+        open.usable_claim(),
+        Err(ContractError::Unresolved { .. })
+    ));
+    assert_eq!(open.activation_state(), None, "UNRESOLVED is no state");
+
+    let resolved = resolve_all(&receipt);
+    let held: ActivationReceipt = parse(&resolved);
+    assert!(
+        invalid(held.usable_claim()).contains("not usable"),
+        "a resolved receipt in another state is not success"
+    );
+    let state_line = resolved
+        .lines()
+        .find(|line| line.starts_with("state = "))
+        .expect("state line")
+        .to_owned();
+    let usable: ActivationReceipt = parse(&edit(&resolved, &state_line, "state = \"usable\""));
+    usable.usable_claim().expect("resolved and usable");
+
+    let mut half: ActivationReceipt = parse(&resolved);
+    half.node_id = None;
+    assert!(invalid(half.check()).contains("both"));
+    let mut local: ActivationReceipt = parse(&resolved);
+    local.node_id = None;
+    local.authority_id = None;
+    local.check().expect("an unenrolled receipt names neither");
+}
+
+const LOCAL: &str = r#"
+schema = "hypervibe.local-installation/1"
+installation_id = "installation:7f3a"
+installation_root = "/home/person/.local/share/hypervibe"
+installation_scope = "user"
+revision = 3
+deployment_profile = "deployment-profile:integrated-local"
+channel = "stable"
+release_set = "release:2026.11.0"
+trust_policy = "trust-policy:hypervibe-publisher"
+written_by = "hyper setup"
+"#;
+
+#[test]
+fn local_desired_state_has_one_writer() {
+    let local: LocalInstallation = parse(LOCAL);
+    local.check_resolved().expect("local installation");
+    let other: LocalInstallation = parse(&edit(
+        LOCAL,
+        "written_by = \"hyper setup\"",
+        "written_by = \"lanes update\"",
+    ));
+    assert!(invalid(other.check()).contains("only \"hyper setup\""));
+}
+
+const TRUST: &str = r#"
+schema = "hypervibe.trust-policy/1"
+id = "trust-policy:hypervibe-publisher"
+revision = 1
+minimum_security_generation = 4
+channels = ["stable", "beta"]
+
+[[publishers]]
+key_id = "root-2026"
+algorithm = "ed25519"
+public_key = "AAAA"
+
+[[publishers]]
+key_id = "release-2026-11"
+algorithm = "ed25519"
+public_key = "BBBB"
+certified_by = "root-2026"
+not_after = "2027-02-01T00:00:00Z"
+
+[revocation]
+list_ref = "https://get.hypervibe.example/revocations.json"
+max_age_seconds = 86400
+"#;
+
+#[test]
+fn a_trust_policy_holds_its_whole_key_chain() {
+    let policy: TrustPolicy = parse(TRUST);
+    policy.check_resolved().expect("trust policy");
+    for (old, new, why) in [
+        (
+            "certified_by = \"root-2026\"",
+            "certified_by = \"elsewhere\"",
+            "does not hold",
+        ),
+        (
+            "certified_by = \"root-2026\"",
+            "certified_by = \"release-2026-11\"",
+            "certifies itself",
+        ),
+        (
+            "key_id = \"release-2026-11\"",
+            "key_id = \"root-2026\"",
+            "appears twice",
+        ),
+        ("max_age_seconds = 86400", "max_age_seconds = 0", "positive"),
+    ] {
+        let mutated: TrustPolicy = parse(&edit(TRUST, old, new));
+        assert!(invalid(mutated.check()).contains(why), "{old} -> {why}");
+    }
+    let mut none: TrustPolicy = parse(TRUST);
+    none.publishers.clear();
+    assert!(invalid(none.check()).contains("no publisher"));
+}
+
+#[test]
+fn doctor_rows_are_never_green_unless_ok() {
+    let report: DoctorReport = serde_json::from_value(serde_json::json!({
+        "schema": "hypervibe.doctor/1",
+        "operation_id": "operation:doc-1",
+        "installation_id": "installation:7f3a",
+        "generated_at": "2026-11-08T12:00:00Z",
+        "exit": 3,
+        "rows": [
+            {"id": "activation-owner", "section": "install", "state": "blocked",
+             "evidence": ["2 owners for ~/.local/bin/throttle"],
+             "next": {"action_id": "action.installation.adopt-legacy", "argv": ["hyper"]}},
+            {"id": "machine-standing", "section": "remote", "state": "stale"},
+            {"id": "session", "section": "identity", "state": "ok"},
+            {"id": "harness", "section": "harnesses", "state": "unknown"}
+        ]
+    }))
+    .expect("doctor report");
+    report.check_resolved().expect("doctor report");
+    let green: Vec<&str> = report
+        .rows
+        .iter()
+        .filter(|r| r.state.is_green())
+        .map(|r| r.id.as_str())
+        .collect();
+    assert_eq!(green, ["session"]);
+    assert!(!DoctorState::Unknown.is_green());
+    assert!(serde_json::from_str::<DoctorState>("\"green\"").is_err());
+    let mut twice = report.clone();
+    twice.rows.push(twice.rows[0].clone());
+    assert!(invalid(twice.check()).contains("appears twice"));
+}
+
+#[test]
+fn setup_exit_codes_and_what_changed() {
+    let outcome = |result, changes: Vec<Change>| SetupOutcome {
+        result,
+        operation_id: "operation:setup-1".into(),
+        changes,
+    };
+    let config = vec![Change {
+        kind: ChangeKind::ConfigWritten,
+        target: "~/.config/hypervibe/bootstrap.toml".into(),
+    }];
+    assert_eq!(outcome(SetupResult::Ready, vec![]).exit_code(), 0);
+    assert_eq!(outcome(SetupResult::Usage, vec![]).exit_code(), 2);
+    let refused = outcome(SetupResult::Refused, vec![]);
+    assert_eq!(refused.exit_code(), 3);
+    assert!(refused.nothing_changed());
+    let partial = outcome(SetupResult::Refused, config);
+    assert_eq!(
+        partial.exit_code(),
+        5,
+        "a refusal after a recorded change is not 'nothing changed'"
+    );
+    assert!(!partial.nothing_changed());
+    assert_eq!(outcome(SetupResult::Unknown, vec![]).exit_code(), 4);
+    assert_eq!(outcome(SetupResult::NeedsDecision, vec![]).exit_code(), 5);
+}

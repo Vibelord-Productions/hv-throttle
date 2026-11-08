@@ -3,27 +3,118 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "decision": {
+      "additionalProperties": false,
+      "properties": {
+        "blocks": {
+          "oneOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "text",
+              "x-lanes-max-bytes": 256
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "effect": {
+          "oneOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "text",
+              "x-lanes-max-bytes": 256
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expires_at_unix_ms": {
+          "oneOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fallback": {
+          "oneOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 64
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recommended": {
+          "oneOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 64
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "undoable": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "recommended",
+        "effect",
+        "blocks",
+        "undoable",
+        "expires_at_unix_ms",
+        "fallback"
+      ],
+      "type": "object"
+    },
     "generation": {
       "minimum": 0,
       "type": "integer"
     },
     "item": {
-      "oneOf": [
-        {
-          "maxLength": 128,
-          "minLength": 1,
-          "type": "string",
-          "x-lanes-alphabet": "token",
-          "x-lanes-max-bytes": 128
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
     },
     "opened_at_unix_ms": {
       "minimum": 0,
       "type": "integer"
+    },
+    "operation_id": {
+      "maxLength": 36,
+      "minLength": 36,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 36
     },
     "payload": {
       "oneOf": [
@@ -351,12 +442,14 @@
   },
   "required": [
     "request",
+    "operation_id",
     "revision",
     "thread",
     "turn",
     "item",
     "generation",
     "opened_at_unix_ms",
+    "decision",
     "payload"
   ],
   "title": "Server request rocket.app/1 (PRD 5B.12)",

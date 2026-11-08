@@ -1,0 +1,72 @@
+{
+  "claims": [
+    "C4"
+  ],
+  "final_turn_state": "completed",
+  "gaps": [],
+  "hidden_text": [
+    "scope-1"
+  ],
+  "items": [
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "reasoning.expand",
+        "item.label"
+      ],
+      "collapsed_by_default": true,
+      "item": "i-2",
+      "kind": "reasoning",
+      "must_hide": [
+        "Then the tests."
+      ],
+      "must_show": [
+        "Read select.rs first."
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "reasoning.expand",
+        "item.label"
+      ],
+      "collapsed_by_default": true,
+      "item": "i-3",
+      "kind": "reasoning",
+      "must_hide": [
+        "Then the tests."
+      ],
+      "must_show": [
+        "summary"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "reasoning.expand",
+        "item.label"
+      ],
+      "collapsed_by_default": true,
+      "item": "i-4",
+      "kind": "reasoning",
+      "must_hide": [],
+      "must_show": [
+        "opaque reasoning",
+        "3100 bytes"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    }
+  ],
+  "stream": "reasoning_forms"
+}
