@@ -28,3 +28,24 @@ regenerate, run
 `HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR/schema cargo test -p hv-contracts --features conv-rocket-app --test schema_drift`
 through buildctl, then copy the fetched `schema/*` files into the directory
 and commit them.
+
+## The `rocket exec` contract
+
+`conversation::rocket_app::exec` is the headless contract of `rocket exec`
+(PRD RKT-RT-8): the versioned JSONL line, the one terminal result with its
+five-axis outcome, typed reason and exit code, and the exit-code table from
+the registered contract values `exec.exit_codes` and `exec.outcome_exits`.
+It opens no stream and spawns nothing; the `rocket` binary is not in this
+crate. `tests/exec.rs` holds the table as data.
+
+## The conformance kit
+
+`conformance/rocket.app/<stream>/` holds the golden item streams that web
+and Swift renderers check semantically (PRD section 5B.22 rule 6): an
+`events.jsonl` of `rpc_notification` frames and an `expect.json`
+(`conversation::rocket_app::conformance::Expectation`) per stream, one
+stream per leg C1 to C9. `tests/conformance_fixtures.rs` builds them and
+fails on any difference. To regenerate both the schema export and the kit,
+run
+`HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR/schema HV_CONFORMANCE_BLESS=1 HV_CONFORMANCE_OUT=$BUILD_ARTIFACT_DIR/conformance cargo test -p hv-contracts --all-features --test schema_drift --test conformance_fixtures`
+through buildctl, then copy the fetched files into place and commit them.

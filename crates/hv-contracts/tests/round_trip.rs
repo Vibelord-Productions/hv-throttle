@@ -87,7 +87,8 @@ fn fixtures_cover_every_method_result_and_event() {
         item_kinds,
         ItemKind::ALL.iter().copied().collect::<BTreeSet<_>>()
     );
-    assert_eq!(event_kinds.len(), 12, "{event_kinds:?}");
+    assert_eq!(event_kinds.len(), 15, "{event_kinds:?}");
+    assert_eq!(MethodName::ALL.len(), 45, "39 client methods, 5 server requests, 1 notification");
 }
 
 #[test]
@@ -473,22 +474,39 @@ fn every_added_method_is_a_named_capability() {
         MethodName::RequestAnswer,
         MethodName::EventsSubscribe,
     ];
+    let families = [
+        (CAPABILITY_AGENTS, "agent/"),
+        (CAPABILITY_WORKFLOWS, "workflow/"),
+        (CAPABILITY_MODELS, "model/"),
+    ];
+    let extensions = [
+        MethodName::SkillsList,
+        MethodName::McpStatus,
+        MethodName::HooksList,
+    ];
     let mut added = 0;
     for method in MethodName::ALL {
         if first_cut.contains(method) || !method.is_client_method() {
             assert_eq!(method.capability(), None, "{method}");
+            continue;
+        }
+        let word = method.capability().expect("a capability word");
+        assert!(Name::new(word).is_ok(), "{word}");
+        added += 1;
+        let family = families
+            .iter()
+            .find(|(_, prefix)| method.wire().starts_with(prefix));
+        if let Some((family_word, _)) = family {
+            assert_eq!(word, *family_word, "{method}");
+        } else if extensions.contains(method) {
+            assert_eq!(word, CAPABILITY_EXTENSIONS, "{method}");
         } else {
-            let word = method.capability().expect("a capability word");
-            assert!(Name::new(word).is_ok(), "{word}");
-            added += 1;
+            assert_eq!(word, method.wire(), "a method's word is its name: {method}");
         }
     }
-    assert_eq!(added, 11);
-    assert_eq!(
-        MethodName::ThreadFork.capability(),
-        Some("thread/fork"),
-        "a method's word is its name"
-    );
+    assert_eq!(added, 29);
+    assert_eq!(MethodName::ThreadFork.capability(), Some("thread/fork"));
+    assert_eq!(MethodName::AgentSend.capability(), Some("agent/*"));
     assert_eq!(
         MethodName::ALL
             .iter()
@@ -496,11 +514,33 @@ fn every_added_method_is_a_named_capability() {
             .count(),
         5
     );
-    for method in [MethodName::TurnQueue, MethodName::ThreadFork] {
+    for method in [
+        MethodName::TurnQueue,
+        MethodName::ThreadFork,
+        MethodName::ReviewStart,
+        MethodName::AgentSend,
+        MethodName::WorkflowCancel,
+    ] {
         assert!(method.is_input_bearing(), "{method}");
     }
-    for method in [MethodName::ThreadList, MethodName::InputStatus] {
+    for method in [
+        MethodName::ThreadList,
+        MethodName::InputStatus,
+        MethodName::AgentWait,
+        MethodName::WorkflowStatus,
+        MethodName::WorkflowList,
+        MethodName::UsageRead,
+    ] {
         assert!(!method.is_input_bearing(), "{method}");
+    }
+    // Every input-bearing call carries an operation id: its parameters'
+    // fixture names one.
+    for (name, request) in common::requests() {
+        let value = serde_json::to_value(&request).expect("value");
+        let has_operation = value["params"]["body"]["operation_id"].is_string();
+        if request.method.is_input_bearing() {
+            assert!(has_operation, "{name} carries no operation id");
+        }
     }
 }
 

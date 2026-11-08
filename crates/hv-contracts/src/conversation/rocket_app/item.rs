@@ -263,8 +263,9 @@ wire_enum! {
     /// that leaves the request open: it is never an option and never a
     /// withdrawal (approvals identity, confirmed with Lanes on 8 November).
     pub enum ApprovalDecision {
-        /// Allow this once. The single-key answer (`a` in Rocket!, `A` in
-        /// the Lanes directory) binds to this option by its id.
+        /// Allow this once. The single-key answer, in Rocket! and in the
+        /// Lanes directory, binds to this option by its id, never by its
+        /// role; which key it is belongs to each client's keymap.
         AllowOnce = "allow_once",
         /// Allow this and the same request from now on. It needs an
         /// explicit selection: never a single key and never the fallback.

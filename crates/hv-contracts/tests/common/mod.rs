@@ -831,7 +831,245 @@ pub fn added_requests() -> Vec<Params> {
             operation_id: op(12),
             mode: CloseMode::Drain,
         }),
+        review_start(ReviewScope::Range {
+            base: id("8a5dde1"),
+            head: id("91ed149"),
+        }),
+        Params::AgentSpawn(AgentSpawnParams {
+            operation_id: op(13),
+            thread: thread_id(),
+            expected_generation: Generation(1),
+            role: name("review"),
+            task: content("Review the select diff against its tests."),
+            consequence: Some(ConsequenceClass::V),
+            task_class: Some(name("review.diff")),
+            model: Some(model()),
+            engine: Some(Engine::Native),
+            effort: Some(name("high")),
+            isolation: Isolation::Worktree,
+            budget_tokens: Some(200_000),
+        }),
+        Params::AgentSend(AgentSendParams {
+            operation_id: op(14),
+            agent: agent_id(),
+            expected_generation: Generation(1),
+            text: content("Check the window boundary too."),
+        }),
+        Params::AgentWait(AgentWaitParams {
+            agent: agent_id(),
+            bound_ms: 30_000,
+        }),
+        Params::AgentInterrupt(AgentInterruptParams {
+            operation_id: op(15),
+            agent: agent_id(),
+            expected_generation: Generation(1),
+        }),
+        Params::AgentList(AgentListParams {
+            thread: thread_id(),
+            include_finished: true,
+        }),
+        workflow_start(WorkflowSource::Goal {
+            text: short("Make pool selection use the 7-day window"),
+            preset: Some(name("lean")),
+        }),
+        Params::WorkflowStatus(WorkflowStatusParams { run: run_id() }),
+        Params::WorkflowResume(WorkflowResumeParams {
+            operation_id: op(17),
+            run: run_id(),
+            expected_generation: Generation(1),
+        }),
+        Params::WorkflowCancel(WorkflowResumeParams {
+            operation_id: op(18),
+            run: run_id(),
+            expected_generation: Generation(1),
+        }),
+        Params::WorkflowList(WorkflowListParams {
+            thread: Some(thread_id()),
+            after: None,
+            limit: PageLimit::new(20).expect("limit"),
+            include_finished: false,
+        }),
+        Params::WorkflowSave(WorkflowSaveParams {
+            operation_id: op(19),
+            run: run_id(),
+            path: label("window-selector.ts"),
+        }),
+        Params::ModelList(ModelListParams {
+            pool: None,
+            include_unqualified: true,
+        }),
+        Params::ModelCapabilities(ModelCapabilitiesParams {
+            model: ModelRef {
+                effort: None,
+                ..model()
+            },
+        }),
+        Params::UsageRead(UsageReadParams {
+            thread: thread_id(),
+            view: UsageView::Turn,
+            turn: Some(turn_id()),
+        }),
+        Params::SkillsList(ThreadScopeParams { thread: thread_id() }),
+        Params::McpStatus(ThreadScopeParams { thread: thread_id() }),
+        Params::HooksList(ThreadScopeParams { thread: thread_id() }),
     ]
+}
+
+/// A `review/start` of `scope`.
+pub fn review_start(scope: ReviewScope) -> Params {
+    Params::ReviewStart(ReviewStartParams {
+        operation_id: op(20),
+        thread: thread_id(),
+        expected_revision: Revision(2),
+        expected_generation: Generation(1),
+        scope,
+        instructions: Some(short("Focus on the window boundary.")),
+        model: None,
+        effort: None,
+    })
+}
+
+/// A `workflow/start` from `source`.
+pub fn workflow_start(source: WorkflowSource) -> Params {
+    Params::WorkflowStart(WorkflowStartParams {
+        operation_id: op(16),
+        thread: thread_id(),
+        expected_generation: Generation(1),
+        source,
+        args: BoundedVec::empty(),
+        plan_only: true,
+    })
+}
+
+/// Requests for the review scopes and workflow sources the one request per
+/// method does not take, so every tagged variant has a fixture.
+pub fn variant_requests() -> Vec<Params> {
+    vec![
+        review_start(ReviewScope::Uncommitted {}),
+        review_start(ReviewScope::Commit {
+            sha: id("91ed149"),
+        }),
+        review_start(ReviewScope::Paths {
+            paths: labels(&["src/pool/select.rs"]),
+        }),
+        workflow_start(WorkflowSource::Script {
+            path: label("window-selector.ts"),
+        }),
+        workflow_start(WorkflowSource::Template {
+            name: name("fix-and-verify"),
+        }),
+    ]
+}
+
+/// Run 1 as Work reports it: running stage 2 of a two-stage plan.
+pub fn workflow_run_view() -> WorkflowRunView {
+    let mut first = workflow_stage_body();
+    first.ordinal = 1;
+    first.name = label("Map the selector");
+    first.consequence = ConsequenceClass::D1;
+    first.state = StageState::Completed;
+    first.prerequisites = BoundedVec::empty();
+    first.agent = None;
+    WorkflowRunView {
+        run: run_id(),
+        thread: thread_id(),
+        state: WorkflowRunState::Running,
+        plan: Some(item_id(16)),
+        plan_revision: Revision(1),
+        stages: BoundedVec::new(vec![first, workflow_stage_body()]).expect("stages"),
+        started_at_unix_ms: Some(T0 + 2_000),
+        completed_at_unix_ms: None,
+        outcome: None,
+        lineage: None,
+    }
+}
+
+/// A qualified catalog entry and an unqualified one.
+pub fn model_entries() -> Vec<ModelEntry> {
+    vec![
+        ModelEntry {
+            model: ModelRef {
+                effort: None,
+                ..model()
+            },
+            display: label("Fable"),
+            provider: name("anthropic"),
+            aliases: names(&["fable-latest"]),
+            qualified: true,
+            qualification: Some(id("qual-fable-1")),
+            why_not: None,
+            admitted: Some(true),
+            pinned_by: Some(name("control")),
+        },
+        ModelEntry {
+            model: ModelRef {
+                pool: name("codex"),
+                model: name("gpt-6"),
+                effort: None,
+            },
+            display: label("GPT-6"),
+            provider: name("openai"),
+            aliases: BoundedVec::empty(),
+            qualified: false,
+            qualification: None,
+            why_not: Some(short("no qualified model adapter")),
+            admitted: None,
+            pinned_by: None,
+        },
+    ]
+}
+
+pub fn model_capabilities() -> ModelCapabilities {
+    ModelCapabilities {
+        model: ModelRef {
+            effort: None,
+            ..model()
+        },
+        context_window: Some(1_000_000),
+        max_output_tokens: None,
+        reasoning_forms: BoundedVec::new(vec![ReasoningForm::Summary, ReasoningForm::Opaque])
+            .expect("forms"),
+        efforts: names(&["low", "medium", "high"]),
+        wire_family: name("anthropic"),
+        tools: true,
+        vision: true,
+        as_of_unix_ms: T0,
+    }
+}
+
+/// A turn's usage with one unknown count: coverage is partial, and the
+/// unknown cache-write count stays unknown, never zero.
+pub fn usage_report() -> UsageReport {
+    UsageReport {
+        thread: thread_id(),
+        view: UsageView::Turn,
+        coverage: Coverage::Partial,
+        tokens: usage().tokens,
+        by_class: BoundedVec::new(vec![
+            ClassUsage {
+                request_class: RequestClass::Main,
+                calls: 3,
+                tokens: usage().tokens,
+            },
+            ClassUsage {
+                request_class: RequestClass::Title,
+                calls: 1,
+                tokens: TokenUsage {
+                    input_tokens: Some(220),
+                    output_tokens: Some(9),
+                    cache_read_tokens: Some(0),
+                    cache_write_tokens: Some(0),
+                    reasoning_tokens: Some(0),
+                },
+            },
+        ])
+        .expect("classes"),
+        context_used_tokens: Some(41_000),
+        context_window: Some(1_000_000),
+        cache_read_share_permille: None,
+        as_of_unix_ms: T0 + 4_200,
+        stale: false,
+    }
 }
 
 /// The results of the client methods added after the first cut.
@@ -895,7 +1133,180 @@ pub fn added_results() -> Vec<ResultBody> {
             mode: CloseMode::Drain,
             queued: 1,
         }),
+        ResultBody::ReviewStart(TurnResult {
+            turn: turn_running(),
+        }),
+        ResultBody::AgentSpawn(AgentResult {
+            agent: agent_card(BackgroundOwnerState::Running),
+        }),
+        ResultBody::AgentSend(AgentSendResult {
+            agent: agent_id(),
+            disposition: InboxDisposition::Delivered,
+            item: Some(ItemId(id("i-child-4"))),
+        }),
+        ResultBody::AgentWait(AgentWaitResult {
+            agent: agent_card(BackgroundOwnerState::Completed),
+            settled: true,
+        }),
+        ResultBody::AgentInterrupt(AgentResult {
+            agent: agent_card(BackgroundOwnerState::Stopped),
+        }),
+        ResultBody::AgentList(AgentListResult {
+            agents: BoundedVec::new(vec![
+                agent_card(BackgroundOwnerState::Running),
+                agent_card(BackgroundOwnerState::Abandoned),
+            ])
+            .expect("agents"),
+        }),
+        ResultBody::WorkflowStart(WorkflowResult {
+            run: WorkflowRunView {
+                state: WorkflowRunState::Planned,
+                stages: BoundedVec::empty(),
+                started_at_unix_ms: None,
+                ..workflow_run_view()
+            },
+        }),
+        ResultBody::WorkflowStatus(WorkflowResult {
+            run: workflow_run_view(),
+        }),
+        ResultBody::WorkflowResume(WorkflowResult {
+            run: workflow_run_view(),
+        }),
+        ResultBody::WorkflowCancel(WorkflowResult {
+            run: WorkflowRunView {
+                state: WorkflowRunState::Cancelling,
+                ..workflow_run_view()
+            },
+        }),
+        ResultBody::WorkflowList(WorkflowListResult {
+            runs: BoundedVec::new(vec![workflow_run_view()]).expect("runs"),
+            next: None,
+        }),
+        ResultBody::WorkflowSave(WorkflowSaveResult {
+            run: run_id(),
+            path: label("window-selector.ts"),
+            plan_revision: Revision(1),
+            digest: digest('b'),
+        }),
+        ResultBody::ModelList(ModelListResult {
+            models: BoundedVec::new(model_entries()).expect("models"),
+            as_of_unix_ms: T0,
+            source: name("throttle"),
+        }),
+        ResultBody::ModelCapabilities(model_capabilities()),
+        ResultBody::UsageRead(usage_report()),
+        ResultBody::SkillsList(SkillsListResult {
+            skills: BoundedVec::new(vec![SkillEntry {
+                name: name("rust-review"),
+                root: label(".rocket/skills"),
+                digest: digest('c'),
+                description: Some(short("Review Rust diffs.")),
+                visible: true,
+                enabled: true,
+            }])
+            .expect("skills"),
+        }),
+        ResultBody::McpStatus(McpStatusResult {
+            servers: BoundedVec::new(vec![
+                McpServerStatus {
+                    server: name("linear"),
+                    transport: name("http"),
+                    generation: Generation(2),
+                    connected: true,
+                    tools: 14,
+                    discovery_empty_reason: None,
+                    tool_list_cached_until_unix_ms: Some(T0 + 300_000),
+                    last_call_outcome: Some(McpCallOutcome::ToolError),
+                    authorized: Some(true),
+                },
+                McpServerStatus {
+                    server: name("docs"),
+                    transport: name("stdio"),
+                    generation: Generation(1),
+                    connected: false,
+                    tools: 0,
+                    discovery_empty_reason: Some(DiscoveryEmptyReason::Connecting),
+                    tool_list_cached_until_unix_ms: None,
+                    last_call_outcome: None,
+                    authorized: None,
+                },
+            ])
+            .expect("servers"),
+        }),
+        ResultBody::HooksList(HooksListResult {
+            hooks: BoundedVec::new(vec![HookEntry {
+                event: name("Stop"),
+                source: label(".rocket/settings.json"),
+                matcher: None,
+                kind: name("command"),
+                blocking: true,
+                enabled: true,
+            }])
+            .expect("hooks"),
+            stop_limit: Some(3),
+        }),
     ]
+}
+
+/// A whole `rocket exec` stream: started, one durable event, a request the
+/// policy decided, the output and the one result.
+pub fn exec_lines() -> Vec<ExecLine> {
+    let mut stream = ExecStream::new();
+    let request = server_requests().remove(0);
+    let done = item(
+        11,
+        ItemStatus::Completed,
+        message(MessageRole::Assistant, Some("Select now reads 7 days.")),
+    );
+    let payloads = [
+        ExecPayload::Started {
+            thread: thread_id(),
+            turn: turn_id(),
+            generation: Generation(1),
+            requested_model: Some(model()),
+            wait_bound_s: 600,
+        },
+        ExecPayload::Event {
+            event: Box::new(Event {
+                cursor: Some(cursor(5)),
+                generation: Generation(1),
+                thread: thread_id(),
+                payload: EventPayload::ItemCompleted { item: done },
+            }),
+        },
+        ExecPayload::Request {
+            request,
+            handling: HeadlessHandling::Policy,
+        },
+        ExecPayload::Output {
+            text: content("Select now reads 7 days."),
+            truncated: false,
+            item: item_id(11),
+        },
+        ExecPayload::Result {
+            result: exec_result(),
+        },
+    ];
+    payloads
+        .into_iter()
+        .enumerate()
+        .map(|(index, payload)| {
+            stream
+                .line(T0 + index as u64 * 1_000, payload)
+                .expect("a well-formed stream")
+        })
+        .collect()
+}
+
+/// A successful exec result with usage.
+pub fn exec_result() -> ExecResult {
+    ExecResult {
+        final_item: Some(item_id(11)),
+        usage: Some(usage_report()),
+        ..ExecResult::new(success(), None, thread_id(), 1).expect("a consistent result")
+    }
+    .checked()
+    .expect("still consistent")
 }
 
 /// One request per method: the client methods and the five server
@@ -961,6 +1372,7 @@ pub fn requests() -> Vec<(String, Request)> {
         }),
     ];
     requests.extend(added_requests());
+    requests.extend(variant_requests());
     requests.extend(
         server_requests()
             .into_iter()
@@ -1204,6 +1616,29 @@ pub fn events() -> Vec<Event> {
                 cancel_reason: Some(CancelReason::Revoked),
             },
         ),
+        durable(
+            12,
+            EventPayload::AgentUpdated {
+                agent: agent_card(BackgroundOwnerState::Completed),
+            },
+        ),
+        durable(
+            13,
+            EventPayload::WorkflowUpdated {
+                run: workflow_run_view(),
+            },
+        ),
+        Event {
+            cursor: None,
+            generation: Generation(1),
+            thread: thread_id(),
+            payload: EventPayload::UsageUpdated {
+                report: UsageReport {
+                    view: UsageView::Cumulative,
+                    ..usage_report()
+                },
+            },
+        },
     ]
 }
 

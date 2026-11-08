@@ -136,6 +136,10 @@ fn owner_state_attempt_owner_mcp_outcome_class_and_artifact_state_are_the_regist
         wires::<ArtifactState>(),
         words(&registry, "artifact.state", "values")
     );
+    assert_eq!(
+        wires::<DiscoveryEmptyReason>(),
+        words(&registry, "mcp.discovery_empty_reason", "values")
+    );
 }
 
 /// The detectors catch a planted registry: a terminal word moved to the

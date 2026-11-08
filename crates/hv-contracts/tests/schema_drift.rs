@@ -46,8 +46,8 @@ fn checked_in_export_matches_the_generated_documents() {
     let files = expected();
     assert_eq!(
         files.len(),
-        20,
-        "eighteen documents, the presentation value and DIGEST"
+        27,
+        "twenty-five documents, the presentation value and DIGEST"
     );
     if std::env::var_os("HV_SCHEMA_BLESS").is_some() {
         if dir.exists() {
@@ -126,6 +126,13 @@ fn the_digest_covers_every_document_in_order() {
             "workflow_stage",
             "plan",
             "presentation",
+            "workflow_run",
+            "model_entry",
+            "model_capabilities",
+            "usage_report",
+            "exec_line",
+            "exec_result",
+            "conformance_expectation",
         ]
         .map(schema::file_name)
     );

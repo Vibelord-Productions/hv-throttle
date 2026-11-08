@@ -1,0 +1,861 @@
+//! The conformance kit's streams (PRD section 5B.22 rule 6; harness model
+//! HC-10; Rocket! interface spec, part A, section 3.1).
+//!
+//! The builders in this file are the one source of
+//! `conformance/rocket.app/<stream>/{events.jsonl,expect.json}`: the files
+//! are evidence, regenerated with `HV_CONFORMANCE_BLESS=1` (and copied to
+//! `HV_CONFORMANCE_OUT=<dir>` for a buildctl job, which cannot write the
+//! source tree back), and a missing, differing or stale file fails. Every
+//! stream decodes under the conversation body fixture, starts with a
+//! `thread_updated` event and ends with a `turn_completed` or `resync`
+//! event, carries cursors on its durable events in order and none on its
+//! live ones, and its expectation names only items the stream holds, with
+//! the kind, status and actions the folded stream gives them.
+//!
+//! Streams C1 to C4 hold only the first cut's item kinds, so the existing
+//! renderer can claim them unchanged; C5 to C9 need the renderer extension
+//! for the new kinds.
+#![cfg(feature = "conv-rocket-app")]
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use common::{
+    BODY_MAX, T0, cursor, item, item_id, labels, message, name, server_requests, short, thread,
+    thread_id, turn_completed, turn_running,
+};
+use hv_contracts::conversation::rocket_app::codec::{decode_document, decode_notification, encode};
+use hv_contracts::conversation::rocket_app::*;
+
+/// A stream's events and its expectation.
+type Built = (Vec<Event>, Expectation);
+
+fn conformance_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("conformance/rocket.app")
+}
+
+/// One stream under construction: its events, with cursors numbered from 1.
+struct Stream {
+    events: Vec<Event>,
+    next_cursor: u32,
+}
+
+impl Stream {
+    /// A stream that starts with the thread and its running turn.
+    fn new() -> Stream {
+        let mut stream = Stream {
+            events: Vec::new(),
+            next_cursor: 1,
+        };
+        stream.durable(EventPayload::ThreadUpdated { thread: thread() });
+        stream.durable(EventPayload::TurnStarted {
+            turn: turn_running(),
+        });
+        stream
+    }
+
+    fn durable(&mut self, payload: EventPayload) {
+        let at = self.next_cursor;
+        self.next_cursor += 1;
+        self.events.push(Event {
+            cursor: Some(cursor(at)),
+            generation: Generation(1),
+            thread: thread_id(),
+            payload,
+        });
+    }
+
+    fn live(&mut self, payload: EventPayload) {
+        self.events.push(Event {
+            cursor: None,
+            generation: Generation(1),
+            thread: thread_id(),
+            payload,
+        });
+    }
+
+    /// `item` started as `started`, then completed as itself.
+    fn started_then_completed(&mut self, started: Item, done: Item) {
+        self.durable(EventPayload::ItemStarted { item: started });
+        self.durable(EventPayload::ItemCompleted { item: done });
+    }
+
+    /// `done`, started while running and then completed.
+    fn run(&mut self, done: Item) {
+        let started = running(&done);
+        self.started_then_completed(started, done);
+    }
+
+    fn completed(mut self) -> Vec<Event> {
+        self.durable(EventPayload::TurnCompleted {
+            turn: turn_completed(),
+        });
+        self.events
+    }
+}
+
+/// `done` as it was while it ran: running, with no end time, no served
+/// model and no usage yet.
+fn running(done: &Item) -> Item {
+    Item {
+        status: ItemStatus::Running,
+        completed_at_unix_ms: None,
+        served_model: None,
+        usage: None,
+        ..done.clone()
+    }
+}
+
+/// The role of an item's status span when the colour tier is not plain. A
+/// completed item shows no status span, and a pending one is muted, so any
+/// role will do for them.
+fn status_role(status: ItemStatus) -> Option<Role> {
+    match status {
+        ItemStatus::Running => Some(Role::StatusWorking),
+        ItemStatus::Failed | ItemStatus::Interrupted | ItemStatus::Refused => {
+            Some(Role::StatusError)
+        }
+        ItemStatus::AwaitingApproval => Some(Role::StatusApproval),
+        ItemStatus::AwaitingInput => Some(Role::StatusInput),
+        ItemStatus::Substituted => Some(Role::Warning),
+        ItemStatus::Completed | ItemStatus::Pending => None,
+    }
+}
+
+/// The expectation for `item` as the stream leaves it.
+fn expect_item(
+    item: &Item,
+    must_show: &[&str],
+    must_hide: &[&str],
+    collapsed: bool,
+) -> ItemExpectation {
+    let risk_flags = match &item.body {
+        ItemBody::Approval(approval) => approval.risk_flags.clone(),
+        _ => BoundedVec::empty(),
+    };
+    ItemExpectation {
+        item: item.id.clone(),
+        kind: item.body.kind(),
+        status: item.status,
+        status_role: status_role(item.status),
+        must_show: labels(must_show),
+        must_hide: labels(must_hide),
+        collapsed_by_default: collapsed,
+        actions: item.actions.clone(),
+        risk_flags,
+    }
+}
+
+fn expectation(
+    stream: &str,
+    claims: &[ConformanceLeg],
+    items: Vec<ItemExpectation>,
+    hidden_text: &[&str],
+    gaps: Vec<ItemId>,
+    final_turn_state: TurnState,
+) -> Expectation {
+    Expectation {
+        stream: name(stream),
+        claims: BoundedVec::new(claims.to_vec()).expect("claims"),
+        items: BoundedVec::new(items).expect("items"),
+        hidden_text: labels(hidden_text),
+        gaps: BoundedVec::new(gaps).expect("gaps"),
+        final_turn_state,
+    }
+}
+
+/// C1: messages, tools, file changes and errors, with their compact forms
+/// and statuses.
+fn transcript() -> Built {
+    let you = item(1, ItemStatus::Completed, message(MessageRole::You, Some("Make select faster")));
+    let text = item(
+        2,
+        ItemStatus::Completed,
+        message(MessageRole::Assistant, Some("Select now reads the 7-day window.")),
+    );
+    let tool = item(3, ItemStatus::Completed, common::tool());
+    let failed = item(4, ItemStatus::Failed, common::failed_tool());
+    let edit = item(5, ItemStatus::Completed, common::file_change());
+    let error = item(
+        6,
+        ItemStatus::Failed,
+        ItemBody::Error(ErrorBody {
+            code: name("stream_interrupted"),
+            message: short("The stream was cut mid-response; the partial item is kept."),
+        }),
+    );
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted { item: you.clone() });
+    for done in [&text, &tool, &failed, &edit] {
+        stream.run(done.clone());
+    }
+    stream.durable(EventPayload::ItemStarted {
+        item: error.clone(),
+    });
+    let expected = expectation(
+        "transcript",
+        &[ConformanceLeg::C1],
+        vec![
+            expect_item(&you, &["Make select faster"], &[], false),
+            expect_item(&text, &["Select now reads"], &[], false),
+            expect_item(&tool, &["shell"], &[], false),
+            expect_item(&failed, &["linear.search"], &[], false),
+            expect_item(&edit, &["select.rs", "+14"], &[], false),
+            expect_item(&error, &["The stream was cut"], &[], false),
+        ],
+        &[],
+        Vec::new(),
+        TurnState::Completed,
+    );
+    (stream.completed(), expected)
+}
+
+/// C2: deltas, a checkpoint, a lost delta and a resync. The partial item
+/// shows its durable prefix and a gap.
+fn streaming_resume() -> Built {
+    let started = item(11, ItemStatus::Running, message(MessageRole::Assistant, None));
+    let mut checkpoint = started.clone();
+    checkpoint.body = message(MessageRole::Assistant, Some("Implement now "));
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted {
+        item: started.clone(),
+    });
+    stream.live(EventPayload::ItemDelta {
+        item: item_id(11),
+        seq: 0,
+        text: common::content("Implement now "),
+    });
+    stream.durable(EventPayload::ItemCheckpoint {
+        item: checkpoint.clone(),
+    });
+    // Delta 1 is lost: delta 2 arrives next, and the fold marks a gap.
+    stream.live(EventPayload::ItemDelta {
+        item: item_id(11),
+        seq: 2,
+        text: common::content("then verify."),
+    });
+    stream.durable(EventPayload::Resync {
+        reason: name("lagged"),
+    });
+    let expected = expectation(
+        "streaming_resume",
+        &[ConformanceLeg::C2],
+        vec![expect_item(&checkpoint, &["Implement now"], &["then verify."], false)],
+        &[],
+        vec![item_id(11)],
+        TurnState::Running,
+    );
+    (stream.events, expected)
+}
+
+/// C3: one committed answer from another client and its withdrawal here, a
+/// request superseded by a newer one, and this client's own answer.
+fn approvals_race() -> Built {
+    let requests = server_requests();
+    let (command, change, permissions) = (&requests[0], &requests[1], &requests[2]);
+    let open = |n: u32, kind: ApprovalKind| {
+        item(
+            7 + n,
+            ItemStatus::AwaitingApproval,
+            common::approval_of(n, kind, None),
+        )
+    };
+    let committed = item(
+        8,
+        ItemStatus::Completed,
+        common::approval_of(1, ApprovalKind::Command, Some(ApprovalDecision::AllowOnce)),
+    );
+    let superseded = item(
+        9,
+        ItemStatus::Interrupted,
+        common::approval_of(2, ApprovalKind::FileChange, None),
+    );
+    let denied = item(
+        10,
+        ItemStatus::Completed,
+        common::approval_of(3, ApprovalKind::Permissions, Some(ApprovalDecision::Deny)),
+    );
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted {
+        item: open(1, ApprovalKind::Command),
+    });
+    stream.durable(EventPayload::RequestOpened {
+        request: command.clone(),
+    });
+    // Another client's answer committed first: the item shows its decision
+    // and this client's request closes as answered.
+    stream.durable(EventPayload::ItemCompleted {
+        item: committed.clone(),
+    });
+    stream.durable(EventPayload::RequestClosed {
+        withdrawal: Withdrawal::new(
+            &DecisionIdentity::of_request(command),
+            WithdrawalReason::Answered,
+        )
+        .expect("withdrawal"),
+    });
+    stream.durable(EventPayload::ItemStarted {
+        item: open(2, ApprovalKind::FileChange),
+    });
+    stream.durable(EventPayload::RequestOpened {
+        request: change.clone(),
+    });
+    stream.durable(EventPayload::RequestClosed {
+        withdrawal: Withdrawal::superseded(
+            &DecisionIdentity::of_request(change),
+            permissions.operation_id.clone(),
+        )
+        .expect("withdrawal"),
+    });
+    stream.durable(EventPayload::ItemCompleted {
+        item: superseded.clone(),
+    });
+    stream.durable(EventPayload::ItemStarted {
+        item: open(3, ApprovalKind::Permissions),
+    });
+    stream.durable(EventPayload::RequestOpened {
+        request: permissions.clone(),
+    });
+    stream.durable(EventPayload::ItemCompleted {
+        item: denied.clone(),
+    });
+    let expected = expectation(
+        "approvals_race",
+        &[ConformanceLeg::C3],
+        vec![
+            expect_item(&committed, &["cargo test"], &[], false),
+            expect_item(&superseded, &["cargo test"], &[], false),
+            expect_item(&denied, &["cargo test"], &[], false),
+        ],
+        &[],
+        Vec::new(),
+        TurnState::Completed,
+    );
+    (stream.completed(), expected)
+}
+
+/// C4: readable, summary and opaque reasoning. The opaque block never
+/// crosses, and Throttle's reasoning scope token is never shown.
+fn reasoning_forms() -> Built {
+    let readable = item(2, ItemStatus::Completed, common::reasoning(ReasoningForm::Readable));
+    let summary = item(3, ItemStatus::Completed, common::reasoning(ReasoningForm::Summary));
+    let opaque = item(4, ItemStatus::Completed, common::reasoning(ReasoningForm::Opaque));
+    let mut stream = Stream::new();
+    for done in [&readable, &summary, &opaque] {
+        stream.run(done.clone());
+    }
+    let expected = expectation(
+        "reasoning_forms",
+        &[ConformanceLeg::C4],
+        vec![
+            expect_item(&readable, &["Read select.rs first."], &["Then the tests."], true),
+            expect_item(&summary, &["summary"], &["Then the tests."], true),
+            expect_item(&opaque, &["opaque reasoning", "3100 bytes"], &[], true),
+        ],
+        &["scope-1"],
+        Vec::new(),
+        TurnState::Completed,
+    );
+    (stream.completed(), expected)
+}
+
+/// C5: an inline terminal block that runs, goes to the background and
+/// exits; its ANSI output stays by reference.
+fn pty_block() -> Built {
+    let done = item(13, ItemStatus::Completed, common::pty_block());
+    let ItemBody::PtyBlock(body) = &done.body else {
+        unreachable!("a pty block")
+    };
+    let mut started_body = body.clone();
+    started_body.owner_state = BackgroundOwnerState::Running;
+    started_body.exit_code = None;
+    started_body.duration_ms = None;
+    let mut background_body = started_body.clone();
+    background_body.background = true;
+    background_body.monitor = Some(common::id("monitor-1"));
+    let started = Item {
+        body: ItemBody::PtyBlock(started_body),
+        ..running(&done)
+    };
+    let background = Item {
+        body: ItemBody::PtyBlock(background_body),
+        ..running(&done)
+    };
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted { item: started });
+    stream.durable(EventPayload::ItemCheckpoint { item: background });
+    stream.durable(EventPayload::ItemCompleted { item: done.clone() });
+    let expected = expectation(
+        "pty_block",
+        &[ConformanceLeg::C5],
+        vec![expect_item(&done, &["cargo build"], &[], false)],
+        &[],
+        Vec::new(),
+        TurnState::Completed,
+    );
+    (stream.completed(), expected)
+}
+
+/// C6: an agent that completes once, an agent that was abandoned with no
+/// completion, a workflow stage and a plan card.
+fn agents_workflow() -> Built {
+    let finished = common::agent_card(BackgroundOwnerState::Completed);
+    let abandoned = AgentCard {
+        agent: AgentId(common::id("agent-2")),
+        thread: Some(ThreadId(common::id("t-child-2"))),
+        ..common::agent_card(BackgroundOwnerState::Abandoned)
+    };
+    let reviewer = item(14, ItemStatus::Completed, ItemBody::Agent(finished.clone()));
+    let lost = item(15, ItemStatus::Failed, ItemBody::Agent(abandoned.clone()));
+    let stage = item(
+        16,
+        ItemStatus::Running,
+        ItemBody::WorkflowStage(common::workflow_stage_body()),
+    );
+    let plan = item(17, ItemStatus::AwaitingInput, ItemBody::Plan(common::plan_body()));
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted { item: plan.clone() });
+    stream.durable(EventPayload::WorkflowUpdated {
+        run: common::workflow_run_view(),
+    });
+    stream.durable(EventPayload::ItemStarted { item: stage.clone() });
+    for (done, card) in [(&reviewer, &finished), (&lost, &abandoned)] {
+        let started = Item {
+            body: ItemBody::Agent(AgentCard {
+                owner_state: BackgroundOwnerState::Running,
+                served_model: None,
+                completed_at_unix_ms: None,
+                completion: None,
+                ..card.clone()
+            }),
+            ..running(done)
+        };
+        stream.started_then_completed(started, done.clone());
+        stream.durable(EventPayload::AgentUpdated {
+            agent: card.clone(),
+        });
+    }
+    let expected = expectation(
+        "agents_workflow",
+        &[ConformanceLeg::C6],
+        vec![
+            expect_item(&plan, &["Make pool selection"], &[], false),
+            expect_item(&stage, &["Implement"], &[], false),
+            expect_item(&reviewer, &["review"], &[], false),
+            expect_item(&lost, &["abandoned"], &[], false),
+        ],
+        &[],
+        Vec::new(),
+        TurnState::Completed,
+    );
+    (stream.completed(), expected)
+}
+
+/// C7: the context tree. The original item stays beside its replacement,
+/// and opaque reasoning left out is named, not shown.
+fn context_tree() -> Built {
+    let original = item(6, ItemStatus::Failed, common::failed_tool());
+    let checkpoint = item(17, ItemStatus::Completed, common::checkpoint());
+    let compaction = item(18, ItemStatus::Completed, common::compaction());
+    let edit = item(19, ItemStatus::Completed, common::context_edit());
+    let label_item = item(20, ItemStatus::Completed, common::label_body());
+    let branch = item(21, ItemStatus::Completed, common::branch_summary());
+    let omission = item(22, ItemStatus::Completed, common::omission());
+    let mut stream = Stream::new();
+    stream.run(original.clone());
+    stream.durable(EventPayload::ItemStarted {
+        item: checkpoint.clone(),
+    });
+    stream.run(compaction.clone());
+    for done in [&edit, &label_item, &branch, &omission] {
+        stream.durable(EventPayload::ItemStarted { item: done.clone() });
+    }
+    let expected = expectation(
+        "context_tree",
+        &[ConformanceLeg::C7],
+        vec![
+            expect_item(&original, &["linear.search"], &[], false),
+            expect_item(&checkpoint, &["turn_start"], &[], false),
+            expect_item(&compaction, &["Select now reads 7 days."], &[], false),
+            expect_item(&edit, &["replace"], &[], false),
+            expect_item(&label_item, &["first green build"], &[], false),
+            expect_item(&branch, &["Tried a cache"], &[], false),
+            expect_item(&omission, &["model_changed"], &[], false),
+        ],
+        &[],
+        Vec::new(),
+        TurnState::Completed,
+    );
+    (stream.completed(), expected)
+}
+
+/// C8: an artifact whose save failed keeps its exit status, and usage whose
+/// cache-write count is unknown shows as unknown, never as zero.
+fn artifacts_usage() -> Built {
+    let tool = item(5, ItemStatus::Completed, common::tool());
+    let artifact = item(23, ItemStatus::Failed, common::artifact());
+    let mut stream = Stream::new();
+    stream.run(tool.clone());
+    stream.durable(EventPayload::ItemStarted {
+        item: artifact.clone(),
+    });
+    stream.live(EventPayload::UsageUpdated {
+        report: UsageReport {
+            view: UsageView::Cumulative,
+            ..common::usage_report()
+        },
+    });
+    let expected = expectation(
+        "artifacts_usage",
+        &[ConformanceLeg::C8],
+        vec![
+            expect_item(&tool, &["shell"], &[], false),
+            expect_item(&artifact, &["unsaved", "-1"], &[], false),
+        ],
+        &[],
+        Vec::new(),
+        TurnState::Completed,
+    );
+    (stream.completed(), expected)
+}
+
+/// C9: input ownership and dispositions. A queued follow-up is delivered
+/// once; a second is cancelled when its connection closes; the connection
+/// that handed input on reads `read_only`.
+fn ownership() -> Built {
+    let follow_up = item(
+        1,
+        ItemStatus::Completed,
+        message(MessageRole::You, Some("Then update the monitor golden")),
+    );
+    let view = |n: u8, disposition: InboxDisposition| InputDispositionView {
+        operation_id: common::op(n),
+        method: MethodName::TurnQueue,
+        disposition,
+        cancel_reason: (disposition == InboxDisposition::Cancelled).then_some(CancelReason::Closed),
+        item: (disposition == InboxDisposition::Delivered).then(|| item_id(1)),
+        committed_at_unix_ms: (disposition == InboxDisposition::Delivered).then_some(T0 + 900),
+    };
+    let owner_change = |state: InputOwnership, transition: OwnershipTransition| {
+        EventPayload::InputOwnership {
+            connection: ConnectionId(common::id("conn-a")),
+            ownership: state,
+            transition,
+            cancel_reason: (transition == OwnershipTransition::Close)
+                .then_some(CancelReason::Closed),
+        }
+    };
+    let mut stream = Stream::new();
+    stream.durable(owner_change(InputOwnership::Input, OwnershipTransition::Acquire));
+    stream.durable(EventPayload::InputDisposition {
+        view: view(6, InboxDisposition::Queued),
+    });
+    stream.durable(EventPayload::InputDisposition {
+        view: view(7, InboxDisposition::Queued),
+    });
+    stream.durable(EventPayload::ItemStarted {
+        item: follow_up.clone(),
+    });
+    stream.durable(EventPayload::InputDisposition {
+        view: view(6, InboxDisposition::Delivered),
+    });
+    stream.durable(owner_change(
+        InputOwnership::ReadOnly,
+        OwnershipTransition::Transfer,
+    ));
+    stream.durable(owner_change(InputOwnership::ReadOnly, OwnershipTransition::Close));
+    stream.durable(EventPayload::InputDisposition {
+        view: view(7, InboxDisposition::Cancelled),
+    });
+    let expected = expectation(
+        "ownership",
+        &[ConformanceLeg::C9],
+        vec![expect_item(&follow_up, &["Then update the monitor golden"], &[], false)],
+        &[],
+        Vec::new(),
+        TurnState::Completed,
+    );
+    (stream.completed(), expected)
+}
+
+/// Every stream, by directory name.
+fn streams() -> Vec<(&'static str, Vec<Event>, Expectation)> {
+    let builders: [(&'static str, fn() -> Built); 9] = [
+        ("transcript", transcript),
+        ("streaming_resume", streaming_resume),
+        ("approvals_race", approvals_race),
+        ("reasoning_forms", reasoning_forms),
+        ("pty_block", pty_block),
+        ("agents_workflow", agents_workflow),
+        ("context_tree", context_tree),
+        ("artifacts_usage", artifacts_usage),
+        ("ownership", ownership),
+    ];
+    builders
+        .into_iter()
+        .map(|(name, build)| {
+        let (events, expected) = build();
+        (name, events, expected)
+    })
+    .collect()
+}
+
+/// The exact bytes of a stream's two files.
+fn files_of(events: &[Event], expected: &Expectation) -> [(&'static str, String); 2] {
+    let mut lines = String::new();
+    for event in events {
+        let message = Message::Notification(Notification::new(event.clone()));
+        // CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4
+        let bytes = encode(&message, BODY_MAX).expect("an event encodes");
+        lines.push_str(&String::from_utf8(bytes).expect("UTF-8"));
+        lines.push('\n');
+    }
+    let value = serde_json::to_value(expected).expect("expectation");
+    [("events.jsonl", lines), ("expect.json", schema::render(&value))]
+}
+
+fn write_stream(dir: &Path, files: &[(&'static str, String); 2]) {
+    fs::create_dir_all(dir).expect("create a stream directory");
+    for (name, text) in files {
+        fs::write(dir.join(name), text).expect("write a stream file");
+    }
+}
+
+#[test]
+fn the_checked_in_streams_match_the_builders() {
+    let root = conformance_dir();
+    let built: BTreeMap<&str, [(&str, String); 2]> = streams()
+        .into_iter()
+        .map(|(name, events, expected)| (name, files_of(&events, &expected)))
+        .collect();
+    assert_eq!(built.len(), 9);
+    if std::env::var_os("HV_CONFORMANCE_BLESS").is_some() {
+        if root.exists() {
+            for entry in fs::read_dir(&root).expect("read the kit") {
+                let path = entry.expect("entry").path();
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                if !built.contains_key(name) {
+                    fs::remove_dir_all(&path).expect("remove a stale stream");
+                }
+            }
+        }
+        for (name, files) in &built {
+            write_stream(&root.join(name), files);
+        }
+    }
+    if let Some(out) = std::env::var_os("HV_CONFORMANCE_OUT") {
+        for (name, files) in &built {
+            write_stream(&Path::new(&out).join(name), files);
+        }
+    }
+    let mut problems = Vec::new();
+    for (name, files) in &built {
+        for (file, text) in files {
+            match fs::read_to_string(root.join(name).join(file)) {
+                Ok(found) if found == *text => {}
+                Ok(_) => problems.push(format!("{name}/{file}: differs from its builder")),
+                Err(_) => problems.push(format!("{name}/{file}: missing")),
+            }
+        }
+    }
+    let entries = fs::read_dir(&root).map(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect::<Vec<_>>()
+    });
+    for name in entries.unwrap_or_default() {
+        if !built.contains_key(name.as_str()) {
+            problems.push(format!("{name}: stale extra stream"));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "conformance kit drift (bless with HV_CONFORMANCE_BLESS=1):\n{}",
+        problems.join("\n")
+    );
+}
+
+/// Whether events of this kind are live-only, with no cursor.
+fn live_only(payload: &EventPayload) -> bool {
+    matches!(
+        payload,
+        EventPayload::ItemDelta { .. } | EventPayload::UsageUpdated { .. }
+    )
+}
+
+/// The items of `events` after folding, in the order they first appeared.
+fn fold(events: &[Event]) -> Vec<Item> {
+    let mut order: Vec<ItemId> = Vec::new();
+    let mut latest: BTreeMap<ItemId, Item> = BTreeMap::new();
+    for event in events {
+        if let EventPayload::ItemStarted { item }
+        | EventPayload::ItemCheckpoint { item }
+        | EventPayload::ItemCompleted { item } = &event.payload
+        {
+            if !latest.contains_key(&item.id) {
+                order.push(item.id.clone());
+            }
+            latest.insert(item.id.clone(), item.clone());
+        }
+    }
+    order
+        .iter()
+        .filter_map(|id| latest.get(id).cloned())
+        .collect()
+}
+
+/// Every rule a stream and its expectation break.
+fn stream_problems(name: &str, events: &[Event], expected: &Expectation) -> Vec<String> {
+    let mut problems = Vec::new();
+    match events.first().map(|event| &event.payload) {
+        Some(EventPayload::ThreadUpdated { .. }) => {}
+        _ => problems.push(format!("{name}: the first event is not thread_updated")),
+    }
+    match events.last().map(|event| &event.payload) {
+        Some(EventPayload::TurnCompleted { .. } | EventPayload::Resync { .. }) => {}
+        _ => problems.push(format!("{name}: the last event is not turn_completed or resync")),
+    }
+    let mut last_cursor = 0u32;
+    for (index, event) in events.iter().enumerate() {
+        match (&event.cursor, live_only(&event.payload)) {
+            (Some(_), true) => problems.push(format!("{name}: live event {index} has a cursor")),
+            (None, false) => problems.push(format!("{name}: durable event {index} has no cursor")),
+            (Some(cursor), false) => {
+                let number: u32 = cursor
+                    .as_str()
+                    .trim_start_matches("c-")
+                    .parse()
+                    .unwrap_or_default();
+                if number <= last_cursor {
+                    problems.push(format!("{name}: cursor {cursor} is out of order"));
+                }
+                last_cursor = number;
+            }
+            (None, true) => {}
+        }
+    }
+    if expected.stream.as_str() != name {
+        problems.push(format!("{name}: the expectation names {}", expected.stream));
+    }
+    if expected.claims.is_empty() {
+        problems.push(format!("{name}: claims no leg"));
+    }
+    let folded = fold(events);
+    let ids: Vec<&ItemId> = folded.iter().map(|item| &item.id).collect();
+    let expected_ids: Vec<&ItemId> = expected.items.iter().map(|item| &item.item).collect();
+    if ids != expected_ids {
+        problems.push(format!(
+            "{name}: expected items {expected_ids:?}, the fold shows {ids:?}"
+        ));
+    }
+    let declaration = presentation();
+    for want in &expected.items {
+        let Some(found) = folded.iter().find(|item| item.id == want.item) else {
+            continue;
+        };
+        if found.body.kind() != want.kind || found.status != want.status {
+            problems.push(format!("{name}: {} kind or status differs", want.item));
+        }
+        if found.actions != want.actions {
+            problems.push(format!("{name}: {} actions differ", want.item));
+        }
+        let declared = declaration.declaration(want.kind).expect("declared");
+        if !declared.statuses.contains(&want.status) {
+            problems.push(format!("{name}: {} status is not declared", want.item));
+        }
+        if want.must_show.is_empty() {
+            problems.push(format!("{name}: {} has nothing to show", want.item));
+        }
+    }
+    for gap in &expected.gaps {
+        if !ids.contains(&gap) {
+            problems.push(format!("{name}: gap {gap} names no item"));
+        }
+    }
+    // Hidden text is in the stream, so its check is never vacuous.
+    let bytes: String = events
+        .iter()
+        .map(|event| serde_json::to_string(event).expect("event"))
+        .collect();
+    for hidden in &expected.hidden_text {
+        if !bytes.contains(hidden.as_str()) {
+            problems.push(format!("{name}: hidden text {hidden} is not in the stream"));
+        }
+    }
+    problems
+}
+
+#[test]
+fn every_stream_keeps_the_kit_rules() {
+    let mut problems = Vec::new();
+    let mut claimed = BTreeSet::new();
+    for (name, events, expected) in streams() {
+        problems.extend(stream_problems(name, &events, &expected));
+        claimed.extend(expected.claims.iter().copied());
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    let all: BTreeSet<ConformanceLeg> = ConformanceLeg::ALL.iter().copied().collect();
+    assert_eq!(claimed, all, "every leg has a stream");
+}
+
+/// The rules catch a planted stream: a missing first event, a cursor on a
+/// delta, an expectation naming an absent item and a status flipped.
+#[test]
+fn the_kit_rules_catch_a_planted_stream() {
+    let (mut events, mut expected) = streaming_resume();
+    events.remove(0);
+    if let Some(delta) = events
+        .iter_mut()
+        .find(|event| matches!(event.payload, EventPayload::ItemDelta { .. }))
+    {
+        delta.cursor = Some(cursor(99));
+    }
+    let mut items = expected.items.clone().into_inner();
+    items[0].status = ItemStatus::Completed;
+    items.push(ItemExpectation {
+        item: item_id(99),
+        ..items[0].clone()
+    });
+    expected.items = BoundedVec::new(items).expect("items");
+    let problems = stream_problems("streaming_resume", &events, &expected);
+    for wanted in [
+        "streaming_resume: the first event is not thread_updated",
+        "streaming_resume: live event 2 has a cursor",
+        "streaming_resume: i-11 kind or status differs",
+    ] {
+        assert!(
+            problems.iter().any(|problem| problem == wanted),
+            "missed {wanted}: {problems:?}"
+        );
+    }
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.starts_with("streaming_resume: expected items")),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn every_line_and_expectation_decodes_strictly() {
+    for (name, events, expected) in streams() {
+        let [(_, lines), (_, expect_json)] = files_of(&events, &expected);
+        let mut decoded = Vec::new();
+        for line in lines.lines() {
+            // CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4
+            let notification =
+                decode_notification(line.as_bytes(), BODY_MAX).unwrap_or_else(|error| {
+                    panic!("{name}: {error}")
+                });
+            decoded.push(notification.params);
+        }
+        assert_eq!(decoded, events, "{name}");
+        let back: Expectation = decode_document(expect_json.as_bytes(), BODY_MAX)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(back, expected, "{name}");
+    }
+}

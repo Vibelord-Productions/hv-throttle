@@ -7,9 +7,12 @@
 //! `turn/{start,steer,interrupt}`, `request/answer`, `events/subscribe`) are
 //! the base set. The thread methods (`thread/{fork,list,archive,page_from,
 //! update}`), `turn/queue`, input ownership (`input/{acquire,release,
-//! transfer,status}`) and `connection/close` are added by name, each a
-//! capability a client negotiates at `initialize`. The engine sends five
-//! server requests (`approval/command`, `approval/fileChange`,
+//! transfer,status}`), `connection/close`, `review/start`, delegated agents
+//! (`agent/*`), workflow runs (`workflow/*`), the model catalog
+//! (`model/*`), run usage (`usage/read`) and the extension views
+//! (`skills/list`, `mcp/status`, `hooks/list`) are added by name, each
+//! needing a capability a client negotiates at `initialize`. The engine
+//! sends five server requests (`approval/command`, `approval/fileChange`,
 //! `approval/permissions`, `input/request`, `mcp/elicitation`) and streams
 //! the item log as `event` notifications. Every item carries its engine,
 //! requested and served model reference, request class, usage, timing and
@@ -30,10 +33,16 @@
 //! [`schema`] exports the message schemas inside the lanes2 schema subset
 //! (bounded strings with `x-lanes-max-bytes` and `x-lanes-alphabet`, no
 //! maps), and [`registration`] builds the `lanes.conversation-protocols/1`
-//! row with the export's digest (HC-3 item 3).
+//! row with the export's digest (HC-3 item 3). [`exec`] is the `rocket
+//! exec` JSONL contract (PRD RKT-RT-8), and [`conformance`] the conformance
+//! kit's expectation document (section 5B.22 rule 6).
 
 pub mod agent;
+pub mod catalog;
 pub mod codec;
+pub mod conformance;
+pub mod exec;
+pub mod extensions;
 pub mod ids;
 pub mod input;
 pub mod item;
@@ -52,6 +61,10 @@ pub mod workflow;
 pub use crate::ident::*;
 pub use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, RiskFlag, WireEnum};
 pub use agent::*;
+pub use catalog::*;
+pub use conformance::*;
+pub use exec::*;
+pub use extensions::*;
 pub use ids::*;
 pub use input::*;
 pub use item::*;

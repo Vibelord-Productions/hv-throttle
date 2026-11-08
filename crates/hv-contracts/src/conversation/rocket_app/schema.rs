@@ -20,6 +20,10 @@ use serde_json::{Map, Value, json};
 
 use super::JSONRPC;
 use super::agent::{AgentCard, ConsequenceClass, Isolation};
+use super::catalog::{ModelCapabilities, ModelEntry};
+use super::conformance::{ConformanceLeg, Expectation, ItemExpectation, Role};
+use super::exec::{ExecLine, ExecResult, ExitReason, HeadlessHandling};
+use super::extensions::{DiscoveryEmptyReason, HookEntry, McpServerStatus, SkillEntry};
 use super::ids::{AgentId, ConnectionId, Cursor, ItemId, RequestId, RunId, ThreadId, TurnId};
 use super::input::{
     BackgroundOwnerState, CancelReason, CloseMode, InboxDisposition, InputOwnership,
@@ -34,14 +38,20 @@ use super::item::{
     ToolBody,
 };
 use super::method::{
-    BranchScope, ConnectionCloseParams, ConnectionCloseResult, Event, EventPayload,
+    AgentInterruptParams, AgentListParams, AgentListResult, AgentResult, AgentSendParams,
+    AgentSendResult, AgentSpawnParams, AgentWaitParams, AgentWaitResult, BranchScope,
+    ConnectionCloseParams, ConnectionCloseResult, Event, EventPayload, HooksListResult,
     InitializeParams, InitializeResult, InputAcquireParams, InputDispositionView,
     InputOwnershipResult, InputStatusParams, InputTransferParams, ItemPageParams, ItemPageResult,
-    MethodName, PageDirection, Params, ResultBody, SubscribeParams, SubscribeResult,
-    ThreadArchiveParams, ThreadForkParams, ThreadForkResult, ThreadListParams, ThreadListResult,
-    ThreadPageFromParams, ThreadReadParams, ThreadReadResult, ThreadResult, ThreadResumeParams,
-    ThreadStartParams, ThreadSummary, ThreadUpdateParams, TurnInterruptParams, TurnQueueResult,
-    TurnResult, TurnStartParams, TurnSteerParams,
+    McpStatusResult, MethodName, ModelCapabilitiesParams, ModelListParams, ModelListResult,
+    PageDirection, Params, ResultBody, ReviewScope, ReviewStartParams, SkillsListResult,
+    SubscribeParams, SubscribeResult, ThreadArchiveParams, ThreadForkParams, ThreadForkResult,
+    ThreadListParams, ThreadListResult, ThreadPageFromParams, ThreadReadParams, ThreadReadResult,
+    ThreadResult, ThreadResumeParams, ThreadScopeParams, ThreadStartParams, ThreadSummary,
+    ThreadUpdateParams, TurnInterruptParams, TurnQueueResult, TurnResult, TurnStartParams,
+    TurnSteerParams, UsageReadParams, WorkflowListParams, WorkflowListResult, WorkflowResult,
+    WorkflowResumeParams, WorkflowSaveParams, WorkflowSaveResult, WorkflowStartParams,
+    WorkflowStatusParams,
 };
 use super::outcome::TurnOutcome;
 use super::presentation::{KindDeclaration, Presentation, presentation};
@@ -52,15 +62,18 @@ use super::request::{
     ServerRequestPayload, Withdrawal,
 };
 use super::rpc::{ErrorData, ErrorResponse, JsonRpcTag, Notification, Request, Response, RpcError};
-use super::telemetry::TokenUsage;
+use super::telemetry::{ClassUsage, Coverage, TokenUsage, UsageReport, UsageView};
 use super::thread::{Lineage, Thread, Turn};
-use super::workflow::{PlanBody, PlanStage, StageState, WorkflowStageBody};
+use super::workflow::{
+    PlanBody, PlanStage, StageState, WorkflowRunState, WorkflowRunView, WorkflowSource,
+    WorkflowStageBody,
+};
 use crate::ident::{
     BoundedVec, Content, DIGEST_BYTES, Digest, Generation, Id, LIST_MAX, Label, Limit, Name,
     OPERATION_ID_BYTES, Opaque, OperationId, PAGE_MAX_ITEMS, PROMPT_OPTIONS_MAX, Revision,
     ShortText, TABLE_COLUMNS_MAX, Text, Token,
 };
-use crate::model::{ModelRef, RequestClass, WireEnum};
+use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
 
 pub use crate::ident::{ALPHABET_PAYLOAD_DIGEST, ALPHABET_TEXT, ALPHABET_TOKEN};
 
@@ -181,9 +194,11 @@ pub fn document<T: WireDocument>() -> (String, Value) {
 /// four frames, then the event, item, thread, turn, turn outcome, server
 /// request, answer and withdrawal documents, then the input disposition and
 /// decision identity documents, then the agent card, workflow stage, plan
-/// and presentation documents. The frame documents embed every method's
-/// parameters and results, so a decoder generated from `rpc_request`
-/// decodes every method.
+/// and presentation documents, then the workflow run, model entry, model
+/// capabilities and usage report documents, then the `rocket exec` line and
+/// result documents and the conformance expectation document. The frame
+/// documents embed every method's parameters and results, so a decoder
+/// generated from `rpc_request` decodes every method.
 pub fn documents() -> Vec<(String, Value)> {
     vec![
         document::<Request>(),
@@ -204,6 +219,13 @@ pub fn documents() -> Vec<(String, Value)> {
         document::<WorkflowStageBody>(),
         document::<PlanBody>(),
         document::<Presentation>(),
+        document::<WorkflowRunView>(),
+        document::<ModelEntry>(),
+        document::<ModelCapabilities>(),
+        document::<UsageReport>(),
+        document::<ExecLine>(),
+        document::<ExecResult>(),
+        document::<Expectation>(),
     ]
 }
 
@@ -433,6 +455,14 @@ wire_enum_schemas!(
     ContextEditor,
     OmissionReason,
     ArtifactState,
+    WorkflowRunState,
+    UsageView,
+    Coverage,
+    DiscoveryEmptyReason,
+    ExitReason,
+    HeadlessHandling,
+    Role,
+    ConformanceLeg,
 );
 
 macro_rules! document {
@@ -465,6 +495,13 @@ document!(
     WorkflowStageBody => "workflow_stage", "Workflow stage";
     PlanBody => "plan", "Plan card";
     Presentation => "presentation", "Presentation declaration";
+    WorkflowRunView => "workflow_run", "Workflow run";
+    ModelEntry => "model_entry", "Model entry";
+    ModelCapabilities => "model_capabilities", "Model capabilities";
+    UsageReport => "usage_report", "Usage report";
+    ExecLine => "exec_line", "rocket exec line";
+    ExecResult => "exec_result", "rocket exec result";
+    Expectation => "conformance_expectation", "Conformance expectation";
 );
 
 // Model.
@@ -1181,6 +1218,23 @@ fn params_schema(method: MethodName) -> Option<Value> {
         MethodName::InputTransfer => InputTransferParams::schema(),
         MethodName::InputStatus => InputStatusParams::schema(),
         MethodName::ConnectionClose => ConnectionCloseParams::schema(),
+        MethodName::ReviewStart => ReviewStartParams::schema(),
+        MethodName::AgentSpawn => AgentSpawnParams::schema(),
+        MethodName::AgentSend => AgentSendParams::schema(),
+        MethodName::AgentWait => AgentWaitParams::schema(),
+        MethodName::AgentInterrupt => AgentInterruptParams::schema(),
+        MethodName::AgentList => AgentListParams::schema(),
+        MethodName::WorkflowStart => WorkflowStartParams::schema(),
+        MethodName::WorkflowStatus => WorkflowStatusParams::schema(),
+        MethodName::WorkflowResume | MethodName::WorkflowCancel => WorkflowResumeParams::schema(),
+        MethodName::WorkflowList => WorkflowListParams::schema(),
+        MethodName::WorkflowSave => WorkflowSaveParams::schema(),
+        MethodName::ModelList => ModelListParams::schema(),
+        MethodName::ModelCapabilities => ModelCapabilitiesParams::schema(),
+        MethodName::UsageRead => UsageReadParams::schema(),
+        MethodName::SkillsList | MethodName::McpStatus | MethodName::HooksList => {
+            ThreadScopeParams::schema()
+        }
         MethodName::ApprovalCommand
         | MethodName::ApprovalFileChange
         | MethodName::ApprovalPermissions
@@ -1212,6 +1266,23 @@ fn result_schema(method: MethodName) -> Option<Value> {
         }
         MethodName::InputStatus => InputDispositionView::schema(),
         MethodName::ConnectionClose => ConnectionCloseResult::schema(),
+        MethodName::ReviewStart => TurnResult::schema(),
+        MethodName::AgentSpawn | MethodName::AgentInterrupt => AgentResult::schema(),
+        MethodName::AgentSend => AgentSendResult::schema(),
+        MethodName::AgentWait => AgentWaitResult::schema(),
+        MethodName::AgentList => AgentListResult::schema(),
+        MethodName::WorkflowStart
+        | MethodName::WorkflowStatus
+        | MethodName::WorkflowResume
+        | MethodName::WorkflowCancel => WorkflowResult::schema(),
+        MethodName::WorkflowList => WorkflowListResult::schema(),
+        MethodName::WorkflowSave => WorkflowSaveResult::schema(),
+        MethodName::ModelList => ModelListResult::schema(),
+        MethodName::ModelCapabilities => ModelCapabilities::schema(),
+        MethodName::UsageRead => UsageReport::schema(),
+        MethodName::SkillsList => SkillsListResult::schema(),
+        MethodName::McpStatus => McpStatusResult::schema(),
+        MethodName::HooksList => HooksListResult::schema(),
         MethodName::ApprovalCommand
         | MethodName::ApprovalFileChange
         | MethodName::ApprovalPermissions
@@ -1447,6 +1518,18 @@ impl WireSchema for EventPayload {
                         required::<OwnershipTransition>("transition"),
                         required_nullable::<CancelReason>("cancel_reason"),
                     ]),
+                ),
+                (
+                    "agent_updated",
+                    object(vec![required::<AgentCard>("agent")]),
+                ),
+                (
+                    "workflow_updated",
+                    object(vec![required::<WorkflowRunView>("run")]),
+                ),
+                (
+                    "usage_updated",
+                    object(vec![required::<UsageReport>("report")]),
                 ),
             ],
         )
@@ -1698,6 +1781,519 @@ impl WireSchema for ConnectionCloseResult {
             required::<ConnectionId>("connection"),
             required::<CloseMode>("mode"),
             required::<u32>("queued"),
+        ])
+    }
+}
+
+// Review, agents and workflows.
+
+impl WireSchema for ReviewScope {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![
+                ("uncommitted", empty()),
+                ("commit", object(vec![required::<Id>("sha")])),
+                (
+                    "range",
+                    object(vec![required::<Id>("base"), required::<Id>("head")]),
+                ),
+                (
+                    "paths",
+                    object(vec![required::<BoundedVec<Label, LIST_MAX>>("paths")]),
+                ),
+            ],
+        )
+    }
+}
+
+impl WireSchema for ReviewStartParams {
+    fn schema() -> Value {
+        object(vec![
+            required::<OperationId>("operation_id"),
+            required::<ThreadId>("thread"),
+            required::<Revision>("expected_revision"),
+            required::<Generation>("expected_generation"),
+            required::<ReviewScope>("scope"),
+            required_nullable::<ShortText>("instructions"),
+            required_nullable::<ModelRef>("model"),
+            required_nullable::<Name>("effort"),
+        ])
+    }
+}
+
+impl WireSchema for AgentSpawnParams {
+    fn schema() -> Value {
+        object(vec![
+            required::<OperationId>("operation_id"),
+            required::<ThreadId>("thread"),
+            required::<Generation>("expected_generation"),
+            required::<Name>("role"),
+            required::<Content>("task"),
+            required_nullable::<ConsequenceClass>("consequence"),
+            required_nullable::<Name>("task_class"),
+            required_nullable::<ModelRef>("model"),
+            required_nullable::<crate::model::Engine>("engine"),
+            required_nullable::<Name>("effort"),
+            required::<Isolation>("isolation"),
+            required_nullable::<u64>("budget_tokens"),
+        ])
+    }
+}
+
+impl WireSchema for AgentResult {
+    fn schema() -> Value {
+        object(vec![required::<AgentCard>("agent")])
+    }
+}
+
+impl WireSchema for AgentSendParams {
+    fn schema() -> Value {
+        object(vec![
+            required::<OperationId>("operation_id"),
+            required::<AgentId>("agent"),
+            required::<Generation>("expected_generation"),
+            required::<Content>("text"),
+        ])
+    }
+}
+
+impl WireSchema for AgentSendResult {
+    fn schema() -> Value {
+        object(vec![
+            required::<AgentId>("agent"),
+            required::<InboxDisposition>("disposition"),
+            required_nullable::<ItemId>("item"),
+        ])
+    }
+}
+
+impl WireSchema for AgentWaitParams {
+    fn schema() -> Value {
+        object(vec![
+            required::<AgentId>("agent"),
+            required::<u64>("bound_ms"),
+        ])
+    }
+}
+
+impl WireSchema for AgentWaitResult {
+    fn schema() -> Value {
+        object(vec![
+            required::<AgentCard>("agent"),
+            required::<bool>("settled"),
+        ])
+    }
+}
+
+impl WireSchema for AgentInterruptParams {
+    fn schema() -> Value {
+        object(vec![
+            required::<OperationId>("operation_id"),
+            required::<AgentId>("agent"),
+            required::<Generation>("expected_generation"),
+        ])
+    }
+}
+
+impl WireSchema for AgentListParams {
+    fn schema() -> Value {
+        object(vec![
+            required::<ThreadId>("thread"),
+            required::<bool>("include_finished"),
+        ])
+    }
+}
+
+impl WireSchema for AgentListResult {
+    fn schema() -> Value {
+        object(vec![required::<BoundedVec<AgentCard, PAGE_MAX_ITEMS>>(
+            "agents",
+        )])
+    }
+}
+
+impl WireSchema for WorkflowSource {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![
+                ("script", object(vec![required::<Label>("path")])),
+                ("template", object(vec![required::<Name>("name")])),
+                (
+                    "goal",
+                    object(vec![
+                        required::<ShortText>("text"),
+                        required_nullable::<Name>("preset"),
+                    ]),
+                ),
+            ],
+        )
+    }
+}
+
+impl WireSchema for WorkflowRunView {
+    fn schema() -> Value {
+        object(vec![
+            required::<RunId>("run"),
+            required::<ThreadId>("thread"),
+            required::<WorkflowRunState>("state"),
+            required_nullable::<ItemId>("plan"),
+            required::<Revision>("plan_revision"),
+            required::<BoundedVec<WorkflowStageBody, PAGE_MAX_ITEMS>>("stages"),
+            required_nullable::<u64>("started_at_unix_ms"),
+            required_nullable::<u64>("completed_at_unix_ms"),
+            required_nullable::<TurnOutcome>("outcome"),
+            required_nullable::<RunId>("lineage"),
+        ])
+    }
+}
+
+impl WireSchema for WorkflowStartParams {
+    fn schema() -> Value {
+        object(vec![
+            required::<OperationId>("operation_id"),
+            required::<ThreadId>("thread"),
+            required::<Generation>("expected_generation"),
+            required::<WorkflowSource>("source"),
+            required::<BoundedVec<Label, LIST_MAX>>("args"),
+            required::<bool>("plan_only"),
+        ])
+    }
+}
+
+impl WireSchema for WorkflowResult {
+    fn schema() -> Value {
+        object(vec![required::<WorkflowRunView>("run")])
+    }
+}
+
+impl WireSchema for WorkflowStatusParams {
+    fn schema() -> Value {
+        object(vec![required::<RunId>("run")])
+    }
+}
+
+impl WireSchema for WorkflowResumeParams {
+    fn schema() -> Value {
+        object(vec![
+            required::<OperationId>("operation_id"),
+            required::<RunId>("run"),
+            required::<Generation>("expected_generation"),
+        ])
+    }
+}
+
+impl WireSchema for WorkflowListParams {
+    fn schema() -> Value {
+        object(vec![
+            required_nullable::<ThreadId>("thread"),
+            required_nullable::<RunId>("after"),
+            required::<Limit<PAGE_MAX_ITEMS>>("limit"),
+            required::<bool>("include_finished"),
+        ])
+    }
+}
+
+impl WireSchema for WorkflowListResult {
+    fn schema() -> Value {
+        object(vec![
+            required::<BoundedVec<WorkflowRunView, PAGE_MAX_ITEMS>>("runs"),
+            required_nullable::<RunId>("next"),
+        ])
+    }
+}
+
+impl WireSchema for WorkflowSaveParams {
+    fn schema() -> Value {
+        object(vec![
+            required::<OperationId>("operation_id"),
+            required::<RunId>("run"),
+            required::<Label>("path"),
+        ])
+    }
+}
+
+impl WireSchema for WorkflowSaveResult {
+    fn schema() -> Value {
+        object(vec![
+            required::<RunId>("run"),
+            required::<Label>("path"),
+            required::<Revision>("plan_revision"),
+            required::<Digest>("digest"),
+        ])
+    }
+}
+
+// The catalog, usage and extension views.
+
+impl WireSchema for ModelEntry {
+    fn schema() -> Value {
+        object(vec![
+            required::<ModelRef>("model"),
+            required::<Label>("display"),
+            required::<Name>("provider"),
+            required::<BoundedVec<Name, LIST_MAX>>("aliases"),
+            required::<bool>("qualified"),
+            required_nullable::<Id>("qualification"),
+            required_nullable::<ShortText>("why_not"),
+            required_nullable::<bool>("admitted"),
+            required_nullable::<Name>("pinned_by"),
+        ])
+    }
+}
+
+impl WireSchema for ModelCapabilities {
+    fn schema() -> Value {
+        object(vec![
+            required::<ModelRef>("model"),
+            required_nullable::<u64>("context_window"),
+            required_nullable::<u64>("max_output_tokens"),
+            required::<BoundedVec<ReasoningForm, LIST_MAX>>("reasoning_forms"),
+            required::<BoundedVec<Name, LIST_MAX>>("efforts"),
+            required::<Name>("wire_family"),
+            required::<bool>("tools"),
+            required::<bool>("vision"),
+            required::<u64>("as_of_unix_ms"),
+        ])
+    }
+}
+
+impl WireSchema for ModelListParams {
+    fn schema() -> Value {
+        object(vec![
+            required_nullable::<Name>("pool"),
+            required::<bool>("include_unqualified"),
+        ])
+    }
+}
+
+impl WireSchema for ModelListResult {
+    fn schema() -> Value {
+        object(vec![
+            required::<BoundedVec<ModelEntry, PAGE_MAX_ITEMS>>("models"),
+            required::<u64>("as_of_unix_ms"),
+            required::<Name>("source"),
+        ])
+    }
+}
+
+impl WireSchema for ModelCapabilitiesParams {
+    fn schema() -> Value {
+        object(vec![required::<ModelRef>("model")])
+    }
+}
+
+impl WireSchema for UsageReadParams {
+    fn schema() -> Value {
+        object(vec![
+            required::<ThreadId>("thread"),
+            required::<UsageView>("view"),
+            required_nullable::<TurnId>("turn"),
+        ])
+    }
+}
+
+impl WireSchema for ClassUsage {
+    fn schema() -> Value {
+        object(vec![
+            required::<RequestClass>("request_class"),
+            required::<u64>("calls"),
+            required::<TokenUsage>("tokens"),
+        ])
+    }
+}
+
+impl WireSchema for UsageReport {
+    fn schema() -> Value {
+        object(vec![
+            required::<ThreadId>("thread"),
+            required::<UsageView>("view"),
+            required::<Coverage>("coverage"),
+            required::<TokenUsage>("tokens"),
+            required::<BoundedVec<ClassUsage, LIST_MAX>>("by_class"),
+            required_nullable::<u64>("context_used_tokens"),
+            required_nullable::<u64>("context_window"),
+            required_nullable::<u32>("cache_read_share_permille"),
+            required::<u64>("as_of_unix_ms"),
+            required::<bool>("stale"),
+        ])
+    }
+}
+
+impl WireSchema for ThreadScopeParams {
+    fn schema() -> Value {
+        object(vec![required::<ThreadId>("thread")])
+    }
+}
+
+impl WireSchema for SkillEntry {
+    fn schema() -> Value {
+        object(vec![
+            required::<Name>("name"),
+            required::<Label>("root"),
+            required::<Digest>("digest"),
+            required_nullable::<ShortText>("description"),
+            required::<bool>("visible"),
+            required::<bool>("enabled"),
+        ])
+    }
+}
+
+impl WireSchema for SkillsListResult {
+    fn schema() -> Value {
+        object(vec![required::<BoundedVec<SkillEntry, PAGE_MAX_ITEMS>>(
+            "skills",
+        )])
+    }
+}
+
+impl WireSchema for McpServerStatus {
+    fn schema() -> Value {
+        object(vec![
+            required::<Name>("server"),
+            required::<Name>("transport"),
+            required::<Generation>("generation"),
+            required::<bool>("connected"),
+            required::<u32>("tools"),
+            required_nullable::<DiscoveryEmptyReason>("discovery_empty_reason"),
+            required_nullable::<u64>("tool_list_cached_until_unix_ms"),
+            required_nullable::<McpCallOutcome>("last_call_outcome"),
+            required_nullable::<bool>("authorized"),
+        ])
+    }
+}
+
+impl WireSchema for McpStatusResult {
+    fn schema() -> Value {
+        object(vec![required::<BoundedVec<McpServerStatus, LIST_MAX>>(
+            "servers",
+        )])
+    }
+}
+
+impl WireSchema for HookEntry {
+    fn schema() -> Value {
+        object(vec![
+            required::<Name>("event"),
+            required::<Label>("source"),
+            required_nullable::<Label>("matcher"),
+            required::<Name>("kind"),
+            required::<bool>("blocking"),
+            required::<bool>("enabled"),
+        ])
+    }
+}
+
+impl WireSchema for HooksListResult {
+    fn schema() -> Value {
+        object(vec![
+            required::<BoundedVec<HookEntry, PAGE_MAX_ITEMS>>("hooks"),
+            required_nullable::<u64>("stop_limit"),
+        ])
+    }
+}
+
+// `rocket exec`.
+
+/// An exec line's `v` is always the stream version.
+impl WireSchema for ExecLine {
+    fn schema() -> Value {
+        object(vec![
+            required_schema("v", json!({ "const": super::exec::EXEC_STREAM_VERSION })),
+            required::<u64>("seq"),
+            required::<u64>("at_unix_ms"),
+            required_schema("payload", exec_payload_schema()),
+        ])
+    }
+}
+
+fn exec_payload_schema() -> Value {
+    tagged(
+        "kind",
+        "body",
+        vec![
+            (
+                "started",
+                object(vec![
+                    required::<ThreadId>("thread"),
+                    required::<TurnId>("turn"),
+                    required::<Generation>("generation"),
+                    required_nullable::<ModelRef>("requested_model"),
+                    required::<u64>("wait_bound_s"),
+                ]),
+            ),
+            ("event", object(vec![required::<Event>("event")])),
+            (
+                "request",
+                object(vec![
+                    required::<ServerRequest>("request"),
+                    required::<HeadlessHandling>("handling"),
+                ]),
+            ),
+            (
+                "output",
+                object(vec![
+                    required::<Content>("text"),
+                    required::<bool>("truncated"),
+                    required::<ItemId>("item"),
+                ]),
+            ),
+            ("result", object(vec![required::<ExecResult>("result")])),
+        ],
+    )
+}
+
+impl WireSchema for ExecResult {
+    fn schema() -> Value {
+        object(vec![
+            required::<TurnOutcome>("outcome"),
+            required_schema(
+                "exit_code",
+                json!({ "type": "integer", "minimum": 0, "maximum": 255 }),
+            ),
+            required_nullable::<ExitReason>("reason"),
+            required::<ThreadId>("thread"),
+            required::<u32>("turns"),
+            required_nullable::<ItemId>("final_item"),
+            required_nullable::<bool>("structured_output_valid"),
+            required_nullable::<u32>("output_schema_attempts"),
+            required_nullable::<UsageReport>("usage"),
+            required::<BoundedVec<OperationId, LIST_MAX>>("unresolved_effects"),
+            required_nullable::<ItemId>("partial_item"),
+        ])
+    }
+}
+
+// The conformance kit.
+
+impl WireSchema for Expectation {
+    fn schema() -> Value {
+        object(vec![
+            required::<Name>("stream"),
+            required::<BoundedVec<ConformanceLeg, LIST_MAX>>("claims"),
+            required::<BoundedVec<ItemExpectation, PAGE_MAX_ITEMS>>("items"),
+            required::<BoundedVec<Label, LIST_MAX>>("hidden_text"),
+            required::<BoundedVec<ItemId, LIST_MAX>>("gaps"),
+            required::<super::thread::TurnState>("final_turn_state"),
+        ])
+    }
+}
+
+impl WireSchema for ItemExpectation {
+    fn schema() -> Value {
+        object(vec![
+            required::<ItemId>("item"),
+            required::<ItemKind>("kind"),
+            required::<super::item::ItemStatus>("status"),
+            required_nullable::<Role>("status_role"),
+            required::<BoundedVec<Label, LIST_MAX>>("must_show"),
+            required::<BoundedVec<Label, LIST_MAX>>("must_hide"),
+            required::<bool>("collapsed_by_default"),
+            required::<BoundedVec<ActionId, LIST_MAX>>("actions"),
+            required::<BoundedVec<crate::model::RiskFlag, LIST_MAX>>("risk_flags"),
         ])
     }
 }
