@@ -2627,6 +2627,12 @@ mod tests {
             ("src/forwarder.rs", include_str!("forwarder.rs")),
             ("src/quota.rs", include_str!("quota.rs")),
             ("src/pricing.rs", include_str!("pricing.rs")),
+            // The rate-free half of the donor's pricing.rs moved to
+            // `hv-contracts::money` (HVT-EDGE-03); it stays under this scan.
+            (
+                "hv-contracts/src/money.rs",
+                include_str!("../../hv-contracts/src/money.rs"),
+            ),
             ("src/codex_retry.rs", include_str!("codex_retry.rs")),
             (
                 "src/codex_entitlement.rs",

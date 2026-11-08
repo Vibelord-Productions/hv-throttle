@@ -9,6 +9,8 @@
 //!   only writer will be `hv-control::profile` (HVT-DUP-02);
 //! * [`command`], the typed command descriptors generated from the registry
 //!   and the handler port that connects an ActionId to its owner (A03);
+//! * [`money`], the money types and arithmetic over supplied integer rates
+//!   (HVT-EDGE-03), whose rate source is the inference domain's price table;
 //! * [`ident`], bounded wire strings, lists and the identities every contract
 //!   shares (the lanes2 bounds and alphabets);
 //! * [`model`], model references, engine kinds, request classes and the other
@@ -26,4 +28,6 @@ pub mod command;
 pub mod conversation;
 pub mod ident;
 pub mod model;
+pub mod money;
+pub mod ports;
 pub mod settings;
