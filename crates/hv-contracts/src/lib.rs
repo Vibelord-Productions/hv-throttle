@@ -24,10 +24,12 @@
 #![deny(clippy::disallowed_methods)]
 #![forbid(unsafe_code)]
 
+pub mod attempt;
 pub mod command;
 pub mod conversation;
 pub mod ident;
 pub mod model;
 pub mod money;
 pub mod ports;
+pub mod refusal;
 pub mod settings;
