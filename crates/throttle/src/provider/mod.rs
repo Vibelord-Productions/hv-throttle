@@ -1915,6 +1915,77 @@ mod tests {
         }
     }
 
+    /// HVT-EDGE-07 (b): each slot records its window's DECLARED duration and
+    /// the backend's own label, so the monitor names a daily or weekly window
+    /// from the source. The labels follow their windows through the collision
+    /// rule. Twin: an undeclared (or zero) duration stays `None`, never the
+    /// 5h/7d default the clamp uses, and Anthropic records carry neither.
+    #[test]
+    fn codex_slots_record_declared_duration_and_backend_label() {
+        use axum::http::HeaderMap;
+        let mut h = HeaderMap::new();
+        h.insert("x-codex-primary-used-percent", "70".parse().unwrap());
+        h.insert("x-codex-primary-window-minutes", "1440".parse().unwrap());
+        h.insert("x-codex-secondary-used-percent", "40".parse().unwrap());
+        h.insert("x-codex-secondary-window-minutes", "10080".parse().unwrap());
+        let info = Provider::OpenAI.parse_rate_limits(&h).unwrap();
+        assert_eq!(info.utilization_5h, Some(0.7), "the shorter window");
+        assert_eq!(info.window_secs_5h, Some(86_400));
+        assert_eq!(info.window_label_5h.as_deref(), Some("primary"));
+        assert_eq!(info.utilization_7d, Some(0.4), "the longer window");
+        assert_eq!(info.window_secs_7d, Some(604_800));
+        assert_eq!(info.window_label_7d.as_deref(), Some("secondary"));
+
+        // Position does not matter: each label follows its window.
+        let now_ms = 1_700_000_000_000_u64;
+        let daily = super::CodexWindow {
+            util: 0.2,
+            window_secs: Some(86_400),
+            reset_at: None,
+        };
+        let weekly = super::CodexWindow {
+            util: 0.9,
+            window_secs: Some(604_800),
+            reset_at: None,
+        };
+        let swapped = super::codex_rate_limit_info(
+            Some(now_ms),
+            now_ms,
+            Some(weekly),
+            Some(daily),
+            crate::state::CodexLimitSignal::ExplicitNotLimited,
+        );
+        assert_eq!(swapped.window_secs_7d, Some(604_800));
+        assert_eq!(swapped.window_label_7d.as_deref(), Some("primary"));
+        assert_eq!(swapped.window_secs_5h, Some(86_400));
+        assert_eq!(swapped.window_label_5h.as_deref(), Some("secondary"));
+
+        let mut undeclared = HeaderMap::new();
+        undeclared.insert("x-codex-primary-used-percent", "50".parse().unwrap());
+        undeclared.insert("x-codex-secondary-used-percent", "20".parse().unwrap());
+        undeclared.insert("x-codex-secondary-window-minutes", "0".parse().unwrap());
+        let info = Provider::OpenAI.parse_rate_limits(&undeclared).unwrap();
+        assert_eq!(info.utilization_5h, Some(0.5));
+        assert_eq!(info.window_secs_5h, None, "never the 5h default");
+        assert_eq!(info.window_label_5h.as_deref(), Some("primary"));
+        assert_eq!(info.utilization_7d, Some(0.2));
+        assert_eq!(
+            info.window_secs_7d, None,
+            "a declared zero is no duration, never the 7d default"
+        );
+        assert_eq!(info.window_label_7d.as_deref(), Some("secondary"));
+
+        let mut anthropic = HeaderMap::new();
+        anthropic.insert(
+            "anthropic-ratelimit-unified-5h-utilization",
+            "0.3".parse().unwrap(),
+        );
+        let info = Provider::Anthropic.parse_rate_limits(&anthropic).unwrap();
+        assert_eq!(info.utilization_5h, Some(0.3));
+        assert_eq!(info.window_secs_5h, None);
+        assert_eq!(info.window_label_5h, None);
+    }
+
     /// The reached-type header names no window. It must bench the SATURATED
     /// one, not freeze an account on a barely-used weekly window.
     #[test]

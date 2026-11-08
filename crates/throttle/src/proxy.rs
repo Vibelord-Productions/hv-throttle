@@ -195,17 +195,6 @@ fn fable_governor_armed(s: &AppState) -> bool {
         .unwrap_or(traffic_for_pool(&s.config, &s.pool_name).fable_governor_enabled)
 }
 
-fn priority_accounts_for_pool<'a>(config: &'a Config, pool: &str) -> &'a [String] {
-    match pool {
-        "codex" => &config.pools.codex.priority_accounts,
-        "kimi" => &config.pools.kimi.priority_accounts,
-        "deepseek" => &config.pools.deepseek.priority_accounts,
-        "muse-code" => &config.pools.muse_code.priority_accounts,
-        "zai" => &config.pools.zai.priority_accounts,
-        _ => &config.pools.claude.priority_accounts,
-    }
-}
-
 /// Whether some account is transiently ineligible with NO cooldown set —
 /// pacing, not exhaustion — so the serve loop should wait a beat and
 /// reconsider instead of manufacturing a client-visible 429.
@@ -3640,7 +3629,7 @@ const EFFECTIVE_FREE_MAX_RECENT_429: f64 = 0.5;
 /// docs/plans/deepseek-integration.md D2), so its accounts must never be
 /// advertised — or routed — as subscription capacity. Muse Code and Z.ai are
 /// flat-rate subscription plans (5-hour + weekly windows) and are members.
-fn is_subscription_provider(provider: &Provider) -> bool {
+pub(crate) fn is_subscription_provider(provider: &Provider) -> bool {
     matches!(
         provider,
         Provider::Anthropic
@@ -5087,6 +5076,12 @@ fn status_body(
                     "representative_claim": r.representative_claim,
                     "parallel_limit": r.parallel_limit,
                     "parallel_in_flight": r.parallel_in_flight,
+                    // Each slot's declared duration and backend label (Codex);
+                    // null when the source declared none, never a constant.
+                    "window_secs_5h": r.window_secs_5h,
+                    "window_label_5h": r.window_label_5h,
+                    "window_secs_7d": r.window_secs_7d,
+                    "window_label_7d": r.window_label_7d,
                     "booster_wallet": r.booster_total_cents.map(|total_cents| json!({
                         "balance_cents": r.booster_balance_cents,
                         "total_cents": total_cents,
@@ -5681,7 +5676,8 @@ fn status_body(
         "pinned_account": s.state.get_pinned(),
         "flow_priority_overrides": s.state.flow_priority_overrides(),
         "overrides": overrides,
-        "priority_accounts": priority_accounts_for_pool(&s.config, &s.pool_name),
+        // The retired `priority_accounts` key is no longer emitted: the
+        // configuration field only keeps old files loading.
         "fable_governor": governor_status_json(s),
         "last_used_account": s.state.get_last_used(),
         "recent_requests": recent_requests,
@@ -31064,6 +31060,122 @@ mod tests {
         // serveable_now is always present as a bool (its false direction is
         // pinned by regular_status_serializes_exact_kimi_evidence_without_token_capacity).
         assert!(solo_entry["serveable_now"].is_boolean());
+    }
+
+    /// HVT-EDGE-07 (e): the retired `priority_accounts` key is no longer on
+    /// the status document, even when an old configuration file still sets
+    /// it; the configuration field only keeps such files loading.
+    #[test]
+    fn status_body_omits_the_retired_priority_accounts_key() {
+        let runtime = Arc::new(Runtime::new());
+        let mut config = config_with_accounts(vec![
+            account("claude/main", Provider::Anthropic),
+            account("claude/former-reserve", Provider::Anthropic),
+        ]);
+        config.pools.claude.priority_accounts = vec!["claude/former-reserve".to_owned()];
+        let (state, _) =
+            build_app_state(config, StateStore::new_empty(), None, None, &runtime).unwrap();
+        let body = status_body(&state, false, &HashMap::new());
+        let document = body.as_object().expect("the status document is an object");
+        assert!(document.contains_key("accounts"), "a real status document");
+        assert!(document.contains_key("overrides"));
+        assert!(
+            !document.contains_key("priority_accounts"),
+            "the retired key is gone from the wire"
+        );
+        assert_eq!(
+            body["accounts"].as_array().map(Vec::len),
+            Some(2),
+            "the former reserve is an ordinary account"
+        );
+    }
+
+    /// HVT-EDGE-07 (b), end to end: Codex headers declaring `window_minutes`
+    /// 1440 and 10080 reach the status document as each slot's seconds and
+    /// backend label, and the monitor's account row reads Daily 86 400 s.
+    /// Twin: headers that declare no duration show null on the wire and
+    /// `None` on the row, never a constant.
+    #[cfg(feature = "monitor")]
+    #[test]
+    fn status_body_carries_codex_window_durations_and_labels_to_monitor_rows() {
+        use crate::monitor::model::{BindingWindow, ProviderWindowLabel};
+        use axum::http::HeaderMap;
+
+        let store = StateStore::new_empty();
+        let mut declared = HeaderMap::new();
+        declared.insert("x-codex-primary-used-percent", "70".parse().unwrap());
+        declared.insert("x-codex-primary-window-minutes", "1440".parse().unwrap());
+        declared.insert("x-codex-secondary-used-percent", "40".parse().unwrap());
+        declared.insert("x-codex-secondary-window-minutes", "10080".parse().unwrap());
+        store.update_rate_limits(
+            "codex/declared",
+            Provider::OpenAI
+                .parse_rate_limits(&declared)
+                .expect("both windows parse"),
+        );
+        let mut undeclared = HeaderMap::new();
+        undeclared.insert("x-codex-primary-used-percent", "30".parse().unwrap());
+        undeclared.insert("x-codex-secondary-used-percent", "80".parse().unwrap());
+        store.update_rate_limits(
+            "codex/undeclared",
+            Provider::OpenAI
+                .parse_rate_limits(&undeclared)
+                .expect("both windows parse"),
+        );
+        let config = config_with_accounts(vec![
+            account("codex/declared", Provider::OpenAI),
+            account("codex/undeclared", Provider::OpenAI),
+        ]);
+        let runtime = Arc::new(Runtime::new());
+        let (state, _) = build_app_state(config, store, None, None, &runtime).unwrap();
+        let body = status_body(&state, false, &HashMap::new());
+        let wire = |name: &str| {
+            body["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["name"] == name)
+                .unwrap_or_else(|| panic!("{name} must render"))["rate_limit"]
+                .clone()
+        };
+        let declared_wire = wire("codex/declared");
+        assert_eq!(declared_wire["window_secs_5h"], json!(86_400));
+        assert_eq!(declared_wire["window_label_5h"], json!("primary"));
+        assert_eq!(declared_wire["window_secs_7d"], json!(604_800));
+        assert_eq!(declared_wire["window_label_7d"], json!("secondary"));
+        let undeclared_wire = wire("codex/undeclared");
+        assert_eq!(undeclared_wire["window_secs_5h"], serde_json::Value::Null);
+        assert_eq!(undeclared_wire["window_secs_7d"], serde_json::Value::Null);
+        assert_eq!(undeclared_wire["window_label_7d"], json!("secondary"));
+
+        let mut status: crate::monitor::client::StatusResponse =
+            serde_json::from_value(body).expect("the monitor reads the status document");
+        // The test App shows its default panel; the pool filter is not under test.
+        status.pool.clear();
+        let mut app = crate::monitor::model::App::new("http://10.99.99.99:8484");
+        app.apply(
+            crate::monitor::client::Fetched::Status(Box::new(status)),
+            now_ms(),
+        );
+        let rows = app.account_rows();
+        let limiting = |name: &str| {
+            rows.iter()
+                .find(|row| row.name == name)
+                .and_then(|row| row.limiting)
+                .unwrap_or_else(|| panic!("{name} has a limiting window"))
+        };
+        let daily = limiting("codex/declared");
+        assert_eq!(daily.window, BindingWindow::Daily);
+        assert_eq!(daily.duration_secs, Some(86_400));
+        assert_eq!(daily.provider_label, Some(ProviderWindowLabel::Primary));
+        assert_eq!(daily.percent_left, 30);
+        let undeclared_row = limiting("codex/undeclared");
+        assert_eq!(undeclared_row.window, BindingWindow::SevenDay);
+        assert_eq!(undeclared_row.duration_secs, None, "never a constant");
+        assert_eq!(
+            undeclared_row.provider_label,
+            Some(ProviderWindowLabel::Secondary)
+        );
     }
 
     /// DEF-625 detector over the production loader: an account block without
