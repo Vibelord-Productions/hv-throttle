@@ -47,6 +47,7 @@
 //! * Inference upstream send, paid overflow lane (`proxy` serve loop with a
 //!   real `StateStore` on `state.sqlite`; the upstream destination runs in
 //!   the PARENT so it outlives the proxy process):
+//!
 //!   5. `inference_paid_hold_is_committed_before_send_and_survives_sigkill_after_acceptance`:
 //!      the destination itself reads the durable store at the instant the
 //!      request arrives and finds the attempt's hold with its request id;
