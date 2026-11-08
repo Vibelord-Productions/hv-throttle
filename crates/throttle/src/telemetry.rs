@@ -759,8 +759,8 @@ impl SupabaseTelemetry {
             }
             if let Some(actor) = actor {
                 payload["actor_kind"] = json!(match actor.kind {
-                    throttle_core::identity::LeaseActorKind::Human => "human",
-                    throttle_core::identity::LeaseActorKind::Machine => "machine",
+                    hv_inference::admission::identity::LeaseActorKind::Human => "human",
+                    hv_inference::admission::identity::LeaseActorKind::Machine => "machine",
                 });
                 if let Some(user) = actor.website_user_id.as_deref() {
                     payload["website_user_id"] = json!(user);
@@ -956,7 +956,7 @@ fn supabase_request_complete_charge(
     model: &str,
     provider: &str,
     team_id: Option<&str>,
-    actor: Option<&throttle_core::identity::LeaseActorIdentity>,
+    actor: Option<&hv_inference::admission::identity::LeaseActorIdentity>,
 ) -> Option<u32> {
     fn add_string(total: &mut usize, value: &str) -> Option<()> {
         *total = total.checked_add(value.len().checked_mul(7)?)?;
@@ -1669,7 +1669,7 @@ mod tests {
         );
         let broker_lease = BrokerLeaseAttribution {
             team_id: "4f0c3a2e-9c4b-4c9a-8d1f-2b7a5e6c8d9f".into(),
-            actor: throttle_core::identity::LeaseActorIdentity::human("wu-lease".into()),
+            actor: hv_inference::admission::identity::LeaseActorIdentity::human("wu-lease".into()),
         };
         sb.emit_request_complete(
             "model",

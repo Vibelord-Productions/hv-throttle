@@ -15,7 +15,7 @@ const CREDENTIAL_BLOCKING_CAP: usize = 8;
 
 use super::registry::{CredentialRef, ServerDefinition};
 use super::team::{TeamActorKind, TeamGrant};
-use throttle_core::identity::LeaseActorKind;
+use hv_inference::admission::identity::LeaseActorKind;
 
 pub trait CredentialProvider: Send + Sync {
     fn resolve(
@@ -299,8 +299,8 @@ fn validate_environment_name(value: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hv_inference::admission::identity::LeaseActorIdentity;
     use std::sync::atomic::Ordering;
-    use throttle_core::identity::LeaseActorIdentity;
 
     fn grant() -> TeamGrant {
         super::super::team::fixture_team_grant(

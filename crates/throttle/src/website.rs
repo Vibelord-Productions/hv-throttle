@@ -16,7 +16,7 @@ use crate::config::{
     predecessor_schema, refuse_future_schema, BrokerLeaseAttribution, ResolvedBrokerCredential,
 };
 use crate::credential::Credential;
-use throttle_core::identity::{LeaseActorIdentity, LeaseActorKind};
+use hv_inference::admission::identity::{LeaseActorIdentity, LeaseActorKind};
 
 // `DEFAULT_WEBSITE_URL` and `API_PREFIX` are pure route constants that both
 // `config` and `website` need; they moved to `throttle-base` to break the

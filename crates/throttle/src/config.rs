@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 
 use crate::credential::{deserialize_credential_map, Credential};
 use crate::provider::Provider;
-use throttle_core::identity::LeaseActorIdentity;
+use hv_inference::admission::identity::LeaseActorIdentity;
 
 // `APP_NAME`, the path helpers, and `local_client_token` are leaf primitives:
 // they now live in `throttle-base` (no dependency cycle) and are re-exported
@@ -10500,8 +10500,8 @@ daily_budget_usd = 500.0
         let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut sources = Vec::new();
         collect_rust_sources(&source_root, &mut sources);
-        let npm_installer_path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/donor/npm/throttle/bin/throttle.mjs");
+        let npm_installer_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/donor/npm/throttle/bin/throttle.mjs");
         let npm_installer = std::fs::read_to_string(&npm_installer_path).unwrap_or_else(|error| {
             panic!(
                 "read npm installer source {}: {error}",

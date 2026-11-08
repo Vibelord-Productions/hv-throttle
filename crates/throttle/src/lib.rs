@@ -92,7 +92,7 @@ pub mod ingress_manifest;
 /// per-trace inbox and the default-off turn delivery. Routes live only on the
 /// control listener; the data planes refuse `/v1/lanes*`.
 pub mod lane_bus;
-pub use throttle_core::limiter;
+pub use hv_inference::admission::limiter;
 pub mod live_relay;
 pub mod logging;
 /// Model-capability table (July 2026 Opus 5 line + fast mode): the single
