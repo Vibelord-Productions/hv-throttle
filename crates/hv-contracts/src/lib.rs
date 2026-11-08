@@ -15,6 +15,8 @@
 //!   shares (the lanes2 bounds and alphabets);
 //! * [`model`], model references, engine kinds, request classes and the other
 //!   contract enums the ports and protocols name;
+//! * [`ports`], the small transport-neutral ports the Rocket! engine drives
+//!   (work, inference and policy), feature-free and synchronous;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
