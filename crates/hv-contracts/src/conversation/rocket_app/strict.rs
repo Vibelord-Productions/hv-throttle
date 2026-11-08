@@ -130,10 +130,7 @@ macro_rules! forward_deserialize {
                 let (chain, track) = (self.chain, self.track);
                 self.de
                     .$method(Wrap::new(visitor, chain, track, Shape::Any))
-                    .map_err(|error| {
-                        track.record(chain, None);
-                        error
-                    })
+                    .inspect_err(|_| track.record(chain, None))
             }
         )*
     };
@@ -178,10 +175,7 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Strict<'_, D> {
         let (chain, track) = (self.chain, self.track);
         self.de
             .deserialize_unit_struct(name, Wrap::new(visitor, chain, track, Shape::Any))
-            .map_err(|error| {
-                track.record(chain, None);
-                error
-            })
+            .inspect_err(|_| track.record(chain, None))
     }
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(
@@ -192,10 +186,7 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Strict<'_, D> {
         let (chain, track) = (self.chain, self.track);
         self.de
             .deserialize_newtype_struct(name, Wrap::new(visitor, chain, track, Shape::Any))
-            .map_err(|error| {
-                track.record(chain, None);
-                error
-            })
+            .inspect_err(|_| track.record(chain, None))
     }
 
     fn deserialize_tuple<V: Visitor<'de>>(
@@ -206,10 +197,7 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Strict<'_, D> {
         let (chain, track) = (self.chain, self.track);
         self.de
             .deserialize_tuple(len, Wrap::new(visitor, chain, track, Shape::Any))
-            .map_err(|error| {
-                track.record(chain, None);
-                error
-            })
+            .inspect_err(|_| track.record(chain, None))
     }
 
     fn deserialize_tuple_struct<V: Visitor<'de>>(
@@ -221,10 +209,7 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Strict<'_, D> {
         let (chain, track) = (self.chain, self.track);
         self.de
             .deserialize_tuple_struct(name, len, Wrap::new(visitor, chain, track, Shape::Any))
-            .map_err(|error| {
-                track.record(chain, None);
-                error
-            })
+            .inspect_err(|_| track.record(chain, None))
     }
 
     fn deserialize_struct<V: Visitor<'de>>(
@@ -240,10 +225,7 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Strict<'_, D> {
                 fields,
                 Wrap::new(visitor, chain, track, Shape::Object),
             )
-            .map_err(|error| {
-                track.record(chain, None);
-                error
-            })
+            .inspect_err(|_| track.record(chain, None))
     }
 
     /// An enum on this wire is always a string: a unit variant or an
@@ -258,10 +240,7 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Strict<'_, D> {
         let (chain, track) = (self.chain, self.track);
         self.de
             .deserialize_str(EnumFromStr { visitor })
-            .map_err(|error| {
-                track.record(chain, None);
-                error
-            })
+            .inspect_err(|_| track.record(chain, None))
     }
 
     fn is_human_readable(&self) -> bool {
@@ -405,10 +384,7 @@ impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for Seed<'_, S> {
         let (chain, track) = (self.chain, self.track);
         self.seed
             .deserialize(Strict::new(de, chain, track))
-            .map_err(|error| {
-                track.record(chain, None);
-                error
-            })
+            .inspect_err(|_| track.record(chain, None))
     }
 }
 

@@ -361,9 +361,10 @@ fn message_of(error: &serde_json::Error) -> String {
     text.strip_suffix(&suffix).unwrap_or(&text).to_owned()
 }
 
-/// The name serde quotes after `prefix`: the text up to the first "`, "
-/// (`unknown field `x`, expected ...`, `... there are no fields`), or up to a
-/// final backtick (`missing field `x``).
+/// The name serde quotes in backticks after `prefix`. In "unknown field" and
+/// "unknown variant" messages the name ends at the first backtick followed by
+/// a comma and a space; in "missing field" messages it ends at the final
+/// backtick.
 fn quoted<'m>(message: &'m str, prefix: &str) -> Option<&'m str> {
     let rest = message.strip_prefix(prefix)?;
     match rest.find("`, ") {
