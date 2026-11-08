@@ -1,0 +1,396 @@
+//! Spec B section 3.6: Rocket!'s side of the Throttle-facing contract. Old
+//! messages still decode, the cache intent and receipt field names are the
+//! contract values (PRD RKT-CE-4, RKT-CF-4), attempt owners and capacity
+//! classes are closed, and no request carries a cache realization or
+//! credential field.
+
+mod contract_values;
+
+use contract_values::{forbidden_keys, keys_of, list, set, variant_name};
+use hv_contracts::ident::{Name, OperationId};
+use hv_contracts::model::{ModelRef, RequestClass, WireEnum};
+use hv_contracts::ports::inference::{
+    AttemptFact, AttemptOwner, Attribution, CacheDecisionReceipt, CacheIntent, CacheIntentError,
+    CacheScope, CacheWriteBucket, CapacityClass, InferenceError, InferenceEvent, InferenceOutcome,
+    InferenceRequest, NativeCounters, PromptMessage, PromptRole, Provenance, RetentionCeiling,
+    ReuseHorizon, ServedRoute, Settlement, SettlementStatus, StabilityClass, Substitution,
+    ToolSpec, Usage,
+};
+use serde_json::{Value, json};
+
+/// Keys that would realize a cache or name a credential (PRD RKT-TH-0,
+/// RKT-CE-4). Throttle owns all of them.
+const REALIZATION_KEYS: &[&str] = &[
+    "ttl",
+    "ttl_s",
+    "cache_key",
+    "breakpoint",
+    "beta",
+    "account",
+    "api_key",
+    "url",
+];
+
+fn model() -> ModelRef {
+    ModelRef {
+        pool: Name::new("claude").unwrap(),
+        model: Name::new("fable").unwrap(),
+        effort: Some(Name::new("high").unwrap()),
+    }
+}
+
+fn operation() -> OperationId {
+    OperationId::new("018f6b1e-7c3a-7d4e-9f00-000000000001").unwrap()
+}
+
+/// The three-segment intent the engine sends in this cut.
+fn three_segments() -> CacheIntent {
+    CacheIntent {
+        segment_ids: vec![
+            "tools@sha256:00".to_owned(),
+            "history@t-1".to_owned(),
+            "turn@turn-1".to_owned(),
+        ],
+        segment_revisions: vec![1, 0, 1],
+        block_boundaries: vec![0, 1],
+        stability_class: vec![
+            StabilityClass::Frozen,
+            StabilityClass::Session,
+            StabilityClass::Turn,
+        ],
+        reuse_horizon: ReuseHorizon::Session,
+        remaining_reuse: None,
+        scope: CacheScope::Session,
+        retention_ceiling: RetentionCeiling::InheritStrictest,
+        deadline: None,
+        permitted_profile: None,
+    }
+}
+
+fn counters() -> NativeCounters {
+    NativeCounters {
+        input: Some(1_200),
+        cache_read: Some(9_000),
+        cache_write: vec![CacheWriteBucket {
+            lifetime_s: Some(300),
+            tokens: 400,
+        }],
+        output: Some(310),
+        reasoning: None,
+        reported_total_input: None,
+    }
+}
+
+fn receipt() -> CacheDecisionReceipt {
+    CacheDecisionReceipt {
+        applied_profile: Some("anthropic-default".to_owned()),
+        reason: "prefix_reused".to_owned(),
+        adapter_transformation_version: Some("3".to_owned()),
+        eligible_tokens: None,
+        native_counters: counters(),
+        completeness_flags: vec!["output".to_owned()],
+        unknowns: vec!["eligible_tokens".to_owned()],
+        applied_cache_betas: vec!["extended-cache".to_owned()],
+        stripped_betas: Vec::new(),
+    }
+}
+
+fn full_request() -> InferenceRequest {
+    InferenceRequest {
+        operation_id: operation(),
+        request_class: RequestClass::Main,
+        model: model(),
+        messages: vec![PromptMessage {
+            role: PromptRole::User,
+            text: "Run the tests".to_owned(),
+            provenance: Provenance::LaneMessage,
+        }],
+        tools: vec![ToolSpec {
+            name: "shell".to_owned(),
+            description: "Run a shell command.".to_owned(),
+        }],
+        attribution: Attribution {
+            session: Some("rk_01JC3X9V8Q7M5N4P2R1T0W6YZA".to_owned()),
+            agent: Some("native".to_owned()),
+            parent_agent: Some("parent".to_owned()),
+            workflow_run: Some("run-1".to_owned()),
+            step: Some("step-1".to_owned()),
+            turn_key: Some("turn-1".to_owned()),
+        },
+        cache_intent: Some(CacheIntent {
+            permitted_profile: Some("anthropic-default".to_owned()),
+            remaining_reuse: Some(3),
+            deadline: Some(1_762_610_470_000),
+            ..three_segments()
+        }),
+        substitution: Substitution::Permitted,
+        reasoning_scope: Some("rs-1".to_owned()),
+        deadline_unix_ms: Some(1_762_610_470_000),
+    }
+}
+
+#[test]
+fn old_messages_still_decode() {
+    let request = json!({
+        "operation_id": operation(),
+        "request_class": "main",
+        "model": model(),
+        "messages": [{ "role": "user", "text": "hello" }],
+        "tools": [],
+    });
+    let request: InferenceRequest = serde_json::from_value(request).unwrap();
+    assert_eq!(request.attribution, Attribution::default());
+    assert_eq!(request.cache_intent, None);
+    assert_eq!(request.substitution, Substitution::None);
+    assert_eq!(request.reasoning_scope, None);
+    assert_eq!(request.deadline_unix_ms, None);
+    assert_eq!(request.messages[0].provenance, Provenance::Human);
+
+    let outcome = json!({
+        "served_model": model(),
+        "usage": Usage::default(),
+        "request_id": "req_throttle_1",
+    });
+    let outcome: InferenceOutcome = serde_json::from_value(outcome).unwrap();
+    assert!(outcome.attempts.is_empty());
+    assert_eq!(outcome.route, None);
+    assert_eq!(outcome.cache, None);
+    assert_eq!(outcome.settlement, None);
+    assert_eq!(outcome.turn_key, None);
+}
+
+#[test]
+fn provenance_words_name_who_wrote_the_text() {
+    let words = [
+        (Provenance::Human, "human"),
+        (Provenance::Script, "script"),
+        (Provenance::Tool, "tool"),
+        (Provenance::Webhook, "webhook"),
+        (Provenance::LaneMessage, "lane_message"),
+        (Provenance::ChildReport, "child_report"),
+        (Provenance::Model, "model"),
+    ];
+    for (provenance, word) in words {
+        assert_eq!(serde_json::to_value(provenance).unwrap(), json!(word));
+        let read: Provenance = serde_json::from_value(json!(word)).unwrap();
+        assert_eq!(read, provenance);
+    }
+    // A message without the field is a person's; the model's own words
+    // are not (PRD RKT-SF-4).
+    assert_eq!(Provenance::default(), Provenance::Human);
+    assert_ne!(Provenance::Model, Provenance::Human);
+}
+
+#[test]
+fn cache_intent_field_names_match_the_contract_value() {
+    assert_eq!(
+        keys_of(&three_segments()),
+        set(&list("cache_intent_fields", "values"))
+    );
+}
+
+#[test]
+fn receipt_field_names_match_the_contract_value() {
+    assert_eq!(
+        keys_of(&receipt()),
+        set(&list("cache_decision_receipt_fields", "values"))
+    );
+}
+
+#[test]
+fn request_classes_are_the_contract_value() {
+    let names: Vec<String> = RequestClass::ALL
+        .iter()
+        .map(|class| class.wire().to_owned())
+        .collect();
+    assert_eq!(names, list("request_class", "values"));
+}
+
+#[test]
+fn attempt_owner_missing_reads_unattributed() {
+    let fact: AttemptFact = serde_json::from_str(r#"{"attempt":1,"counters":{}}"#).unwrap();
+    assert_eq!(fact.owner, AttemptOwner::Unattributed);
+    assert_eq!(fact.counters, NativeCounters::default());
+    assert_eq!(fact.served_model, None);
+
+    let owners = [
+        AttemptOwner::Throttle,
+        AttemptOwner::CompatClient,
+        AttemptOwner::RocketEngine,
+    ];
+    let names: Vec<String> = owners.iter().map(variant_name).collect();
+    assert_eq!(names, list("attempt.owner", "values"));
+    let missing = contract_values::values()["attempt.owner"]["missing"].clone();
+    assert_eq!(
+        Value::from(variant_name(&AttemptOwner::Unattributed)),
+        missing
+    );
+    for owner in owners.into_iter().chain([AttemptOwner::Unattributed]) {
+        let json = serde_json::to_string(&owner).unwrap();
+        assert_eq!(serde_json::from_str::<AttemptOwner>(&json).unwrap(), owner);
+    }
+}
+
+#[test]
+fn capacity_class_is_exactly_four() {
+    let all = [
+        CapacityClass::Subscription,
+        CapacityClass::ApiKey,
+        CapacityClass::Overflow,
+        CapacityClass::Reserved,
+    ];
+    let names: Vec<String> = all.iter().map(variant_name).collect();
+    assert_eq!(names, ["subscription", "api_key", "overflow", "reserved"]);
+    for class in all {
+        let json = serde_json::to_string(&class).unwrap();
+        assert_eq!(serde_json::from_str::<CapacityClass>(&json).unwrap(), class);
+    }
+    assert!(serde_json::from_str::<CapacityClass>("\"fleet\"").is_err());
+}
+
+#[test]
+fn cache_intent_check() {
+    assert_eq!(three_segments().check(), Ok(()));
+
+    let mismatched = CacheIntent {
+        segment_revisions: vec![1, 0],
+        ..three_segments()
+    };
+    assert_eq!(mismatched.check(), Err(CacheIntentError::LengthMismatch));
+
+    let descending = CacheIntent {
+        block_boundaries: vec![1, 0],
+        ..three_segments()
+    };
+    assert_eq!(descending.check(), Err(CacheIntentError::BoundaryOrder));
+
+    let out_of_range = CacheIntent {
+        block_boundaries: vec![0, 3],
+        ..three_segments()
+    };
+    assert_eq!(
+        out_of_range.check(),
+        Err(CacheIntentError::BoundaryOutOfRange(3))
+    );
+
+    let volatile_first = CacheIntent {
+        stability_class: vec![
+            StabilityClass::Volatile,
+            StabilityClass::Frozen,
+            StabilityClass::Turn,
+        ],
+        ..three_segments()
+    };
+    assert_eq!(
+        volatile_first.check(),
+        Err(CacheIntentError::VolatileBeforeStable(0))
+    );
+
+    let volatile_last = CacheIntent {
+        stability_class: vec![
+            StabilityClass::Frozen,
+            StabilityClass::Session,
+            StabilityClass::Volatile,
+        ],
+        ..three_segments()
+    };
+    assert_eq!(volatile_last.check(), Ok(()));
+}
+
+#[test]
+fn no_realization_field_in_the_request() {
+    let request = serde_json::to_value(full_request()).unwrap();
+    assert_eq!(
+        forbidden_keys(&request, REALIZATION_KEYS),
+        Vec::<String>::new()
+    );
+
+    let outcome = InferenceOutcome {
+        served_model: model(),
+        usage: Usage::default(),
+        request_id: Some("req_throttle_1".to_owned()),
+        route: Some(ServedRoute {
+            pool: "claude".to_owned(),
+            lane: Some("overflow-1".to_owned()),
+            capacity_class: Some(CapacityClass::Overflow),
+            attempts: 2,
+            stripped_betas: vec!["context-1m".to_owned()],
+            reasoning_scope: Some("rs-1".to_owned()),
+            capability_epoch: Some(7),
+        }),
+        cache: Some(receipt()),
+        attempts: vec![AttemptFact {
+            attempt: 1,
+            owner: AttemptOwner::Throttle,
+            served_model: Some(model()),
+            capacity_class: Some(CapacityClass::Subscription),
+            terminal_reason: Some("retry_after".to_owned()),
+            started_unix_ms: Some(1),
+            duration_ms: Some(2),
+            counters: counters(),
+            settled_micros: Some(120),
+        }],
+        settlement: Some(Settlement {
+            micros: Some(120),
+            status: SettlementStatus::Pending,
+            as_of_unix_ms: None,
+        }),
+        turn_key: Some("turn-1".to_owned()),
+    };
+    let outcome = serde_json::to_value(&outcome).unwrap();
+    assert_eq!(
+        forbidden_keys(&outcome, REALIZATION_KEYS),
+        Vec::<String>::new()
+    );
+    let event = serde_json::to_value(InferenceEvent::Completed(
+        serde_json::from_value(outcome).unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(
+        forbidden_keys(&event, REALIZATION_KEYS),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn the_realization_detector_catches_a_planted_key() {
+    let mut request = serde_json::to_value(full_request()).unwrap();
+    request["cache_intent"]["ttl_s"] = Value::from(3600);
+    request["attribution"]["account"] = Value::from("acct-1");
+    assert_eq!(
+        forbidden_keys(&request, REALIZATION_KEYS),
+        ["account", "ttl_s"]
+    );
+}
+
+#[test]
+fn the_full_request_round_trips() {
+    let request = full_request();
+    let json = serde_json::to_string(&request).unwrap();
+    assert_eq!(
+        serde_json::from_str::<InferenceRequest>(&json).unwrap(),
+        request
+    );
+}
+
+#[test]
+fn new_inference_errors_have_their_item_code_spellings() {
+    assert_eq!(
+        variant_name(&InferenceError::ModelNotInCatalog),
+        "model_not_in_catalog"
+    );
+    assert_eq!(
+        variant_name(&InferenceError::ReasoningScopeChanged {
+            reasoning_scope: None
+        }),
+        "reasoning_scope_changed"
+    );
+    assert_eq!(
+        variant_name(&InferenceError::SubstitutionRefused { requested: model() }),
+        "substitution_refused"
+    );
+    let refusals = list("composition_refusal", "values");
+    assert!(refusals.contains(&"model_not_in_catalog".to_owned()));
+    assert!(refusals.contains(&"effort_unreachable".to_owned()));
+    assert!(refusals.contains(&"client_not_admitted".to_owned()));
+}

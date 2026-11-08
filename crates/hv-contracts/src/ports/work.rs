@@ -12,6 +12,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ident::{Generation, OperationId};
+use crate::ports::capability::DescriptorRef;
 
 /// What the engine asks Work to run: one tool call of one turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +35,11 @@ pub struct AttemptSpec {
     pub command: String,
     /// The working directory, when the call names one.
     pub cwd: Option<String>,
+    /// The tool descriptor revision that admitted the call, so the effect
+    /// owner rechecks against it (decision A11). Absent in messages written
+    /// before descriptors existed.
+    #[serde(default)]
+    pub descriptor: Option<DescriptorRef>,
 }
 
 /// An attempt, as Work names it. Opaque to the engine.
