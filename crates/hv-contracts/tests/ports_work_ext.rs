@@ -34,6 +34,7 @@ use hv_contracts::tools::native::{
     NativeBounds, NativeTool, ToolArguments, WriteArgs, text_digest,
 };
 use hv_contracts::tools::result::{ElicitationAnswer, ElicitationValue, McpElicitationRequest};
+use hv_contracts::tools::secret::{SecretRef, SecretScope};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -367,7 +368,8 @@ fn a_changed_effect_or_an_approval_for_another_effect_is_refused() {
     );
     // A credential reference was added.
     let mut credentialed = admitted.clone();
-    credentialed.credential_refs = vec!["vault.deploy".to_owned()];
+    credentialed.credential_refs =
+        vec![SecretRef::new(SecretScope::Fleet, "vault.deploy").unwrap()];
     assert_eq!(
         credentialed.verified_payload(),
         Err(PayloadRefusal::EffectDigestMismatch)
@@ -566,6 +568,10 @@ impl WorkPort for Ledger {
                 .as_ref()
                 .map(|context| context.isolation.clone())
                 .unwrap_or_default(),
+            // The references, never a value; no lease is granted here.
+            env_refs: spec.env_refs.clone(),
+            credential_refs: spec.credential_refs.clone(),
+            lease_id: None,
         };
         let key = (spec.scope.clone(), spec.operation_id.clone());
         if let Some((held, attempt)) = self.operations.get(&key) {
@@ -705,6 +711,11 @@ fn lookup_outcomes_and_the_receipt_round_trip() {
                 arguments_digest: Some(text_digest("{}")),
                 effect_digest: None,
                 isolation: "none".to_owned(),
+                env_refs: Vec::new(),
+                credential_refs: vec![
+                    SecretRef::new(SecretScope::Workspace, "mcp.issues").unwrap(),
+                ],
+                lease_id: None,
             },
         },
         Lookup::Refused {

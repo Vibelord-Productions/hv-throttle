@@ -15,14 +15,18 @@
 //! change to the target, the working directory, the script or the context
 //! changes the digest, so it needs a fresh resolution and a fresh decision.
 //!
-//! No member holds a secret value or a hash of one: environment entries and
-//! credentials cross as references, under separate custody.
+//! No member holds a secret value or a hash of one: the secrets a call
+//! needs cross as typed references ([`SecretRef`]) to records under
+//! Throttle's custody. The executor obtains a lease for them from Throttle
+//! at dispatch; the effect, the attempt and the receipt name the references
+//! and never the value.
 
 use serde::{Deserialize, Serialize};
 
 use crate::ports::work::AttemptPayload;
 use crate::tools::footprint::RequestFootprint;
 use crate::tools::native::text_digest;
+use crate::tools::secret::SecretRef;
 
 /// Where and how a call runs, as the effect declares it. The executor
 /// refuses an attempt whose declared context is not the one it runs in.
@@ -50,12 +54,14 @@ pub struct ResolvedEffect {
     pub cwd: Option<String>,
     /// The declared execution context.
     pub context: ExecutionContext,
-    /// The environment entries the call receives, as references (a variable
-    /// name or a stored value's reference), never values.
-    pub env_refs: Vec<String>,
-    /// The credentials the call receives, as references under separate
-    /// custody, never a secret value or a hash of one.
-    pub credential_refs: Vec<String>,
+    /// The secrets the call's process receives in its environment, as
+    /// typed references, never values. Throttle delivers each one to that
+    /// process under a lease at dispatch.
+    pub env_refs: Vec<SecretRef>,
+    /// The credentials the call uses otherwise (a connector's account, a
+    /// file descriptor), as typed references, never a secret value or a
+    /// hash of one.
+    pub credential_refs: Vec<SecretRef>,
     /// What the call touches.
     pub footprint: RequestFootprint,
 }

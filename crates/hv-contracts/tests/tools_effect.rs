@@ -11,6 +11,7 @@ use hv_contracts::ports::work::AttemptPayload;
 use hv_contracts::tools::effect::{ExecutionContext, ResolvedEffect};
 use hv_contracts::tools::footprint::RequestFootprint;
 use hv_contracts::tools::native::{ToolArguments, WriteArgs, text_digest};
+use hv_contracts::tools::secret::{SecretRef, SecretScope};
 
 /// The write fixture's effect (`conformance/tools/write.json`).
 fn write_effect() -> ResolvedEffect {
@@ -96,11 +97,16 @@ fn the_effect_digest_changes_with_every_part_of_the_effect() {
         ),
         (
             "environment reference",
-            with(&|e| e.env_refs = vec!["PATH".to_owned()]),
+            with(&|e| {
+                e.env_refs = vec![SecretRef::new(SecretScope::Workspace, "cargo.registry").unwrap()]
+            }),
         ),
         (
             "credential reference",
-            with(&|e| e.credential_refs = vec!["vault.deploy".to_owned()]),
+            with(&|e| {
+                e.credential_refs =
+                    vec![SecretRef::new(SecretScope::Fleet, "vault.deploy").unwrap()]
+            }),
         ),
         (
             "footprint",

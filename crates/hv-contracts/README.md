@@ -11,8 +11,9 @@ values (`ident`), model references and contract enums (`model`), the
 Rocket! conversation body protocol `rocket.app/1`
 (`conversation::rocket_app`), the small ports the Rocket! engine drives
 (`ports`), the native tool set's typed arguments, schemas, descriptors,
-footprint, resolved effect and results (`tools`), and the types an
-extension package may contribute to the engine (`contribution`).
+footprint, resolved effect, secret references and results (`tools`), and
+the types an extension package may contribute to the engine
+(`contribution`).
 
 ## Ports and contributions
 
@@ -37,13 +38,17 @@ from `tools::schema`; both read one `NativeBounds`, so they cannot drift.
 name, bounds and texts. Every bound and every model-facing text is a
 parameter. `tools::effect` holds the resolved effect a decision covers; its
 `effect_digest` is the second canonical digest beside the arguments digest,
-and the executor recomputes both before it runs anything.
+and the executor recomputes both before it runs anything. `tools::secret`
+holds `SecretRef`, the only way a call, an effect, an attempt or a receipt
+names a secret: a scope and a record name under Throttle's custody, never a
+value. The executor obtains a lease from Throttle at dispatch, and a receipt
+records the references and the lease's id (`LeaseId`) only.
 `conformance/tools/` holds one attempt per native tool that reaches a port,
 pure reads included, plus one MCP call, with the statuses the engine
 accepts: the node executor's goldens. Each carries its scope, both digests
 and its declared execution context.
 `tests/no_value_in_production.rs` keeps untyped JSON values out of the
-production sources of this crate and `hv-engine`, apart from four named
+production sources of this crate and `hv-engine`, apart from five named
 exemptions.
 
 The drift tests compare serde field and variant names with

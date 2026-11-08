@@ -16,6 +16,14 @@
 //! payload carries a credential, a base URL or a header block (PRD
 //! RKT-SF-2).
 //!
+//! Secrets cross only as typed references ([`SecretRef`]): an attempt names
+//! the records its process and its connector need, never a value (the
+//! operator's secrets ruling). At dispatch the executor obtains a lease
+//! from Throttle for the attempt's process, its purpose and an expiry, and
+//! Throttle delivers the value to that one process. The engine never sees
+//! a lease value, and the receipt records the references and the lease's
+//! id ([`AttemptReceipt::lease_id`]), never the value.
+//!
 //! An operation lives in a [`WorkScope`]: the principal and the session,
 //! never the engine generation and never the thread branch, so a restarted
 //! engine finds its operations again. [`WorkPort::submit`] is idempotent by
@@ -39,6 +47,7 @@ use crate::tools::native::{
 use crate::tools::result::{
     ArtifactRef, ElicitationAnswer, McpElicitationRequest, PathDigests, StructuredResult,
 };
+use crate::tools::secret::{LeaseId, SecretRef};
 
 /// What the engine asks Work to run: one tool call of one turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,14 +98,16 @@ pub struct AttemptSpec {
     /// ([`AttemptSpec::resolved_effect`]).
     #[serde(default)]
     pub context: Option<ExecutionContext>,
-    /// The environment entries the call receives, as references, never
-    /// values.
+    /// The secrets the call's process receives in its environment, as
+    /// typed references, never values. The executor obtains a lease for
+    /// them from Throttle at dispatch.
     #[serde(default)]
-    pub env_refs: Vec<String>,
-    /// The credentials the call receives, as references under separate
-    /// custody, never secret values.
+    pub env_refs: Vec<SecretRef>,
+    /// The credentials the call uses otherwise (a connector's account, a
+    /// file descriptor), as typed references under Throttle's custody,
+    /// never secret values.
     #[serde(default)]
-    pub credential_refs: Vec<String>,
+    pub credential_refs: Vec<SecretRef>,
     /// `sha256:<hex>` of the resolved effect a decision covered
     /// ([`ResolvedEffect::effect_digest`]). Present exactly when the effect
     /// is recomputable from this attempt.
@@ -482,8 +493,10 @@ impl AttemptStatus {
     }
 }
 
-/// What Work recorded when it admitted an attempt: the digests it verified
-/// and the isolation the executor runs under.
+/// What Work recorded when it admitted an attempt: the digests it verified,
+/// the isolation the executor runs under, and the secrets the attempt named
+/// with the lease that covered them. It records references and a lease id
+/// only, never a secret value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttemptReceipt {
@@ -495,6 +508,20 @@ pub struct AttemptReceipt {
     /// The isolation mechanism, as the executor names it (`none` in wave 1:
     /// no OS boundary).
     pub isolation: String,
+    /// The environment references the attempt named
+    /// ([`AttemptSpec::env_refs`]).
+    #[serde(default)]
+    pub env_refs: Vec<SecretRef>,
+    /// The credential references the attempt named
+    /// ([`AttemptSpec::credential_refs`]).
+    #[serde(default)]
+    pub credential_refs: Vec<SecretRef>,
+    /// The id of the lease Throttle granted for those references at
+    /// dispatch: opaque, and never the value it delivered. `None` when the
+    /// attempt named no secret, or before a lease was granted. The lease's
+    /// own shape is Throttle's and the service's.
+    #[serde(default)]
+    pub lease_id: Option<LeaseId>,
 }
 
 /// What Work knows of one scoped operation id

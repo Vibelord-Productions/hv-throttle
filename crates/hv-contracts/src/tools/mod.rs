@@ -21,6 +21,9 @@
 //!   arguments;
 //! * [`effect`] is the resolved effect a decision covers and its digest,
 //!   the second canonical digest beside the arguments digest;
+//! * [`secret`] is how a call names a secret: a typed [`secret::SecretRef`]
+//!   to a record under Throttle's custody, never a value, and the place for
+//!   the id of the lease Throttle grants at dispatch;
 //! * [`result`] holds the typed results, artifact references and MCP
 //!   elicitation values an executor or a connector returns.
 //!
@@ -33,5 +36,6 @@ pub mod footprint;
 pub mod native;
 pub mod result;
 pub mod schema;
+pub mod secret;
 
 mod reader;
