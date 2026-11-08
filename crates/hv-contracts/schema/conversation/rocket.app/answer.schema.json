@@ -125,6 +125,26 @@
             "body"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "enum": [
+                "accept",
+                "reject"
+              ],
+              "type": "string"
+            },
+            "kind": {
+              "const": "result"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
         }
       ]
     },

@@ -363,6 +363,29 @@
         "completed",
         "failed"
       ]
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "approval.answer"
+      ],
+      "body_kinds": [
+        "approval_prompt",
+        "diff_ref"
+      ],
+      "compact": "result.verdict_candidate",
+      "kind": "result",
+      "pageable": [
+        "content"
+      ],
+      "risk_flags": false,
+      "statuses": [
+        "awaiting_approval",
+        "completed",
+        "refused",
+        "interrupted"
+      ]
     }
   ],
   "protocol": "rocket.app",
