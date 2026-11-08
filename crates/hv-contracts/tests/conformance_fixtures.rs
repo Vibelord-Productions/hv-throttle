@@ -639,7 +639,7 @@ fn result_request_of(n: u32, verdict: VerdictSummary, cost: ResultCost) -> Serve
     request.item = common::approval_item_id(n);
     let mut result = common::result_request(verdict);
     result.cost = cost;
-    request.payload = ServerRequestPayload::Result(result);
+    request.payload = ServerRequestPayload::Result(Box::new(result));
     request
 }
 
@@ -747,7 +747,11 @@ fn result_cards() -> Built {
         vec![
             expect_item(
                 &open,
-                &["awaiting acceptance", "refs/hyper/select-window", "cost $0.42"],
+                &[
+                    "awaiting acceptance",
+                    "refs/hyper/select-window",
+                    "cost $0.42",
+                ],
                 &["evidence"],
                 false,
             ),

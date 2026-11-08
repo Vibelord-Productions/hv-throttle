@@ -528,7 +528,7 @@ fn every_added_method_is_a_named_capability() {
             .iter()
             .filter(|method| method.is_server_request())
             .count(),
-        5
+        6
     );
     for method in [
         MethodName::TurnQueue,

@@ -406,9 +406,11 @@ pub enum ServerRequestPayload {
     /// Fill in an MCP server's form.
     #[serde(rename = "mcp/elicitation")]
     McpElicitation(McpElicitation),
-    /// Accept or reject a Work result.
+    /// Accept or reject a Work result. Boxed: the card is several times
+    /// the size of the other payloads, and every server request and `rocket
+    /// exec` line would carry its size inline.
     #[serde(rename = "work/result")]
-    Result(ResultRequest),
+    Result(Box<ResultRequest>),
 }
 
 impl ServerRequestPayload {

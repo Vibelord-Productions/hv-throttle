@@ -297,8 +297,8 @@ pub struct ResultCard {
     pub revision: Revision,
     /// The engine incarnation that opened the request.
     pub generation: Generation,
-    /// The card: the request's payload.
-    pub result: ResultRequest,
+    /// The card: the request's payload, boxed as it is there.
+    pub result: Box<ResultRequest>,
     /// The committed answer, once there is one.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub decision: Option<ResultDecision>,

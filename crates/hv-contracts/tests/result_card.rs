@@ -98,13 +98,20 @@ fn an_option_set_without_accept_or_with_cancel_is_refused() {
     let cancel = option("cancel", OptionRole::Reject);
     for (options, refusal) in [
         (vec![reject.clone()], DecisionError::ResultOptions),
-        (vec![reject.clone(), accept.clone()], DecisionError::ResultOptions),
+        (
+            vec![reject.clone(), accept.clone()],
+            DecisionError::ResultOptions,
+        ),
         (
             vec![accept.clone(), option("reject", OptionRole::Custom)],
             DecisionError::ResultOptions,
         ),
         (
-            vec![accept.clone(), reject.clone(), option("edit", OptionRole::Custom)],
+            vec![
+                accept.clone(),
+                reject.clone(),
+                option("edit", OptionRole::Custom),
+            ],
             DecisionError::ResultOptions,
         ),
         (
@@ -134,7 +141,10 @@ fn a_not_checked_verdict_without_a_reason_is_refused() {
         None,
     )
     .expect("a reason is enough");
-    assert_eq!(blocked.reason.as_ref().map(|r| r.as_str()), Some("no worker"));
+    assert_eq!(
+        blocked.reason.as_ref().map(|r| r.as_str()),
+        Some("no worker")
+    );
     // The other states need no reason.
     for state in [
         VerdictState::Pass,
@@ -307,7 +317,11 @@ fn with_member(card: &ResultRequest, member: &str, value: Value) -> Value {
 fn the_evidence_and_the_limitations_are_bounded() {
     let card = common::result_request(common::pass());
     let line = serde_json::to_value(&card.evidence.as_slice()[0]).expect("line");
-    let at_bound = with_member(&card, "evidence", Value::Array(vec![line.clone(); LIST_MAX]));
+    let at_bound = with_member(
+        &card,
+        "evidence",
+        Value::Array(vec![line.clone(); LIST_MAX]),
+    );
     assert!(serde_json::from_value::<ResultRequest>(at_bound).is_ok());
     let over = with_member(&card, "evidence", Value::Array(vec![line; LIST_MAX + 1]));
     assert!(serde_json::from_value::<ResultRequest>(over).is_err());

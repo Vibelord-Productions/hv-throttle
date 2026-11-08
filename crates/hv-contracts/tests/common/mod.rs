@@ -422,7 +422,7 @@ pub fn result_card(n: u32, decision: Option<ResultDecision>) -> ItemBody {
         operation_id: request_op(n),
         revision: Revision(1),
         generation: Generation(1),
-        result: result_request(pass()),
+        result: Box::new(result_request(pass())),
         decision,
     })
 }
@@ -782,7 +782,8 @@ pub fn server_requests() -> Vec<ServerRequest> {
         ),
         {
             // The result's card is the last item of `items_every_kind`.
-            let mut result = server_request(6, ServerRequestPayload::Result(result_request(pass())));
+            let card = Box::new(result_request(pass()));
+            let mut result = server_request(6, ServerRequestPayload::Result(card));
             result.item = item_id(24);
             result
         },
