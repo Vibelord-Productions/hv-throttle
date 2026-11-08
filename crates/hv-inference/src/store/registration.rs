@@ -1,0 +1,139 @@
+//! The store's registration under the owner migration contract
+//! (`hypervibe.migration/1`, A38).
+//!
+//! hv-inference owns two stores, one per deployment kind, both rooted at the
+//! `hv-inferenced` composition root (A34): `inference-sqlite`, the owner file
+//! of Just me (`integrated-local`), and `inference-postgres`, the adapter of
+//! team and hosted servers. Each moves by the same pairs, so both share the
+//! writer schema, the step ids (`<store>@<to_schema>`) and the step kinds;
+//! each has its own migration digest, over its own dialect's files.
+//!
+//! TODO(BEY-7531): the `hv-inferenced` root does not exist yet. When it lands
+//! it answers `hv-inferenced migration <op> --json` from these facts and the
+//! adapters' journals, and the release set gains these two `state_owners`
+//! entries (A38; the release packaging spec adds an entry when a root's
+//! migration contract ships). Nothing here invents that root.
+
+use hv_contracts::ident::{BoundError, Id};
+use hv_contracts::installation::migration::{step_id, Composition, StepKind};
+
+use super::migrations::{sha256_hex, Dialect, MIGRATIONS, WRITER_SCHEMA};
+
+/// The composition root that owns and migrates the store.
+pub const ROOT: &str = "hv-inferenced";
+
+/// One registered store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoreRegistration {
+    /// `StateOwner.store` and `MigrationRequest.store`.
+    pub store: &'static str,
+    pub dialect: Dialect,
+    /// The compositions that run this store.
+    pub compositions: &'static [Composition],
+}
+
+/// Just me: the owner SQLite file.
+pub const INFERENCE_SQLITE: StoreRegistration = StoreRegistration {
+    store: "inference-sqlite",
+    dialect: Dialect::Sqlite,
+    compositions: &[Composition::IntegratedLocal],
+};
+
+/// Team and hosted servers: the PostgreSQL adapter.
+pub const INFERENCE_POSTGRES: StoreRegistration = StoreRegistration {
+    store: "inference-postgres",
+    dialect: Dialect::Postgres,
+    compositions: &[Composition::TeamServer, Composition::HostedServer],
+};
+
+/// Both stores.
+pub const STORES: [StoreRegistration; 2] = [INFERENCE_SQLITE, INFERENCE_POSTGRES];
+
+impl StoreRegistration {
+    /// The store id as the contract's bounded identifier.
+    pub fn id(&self) -> Result<Id, BoundError> {
+        Id::new(self.store)
+    }
+
+    /// The writer schema this build moves the store to.
+    pub const fn writer_schema(&self) -> u64 {
+        WRITER_SCHEMA
+    }
+
+    /// The step id of every pair, in order: `<store>@1` creates the store
+    /// (schema 0, absent, to 1), and each later one moves it by one version.
+    pub fn step_ids(&self) -> Result<Vec<Id>, BoundError> {
+        let store = self.id()?;
+        MIGRATIONS
+            .iter()
+            .map(|migration| step_id(&store, migration.version))
+            .collect()
+    }
+
+    /// What each step does to old readers. Every pair only adds: 0001 creates
+    /// the store, 0002 adds nullable columns with no default, 0003 adds a
+    /// table. None rewrites or removes what an older reader needs.
+    pub fn step_kind(&self, to_schema: u64) -> Option<StepKind> {
+        (1..=WRITER_SCHEMA)
+            .contains(&to_schema)
+            .then_some(StepKind::Expand)
+    }
+
+    /// The digest of this store's migration path: sha256 over one line per
+    /// pair, `<file name> <sha256 of this dialect's file>`.
+    pub fn migration_digest(&self) -> String {
+        let lines: String = MIGRATIONS
+            .iter()
+            .map(|m| format!("{} {}\n", m.file_name(), m.sha256(self.dialect)))
+            .collect();
+        sha256_hex(lines.as_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_two_stores_are_valid_contract_ids_with_derivable_step_ids() {
+        for registration in STORES {
+            let id = registration.id().expect("a bounded id");
+            assert_eq!(id.as_str(), registration.store);
+            let steps: Vec<String> = registration
+                .step_ids()
+                .expect("step ids")
+                .into_iter()
+                .map(Id::into_string)
+                .collect();
+            let expected: Vec<String> = (1..=WRITER_SCHEMA)
+                .map(|v| format!("{}@{v}", registration.store))
+                .collect();
+            assert_eq!(steps, expected);
+            assert_eq!(registration.writer_schema(), 3);
+            assert_eq!(registration.step_kind(1), Some(StepKind::Expand));
+            assert_eq!(registration.step_kind(3), Some(StepKind::Expand));
+            assert_eq!(registration.step_kind(0), None);
+            assert_eq!(registration.step_kind(4), None);
+            assert_eq!(registration.migration_digest().len(), 64);
+        }
+        assert_ne!(
+            INFERENCE_SQLITE.migration_digest(),
+            INFERENCE_POSTGRES.migration_digest()
+        );
+    }
+
+    #[test]
+    fn just_me_is_sqlite_and_servers_are_postgres_with_no_overlap() {
+        assert_eq!(
+            INFERENCE_SQLITE.compositions,
+            &[Composition::IntegratedLocal]
+        );
+        for composition in INFERENCE_POSTGRES.compositions {
+            assert!(!INFERENCE_SQLITE.compositions.contains(composition));
+        }
+        assert!(INFERENCE_POSTGRES
+            .compositions
+            .contains(&Composition::TeamServer));
+        assert_eq!(ROOT, "hv-inferenced");
+    }
+}

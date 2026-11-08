@@ -3,13 +3,46 @@ name = "hv-inference"
 version.workspace = true
 edition = "2021"
 authors = ["Beyond Work"]
-description = "Hypervibe inference domain: admission primitives (moved intact from the donor's throttle-core), with the serve path, dispatch and provider modules to follow"
+description = "Hypervibe inference domain: admission primitives (moved intact from the donor's throttle-core) and hv-inference's own store of usage facts and the request-class rollup (paired SQLite/PostgreSQL migrations under one parity test), with the serve path, dispatch and provider modules to follow"
 license = "MIT"
 publish = false
 
 [lints]
 workspace = true
 
+[features]
+default = []
+# The owner SQLite adapter (Just me, `store::sqlite`). Off by default, so the
+# root `throttle` crate, which depends on this crate with default features,
+# links no SQLite through it. The unit tests always have the adapter: rusqlite
+# is also a dev-dependency, with the same spec.
+sqlite = ["dep:rusqlite"]
+# The PostgreSQL adapter (team and hosted servers, `store::postgres`).
+pg = ["dep:tokio-postgres"]
+# The parity test's PostgreSQL half. It runs where HV_INFERENCE_TEST_PG (or
+# THROTTLE_RC_TEST_PG, the control slice's variable) names a server; without
+# one it reports that it did not run, and HV_INFERENCE_REQUIRE_PG=1 makes that
+# a failure. No Hypervibe job has a PostgreSQL server until Fleet's Postgres
+# build profile exists (hypervibe #148), so this half is unproven there.
+pg-tests = ["pg", "dep:tokio"]
+
 [dependencies]
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
+# The owner migration contract's ids, step ids and compositions
+# (`store::registration`); a declared edge of the dependency map.
+hv-contracts = { path = "../hv-contracts" }
+# The journal's file digests. The lock already pins this version.
+sha2 = "0.10.9"
+# The workspace's one approved SQLite build, as lanes-runtime and throttle-rc
+# declare it; the committed lock pins it.
+rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"], optional = true }
+# The same 0.7 line throttle-platform's repository layer uses; the lock pins
+# it. Default features: `runtime`, for connect in the parity test's half.
+tokio-postgres = { version = "0.7", optional = true }
+# Only the parity test's PostgreSQL half drives a runtime; the adapter runs
+# on whichever runtime its caller owns.
+tokio = { version = "1", optional = true, default-features = false, features = ["rt"] }
+
+[dev-dependencies]
+rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"] }

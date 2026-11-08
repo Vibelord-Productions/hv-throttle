@@ -7,5 +7,12 @@
 //! changes behaviour. Router, pressure, dispatch and the provider modules
 //! follow in later small PRs as their dependencies on the root crate's
 //! config and state types are cut.
+//!
+//! [`store`] is hv-inference's own store (A34): usage facts and the
+//! request-class rollup, as paired SQLite/PostgreSQL migrations with their own
+//! journal, an adapter per dialect and one parity test. Its adapters are
+//! behind the `sqlite` and `pg` features, so the root `throttle` crate's
+//! default build links neither database client.
 
 pub mod admission;
+pub mod store;

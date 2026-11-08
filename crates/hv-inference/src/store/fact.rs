@@ -1,0 +1,309 @@
+//! The fact row both adapters write, and the six tokenomics columns they
+//! read back.
+//!
+//! [`FactRow`] is one `inference.usage_facts` row without the two columns the
+//! store assigns (`ingested_at`, `ingest_xid8`). Labels are text, not typed
+//! enums, so a caller's bad label reaches the CHECK that refuses it by name,
+//! as a raw insert would; [`crate::store::vocab`] holds the typed twins a
+//! producer uses. [`FactRow::columns`] is the one place that maps fields to
+//! columns: both adapters build their INSERT from it, and a test holds it to
+//! the pinned catalogue.
+
+use super::{require_uuid, StoreError};
+
+/// One bound value, tagged with its logical type so each adapter can spell
+/// the placeholder its dialect needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Value<'a> {
+    Uuid(Option<&'a str>),
+    /// Microseconds since the Unix epoch, UTC.
+    Timestamp(i64),
+    Int16(Option<i16>),
+    Int32(Option<i32>),
+    Int64(Option<i64>),
+    Text(Option<&'a str>),
+    Bool(Option<bool>),
+}
+
+/// The columns of `inference.usage_facts` the store assigns itself, never a
+/// caller: `ingested_at` (the insert's clock) and `ingest_xid8` (the write
+/// transaction's id in PostgreSQL, the commit sequence in SQLite).
+pub const STORE_ASSIGNED: [&str; 2] = ["ingested_at", "ingest_xid8"];
+
+/// One usage fact, as the edge reports it. `None` is "not reported": SQL
+/// NULL, never a zero or a default class.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FactRow {
+    // 0009
+    pub id: String,
+    /// Microseconds since the Unix epoch, UTC.
+    pub occurred_at_us: i64,
+    pub deployment_id: String,
+    pub organization_id: String,
+    pub team_id: Option<String>,
+    pub user_id: Option<String>,
+    pub workspace_id: Option<String>,
+    pub session_id: Option<String>,
+    pub machine_id: Option<String>,
+    pub authority_id: Option<String>,
+    pub account_id: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub kind: String,
+    pub flow_key: Option<String>,
+    pub request_count: i32,
+    pub input_tokens: Option<i64>,
+    pub cache_write_tokens: Option<i64>,
+    pub cache_read_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    pub settled_cost_micros: Option<i64>,
+    pub latency_ms: Option<i32>,
+    pub refusal_reason: Option<String>,
+    pub http_status: Option<i16>,
+    pub source: String,
+    pub source_watermark: i64,
+    // 0016
+    pub source_event_id: String,
+    // 0033
+    pub lane: Option<String>,
+    pub fast: Option<bool>,
+    pub pool: Option<String>,
+    pub requested_model: Option<String>,
+    pub ttfb_ms: Option<i32>,
+    pub failure_stage: Option<String>,
+    pub list_cost_micros: Option<i64>,
+    pub delivered_output_tokens: Option<i64>,
+    pub attempt: Option<i32>,
+    pub edge_version: Option<String>,
+    pub attribution_grain: Option<String>,
+    pub actor_kind: Option<String>,
+    pub agent_id: Option<String>,
+    pub parent_agent_id: Option<String>,
+    // 0054
+    pub experiment_id: Option<String>,
+    pub segment_id: Option<String>,
+    pub tariff_version: Option<String>,
+    pub served_model: Option<String>,
+    pub model_provenance: Option<String>,
+    pub input_state: Option<String>,
+    pub cache_write_state: Option<String>,
+    pub cache_read_state: Option<String>,
+    pub output_state: Option<String>,
+    pub reasoning_state: Option<String>,
+    pub token_vector: Option<String>,
+    pub native_input_tokens: Option<i64>,
+    pub native_cache_read_tokens: Option<i64>,
+    pub native_cache_write_tokens: Option<i64>,
+    pub native_output_tokens: Option<i64>,
+    pub native_reasoning_tokens: Option<i64>,
+    pub input_includes_cache: Option<bool>,
+    pub output_includes_reasoning: Option<bool>,
+    // This store's 0002: the runtime lane's wire pin (BEY-7571/7574/7575).
+    pub native_cache_write_5m_tokens: Option<i64>,
+    pub native_cache_write_1h_tokens: Option<i64>,
+    pub request_class: Option<String>,
+    pub capacity_class: Option<String>,
+    pub client_class: Option<String>,
+    pub service_tier: Option<String>,
+}
+
+impl FactRow {
+    /// A fact with its required columns set, `request_count` 1,
+    /// `source_watermark` 0 and every optional column absent.
+    pub fn new(
+        id: &str,
+        occurred_at_us: i64,
+        deployment_id: &str,
+        organization_id: &str,
+        kind: &str,
+        source: &str,
+        source_event_id: &str,
+    ) -> Self {
+        FactRow {
+            id: id.to_owned(),
+            occurred_at_us,
+            deployment_id: deployment_id.to_owned(),
+            organization_id: organization_id.to_owned(),
+            kind: kind.to_owned(),
+            request_count: 1,
+            source: source.to_owned(),
+            source_event_id: source_event_id.to_owned(),
+            ..FactRow::default()
+        }
+    }
+
+    /// Every caller-supplied column with its value, in the table's column
+    /// order: the INSERT both adapters build.
+    pub fn columns(&self) -> Vec<(&'static str, Value<'_>)> {
+        fn uuid(v: &Option<String>) -> Value<'_> {
+            Value::Uuid(v.as_deref())
+        }
+        fn text(v: &Option<String>) -> Value<'_> {
+            Value::Text(v.as_deref())
+        }
+        vec![
+            ("id", Value::Uuid(Some(&self.id))),
+            ("occurred_at", Value::Timestamp(self.occurred_at_us)),
+            ("deployment_id", Value::Uuid(Some(&self.deployment_id))),
+            ("organization_id", Value::Uuid(Some(&self.organization_id))),
+            ("team_id", uuid(&self.team_id)),
+            ("user_id", uuid(&self.user_id)),
+            ("workspace_id", uuid(&self.workspace_id)),
+            ("session_id", uuid(&self.session_id)),
+            ("machine_id", uuid(&self.machine_id)),
+            ("authority_id", uuid(&self.authority_id)),
+            ("account_id", uuid(&self.account_id)),
+            ("provider", text(&self.provider)),
+            ("model", text(&self.model)),
+            ("kind", Value::Text(Some(&self.kind))),
+            ("flow_key", text(&self.flow_key)),
+            ("request_count", Value::Int32(Some(self.request_count))),
+            ("input_tokens", Value::Int64(self.input_tokens)),
+            ("cache_write_tokens", Value::Int64(self.cache_write_tokens)),
+            ("cache_read_tokens", Value::Int64(self.cache_read_tokens)),
+            ("output_tokens", Value::Int64(self.output_tokens)),
+            (
+                "settled_cost_micros",
+                Value::Int64(self.settled_cost_micros),
+            ),
+            ("latency_ms", Value::Int32(self.latency_ms)),
+            ("refusal_reason", text(&self.refusal_reason)),
+            ("http_status", Value::Int16(self.http_status)),
+            ("source", Value::Text(Some(&self.source))),
+            (
+                "source_watermark",
+                Value::Int64(Some(self.source_watermark)),
+            ),
+            ("source_event_id", Value::Text(Some(&self.source_event_id))),
+            ("lane", text(&self.lane)),
+            ("fast", Value::Bool(self.fast)),
+            ("pool", text(&self.pool)),
+            ("requested_model", text(&self.requested_model)),
+            ("ttfb_ms", Value::Int32(self.ttfb_ms)),
+            ("failure_stage", text(&self.failure_stage)),
+            ("list_cost_micros", Value::Int64(self.list_cost_micros)),
+            (
+                "delivered_output_tokens",
+                Value::Int64(self.delivered_output_tokens),
+            ),
+            ("attempt", Value::Int32(self.attempt)),
+            ("edge_version", text(&self.edge_version)),
+            ("attribution_grain", text(&self.attribution_grain)),
+            ("actor_kind", text(&self.actor_kind)),
+            ("agent_id", text(&self.agent_id)),
+            ("parent_agent_id", text(&self.parent_agent_id)),
+            ("experiment_id", text(&self.experiment_id)),
+            ("segment_id", text(&self.segment_id)),
+            ("tariff_version", text(&self.tariff_version)),
+            ("served_model", text(&self.served_model)),
+            ("model_provenance", text(&self.model_provenance)),
+            ("input_state", text(&self.input_state)),
+            ("cache_write_state", text(&self.cache_write_state)),
+            ("cache_read_state", text(&self.cache_read_state)),
+            ("output_state", text(&self.output_state)),
+            ("reasoning_state", text(&self.reasoning_state)),
+            ("token_vector", text(&self.token_vector)),
+            (
+                "native_input_tokens",
+                Value::Int64(self.native_input_tokens),
+            ),
+            (
+                "native_cache_read_tokens",
+                Value::Int64(self.native_cache_read_tokens),
+            ),
+            (
+                "native_cache_write_tokens",
+                Value::Int64(self.native_cache_write_tokens),
+            ),
+            (
+                "native_output_tokens",
+                Value::Int64(self.native_output_tokens),
+            ),
+            (
+                "native_reasoning_tokens",
+                Value::Int64(self.native_reasoning_tokens),
+            ),
+            (
+                "input_includes_cache",
+                Value::Bool(self.input_includes_cache),
+            ),
+            (
+                "output_includes_reasoning",
+                Value::Bool(self.output_includes_reasoning),
+            ),
+            (
+                "native_cache_write_5m_tokens",
+                Value::Int64(self.native_cache_write_5m_tokens),
+            ),
+            (
+                "native_cache_write_1h_tokens",
+                Value::Int64(self.native_cache_write_1h_tokens),
+            ),
+            ("request_class", text(&self.request_class)),
+            ("capacity_class", text(&self.capacity_class)),
+            ("client_class", text(&self.client_class)),
+            ("service_tier", text(&self.service_tier)),
+        ]
+    }
+}
+
+/// Refuse, before any statement, a uuid column that is not a canonical
+/// lower-case uuid: PostgreSQL would refuse it as a type error and SQLite by
+/// an unnamed shape CHECK, so both adapters refuse it here, the same way.
+pub fn validate_uuids(fact: &FactRow) -> Result<(), StoreError> {
+    for (name, value) in fact.columns() {
+        if let Value::Uuid(Some(text)) = value {
+            require_uuid(name, text)?;
+        }
+    }
+    Ok(())
+}
+
+/// The six tokenomics columns of one stored fact, as read back.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FactDimensions {
+    pub native_cache_write_5m_tokens: Option<i64>,
+    pub native_cache_write_1h_tokens: Option<i64>,
+    pub request_class: Option<String>,
+    pub capacity_class: Option<String>,
+    pub client_class: Option<String>,
+    pub service_tier: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::catalogue::{table, Logical};
+
+    /// The INSERT both adapters build names every pinned column but the two
+    /// the store assigns, in the table's order, each with its logical type.
+    /// A field mapped to the wrong column, or a column the row forgot, fails.
+    #[test]
+    fn the_row_binds_every_caller_column_in_catalogue_order() {
+        let row = FactRow::new("i", 0, "d", "o", "request", "s", "e");
+        let bound: Vec<(&str, Logical)> = row
+            .columns()
+            .into_iter()
+            .map(|(name, value)| {
+                let logical = match value {
+                    Value::Uuid(_) => Logical::Uuid,
+                    Value::Timestamp(_) => Logical::Timestamp,
+                    Value::Int16(_) => Logical::Int16,
+                    Value::Int32(_) => Logical::Int32,
+                    Value::Int64(_) => Logical::Int64,
+                    Value::Text(_) => Logical::Text,
+                    Value::Bool(_) => Logical::Bool,
+                };
+                (name, logical)
+            })
+            .collect();
+        let pinned: Vec<(&str, Logical)> = table("usage_facts")
+            .expect("usage_facts is pinned")
+            .columns
+            .iter()
+            .filter(|column| !STORE_ASSIGNED.contains(&column.name))
+            .map(|column| (column.name, column.logical))
+            .collect();
+        assert_eq!(bound, pinned);
+    }
+}

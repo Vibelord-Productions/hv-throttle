@@ -1,0 +1,606 @@
+//! The PostgreSQL adapter (team and hosted servers).
+//!
+//! tokio-postgres on a client the caller owns: connection custody, TLS and
+//! pool sizing stay with the composition root, as in throttle-platform's
+//! repository layer. Everything lives in the `inference` schema; the journal
+//! is `inference.schema_migrations`, never the donor chain's
+//! `public.schema_migrations`. Each migration runs in one transaction under a
+//! transaction-scoped advisory lock with its journal row. Every org-scoped
+//! statement runs in a transaction that sets `app.current_org`, the setting
+//! the tables' row-level security reads.
+//!
+//! The request-class fold is [`REFRESH_REQUEST_CLASS_DAILY`], composed from
+//! the same fragments as the SQLite adapter's. Day bounds are bound as
+//! microsecond integers, so the session time zone never decides a day.
+//!
+//! UNPROVEN IN THIS REPOSITORY: no Hypervibe job has a PostgreSQL server yet
+//! (Fleet's Postgres build profile, hypervibe #148). The parity test's
+//! PostgreSQL half (feature `pg-tests`) runs only where one is named.
+
+use tokio_postgres::error::SqlState;
+use tokio_postgres::types::ToSql;
+use tokio_postgres::Client;
+
+use super::catalogue::{key_columns, Catalogue, ColumnShape, TableShape};
+use super::fact::{validate_uuids, FactDimensions, FactRow, Value};
+use super::migrations::{self, Dialect, JournalRow, WRITER_SCHEMA};
+use super::rollup::{
+    day_bounds_us, limit_for, GrainCounts, RequestClassDailyRow, RequestClassRead, ROW_PIN,
+};
+use super::{now_ms, require_uuid, MigrationRefusal, Refusal, StoreError};
+
+/// The fold of one organization-day: `$1` organization, `$2` the day,
+/// `$3`/`$4` its `[start, end)` in microseconds since the epoch.
+pub const REFRESH_REQUEST_CLASS_DAILY: &str = concat!(
+    "WITH src AS (
+  SELECT deployment_id, organization_id, team_id, user_id, attribution_grain,
+         provider, model,
+         capacity_class,
+         request_class,
+         service_tier,
+         kind, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens,
+         delivered_output_tokens, native_cache_write_5m_tokens,
+         native_cache_write_1h_tokens, settled_cost_micros, list_cost_micros,
+         ingest_xid8::text::bigint AS watermark
+    FROM inference.usage_facts
+   WHERE organization_id = $1::text::uuid
+     AND occurred_at >= timestamptz 'epoch' + $3::bigint * interval '1 microsecond'
+     AND occurred_at < timestamptz 'epoch' + $4::bigint * interval '1 microsecond'
+     AND kind IN ('request', 'refusal')
+)
+INSERT INTO inference.request_class_daily (
+   ",
+    request_class_insert_columns!(),
+    ")
+",
+    request_class_branches!("$2::text::date", "CAST(NULL AS uuid)")
+);
+
+const DELETE_REQUEST_CLASS_DAY: &str = "DELETE FROM inference.request_class_daily
+  WHERE organization_id = $1::text::uuid AND bucket_date = $2::text::date";
+
+/// The bounded read: `$1` organization, `$2`/`$3` the inclusive day range,
+/// `$4` the pin plus one. Text keys order by byte (`COLLATE "C"`), as
+/// SQLite's BINARY does, NULLs last; the deployment orders as a uuid, which
+/// is the byte order of its canonical text.
+pub const READ_REQUEST_CLASS_DAILY: &str = concat!(
+    "SELECT c.bucket_date::text, c.deployment_id::text,
+       ",
+    request_class_read_columns!(),
+    "
+  FROM inference.request_class_daily c
+ WHERE c.organization_id = $1::text::uuid AND c.grain_mask = 3
+   AND c.bucket_date >= $2::text::date AND c.bucket_date <= $3::text::date
+ ORDER BY c.bucket_date DESC,
+          c.request_class COLLATE \"C\" ASC NULLS LAST,
+          c.capacity_class COLLATE \"C\" ASC NULLS LAST,
+          c.service_tier COLLATE \"C\" ASC NULLS LAST,
+          c.provider COLLATE \"C\" ASC NULLS LAST,
+          c.model COLLATE \"C\" ASC NULLS LAST,
+          c.attribution_grain COLLATE \"C\" ASC NULLS LAST,
+          c.deployment_id ASC
+ LIMIT $4"
+);
+
+/// The advisory lock every migration transaction takes.
+const MIGRATION_LOCK: i64 = 0x6876_2d69_6e66; // "hv-inf"
+
+/// One PostgreSQL store on a caller-owned client.
+pub struct PgStore {
+    client: Client,
+}
+
+impl PgStore {
+    /// Wrap a connected client. It does not migrate.
+    pub fn new(client: Client) -> Self {
+        PgStore { client }
+    }
+
+    /// The client back.
+    pub fn into_client(self) -> Client {
+        self.client
+    }
+
+    /// The journal, oldest first; empty for an absent store.
+    pub async fn journal(&self) -> Result<Vec<JournalRow>, StoreError> {
+        read_journal(&self.client).await
+    }
+
+    /// The highest applied version; 0 for an absent store.
+    pub async fn writer_schema(&self) -> Result<u64, StoreError> {
+        Ok(migrations::writer_schema(&self.journal().await?))
+    }
+
+    /// Migrate to this build's [`WRITER_SCHEMA`]; the versions applied.
+    pub async fn migrate(&mut self) -> Result<Vec<u64>, StoreError> {
+        self.migrate_to(WRITER_SCHEMA).await
+    }
+
+    /// Migrate to `target`: one transaction per pair, under the advisory
+    /// lock, with its journal row. An `inference` schema without a journal is
+    /// foreign and refused; so is everything [`migrations::pending`] refuses.
+    pub async fn migrate_to(&mut self, target: u64) -> Result<Vec<u64>, StoreError> {
+        let journal = self.journal().await?;
+        if journal.is_empty() {
+            let schema: Option<String> = self
+                .client
+                .query_opt(
+                    "SELECT nspname::text FROM pg_namespace WHERE nspname = 'inference'",
+                    &[],
+                )
+                .await
+                .map_err(map_err)?
+                .map(|row| row.get(0));
+            if schema.is_some() {
+                return Err(MigrationRefusal::Foreign {
+                    detail: "schema inference exists without a journal".to_owned(),
+                }
+                .into());
+            }
+        }
+        let plan = migrations::pending(Dialect::Postgres, &journal, target)?;
+        let mut applied = Vec::new();
+        for migration in plan {
+            let tx = self.client.transaction().await.map_err(map_err)?;
+            tx.execute("SELECT pg_advisory_xact_lock($1)", &[&MIGRATION_LOCK])
+                .await
+                .map_err(map_err)?;
+            let found = migrations::writer_schema(&read_journal(&tx).await?);
+            if found + 1 != migration.version {
+                return Err(MigrationRefusal::Concurrent {
+                    expected: migration.version - 1,
+                    found,
+                }
+                .into());
+            }
+            tx.batch_execute(migration.postgres)
+                .await
+                .map_err(map_err)?;
+            let version = i64::try_from(migration.version).unwrap_or(i64::MAX);
+            tx.execute(
+                "INSERT INTO inference.schema_migrations (version, applied_ms, sha256)
+                 VALUES ($1, $2, $3)",
+                &[&version, &now_ms(), &migration.sha256(Dialect::Postgres)],
+            )
+            .await
+            .map_err(map_err)?;
+            tx.commit().await.map_err(map_err)?;
+            applied.push(migration.version);
+        }
+        Ok(applied)
+    }
+
+    /// Insert one fact in its own transaction.
+    pub async fn insert_fact(&mut self, fact: &FactRow) -> Result<(), StoreError> {
+        self.insert_facts(std::slice::from_ref(fact))
+            .await
+            .map(drop)
+    }
+
+    /// Insert `facts` (all of one organization) in one transaction: all land
+    /// or none. `ingest_xid8` takes the transaction's id by default.
+    pub async fn insert_facts(&mut self, facts: &[FactRow]) -> Result<usize, StoreError> {
+        let Some(first) = facts.first() else {
+            return Ok(0);
+        };
+        for fact in facts {
+            validate_uuids(fact)?;
+            if fact.organization_id != first.organization_id {
+                return Err(StoreError::InvalidInput(
+                    "one transaction writes one organization's facts".to_owned(),
+                ));
+            }
+        }
+        let tx = self.client.transaction().await.map_err(map_err)?;
+        tx.execute(
+            "SELECT set_config('app.current_org', $1, true)",
+            &[&first.organization_id],
+        )
+        .await
+        .map_err(map_err)?;
+        for fact in facts {
+            let columns = fact.columns();
+            let names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
+            let placeholders: Vec<String> = columns
+                .iter()
+                .enumerate()
+                .map(|(index, (_, value))| placeholder(index + 1, value))
+                .collect();
+            let sql = format!(
+                "INSERT INTO inference.usage_facts ({}) VALUES ({})",
+                names.join(", "),
+                placeholders.join(", ")
+            );
+            let owned: Vec<Box<dyn ToSql + Sync + Send + '_>> =
+                columns.iter().map(|(_, value)| boxed(*value)).collect();
+            let params: Vec<&(dyn ToSql + Sync)> = owned
+                .iter()
+                .map(|value| &**value as &(dyn ToSql + Sync))
+                .collect();
+            tx.execute(sql.as_str(), &params).await.map_err(map_err)?;
+        }
+        tx.commit().await.map_err(map_err)?;
+        Ok(facts.len())
+    }
+
+    /// Facts stored for one organization.
+    pub async fn count_facts(&mut self, organization_id: &str) -> Result<i64, StoreError> {
+        require_uuid("organization", organization_id)?;
+        let tx = self.org_transaction(organization_id).await?;
+        let count: i64 = tx
+            .query_one(
+                "SELECT count(*) FROM inference.usage_facts WHERE organization_id = $1::text::uuid",
+                &[&organization_id],
+            )
+            .await
+            .map_err(map_err)?
+            .get(0);
+        tx.commit().await.map_err(map_err)?;
+        Ok(count)
+    }
+
+    /// The six tokenomics columns of one fact, by organization and id.
+    pub async fn fact_dimensions(
+        &mut self,
+        organization_id: &str,
+        id: &str,
+    ) -> Result<Option<FactDimensions>, StoreError> {
+        require_uuid("organization", organization_id)?;
+        require_uuid("fact id", id)?;
+        let tx = self.org_transaction(organization_id).await?;
+        let row = tx
+            .query_opt(
+                "SELECT native_cache_write_5m_tokens, native_cache_write_1h_tokens,
+                        request_class, capacity_class, client_class, service_tier
+                   FROM inference.usage_facts
+                  WHERE organization_id = $1::text::uuid AND id = $2::text::uuid
+                  ORDER BY occurred_at
+                  LIMIT 1",
+                &[&organization_id, &id],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(row.map(|row| FactDimensions {
+            native_cache_write_5m_tokens: row.get(0),
+            native_cache_write_1h_tokens: row.get(1),
+            request_class: row.get(2),
+            capacity_class: row.get(3),
+            client_class: row.get(4),
+            service_tier: row.get(5),
+        }))
+    }
+
+    /// Fold one organization's UTC day into `inference.request_class_daily`
+    /// (delete then insert, one transaction); the rows written.
+    pub async fn refresh_request_class_daily(
+        &mut self,
+        organization_id: &str,
+        bucket_date: &str,
+    ) -> Result<u64, StoreError> {
+        require_uuid("organization", organization_id)?;
+        let (start, end) = day_bounds_us(bucket_date)?;
+        let tx = self.org_transaction(organization_id).await?;
+        tx.execute(DELETE_REQUEST_CLASS_DAY, &[&organization_id, &bucket_date])
+            .await
+            .map_err(map_err)?;
+        let written = tx
+            .execute(
+                REFRESH_REQUEST_CLASS_DAILY,
+                &[&organization_id, &bucket_date, &start, &end],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(written)
+    }
+
+    /// The bounded read at [`ROW_PIN`].
+    pub async fn read_request_class_daily(
+        &mut self,
+        organization_id: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<RequestClassRead, StoreError> {
+        self.read_request_class_daily_pinned(organization_id, from, to, ROW_PIN)
+            .await
+    }
+
+    /// The bounded read at an explicit pin.
+    pub async fn read_request_class_daily_pinned(
+        &mut self,
+        organization_id: &str,
+        from: &str,
+        to: &str,
+        pin: usize,
+    ) -> Result<RequestClassRead, StoreError> {
+        require_uuid("organization", organization_id)?;
+        day_bounds_us(from)?;
+        day_bounds_us(to)?;
+        let limit = limit_for(pin)?;
+        let tx = self.org_transaction(organization_id).await?;
+        let rows = tx
+            .query(
+                READ_REQUEST_CLASS_DAILY,
+                &[&organization_id, &from, &to, &limit],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        let rows = rows
+            .iter()
+            .map(|row| RequestClassDailyRow {
+                bucket_date: row.get(0),
+                deployment_id: row.get(1),
+                attribution_grain: row.get(2),
+                provider: row.get(3),
+                model: row.get(4),
+                capacity_class: row.get(5),
+                request_class: row.get(6),
+                service_tier: row.get(7),
+                request_count: row.get(8),
+                refusal_count: row.get(9),
+                input_tokens_sum: row.get(10),
+                input_tokens_measured: row.get(11),
+                cache_write_tokens_sum: row.get(12),
+                cache_write_tokens_measured: row.get(13),
+                cache_read_tokens_sum: row.get(14),
+                cache_read_tokens_measured: row.get(15),
+                output_tokens_sum: row.get(16),
+                output_tokens_measured: row.get(17),
+                delivered_output_tokens_sum: row.get(18),
+                delivered_output_tokens_measured: row.get(19),
+                cache_write_5m_tokens_sum: row.get(20),
+                cache_write_5m_tokens_measured: row.get(21),
+                cache_write_1h_tokens_sum: row.get(22),
+                cache_write_1h_tokens_measured: row.get(23),
+                settled_cost_micros_sum: row.get(24),
+                settled_cost_micros_measured: row.get(25),
+                list_cost_micros_sum: row.get(26),
+                list_cost_micros_measured: row.get(27),
+            })
+            .collect();
+        Ok(RequestClassRead::from_rows(rows, pin))
+    }
+
+    /// The fold rows of one organization-day at each grain.
+    pub async fn rollup_grain_counts(
+        &mut self,
+        organization_id: &str,
+        bucket_date: &str,
+    ) -> Result<GrainCounts, StoreError> {
+        require_uuid("organization", organization_id)?;
+        day_bounds_us(bucket_date)?;
+        let tx = self.org_transaction(organization_id).await?;
+        let row = tx
+            .query_one(
+                "SELECT count(*) FILTER (WHERE grain_mask = 3),
+                        count(*) FILTER (WHERE grain_mask = 1),
+                        count(*) FILTER (WHERE grain_mask = 0)
+                   FROM inference.request_class_daily
+                  WHERE organization_id = $1::text::uuid AND bucket_date = $2::text::date",
+                &[&organization_id, &bucket_date],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(GrainCounts {
+            organization: row.get(0),
+            team: row.get(1),
+            user: row.get(2),
+        })
+    }
+
+    /// The store's introspected catalogue: each `inference` table's columns
+    /// (`information_schema.columns`), primary key and unique constraints
+    /// (`table_constraints` + `key_column_usage`), indexes that back no
+    /// constraint (`pg_index`) and named CHECKs (`pg_constraint`).
+    pub async fn catalogue(&self) -> Result<Catalogue, StoreError> {
+        let mut catalogue = Catalogue::default();
+        let tables = self
+            .client
+            .query(
+                "SELECT table_name::text FROM information_schema.tables
+                  WHERE table_schema = 'inference' ORDER BY table_name",
+                &[],
+            )
+            .await
+            .map_err(map_err)?;
+        for table in tables {
+            let name: String = table.get(0);
+            let mut shape = TableShape::default();
+            for row in self
+                .client
+                .query(
+                    "SELECT column_name::text, data_type::text, is_nullable::text
+                       FROM information_schema.columns
+                      WHERE table_schema = 'inference' AND table_name = $1
+                      ORDER BY ordinal_position",
+                    &[&name],
+                )
+                .await
+                .map_err(map_err)?
+            {
+                shape.columns.push(ColumnShape {
+                    name: row.get(0),
+                    physical_type: row.get(1),
+                    nullable: row.get::<_, String>(2) == "YES",
+                });
+            }
+            let mut keys: Vec<(String, String, Vec<String>)> = Vec::new();
+            for row in self
+                .client
+                .query(
+                    "SELECT tc.constraint_type::text, tc.constraint_name::text, kcu.column_name::text
+                       FROM information_schema.table_constraints tc
+                       JOIN information_schema.key_column_usage kcu
+                         ON kcu.constraint_schema = tc.constraint_schema
+                        AND kcu.constraint_name = tc.constraint_name
+                        AND kcu.table_name = tc.table_name
+                      WHERE tc.table_schema = 'inference' AND tc.table_name = $1
+                        AND tc.constraint_type IN ('PRIMARY KEY', 'UNIQUE')
+                      ORDER BY tc.constraint_name, kcu.ordinal_position",
+                    &[&name],
+                )
+                .await
+                .map_err(map_err)?
+            {
+                let (kind, constraint, column): (String, String, String) =
+                    (row.get(0), row.get(1), row.get(2));
+                let continues = keys.last().is_some_and(|(_, last, _)| *last == constraint);
+                match keys.last_mut() {
+                    Some((_, _, columns)) if continues => columns.push(column),
+                    _ => keys.push((kind, constraint, vec![column])),
+                }
+            }
+            for (kind, _, columns) in keys {
+                if kind == "PRIMARY KEY" {
+                    shape.primary_key = columns;
+                } else {
+                    shape.uniques.insert(columns);
+                }
+            }
+            for row in self
+                .client
+                .query(
+                    "SELECT ic.relname::text, a.attname::text
+                       FROM pg_index i
+                       JOIN pg_class ic ON ic.oid = i.indexrelid
+                       JOIN pg_class t ON t.oid = i.indrelid
+                       JOIN pg_namespace n ON n.oid = t.relnamespace
+                       CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+                       JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+                      WHERE n.nspname = 'inference' AND t.relname = $1
+                        AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid)
+                      ORDER BY ic.relname, k.ord",
+                    &[&name],
+                )
+                .await
+                .map_err(map_err)?
+            {
+                shape
+                    .indexes
+                    .entry(row.get(0))
+                    .or_default()
+                    .push(row.get(1));
+            }
+            for row in self
+                .client
+                .query(
+                    "SELECT c.conname::text
+                       FROM pg_constraint c
+                       JOIN pg_class t ON t.oid = c.conrelid
+                       JOIN pg_namespace n ON n.oid = t.relnamespace
+                      WHERE n.nspname = 'inference' AND t.relname = $1 AND c.contype = 'c'",
+                    &[&name],
+                )
+                .await
+                .map_err(map_err)?
+            {
+                shape.checks.insert(row.get(0));
+            }
+            catalogue.tables.insert(name, shape);
+        }
+        Ok(catalogue)
+    }
+
+    async fn org_transaction(
+        &mut self,
+        organization_id: &str,
+    ) -> Result<tokio_postgres::Transaction<'_>, StoreError> {
+        let tx = self.client.transaction().await.map_err(map_err)?;
+        tx.execute(
+            "SELECT set_config('app.current_org', $1, true)",
+            &[&organization_id],
+        )
+        .await
+        .map_err(map_err)?;
+        Ok(tx)
+    }
+}
+
+async fn read_journal<C: tokio_postgres::GenericClient>(
+    client: &C,
+) -> Result<Vec<JournalRow>, StoreError> {
+    let exists: bool = client
+        .query_one(
+            "SELECT to_regclass('inference.schema_migrations') IS NOT NULL",
+            &[],
+        )
+        .await
+        .map_err(map_err)?
+        .get(0);
+    if !exists {
+        return Ok(Vec::new());
+    }
+    let rows = client
+        .query(
+            "SELECT version, applied_ms, sha256 FROM inference.schema_migrations ORDER BY version",
+            &[],
+        )
+        .await
+        .map_err(map_err)?;
+    Ok(rows
+        .iter()
+        .map(|row| JournalRow {
+            version: u64::try_from(row.get::<_, i64>(0)).unwrap_or_default(),
+            applied_ms: row.get(1),
+            sha256: row.get(2),
+        })
+        .collect())
+}
+
+/// The placeholder for parameter `index`, cast so the bound Rust type is
+/// text, bigint, integer, smallint or boolean whatever the column's type.
+fn placeholder(index: usize, value: &Value<'_>) -> String {
+    match value {
+        Value::Uuid(_) => format!("${index}::text::uuid"),
+        Value::Timestamp(_) => {
+            format!("timestamptz 'epoch' + ${index}::bigint * interval '1 microsecond'")
+        }
+        Value::Int16(_) => format!("${index}::smallint"),
+        Value::Int32(_) => format!("${index}::integer"),
+        Value::Int64(_) => format!("${index}::bigint"),
+        Value::Text(_) => format!("${index}::text"),
+        Value::Bool(_) => format!("${index}::boolean"),
+    }
+}
+
+fn boxed<'a>(value: Value<'a>) -> Box<dyn ToSql + Sync + Send + 'a> {
+    match value {
+        Value::Uuid(text) | Value::Text(text) => Box::new(text),
+        Value::Timestamp(micros) => Box::new(micros),
+        Value::Int16(n) => Box::new(n),
+        Value::Int32(n) => Box::new(n),
+        Value::Int64(n) => Box::new(n),
+        Value::Bool(b) => Box::new(b),
+    }
+}
+
+/// A refusal by the constraint that refused; anything else is a backend
+/// failure. A key is reported by its columns, as SQLite reports it.
+fn map_err(error: tokio_postgres::Error) -> StoreError {
+    if let Some(db) = error.as_db_error() {
+        let code = db.code();
+        if *code == SqlState::CHECK_VIOLATION {
+            return StoreError::Refused(Refusal::Check(
+                db.constraint().unwrap_or_default().to_owned(),
+            ));
+        }
+        if *code == SqlState::NOT_NULL_VIOLATION {
+            return StoreError::Refused(Refusal::NotNull(
+                db.column().unwrap_or_default().to_owned(),
+            ));
+        }
+        if *code == SqlState::UNIQUE_VIOLATION {
+            let table = db.table().unwrap_or_default();
+            let constraint = db.constraint().unwrap_or_default();
+            return StoreError::Refused(match key_columns(table, constraint) {
+                Some(columns) => Refusal::Unique(columns),
+                None => Refusal::Other(format!("unique {constraint} on {table}")),
+            });
+        }
+        return StoreError::Backend(format!("{}: {}", code.code(), db.message()));
+    }
+    StoreError::Backend(error.to_string())
+}
