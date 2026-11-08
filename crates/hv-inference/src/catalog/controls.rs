@@ -33,9 +33,10 @@
 //! [`model_controls`] builds an entry and then holds it to the table with
 //! [`check_controls`], so an entry that contradicts its row (Haiku claiming
 //! thinking, a guessed ladder, a sampling range nobody cites) is refused,
-//! never served. Both match exhaustively over [`CapsRow`] through
-//! [`row_caps`] and [`row_cells`], so a new row fails to compile until it is
-//! covered.
+//! never served. A row's cells come from [`row_caps`], which the table's
+//! one row list generates with the table itself, and [`row_cells`] matches
+//! exhaustively over [`CapsRow`], so a new row fails to compile here until
+//! its provenance is named.
 
 use std::fmt;
 

@@ -927,13 +927,23 @@ pub fn catalog_revision(snapshot: &ModelCatalogSnapshot) -> Option<port::Catalog
 
 /// The inference catalogue document of `snapshot`: hv-contracts'
 /// `CatalogDocument`, what `CatalogReadPort::catalog` returns and what the
-/// engine validates a request's controls against, under
-/// [`catalog_revision`]. One model per enabled row that carries controls,
-/// named by its pool and catalogue id with no effort. A row whose pool or id
-/// is not a port name, or whose (pool, id) pair repeats, is left out: it
-/// cannot be named unambiguously. Project it from the complete snapshot,
-/// never a [`client_view`]. Errors on an unsealed snapshot or more than
+/// engine validates a request's controls against, under [`catalog_revision`].
+/// One model per enabled row that carries controls, named by its pool and
+/// catalogue id with no effort. A row whose pool or id is not a port name, or
+/// whose (pool, id) pair repeats, is left out: it cannot be named
+/// unambiguously. Project it from the complete snapshot, never a
+/// [`client_view`]. Errors on an unsealed snapshot or more than
 /// `CATALOG_MODELS_MAX` models.
+///
+/// Each model's other members say only what the daemon knows: `efforts` is
+/// the wire spelling of its entry's cited effort levels (empty where the
+/// ladder is uncited; `hyperthink` is never listed, it asks for the level
+/// marked `family_max`), `context_window` is its catalogue context limit,
+/// `output_reserve` is unknown (`None`: the daemon publishes no reserve),
+/// `aliases` is empty (the daemon publishes no request alias here), and
+/// `admitted` is `true`: the daemon has no per-client-class model refusal
+/// (T9), so a served model is admitted and the native route stays the
+/// authority on the request itself.
 pub fn catalog_document(snapshot: &ModelCatalogSnapshot) -> Result<port::CatalogDocument> {
     let Some(revision) = catalog_revision(snapshot) else {
         bail!("the model catalog snapshot is not sealed");
@@ -949,7 +959,24 @@ pub fn catalog_document(snapshot: &ModelCatalogSnapshot) -> Result<port::Catalog
                 model: hv_contracts::ident::Name::new(&row.id).ok()?,
                 effort: None,
             };
-            Some(port::CatalogModel { model, controls })
+            let efforts = controls
+                .effort_levels
+                .as_slice()
+                .iter()
+                .map(|level| {
+                    hv_contracts::ident::Name::new(hv_contracts::model::WireEnum::wire(level.level))
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            Some(port::CatalogModel {
+                model,
+                aliases: hv_contracts::ident::BoundedVec::empty(),
+                efforts: hv_contracts::ident::BoundedVec::new(efforts).ok()?,
+                context_window: Some(row.limits.context),
+                output_reserve: None,
+                admitted: true,
+                controls,
+            })
         })
         .collect();
     let mut seen: BTreeMap<(&str, &str), usize> = BTreeMap::new();
@@ -1816,6 +1843,21 @@ mod tests {
         );
         let opus = &decoded.models.as_slice()[1];
         assert_eq!(opus.model.effort, None);
+        assert!(opus.admitted);
+        assert!(opus.aliases.as_slice().is_empty());
+        assert_eq!(opus.context_window, Some(1_000_000));
+        assert_eq!(opus.output_reserve, None);
+        assert_eq!(
+            opus.efforts
+                .as_slice()
+                .iter()
+                .map(|effort| effort.as_str())
+                .collect::<Vec<_>>(),
+            ["low", "medium", "high", "max"],
+            "the cited ladder; hyperthink is never listed"
+        );
+        let haiku = &decoded.models.as_slice()[0];
+        assert!(haiku.efforts.as_slice().is_empty());
         assert_eq!(
             opus.controls
                 .effort_levels
