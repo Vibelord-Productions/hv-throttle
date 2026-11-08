@@ -2,8 +2,9 @@
 
 Hypervibe's shared contracts. The crate depends on no other Hypervibe crate
 and does no I/O. It holds the settings descriptor model (`settings`), the
-command descriptors and handler port (`command`), bounded wire values
-(`ident`), model references and contract enums (`model`), the Rocket!
+command descriptors and handler port (`command`), the money types and
+arithmetic over supplied rates (`money`), bounded wire values (`ident`),
+model references and contract enums (`model`), the Rocket!
 conversation body protocol `rocket.app/1` (`conversation::rocket_app`), the
 small ports the Rocket! engine drives (`ports`), and the types an extension
 package may contribute to the engine (`contribution`).
