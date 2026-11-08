@@ -107,7 +107,7 @@ fn settled_edit_merges() -> BTreeMap<&'static str, EditMerge> {
         ),
         (
             "lanes.presentation.theme",
-            join(fields(&["theme_revision", "theme_id"])),
+            join(fields(&["tokens_version", "theme_id"])),
         ),
         (
             "lanes.presentation.appearance.mode",
@@ -256,14 +256,28 @@ fn the_lanes_registry_covers_the_shared_set_field_for_field() {
 #[test]
 fn the_lanes_registry_keeps_the_lanes_bounds_and_defaults() {
     let limits = workspace_file("lanes-protocol/src/limits.rs");
+    let dto = workspace_file("lanes-protocol/src/contracts/presentation.rs");
     let record = workspace_file("hv-control/src/profile/record.rs");
     let list_max = integer(&constant(&limits, "PREFERENCE_LIST_MAX"));
     let id_max = integer(&constant(&limits, "ID_MAX_BYTES"));
     let frame_max = integer(&constant(&limits, "FRAME_MAX_BYTES"));
-    let theme_id = constant(&record, "DEFAULT_THEME_ID")
+    // The record's default theme (ruling C1): a ThemeId, written as its wire
+    // spelling, and no tokens version; the value's schema is the DTO's /2.
+    let default_id = constant(&record, "DEFAULT_THEME_ID");
+    let variant = default_id
+        .strip_prefix("ThemeId::")
+        .unwrap_or_else(|| panic!("DEFAULT_THEME_ID is a ThemeId: {default_id}"));
+    let spellings = between(&dto, "impl WireEnum for ThemeId", "\n}\n");
+    let theme_id = between(spellings, &format!("Self::{variant} => \""), "\"").to_owned();
+    let tokens_version = match constant(&record, "DEFAULT_TOKENS_VERSION").as_str() {
+        "None" => Value::Null,
+        other => {
+            panic!("DEFAULT_TOKENS_VERSION is {other}: C1 pins no revision the design system moves")
+        }
+    };
+    let theme_schema = constant(&dto, "THEME_SELECTION_V2")
         .trim_matches('"')
         .to_owned();
-    let theme_revision = integer(&constant(&record, "DEFAULT_THEME_REVISION"));
 
     let registry = lanes();
     let shared = presentation(&registry);
@@ -296,14 +310,14 @@ fn the_lanes_registry_keeps_the_lanes_bounds_and_defaults() {
             other => panic!("{}: unexpected type {other:?}", descriptor.key),
         }
     }
-    let theme = lanes()
-        .get("lanes.presentation.theme")
-        .expect("theme")
-        .default
-        .clone();
+    let theme = registry.get("lanes.presentation.theme").expect("theme");
+    match &theme.value_type {
+        ValueType::Structured { schema, .. } => assert_eq!(schema, &theme_schema),
+        other => panic!("the theme is structured: {other:?}"),
+    }
     assert_eq!(
-        theme,
-        json!({ "theme_id": theme_id, "theme_revision": theme_revision })
+        theme.default,
+        json!({ "theme_id": theme_id, "tokens_version": tokens_version })
     );
     let fold = lanes()
         .get("lanes.presentation.fleet_fold")
@@ -365,7 +379,7 @@ fn documentation_writes_key_equals_default() {
     assert!(lines.contains(&"lanes.presentation.fleet_fold = false".to_owned()));
     assert!(lines.contains(&"lanes.presentation.appearance.mode = null".to_owned()));
     assert!(lines.contains(
-        &r#"lanes.presentation.theme = {"theme_id":"lanes","theme_revision":2}"#.to_owned()
+        &r#"lanes.presentation.theme = {"theme_id":"auto","tokens_version":null}"#.to_owned()
     ));
     assert_eq!(base().doc_line(), "example.queue.max_items = 64");
 }

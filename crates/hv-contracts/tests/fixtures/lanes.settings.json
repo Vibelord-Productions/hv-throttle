@@ -108,14 +108,14 @@
     },
     {
       "default": {
-        "theme_id": "lanes",
-        "theme_revision": 2
+        "theme_id": "auto",
+        "tokens_version": null
       },
       "edit_merge": {
         "rule": "join",
         "tie_break": {
           "fields": [
-            "theme_revision",
+            "tokens_version",
             "theme_id"
           ],
           "rule": "fields"
@@ -129,11 +129,11 @@
         "account",
         "device"
       ],
-      "summary": "The theme id and revision from lanes/tokens/tokens.v1.json that every client renders.",
+      "summary": "The theme every client renders: an id from the one Hypervibe theme set, or auto to follow the operating system, and the pipeline revision it renders with (null: the client's own).",
       "type": {
         "kind": "structured",
         "max_bytes": 1048576,
-        "schema": "lanes.theme-selection/1"
+        "schema": "lanes.theme-selection/2"
       },
       "unit": "none"
     },
