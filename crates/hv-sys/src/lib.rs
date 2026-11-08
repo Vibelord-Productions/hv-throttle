@@ -12,8 +12,9 @@
 //! eventfd on Linux and Android, a pipe pair elsewhere) with the input's
 //! reads ([`poll_wake`]). The last is what the pausable terminal reader's
 //! input is built on (HVQ-145); hv-terminal's `PausableInput` and
-//! `InputWake` traits are implemented over it by the composition that owns
-//! the terminal, never here.
+//! `InputWake` traits are implemented over it in hv-terminal's `input::sys`,
+//! behind its `sys` feature (hv-terminal's optional dependency on this
+//! crate), never here: this crate depends on no workspace crate.
 //!
 //! A25 addendum (Lanes, 8 November 2026): besides the pre-exec primitives,
 //! process-group kill, process-hardening wrappers and clock readings that
