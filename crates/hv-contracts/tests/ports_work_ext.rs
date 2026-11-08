@@ -16,6 +16,7 @@ use std::path::Path;
 
 use contract_values::all_keys;
 use hv_contracts::ident::{Generation, OperationId};
+use hv_contracts::model::WireEnum;
 use hv_contracts::ports::work::{
     ApprovalDecisionWord, ApprovalRef, AttemptControl, AttemptPayload, AttemptSpec, AttemptStatus,
     FAILURE_CODES, PayloadRefusal,
@@ -78,7 +79,7 @@ fn native(payload: &AttemptPayload) -> Option<(NativeTool, ToolArguments)> {
 }
 
 fn tool_word(tool: NativeTool) -> &'static str {
-    hv_contracts::model::WireEnum::wire(tool)
+    tool.wire()
 }
 
 fn old_spec() -> serde_json::Value {
@@ -256,7 +257,7 @@ fn a_payload_changed_after_admission_is_refused() {
         descriptor: None,
         payload: Some(AttemptPayload::Write(write.clone())),
         footprint: None,
-        arguments_digest: Some(admitted.clone()),
+        arguments_digest: Some(admitted),
         approval: Some(ApprovalRef {
             request: "req-1".to_owned(),
             revision: 2,
@@ -294,7 +295,7 @@ fn an_opaque_payload_digests_its_raw_text() {
         serde_json::from_str::<AttemptPayload>(&text).unwrap(),
         payload
     );
-    assert_eq!(serde_json::to_value(&payload).unwrap()["kind"], "opaque");
+    assert_eq!(serde_json::to_value(payload).unwrap()["kind"], "opaque");
 }
 
 #[test]
