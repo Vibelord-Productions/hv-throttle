@@ -2,29 +2,59 @@
 //!
 //! Decision R10 gives Hypervibe one descriptor model and one writer. Each
 //! setting is a registry key with a default, a range, a unit, its legal
-//! scopes, its merge rule and its owner. Lanes preferences (PV-10) and the
-//! Rocket! knob table (RKT-CF-1) converge here, and `hv-control::profile`
-//! is the only writer of profile values (HVT-DUP-02). The rule that every
-//! behavioural value is a registry key comes from Rocket!: documentation
-//! writes a setting as `key = default` ([`SettingDescriptor::doc_line`]).
+//! scopes, its merge rules and its owner. Lanes preferences (PV-10) and the
+//! Rocket! settings registry (RKT-CF-1) converge here, and
+//! `hv-control::profile` is the only writer of profile values (HVT-DUP-02).
+//! The rule that every behavioural value is a registry key comes from
+//! Rocket!: documentation writes a setting as `key = default`
+//! ([`SettingDescriptor::doc_line`]).
 //!
-//! # Scopes and fallback
+//! # Scopes and chains
 //!
-//! `docs/operations/setup-and-profiles.md` sets the fallback order: product,
-//! then organization, then account, then a permitted device override.
-//! Workspace presentation uses its own namespace. A descriptor names the
-//! scopes where a value of its key may be stored ([`Scope`]); a value at any
-//! other scope is refused. Resolving the effective value across scopes is
-//! the profile writer's job, not this module's.
+//! [`Scope`] lists every layer from the widest to the narrowest: product,
+//! organization, account, plugin, workspace, repository, lane, device, run,
+//! workflow and child. `docs/operations/setup-and-profiles.md` sets the
+//! profile fallback order: product, then organization, then account, then a
+//! permitted device override. Workspace and lane layers sit between account
+//! and device. Run, workflow and child are run-chain scopes
+//! ([`Scope::chain`]): their values come from a run request and never enter
+//! a stored profile layer. Repository, workflow, plugin and child are
+//! narrow-only ([`Scope::is_narrow_only`]). A descriptor names the scopes
+//! where a value of its key may be stored; a value at any other scope is
+//! refused. Resolving the effective value across scopes is the profile
+//! writer's job, not this module's.
+//!
+//! # Kinds
+//!
+//! A descriptor's [`Kind`] says how layers combine. A preference overrides
+//! by layer. A ceiling, a floor and a restriction are bounds, and a bound
+//! only tightens: the smallest ceiling, the largest floor and the narrowest
+//! restriction by its `order` decide. A ceiling or floor is numeric; a
+//! restriction is a choice. A descriptor also names the chain that resolves
+//! it ([`Chain`]), when a change takes effect ([`Reload`]), whether loosening
+//! it needs a separate human confirmation (`protected`, Rocket! RKT-CF-7)
+//! and the requirement ids it serves.
+//!
+//! # Range status
+//!
+//! A range is qualified unless the descriptor says otherwise. A range still
+//! to be qualified ([`RangeStatus::Pending`]) or owned by an external
+//! contract ([`RangeStatus::External`]) never ships an invented default: its
+//! key is nullable and its default is `null`.
 //!
 //! # Merge
 //!
-//! A whole value replaces the value below it unless its collection defines a
-//! deterministic merge. The only collection merge here is [`Merge::SetUnion`],
-//! for the set types [`ValueType::IdSet`] and [`ValueType::RecordSet`], where
-//! order carries no meaning. [`Merge`] is the fallback across scopes; merging
-//! two concurrent edits of one value is the profile writer's, and the set
-//! types tell it which values are sets.
+//! [`Merge`] is a preference's fallback across scopes. A whole value
+//! replaces the value below it unless its collection defines a
+//! deterministic merge. The only collection merge here is
+//! [`Merge::SetUnion`], for the set types [`ValueType::IdSet`] and
+//! [`ValueType::RecordSet`], where order carries no meaning.
+//!
+//! [`EditMerge`] is the rule for two concurrent edits of one value at one
+//! layer, which the profile writer applies when it rebases a stale write: a
+//! conflict (the default), three-way set algebra, a join under a
+//! [`TieBreak`], or a per-member maximum. Each rule fits only some types,
+//! and a descriptor that pairs a rule with another type is refused.
 //!
 //! # Values
 //!
@@ -35,10 +65,14 @@
 //!
 //! # Truth label
 //!
-//! Implemented and tested as pure types. No store, transport or client uses
-//! it yet. The Lanes presentation registry in this crate's test fixtures
-//! pins the shape of the Lanes shared set; the Rocket! knob table imports
-//! when the rocket slice imports (HV-ROCKET-22).
+//! Implemented and tested as pure types. Its one consumer is the profile
+//! writer, `hv-control::profile::settings`; no store, transport or client
+//! uses it yet. The Lanes presentation registry in this crate's test
+//! fixtures pins the shape of the Lanes shared set. The Rocket! settings
+//! registry imports as data when the rocket slice imports (HV-ROCKET-22):
+//! the model carries its kinds, chains, reload points, range statuses,
+//! protection and requirements, and [`Scope::from_import`] reads its scope
+//! spellings. No importer exists yet.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -55,6 +89,8 @@ pub const KEY_MAX_SEGMENTS: usize = 8;
 pub const KEY_SEGMENT_MAX_CHARS: usize = 48;
 /// The most characters a whole key may have.
 pub const KEY_MAX_CHARS: usize = 160;
+/// The most characters an owner name may have.
+pub const OWNER_MAX_CHARS: usize = 64;
 /// The most characters a summary may have.
 pub const SUMMARY_MAX_CHARS: usize = 240;
 /// The most characters one choice value may have.
@@ -67,10 +103,21 @@ pub const ID_MAX_CHARS: u32 = 256;
 pub const TEXT_MAX_CHARS: u32 = 4096;
 /// The largest byte bound a structured value may declare.
 pub const STRUCTURED_MAX_BYTES: u32 = 1 << 20;
+/// The largest item bound an integer list may declare.
+pub const INTEGER_LIST_MAX_ITEMS: u32 = 1024;
+/// The largest magnitude a number bound may have: 2^53, below which every
+/// integer has an exact `f64`.
+pub const NUMBER_MAX_MAGNITUDE: f64 = 9_007_199_254_740_992.0;
+/// The most requirement ids one descriptor may cite.
+pub const REQUIREMENTS_MAX: usize = 32;
+/// The most characters one requirement id may have.
+pub const REQUIREMENT_MAX_CHARS: usize = 64;
+/// The most fields a `fields` tie-break may name.
+pub const TIE_BREAK_MAX_FIELDS: usize = 8;
 
 /// A registry key: two to [`KEY_MAX_SEGMENTS`] dot-separated segments, each
 /// a lowercase ASCII letter followed by lowercase letters, digits or `_`.
-/// The first segment is the owner's namespace.
+/// The first segment is a namespace; it need not name the owner.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct SettingKey(String);
@@ -101,7 +148,7 @@ impl SettingKey {
         &self.0
     }
 
-    /// The first segment: the namespace of the owner that registers the key.
+    /// The first segment: the key's namespace.
     pub fn namespace(&self) -> &str {
         self.0.split('.').next().unwrap_or_default()
     }
@@ -126,7 +173,16 @@ impl From<SettingKey> for String {
     }
 }
 
-/// One segment of a key, or an owner name: `[a-z][a-z0-9_]*`, at most
+/// An owner name: a lowercase ASCII letter, then lowercase letters, digits,
+/// `_` or `-`, at most [`OWNER_MAX_CHARS`] characters.
+fn is_owner(owner: &str) -> bool {
+    let mut chars = owner.chars();
+    matches!(chars.next(), Some('a'..='z'))
+        && owner.len() <= OWNER_MAX_CHARS
+        && chars.all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-'))
+}
+
+/// One segment of a key: `[a-z][a-z0-9_]*`, at most
 /// [`KEY_SEGMENT_MAX_CHARS`] characters.
 fn is_segment(segment: &str) -> bool {
     let mut chars = segment.chars();
@@ -165,11 +221,15 @@ impl fmt::Display for KeyError {
 
 impl std::error::Error for KeyError {}
 
-/// Where a value of a key may be stored, in fallback order from the widest
-/// to the narrowest: product, organization, account, device. `Workspace` is
-/// the separate namespace of workspace presentation.
+/// Where a value of a key may be stored, from the widest layer to the
+/// narrowest; the declaration order is that order.
+///
+/// The profile chain runs product, organization, account, plugin,
+/// workspace, repository, lane and device. Run, workflow and child belong to
+/// the run chain ([`Scope::chain`]): their values come from the run request
+/// and resolve only into a pinned manifest, never into a profile layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Scope {
     /// The product default shipped in a release.
     Product,
@@ -177,13 +237,206 @@ pub enum Scope {
     Organization,
     /// One account's (principal's) value, shared by its devices.
     Account,
-    /// One workspace's presentation value.
+    /// One plugin's value. Narrow-only.
+    Plugin,
+    /// One workspace's value: workspace presentation, or a board's settings.
     Workspace,
+    /// One repository's value. Narrow-only.
+    Repository,
+    /// One lane's value.
+    Lane,
     /// One device's value. It never leaves the device.
     Device,
+    /// One run's value, from the run request.
+    Run,
+    /// One workflow's value inside a run. Narrow-only.
+    Workflow,
+    /// One child run's value, such as a delegated agent's. Narrow-only.
+    Child,
 }
 
-/// How a value combines with the value below it in the fallback order.
+impl Scope {
+    /// Every scope, from the widest to the narrowest.
+    pub const ALL: [Scope; 11] = [
+        Scope::Product,
+        Scope::Organization,
+        Scope::Account,
+        Scope::Plugin,
+        Scope::Workspace,
+        Scope::Repository,
+        Scope::Lane,
+        Scope::Device,
+        Scope::Run,
+        Scope::Workflow,
+        Scope::Child,
+    ];
+
+    /// The snake_case name, as serialized.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Product => "product",
+            Self::Organization => "organization",
+            Self::Account => "account",
+            Self::Plugin => "plugin",
+            Self::Workspace => "workspace",
+            Self::Repository => "repository",
+            Self::Lane => "lane",
+            Self::Device => "device",
+            Self::Run => "run",
+            Self::Workflow => "workflow",
+            Self::Child => "child",
+        }
+    }
+
+    /// The chain a layer of this scope belongs to: [`Chain::Run`] for run,
+    /// workflow and child, [`Chain::Profile`] for every other scope.
+    pub fn chain(self) -> Chain {
+        match self {
+            Self::Run | Self::Workflow | Self::Child => Chain::Run,
+            _ => Chain::Profile,
+        }
+    }
+
+    /// Whether a layer of this scope may only set preferences and tighten
+    /// bounds: repository, workflow, plugin and child (Rocket!
+    /// `rules.narrowing`).
+    pub fn is_narrow_only(self) -> bool {
+        matches!(
+            self,
+            Self::Repository | Self::Workflow | Self::Plugin | Self::Child
+        )
+    }
+
+    /// Read a scope name from an imported registry. Rocket!'s spellings map
+    /// `org` to organization, `user` to account and `board` to workspace;
+    /// every snake_case scope name reads as itself. `None` for any other
+    /// spelling.
+    pub fn from_import(name: &str) -> Option<Self> {
+        match name {
+            "org" => Some(Self::Organization),
+            "user" => Some(Self::Account),
+            "board" => Some(Self::Workspace),
+            _ => Self::ALL.into_iter().find(|scope| scope.as_str() == name),
+        }
+    }
+}
+
+/// The chain that resolves a key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Chain {
+    /// The profile chain of stored layers, product to device.
+    #[default]
+    Profile,
+    /// The run chain: the stored layers, then the run request's run,
+    /// workflow and child values.
+    Run,
+}
+
+/// How the layers of a key combine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A value that overrides by layer, under the descriptor's [`Merge`].
+    #[default]
+    Preference,
+    /// An upper bound: the smallest value of any layer decides.
+    Ceiling,
+    /// A choice bound: the narrowest value by the descriptor's `order`
+    /// decides.
+    Restriction,
+    /// A lower bound: the largest value of any layer decides.
+    Floor,
+}
+
+/// When a changed value takes effect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reload {
+    /// At once.
+    #[default]
+    Hot,
+    /// When the consumer restarts.
+    Restart,
+    /// At the next stage boundary of a run.
+    StageBoundary,
+}
+
+/// Whether a key's range is qualified.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RangeStatus {
+    /// The range and default are qualified.
+    #[default]
+    Qualified,
+    /// The range is still to be qualified; the key has no default yet.
+    Pending {
+        /// What qualifies it and when, such as `set at M2 from measurement`.
+        evidence: String,
+    },
+    /// An external contract owns the value; the key has no shipped default.
+    External {
+        /// The owning contract.
+        contract: String,
+    },
+}
+
+impl RangeStatus {
+    /// Whether the range is qualified.
+    pub fn is_qualified(&self) -> bool {
+        matches!(self, Self::Qualified)
+    }
+}
+
+/// How two concurrent edits of one value at one layer combine when the
+/// profile writer rebases a stale write.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "rule", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EditMerge {
+    /// A value changed since the write's base needs a decision.
+    #[default]
+    Conflict,
+    /// Three-way set algebra: the write's additions and removals against
+    /// its base, applied to the current set. For id_set and record_set.
+    SetAlgebra,
+    /// The side that changed the value wins; when both did, the greater
+    /// value under the tie-break wins. Never a conflict.
+    Join {
+        /// The order that decides between two changed values.
+        tie_break: TieBreak,
+    },
+    /// Per member, keyed by `member_key`: two marks keep the larger
+    /// `field`, a mark beats a removal. For record_set.
+    KeyedMax {
+        /// The member field that identifies a member.
+        member_key: String,
+        /// The member field whose larger value wins.
+        field: String,
+    },
+}
+
+/// The total order a [`EditMerge::Join`] uses to pick the greater of two
+/// values. `null` (unset) orders below any value.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "rule", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TieBreak {
+    /// The choice listed later wins. For choice.
+    DeclarationOrder,
+    /// Arrays compare element-wise as strings; other values by their
+    /// compact JSON. For any type.
+    Lexicographic,
+    /// `true` wins. For bool.
+    TrueWins,
+    /// The named fields, in order: numbers numerically, strings
+    /// lexicographically. For structured and record_set; a record set
+    /// compares its members element-wise.
+    Fields {
+        /// The fields, most significant first.
+        fields: Vec<String>,
+    },
+}
+
+/// How a preference combines with the value below it in the fallback order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Merge {
@@ -194,8 +447,8 @@ pub enum Merge {
     SetUnion,
 }
 
-/// The unit of a numeric value. Only [`ValueType::Integer`] may carry a unit
-/// other than [`Unit::None`].
+/// The unit of a numeric value. Only a numeric type
+/// ([`ValueType::is_numeric`]) may carry a unit other than [`Unit::None`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Unit {
@@ -209,12 +462,26 @@ pub enum Unit {
     Milliseconds,
     /// Seconds.
     Seconds,
+    /// Days.
+    Days,
+    /// Hertz: times per second.
+    Hertz,
+    /// Text lines.
+    Lines,
+    /// Characters.
+    Chars,
+    /// Listed items, such as entries shown at once.
+    Items,
     /// Terminal columns.
     Columns,
     /// Percent, 0 to 100 unless the range says otherwise.
     Percent,
+    /// A fraction of a whole, 0 to 1 unless the range says otherwise.
+    Fraction,
     /// Model tokens.
     Tokens,
+    /// United States dollars.
+    Usd,
 }
 
 /// The type and the range of a value.
@@ -229,6 +496,23 @@ pub enum ValueType {
         min: i64,
         /// The largest legal value.
         max: i64,
+    },
+    /// A JSON number, such as a fraction, in `min..=max`. Bounds and values
+    /// compare as `f64`; bounds lie within [`NUMBER_MAX_MAGNITUDE`].
+    Number {
+        /// The smallest legal value.
+        min: serde_json::Number,
+        /// The largest legal value.
+        max: serde_json::Number,
+    },
+    /// An ordered list of integers, each in `min..=max`; repeats are legal.
+    IntegerList {
+        /// The smallest legal element.
+        min: i64,
+        /// The largest legal element.
+        max: i64,
+        /// The item bound.
+        max_items: u32,
     },
     /// Text of at most `max_chars` characters, without control characters.
     Text {
@@ -275,13 +559,33 @@ pub enum ValueType {
     },
 }
 
-/// One registry entry.
+impl ValueType {
+    /// Whether the type is numeric: integer, number or integer_list. Only a
+    /// numeric type carries a unit or is a ceiling or floor.
+    pub fn is_numeric(&self) -> bool {
+        matches!(
+            self,
+            Self::Integer { .. } | Self::Number { .. } | Self::IntegerList { .. }
+        )
+    }
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// One registry entry. Every field after `merge` has a default, which is
+/// not serialized, so a descriptor written before those fields existed
+/// reads and writes unchanged.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingDescriptor {
     /// The key.
     pub key: SettingKey,
-    /// The owning component. It equals the key's namespace.
+    /// The owning component, declared: `[a-z][a-z0-9_-]*`, at most
+    /// [`OWNER_MAX_CHARS`] characters. It need not equal the key's namespace
+    /// (Rocket! owners such as `rocket-client` own `tui.*`); keys stay unique
+    /// across owners because a joined registry refuses a key registered twice.
     pub owner: String,
     /// One line that says what the value controls and, for a nullable key,
     /// what applies while it is unset.
@@ -298,8 +602,34 @@ pub struct SettingDescriptor {
     pub nullable: bool,
     /// The scopes where a value may be stored; not empty, no repeats.
     pub scopes: Vec<Scope>,
-    /// How a value combines with the value below it.
+    /// How a preference combines with the value below it.
     pub merge: Merge,
+    /// How the layers combine: a preference, or a bound that only tightens.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub kind: Kind,
+    /// The chain that resolves the key.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub chain: Chain,
+    /// When a changed value takes effect.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub reload: Reload,
+    /// Whether the range is qualified, still pending or owned elsewhere.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub range_status: RangeStatus,
+    /// Whether loosening the value needs a separate explicit human
+    /// confirmation (Rocket! RKT-CF-7).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub protected: bool,
+    /// For a restriction, its choice values from the narrowest to the
+    /// widest; absent for every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<Vec<String>>,
+    /// The requirement ids the key serves, such as `RKT-SF-1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requirements: Vec<String>,
+    /// How two concurrent edits of the value at one layer combine.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub edit_merge: EditMerge,
 }
 
 impl SettingDescriptor {
@@ -312,6 +642,13 @@ impl SettingDescriptor {
     /// Whether a value of this key may be stored at `scope`.
     pub fn allows(&self, scope: Scope) -> bool {
         self.scopes.contains(&scope)
+    }
+
+    /// The position of `value` in a restriction's `order`: 0 is the
+    /// narrowest. `None` when the descriptor has no order or does not list
+    /// the value.
+    pub fn order_index(&self, value: &str) -> Option<usize> {
+        self.order.as_ref()?.iter().position(|v| v == value)
     }
 
     /// Check `value` against the type and range. `null` passes only for a
@@ -328,17 +665,10 @@ impl SettingDescriptor {
     }
 
     fn check(&self) -> Result<(), DescriptorError> {
-        if self.owner != self.key.namespace() {
-            return Err(DescriptorError::OwnerNamespace {
-                owner: self.owner.clone(),
-                namespace: self.key.namespace().to_owned(),
-            });
+        if !is_owner(&self.owner) {
+            return Err(DescriptorError::Owner(self.owner.clone()));
         }
-        let summary = self.summary.trim();
-        if summary.is_empty()
-            || self.summary.chars().count() > SUMMARY_MAX_CHARS
-            || self.summary.chars().any(char::is_control)
-        {
+        if !is_line(&self.summary) {
             return Err(DescriptorError::Summary);
         }
         if self.scopes.is_empty() {
@@ -351,8 +681,8 @@ impl SettingDescriptor {
             }
         }
         check_type(&self.value_type)?;
-        if self.unit != Unit::None && !matches!(self.value_type, ValueType::Integer { .. }) {
-            return Err(DescriptorError::UnitOnNonInteger);
+        if self.unit != Unit::None && !self.value_type.is_numeric() {
+            return Err(DescriptorError::UnitOnNonNumeric);
         }
         if self.merge == Merge::SetUnion
             && !matches!(
@@ -362,9 +692,143 @@ impl SettingDescriptor {
         {
             return Err(DescriptorError::SetUnionOnNonSet);
         }
+        self.check_kind()?;
+        check_edit_merge(&self.edit_merge, &self.value_type)?;
+        check_requirements(&self.requirements)?;
+        match &self.range_status {
+            RangeStatus::Qualified => {}
+            RangeStatus::Pending { evidence: text } | RangeStatus::External { contract: text } => {
+                if !is_line(text) {
+                    return Err(DescriptorError::RangeStatusText);
+                }
+                if !self.nullable || !self.default.is_null() {
+                    return Err(DescriptorError::UnqualifiedDefault);
+                }
+            }
+        }
         self.check_value(&self.default)
             .map_err(DescriptorError::Default)
     }
+
+    /// A bound fits its type: a ceiling or floor is numeric, a restriction
+    /// is a choice whose `order` lists each value once. Only a restriction
+    /// carries an order.
+    fn check_kind(&self) -> Result<(), DescriptorError> {
+        match self.kind {
+            Kind::Preference => {}
+            Kind::Ceiling | Kind::Floor => {
+                if !self.value_type.is_numeric() {
+                    return Err(DescriptorError::BoundOnNonNumeric);
+                }
+            }
+            Kind::Restriction => {
+                let (ValueType::Choice { values }, Some(order)) = (&self.value_type, &self.order)
+                else {
+                    return Err(DescriptorError::RestrictionOrder);
+                };
+                let listed: BTreeSet<&str> = order.iter().map(String::as_str).collect();
+                let choices: BTreeSet<&str> = values.iter().map(String::as_str).collect();
+                if order.len() != values.len() || listed != choices {
+                    return Err(DescriptorError::RestrictionOrder);
+                }
+            }
+        }
+        if self.kind != Kind::Restriction && self.order.is_some() {
+            return Err(DescriptorError::OrderWithoutRestriction);
+        }
+        Ok(())
+    }
+}
+
+/// One line of 1 to [`SUMMARY_MAX_CHARS`] characters, not blank, without
+/// control characters.
+fn is_line(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.chars().count() <= SUMMARY_MAX_CHARS
+        && !text.chars().any(char::is_control)
+}
+
+/// Check that an edit merge rule, and a join's tie-break, fit the type.
+fn check_edit_merge(edit_merge: &EditMerge, value_type: &ValueType) -> Result<(), DescriptorError> {
+    let refuse = |why: &str| Err(DescriptorError::EditMerge(why.to_owned()));
+    let sets = matches!(
+        value_type,
+        ValueType::IdSet { .. } | ValueType::RecordSet { .. }
+    );
+    match edit_merge {
+        EditMerge::Conflict => Ok(()),
+        EditMerge::SetAlgebra if sets => Ok(()),
+        EditMerge::SetAlgebra => refuse("set_algebra needs id_set or record_set"),
+        EditMerge::KeyedMax { member_key, field } => {
+            if !matches!(value_type, ValueType::RecordSet { .. }) {
+                refuse("keyed_max needs record_set")
+            } else if !is_segment(member_key) || !is_segment(field) {
+                refuse("keyed_max names its member_key and field as [a-z][a-z0-9_]*")
+            } else if member_key == field {
+                refuse("keyed_max needs a field other than its member_key")
+            } else {
+                Ok(())
+            }
+        }
+        EditMerge::Join { tie_break } => match tie_break {
+            TieBreak::Lexicographic => Ok(()),
+            TieBreak::DeclarationOrder if matches!(value_type, ValueType::Choice { .. }) => Ok(()),
+            TieBreak::DeclarationOrder => refuse("the declaration_order tie-break needs choice"),
+            TieBreak::TrueWins if *value_type == ValueType::Bool => Ok(()),
+            TieBreak::TrueWins => refuse("the true_wins tie-break needs bool"),
+            TieBreak::Fields { fields } => {
+                if !matches!(
+                    value_type,
+                    ValueType::Structured { .. } | ValueType::RecordSet { .. }
+                ) {
+                    return refuse("the fields tie-break needs structured or record_set");
+                }
+                if fields.is_empty() || fields.len() > TIE_BREAK_MAX_FIELDS {
+                    return Err(DescriptorError::EditMerge(format!(
+                        "the fields tie-break names 1 to {TIE_BREAK_MAX_FIELDS} fields"
+                    )));
+                }
+                let mut seen = BTreeSet::new();
+                for field in fields {
+                    if !is_segment(field) || !seen.insert(field.as_str()) {
+                        return Err(DescriptorError::EditMerge(format!(
+                            "tie-break field {field:?} is not [a-z][a-z0-9_]* or is named twice"
+                        )));
+                    }
+                }
+                Ok(())
+            }
+        },
+    }
+}
+
+/// At most [`REQUIREMENTS_MAX`] distinct ids, each 1 to
+/// [`REQUIREMENT_MAX_CHARS`] ASCII letters, digits, `-`, `_` or `.`.
+fn check_requirements(requirements: &[String]) -> Result<(), DescriptorError> {
+    if requirements.len() > REQUIREMENTS_MAX {
+        return Err(DescriptorError::Requirements(format!(
+            "at most {REQUIREMENTS_MAX} requirement ids"
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    for id in requirements {
+        if id.is_empty()
+            || id.len() > REQUIREMENT_MAX_CHARS
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return Err(DescriptorError::Requirements(format!(
+                "requirement {id:?} is not 1 to {REQUIREMENT_MAX_CHARS} ASCII letters, digits, '-', '_' or '.'"
+            )));
+        }
+        if !seen.insert(id.as_str()) {
+            return Err(DescriptorError::Requirements(format!(
+                "requirement {id:?} is listed twice"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Check that a type's declared bounds are coherent.
@@ -377,6 +841,32 @@ fn check_type(value_type: &ValueType) -> Result<(), DescriptorError> {
             } else {
                 Ok(())
             }
+        }
+        ValueType::Number { min, max } => {
+            let (Some(low), Some(high)) = (min.as_f64(), max.as_f64()) else {
+                return Err(DescriptorError::Range(
+                    "number bounds must be finite".into(),
+                ));
+            };
+            if low.abs() > NUMBER_MAX_MAGNITUDE || high.abs() > NUMBER_MAX_MAGNITUDE {
+                Err(DescriptorError::Range(format!(
+                    "number bounds lie within -{NUMBER_MAX_MAGNITUDE}..={NUMBER_MAX_MAGNITUDE}"
+                )))
+            } else if low > high {
+                Err(DescriptorError::Range("min is greater than max".into()))
+            } else {
+                Ok(())
+            }
+        }
+        ValueType::IntegerList {
+            min,
+            max,
+            max_items,
+        } => {
+            if min > max {
+                return Err(DescriptorError::Range("min is greater than max".into()));
+            }
+            bound("max_items", *max_items, INTEGER_LIST_MAX_ITEMS)
         }
         ValueType::Text { max_chars } => bound("max_chars", *max_chars, TEXT_MAX_CHARS),
         ValueType::Choice { values } => {
@@ -483,6 +973,43 @@ fn check_typed(value_type: &ValueType, value: &Value) -> Result<(), ValueError> 
                     "{n} is outside {min}..={max}"
                 )))
             }
+        }
+        ValueType::Number { min, max } => {
+            let n = value.as_f64().ok_or(ValueError::WrongType("a number"))?;
+            if matches!((min.as_f64(), max.as_f64()), (Some(low), Some(high)) if (low..=high).contains(&n))
+            {
+                Ok(())
+            } else {
+                Err(ValueError::OutOfRange(format!(
+                    "{value} is outside {min}..={max}"
+                )))
+            }
+        }
+        ValueType::IntegerList {
+            min,
+            max,
+            max_items,
+        } => {
+            let items = value
+                .as_array()
+                .ok_or(ValueError::WrongType("an array of integers"))?;
+            if items.len() > *max_items as usize {
+                return Err(ValueError::OutOfRange(format!(
+                    "{} items exceed the bound of {max_items}",
+                    items.len()
+                )));
+            }
+            for item in items {
+                let n = item
+                    .as_i64()
+                    .ok_or(ValueError::WrongType("an array of integers"))?;
+                if !(*min..=*max).contains(&n) {
+                    return Err(ValueError::OutOfRange(format!(
+                        "element {n} is outside {min}..={max}"
+                    )));
+                }
+            }
+            Ok(())
         }
         ValueType::Text { max_chars } => {
             let text = value.as_str().ok_or(ValueError::WrongType("a string"))?;
@@ -614,13 +1141,9 @@ impl std::error::Error for ValueError {}
 /// Why one descriptor is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DescriptorError {
-    /// The owner differs from the key's namespace.
-    OwnerNamespace {
-        /// The declared owner.
-        owner: String,
-        /// The key's first segment.
-        namespace: String,
-    },
+    /// The owner is not `[a-z][a-z0-9_-]*` of at most [`OWNER_MAX_CHARS`]
+    /// characters.
+    Owner(String),
     /// The summary is empty, too long or has a control character.
     Summary,
     /// No scope is listed.
@@ -629,10 +1152,28 @@ pub enum DescriptorError {
     RepeatedScope(Scope),
     /// The declared bounds are incoherent.
     Range(String),
-    /// A unit on a type other than an integer.
-    UnitOnNonInteger,
+    /// A unit on a type that is not numeric.
+    UnitOnNonNumeric,
     /// `set_union` on a type that is not a set.
     SetUnionOnNonSet,
+    /// A ceiling or floor on a type that is not numeric.
+    BoundOnNonNumeric,
+    /// A restriction without a choice type and an `order` that lists each
+    /// choice value exactly once.
+    RestrictionOrder,
+    /// An `order` on a kind other than a restriction.
+    OrderWithoutRestriction,
+    /// The edit merge rule, or its tie-break, does not fit the type.
+    EditMerge(String),
+    /// A requirement id is malformed or repeated, or there are too many.
+    Requirements(String),
+    /// A pending range's evidence or an external range's contract is not
+    /// one line of 1 to [`SUMMARY_MAX_CHARS`] characters.
+    RangeStatusText,
+    /// A pending or external range on a key that is not nullable or whose
+    /// default is not `null`: an unqualified range never ships an invented
+    /// default.
+    UnqualifiedDefault,
     /// The default fails its own type or range.
     Default(ValueError),
 }
@@ -640,9 +1181,9 @@ pub enum DescriptorError {
 impl fmt::Display for DescriptorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::OwnerNamespace { owner, namespace } => write!(
+            Self::Owner(owner) => write!(
                 f,
-                "owner {owner:?} differs from the key namespace {namespace:?}"
+                "owner {owner:?} is not [a-z][a-z0-9_-]* of at most {OWNER_MAX_CHARS} characters"
             ),
             Self::Summary => write!(
                 f,
@@ -651,8 +1192,26 @@ impl fmt::Display for DescriptorError {
             Self::NoScope => f.write_str("at least one scope is required"),
             Self::RepeatedScope(scope) => write!(f, "scope {scope:?} is listed twice"),
             Self::Range(why) => write!(f, "range: {why}"),
-            Self::UnitOnNonInteger => f.write_str("only an integer may carry a unit"),
+            Self::UnitOnNonNumeric => {
+                f.write_str("only an integer, number or integer_list may carry a unit")
+            }
             Self::SetUnionOnNonSet => f.write_str("set_union merge needs id_set or record_set"),
+            Self::BoundOnNonNumeric => {
+                f.write_str("a ceiling or floor needs integer, number or integer_list")
+            }
+            Self::RestrictionOrder => f.write_str(
+                "a restriction needs a choice type and an order that lists each value once",
+            ),
+            Self::OrderWithoutRestriction => f.write_str("only a restriction carries an order"),
+            Self::EditMerge(why) => write!(f, "edit_merge: {why}"),
+            Self::Requirements(why) => write!(f, "requirements: {why}"),
+            Self::RangeStatusText => write!(
+                f,
+                "the range status evidence or contract must be one line of 1 to {SUMMARY_MAX_CHARS} characters"
+            ),
+            Self::UnqualifiedDefault => {
+                f.write_str("a pending or external range needs a nullable key with a null default")
+            }
             Self::Default(why) => write!(f, "default: {why}"),
         }
     }

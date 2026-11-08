@@ -51,6 +51,14 @@ pub const PAGE_MAX_ITEMS: usize = 500;
 /// Largest option list of one server request. Source: `limits.rs`
 /// `PROMPT_OPTIONS_MAX`.
 pub const PROMPT_OPTIONS_MAX: usize = 32;
+/// Largest number of columns of an inline table (Rocket! interface spec,
+/// part A, A-D5). Derivation: a cell is a label of at most
+/// [`LABEL_MAX_BYTES`], and JSON escapes can double it (`"` and `\` encode
+/// as two bytes), so the worst inline table is 16 columns times [`LIST_MAX`]
+/// rows times 512 bytes, 524,288 bytes plus framing. That stays near half of
+/// the 1,032,192-byte conversation body fixture (harness model HC-3 item 4),
+/// and `tests/bounds.rs` encodes it. Larger tables page the rest.
+pub const TABLE_COLUMNS_MAX: usize = 16;
 /// Length of an operation id: the canonical hyphenated form of a UUIDv7
 /// (harness model HC-3 item 7: `operation_id` is a UUIDv7).
 pub const OPERATION_ID_BYTES: usize = 36;

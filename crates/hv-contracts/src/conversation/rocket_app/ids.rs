@@ -62,6 +62,16 @@ wire_id!(
     ConnectionId(Id)
 );
 wire_id!(
+    /// A delegated agent: a task-owned child of one thread (PRD RKT-UC-9,
+    /// RKT-RT-14).
+    AgentId(Id)
+);
+wire_id!(
+    /// A workflow run. Work mints it and owns every transition of the run
+    /// (decision A21).
+    RunId(Id)
+);
+wire_id!(
     /// A position in the engine's durable event log. Durable events replay
     /// from a cursor; live deltas carry none (PRD section 5B.12, "Events and
     /// resume").
