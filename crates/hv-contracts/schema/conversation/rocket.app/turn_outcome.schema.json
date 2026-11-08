@@ -1,0 +1,72 @@
+{
+  "$id": "turn_outcome.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "delivery": {
+      "enum": [
+        "complete",
+        "partial",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "durability": {
+      "enum": [
+        "durable",
+        "degraded",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "effects": {
+      "enum": [
+        "settled",
+        "unresolved"
+      ],
+      "type": "string"
+    },
+    "execution": {
+      "enum": [
+        "completed",
+        "failed",
+        "cancelled",
+        "interrupted"
+      ],
+      "type": "string"
+    },
+    "reason": {
+      "oneOf": [
+        {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 64
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "validation": {
+      "enum": [
+        "passed",
+        "failed",
+        "blocked",
+        "not_required"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "execution",
+    "validation",
+    "durability",
+    "delivery",
+    "effects",
+    "reason"
+  ],
+  "title": "Turn outcome rocket.app/1 (PRD 5B.12)",
+  "type": "object"
+}

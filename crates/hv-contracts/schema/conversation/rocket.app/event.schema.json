@@ -1,0 +1,3019 @@
+{
+  "$id": "event.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "cursor": {
+      "oneOf": [
+        {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 512
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "generation": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "payload": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "thread": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "active_turn": {
+                      "oneOf": [
+                        {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 128
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "created_at_unix_ms": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "effort": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "generation": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "head": {
+                      "oneOf": [
+                        {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 128
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "model": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "effort": {
+                              "oneOf": [
+                                {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "model": {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            },
+                            "pool": {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            }
+                          },
+                          "required": [
+                            "pool",
+                            "model",
+                            "effort"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "revision": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "title": {
+                      "oneOf": [
+                        {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "text",
+                          "x-lanes-max-bytes": 256
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "revision",
+                    "generation",
+                    "title",
+                    "model",
+                    "effort",
+                    "created_at_unix_ms",
+                    "head",
+                    "active_turn"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "thread"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "thread_updated"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "turn": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "completed_at_unix_ms": {
+                      "oneOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "generation": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "outcome": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "delivery": {
+                              "enum": [
+                                "complete",
+                                "partial",
+                                "failed"
+                              ],
+                              "type": "string"
+                            },
+                            "durability": {
+                              "enum": [
+                                "durable",
+                                "degraded",
+                                "failed"
+                              ],
+                              "type": "string"
+                            },
+                            "effects": {
+                              "enum": [
+                                "settled",
+                                "unresolved"
+                              ],
+                              "type": "string"
+                            },
+                            "execution": {
+                              "enum": [
+                                "completed",
+                                "failed",
+                                "cancelled",
+                                "interrupted"
+                              ],
+                              "type": "string"
+                            },
+                            "reason": {
+                              "oneOf": [
+                                {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "validation": {
+                              "enum": [
+                                "passed",
+                                "failed",
+                                "blocked",
+                                "not_required"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "execution",
+                            "validation",
+                            "durability",
+                            "delivery",
+                            "effects",
+                            "reason"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "started_at_unix_ms": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "state": {
+                      "enum": [
+                        "running",
+                        "steering",
+                        "awaiting_approval",
+                        "awaiting_input",
+                        "completed",
+                        "interrupted",
+                        "failed"
+                      ],
+                      "type": "string"
+                    },
+                    "thread": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "thread",
+                    "generation",
+                    "state",
+                    "started_at_unix_ms",
+                    "completed_at_unix_ms",
+                    "outcome"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "turn"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "turn_started"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "item": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "actions": {
+                      "items": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-lanes-alphabet": "token",
+                        "x-lanes-max-bytes": 64
+                      },
+                      "maxItems": 64,
+                      "type": "array"
+                    },
+                    "body": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "role": {
+                                  "enum": [
+                                    "you",
+                                    "assistant",
+                                    "system"
+                                  ],
+                                  "type": "string"
+                                },
+                                "text": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 163840,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 163840
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "truncated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "role",
+                                "text",
+                                "truncated"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "message"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "form": {
+                                  "enum": [
+                                    "readable",
+                                    "summary",
+                                    "opaque"
+                                  ],
+                                  "type": "string"
+                                },
+                                "opaque_bytes": {
+                                  "oneOf": [
+                                    {
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "origin": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "engine": {
+                                      "enum": [
+                                        "native",
+                                        "claude-code",
+                                        "codex",
+                                        "acp",
+                                        "pty"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "model": {
+                                      "maxLength": 64,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 64
+                                    },
+                                    "provider": {
+                                      "maxLength": 64,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 64
+                                    }
+                                  },
+                                  "required": [
+                                    "provider",
+                                    "model",
+                                    "engine"
+                                  ],
+                                  "type": "object"
+                                },
+                                "reasoning_scope": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 64,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 64
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "text": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 163840,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 163840
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "form",
+                                "origin",
+                                "text",
+                                "opaque_bytes",
+                                "reasoning_scope"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "reasoning"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "attempt": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 128,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 128
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "call_id": {
+                                  "maxLength": 128,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 128
+                                },
+                                "duration_ms": {
+                                  "oneOf": [
+                                    {
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "exit_code": {
+                                  "oneOf": [
+                                    {
+                                      "maximum": 9223372036854775807,
+                                      "minimum": -9223372036854775808,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "output": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 163840,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 163840
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "summary": {
+                                  "maxLength": 256,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 256
+                                },
+                                "tool": {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                },
+                                "truncated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "tool",
+                                "summary",
+                                "call_id",
+                                "output",
+                                "exit_code",
+                                "duration_ms",
+                                "truncated",
+                                "attempt"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "tool"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "added": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "diff": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 163840,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 163840
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "path": {
+                                  "maxLength": 256,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 256
+                                },
+                                "removed": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "truncated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "path",
+                                "added",
+                                "removed",
+                                "diff",
+                                "truncated"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "file_change"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "decision": {
+                                  "oneOf": [
+                                    {
+                                      "enum": [
+                                        "allow_once",
+                                        "allow_always",
+                                        "deny",
+                                        "edit",
+                                        "cancel"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "kind": {
+                                  "enum": [
+                                    "command",
+                                    "file_change",
+                                    "permissions"
+                                  ],
+                                  "type": "string"
+                                },
+                                "request": {
+                                  "maxLength": 128,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 128
+                                },
+                                "revision": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "risk_flags": {
+                                  "items": {
+                                    "enum": [
+                                      "network",
+                                      "sudo",
+                                      "pipe_download_to_shell",
+                                      "writes_outside_workspace",
+                                      "protected_path",
+                                      "destructive"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "maxItems": 64,
+                                  "type": "array"
+                                },
+                                "summary": {
+                                  "maxLength": 256,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 256
+                                }
+                              },
+                              "required": [
+                                "request",
+                                "revision",
+                                "kind",
+                                "summary",
+                                "risk_flags",
+                                "decision"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "approval"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "code": {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                },
+                                "message": {
+                                  "maxLength": 4096,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 4096
+                                }
+                              },
+                              "required": [
+                                "code",
+                                "message"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "error"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "completed_at_unix_ms": {
+                      "oneOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "engine": {
+                      "enum": [
+                        "native",
+                        "claude-code",
+                        "codex",
+                        "acp",
+                        "pty"
+                      ],
+                      "type": "string"
+                    },
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "parent": {
+                      "oneOf": [
+                        {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 128
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "requested_model": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "effort": {
+                              "oneOf": [
+                                {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "model": {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            },
+                            "pool": {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            }
+                          },
+                          "required": [
+                            "pool",
+                            "model",
+                            "effort"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "served_model": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "effort": {
+                              "oneOf": [
+                                {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "model": {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            },
+                            "pool": {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            }
+                          },
+                          "required": [
+                            "pool",
+                            "model",
+                            "effort"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "started_at_unix_ms": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "status": {
+                      "enum": [
+                        "pending",
+                        "running",
+                        "completed",
+                        "failed",
+                        "interrupted",
+                        "refused",
+                        "substituted",
+                        "awaiting_approval",
+                        "awaiting_input"
+                      ],
+                      "type": "string"
+                    },
+                    "thread": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "turn": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "thread",
+                    "turn",
+                    "parent",
+                    "engine",
+                    "requested_model",
+                    "served_model",
+                    "started_at_unix_ms",
+                    "completed_at_unix_ms",
+                    "status",
+                    "actions",
+                    "body"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "item"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "item_started"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "item": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "seq": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "text": {
+                  "maxLength": 163840,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "text",
+                  "x-lanes-max-bytes": 163840
+                }
+              },
+              "required": [
+                "item",
+                "seq",
+                "text"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "item_delta"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "item": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "actions": {
+                      "items": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-lanes-alphabet": "token",
+                        "x-lanes-max-bytes": 64
+                      },
+                      "maxItems": 64,
+                      "type": "array"
+                    },
+                    "body": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "role": {
+                                  "enum": [
+                                    "you",
+                                    "assistant",
+                                    "system"
+                                  ],
+                                  "type": "string"
+                                },
+                                "text": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 163840,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 163840
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "truncated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "role",
+                                "text",
+                                "truncated"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "message"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "form": {
+                                  "enum": [
+                                    "readable",
+                                    "summary",
+                                    "opaque"
+                                  ],
+                                  "type": "string"
+                                },
+                                "opaque_bytes": {
+                                  "oneOf": [
+                                    {
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "origin": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "engine": {
+                                      "enum": [
+                                        "native",
+                                        "claude-code",
+                                        "codex",
+                                        "acp",
+                                        "pty"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "model": {
+                                      "maxLength": 64,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 64
+                                    },
+                                    "provider": {
+                                      "maxLength": 64,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 64
+                                    }
+                                  },
+                                  "required": [
+                                    "provider",
+                                    "model",
+                                    "engine"
+                                  ],
+                                  "type": "object"
+                                },
+                                "reasoning_scope": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 64,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 64
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "text": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 163840,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 163840
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "form",
+                                "origin",
+                                "text",
+                                "opaque_bytes",
+                                "reasoning_scope"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "reasoning"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "attempt": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 128,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 128
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "call_id": {
+                                  "maxLength": 128,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 128
+                                },
+                                "duration_ms": {
+                                  "oneOf": [
+                                    {
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "exit_code": {
+                                  "oneOf": [
+                                    {
+                                      "maximum": 9223372036854775807,
+                                      "minimum": -9223372036854775808,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "output": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 163840,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 163840
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "summary": {
+                                  "maxLength": 256,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 256
+                                },
+                                "tool": {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                },
+                                "truncated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "tool",
+                                "summary",
+                                "call_id",
+                                "output",
+                                "exit_code",
+                                "duration_ms",
+                                "truncated",
+                                "attempt"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "tool"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "added": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "diff": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 163840,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 163840
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "path": {
+                                  "maxLength": 256,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 256
+                                },
+                                "removed": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "truncated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "path",
+                                "added",
+                                "removed",
+                                "diff",
+                                "truncated"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "file_change"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "decision": {
+                                  "oneOf": [
+                                    {
+                                      "enum": [
+                                        "allow_once",
+                                        "allow_always",
+                                        "deny",
+                                        "edit",
+                                        "cancel"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "kind": {
+                                  "enum": [
+                                    "command",
+                                    "file_change",
+                                    "permissions"
+                                  ],
+                                  "type": "string"
+                                },
+                                "request": {
+                                  "maxLength": 128,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 128
+                                },
+                                "revision": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "risk_flags": {
+                                  "items": {
+                                    "enum": [
+                                      "network",
+                                      "sudo",
+                                      "pipe_download_to_shell",
+                                      "writes_outside_workspace",
+                                      "protected_path",
+                                      "destructive"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "maxItems": 64,
+                                  "type": "array"
+                                },
+                                "summary": {
+                                  "maxLength": 256,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 256
+                                }
+                              },
+                              "required": [
+                                "request",
+                                "revision",
+                                "kind",
+                                "summary",
+                                "risk_flags",
+                                "decision"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "approval"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "code": {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                },
+                                "message": {
+                                  "maxLength": 4096,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 4096
+                                }
+                              },
+                              "required": [
+                                "code",
+                                "message"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "error"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "completed_at_unix_ms": {
+                      "oneOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "engine": {
+                      "enum": [
+                        "native",
+                        "claude-code",
+                        "codex",
+                        "acp",
+                        "pty"
+                      ],
+                      "type": "string"
+                    },
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "parent": {
+                      "oneOf": [
+                        {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 128
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "requested_model": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "effort": {
+                              "oneOf": [
+                                {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "model": {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            },
+                            "pool": {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            }
+                          },
+                          "required": [
+                            "pool",
+                            "model",
+                            "effort"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "served_model": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "effort": {
+                              "oneOf": [
+                                {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "model": {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            },
+                            "pool": {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            }
+                          },
+                          "required": [
+                            "pool",
+                            "model",
+                            "effort"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "started_at_unix_ms": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "status": {
+                      "enum": [
+                        "pending",
+                        "running",
+                        "completed",
+                        "failed",
+                        "interrupted",
+                        "refused",
+                        "substituted",
+                        "awaiting_approval",
+                        "awaiting_input"
+                      ],
+                      "type": "string"
+                    },
+                    "thread": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "turn": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "thread",
+                    "turn",
+                    "parent",
+                    "engine",
+                    "requested_model",
+                    "served_model",
+                    "started_at_unix_ms",
+                    "completed_at_unix_ms",
+                    "status",
+                    "actions",
+                    "body"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "item"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "item_checkpoint"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "item": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "actions": {
+                      "items": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-lanes-alphabet": "token",
+                        "x-lanes-max-bytes": 64
+                      },
+                      "maxItems": 64,
+                      "type": "array"
+                    },
+                    "body": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "role": {
+                                  "enum": [
+                                    "you",
+                                    "assistant",
+                                    "system"
+                                  ],
+                                  "type": "string"
+                                },
+                                "text": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 163840,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 163840
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "truncated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "role",
+                                "text",
+                                "truncated"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "message"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "form": {
+                                  "enum": [
+                                    "readable",
+                                    "summary",
+                                    "opaque"
+                                  ],
+                                  "type": "string"
+                                },
+                                "opaque_bytes": {
+                                  "oneOf": [
+                                    {
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "origin": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "engine": {
+                                      "enum": [
+                                        "native",
+                                        "claude-code",
+                                        "codex",
+                                        "acp",
+                                        "pty"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "model": {
+                                      "maxLength": 64,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 64
+                                    },
+                                    "provider": {
+                                      "maxLength": 64,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 64
+                                    }
+                                  },
+                                  "required": [
+                                    "provider",
+                                    "model",
+                                    "engine"
+                                  ],
+                                  "type": "object"
+                                },
+                                "reasoning_scope": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 64,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 64
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "text": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 163840,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 163840
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "form",
+                                "origin",
+                                "text",
+                                "opaque_bytes",
+                                "reasoning_scope"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "reasoning"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "attempt": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 128,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 128
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "call_id": {
+                                  "maxLength": 128,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 128
+                                },
+                                "duration_ms": {
+                                  "oneOf": [
+                                    {
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "exit_code": {
+                                  "oneOf": [
+                                    {
+                                      "maximum": 9223372036854775807,
+                                      "minimum": -9223372036854775808,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "output": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 163840,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 163840
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "summary": {
+                                  "maxLength": 256,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 256
+                                },
+                                "tool": {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                },
+                                "truncated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "tool",
+                                "summary",
+                                "call_id",
+                                "output",
+                                "exit_code",
+                                "duration_ms",
+                                "truncated",
+                                "attempt"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "tool"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "added": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "diff": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 163840,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 163840
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "path": {
+                                  "maxLength": 256,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 256
+                                },
+                                "removed": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "truncated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "path",
+                                "added",
+                                "removed",
+                                "diff",
+                                "truncated"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "file_change"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "decision": {
+                                  "oneOf": [
+                                    {
+                                      "enum": [
+                                        "allow_once",
+                                        "allow_always",
+                                        "deny",
+                                        "edit",
+                                        "cancel"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "kind": {
+                                  "enum": [
+                                    "command",
+                                    "file_change",
+                                    "permissions"
+                                  ],
+                                  "type": "string"
+                                },
+                                "request": {
+                                  "maxLength": 128,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 128
+                                },
+                                "revision": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "risk_flags": {
+                                  "items": {
+                                    "enum": [
+                                      "network",
+                                      "sudo",
+                                      "pipe_download_to_shell",
+                                      "writes_outside_workspace",
+                                      "protected_path",
+                                      "destructive"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "maxItems": 64,
+                                  "type": "array"
+                                },
+                                "summary": {
+                                  "maxLength": 256,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 256
+                                }
+                              },
+                              "required": [
+                                "request",
+                                "revision",
+                                "kind",
+                                "summary",
+                                "risk_flags",
+                                "decision"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "approval"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "code": {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                },
+                                "message": {
+                                  "maxLength": 4096,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 4096
+                                }
+                              },
+                              "required": [
+                                "code",
+                                "message"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "error"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "completed_at_unix_ms": {
+                      "oneOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "engine": {
+                      "enum": [
+                        "native",
+                        "claude-code",
+                        "codex",
+                        "acp",
+                        "pty"
+                      ],
+                      "type": "string"
+                    },
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "parent": {
+                      "oneOf": [
+                        {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 128
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "requested_model": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "effort": {
+                              "oneOf": [
+                                {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "model": {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            },
+                            "pool": {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            }
+                          },
+                          "required": [
+                            "pool",
+                            "model",
+                            "effort"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "served_model": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "effort": {
+                              "oneOf": [
+                                {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "model": {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            },
+                            "pool": {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            }
+                          },
+                          "required": [
+                            "pool",
+                            "model",
+                            "effort"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "started_at_unix_ms": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "status": {
+                      "enum": [
+                        "pending",
+                        "running",
+                        "completed",
+                        "failed",
+                        "interrupted",
+                        "refused",
+                        "substituted",
+                        "awaiting_approval",
+                        "awaiting_input"
+                      ],
+                      "type": "string"
+                    },
+                    "thread": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "turn": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "thread",
+                    "turn",
+                    "parent",
+                    "engine",
+                    "requested_model",
+                    "served_model",
+                    "started_at_unix_ms",
+                    "completed_at_unix_ms",
+                    "status",
+                    "actions",
+                    "body"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "item"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "item_completed"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "request": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "generation": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "item": {
+                      "oneOf": [
+                        {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 128
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "opened_at_unix_ms": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "payload": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "command": {
+                                  "maxLength": 256,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 256
+                                },
+                                "cwd": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 256
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "risk_flags": {
+                                  "items": {
+                                    "enum": [
+                                      "network",
+                                      "sudo",
+                                      "pipe_download_to_shell",
+                                      "writes_outside_workspace",
+                                      "protected_path",
+                                      "destructive"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "maxItems": 64,
+                                  "type": "array"
+                                },
+                                "tool": {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                }
+                              },
+                              "required": [
+                                "command",
+                                "cwd",
+                                "risk_flags",
+                                "tool"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "approval/command"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "added": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "path": {
+                                  "maxLength": 256,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 256
+                                },
+                                "removed": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "risk_flags": {
+                                  "items": {
+                                    "enum": [
+                                      "network",
+                                      "sudo",
+                                      "pipe_download_to_shell",
+                                      "writes_outside_workspace",
+                                      "protected_path",
+                                      "destructive"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "maxItems": 64,
+                                  "type": "array"
+                                }
+                              },
+                              "required": [
+                                "path",
+                                "added",
+                                "removed",
+                                "risk_flags"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "approval/fileChange"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "reason": {
+                                  "maxLength": 4096,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 4096
+                                },
+                                "specifier": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 256
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "tool": {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                }
+                              },
+                              "required": [
+                                "tool",
+                                "specifier",
+                                "reason"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "approval/permissions"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "free_text": {
+                                  "type": "boolean"
+                                },
+                                "options": {
+                                  "items": {
+                                    "maxLength": 256,
+                                    "minLength": 1,
+                                    "type": "string",
+                                    "x-lanes-alphabet": "text",
+                                    "x-lanes-max-bytes": 256
+                                  },
+                                  "maxItems": 32,
+                                  "type": "array"
+                                },
+                                "question": {
+                                  "maxLength": 4096,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 4096
+                                }
+                              },
+                              "required": [
+                                "question",
+                                "options",
+                                "free_text"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "input/request"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "fields": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "label": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "type": "string",
+                                        "x-lanes-alphabet": "text",
+                                        "x-lanes-max-bytes": 256
+                                      },
+                                      "name": {
+                                        "maxLength": 64,
+                                        "minLength": 1,
+                                        "type": "string",
+                                        "x-lanes-alphabet": "token",
+                                        "x-lanes-max-bytes": 64
+                                      },
+                                      "required": {
+                                        "type": "boolean"
+                                      },
+                                      "secret": {
+                                        "type": "boolean"
+                                      }
+                                    },
+                                    "required": [
+                                      "name",
+                                      "label",
+                                      "required",
+                                      "secret"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "maxItems": 64,
+                                  "type": "array"
+                                },
+                                "message": {
+                                  "maxLength": 4096,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 4096
+                                },
+                                "server": {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                }
+                              },
+                              "required": [
+                                "server",
+                                "message",
+                                "fields"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "mcp/elicitation"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "request": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "revision": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "thread": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "turn": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "request",
+                    "revision",
+                    "thread",
+                    "turn",
+                    "item",
+                    "generation",
+                    "opened_at_unix_ms",
+                    "payload"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "request"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "request_opened"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "withdrawal": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "reason": {
+                      "enum": [
+                        "answered",
+                        "cancelled",
+                        "generation_ended",
+                        "expired"
+                      ],
+                      "type": "string"
+                    },
+                    "request": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "revision": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "request",
+                    "revision",
+                    "reason"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "withdrawal"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "request_closed"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "turn": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "completed_at_unix_ms": {
+                      "oneOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "generation": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "outcome": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "delivery": {
+                              "enum": [
+                                "complete",
+                                "partial",
+                                "failed"
+                              ],
+                              "type": "string"
+                            },
+                            "durability": {
+                              "enum": [
+                                "durable",
+                                "degraded",
+                                "failed"
+                              ],
+                              "type": "string"
+                            },
+                            "effects": {
+                              "enum": [
+                                "settled",
+                                "unresolved"
+                              ],
+                              "type": "string"
+                            },
+                            "execution": {
+                              "enum": [
+                                "completed",
+                                "failed",
+                                "cancelled",
+                                "interrupted"
+                              ],
+                              "type": "string"
+                            },
+                            "reason": {
+                              "oneOf": [
+                                {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "validation": {
+                              "enum": [
+                                "passed",
+                                "failed",
+                                "blocked",
+                                "not_required"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "execution",
+                            "validation",
+                            "durability",
+                            "delivery",
+                            "effects",
+                            "reason"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "started_at_unix_ms": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "state": {
+                      "enum": [
+                        "running",
+                        "steering",
+                        "awaiting_approval",
+                        "awaiting_input",
+                        "completed",
+                        "interrupted",
+                        "failed"
+                      ],
+                      "type": "string"
+                    },
+                    "thread": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "thread",
+                    "generation",
+                    "state",
+                    "started_at_unix_ms",
+                    "completed_at_unix_ms",
+                    "outcome"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "turn"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "turn_completed"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "reason": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                }
+              },
+              "required": [
+                "reason"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "resync"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "thread": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
+    }
+  },
+  "required": [
+    "cursor",
+    "generation",
+    "thread",
+    "payload"
+  ],
+  "title": "Event rocket.app/1 (PRD 5B.12)",
+  "type": "object"
+}
