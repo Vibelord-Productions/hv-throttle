@@ -759,7 +759,7 @@ fn scopes_run_from_the_widest_to_the_narrowest_with_their_chains() {
 }
 
 #[test]
-fn the_new_fields_default_so_the_lanes_fixture_round_trips_unchanged() {
+fn every_lanes_key_carries_its_settled_edit_merge_and_writes_no_default() {
     let document: RegistryDocument = serde_json::from_str(LANES_FIXTURE).expect("parse");
     let settled = settled_edit_merges();
     for d in &document.settings {
