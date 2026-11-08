@@ -1,0 +1,888 @@
+//! What an extension package may contribute to the Rocket! engine, by tier
+//! (PRD section 5B.13, RKT-PL-1 to RKT-PL-7; `docs/architecture/extensions.md`,
+//! "Contribution and invocation contracts").
+//!
+//! Types only. The manifest that carries contributions, their signing and
+//! digest chain, and their hosts belong to `hv-extension-sdk`,
+//! `hv-capabilities` and `hv-control::registry`, none of which is in this
+//! cut. A contribution grants nothing by existing (decision A11):
+//! installation, enablement, selection and use are distinct.
+//!
+//! The types make three authority rules unrepresentable. No contribution
+//! has a field for a provider endpoint, key, account, capacity class,
+//! Throttle token, cache lifetime or cache field (PRD RKT-TH-0, RKT-SF-2,
+//! RKT-CE-4). None can name a grant, a money figure or an adoption mode (PRD
+//! RKT-PL-2). A command contribution points at an existing ActionId and
+//! cannot define one. A hook result carries a decision, never an effect.
+
+use serde::{Deserialize, Serialize};
+
+use crate::command;
+use crate::ident::{Generation, is_payload_digest};
+use crate::model::{ModelRef, RequestClass};
+use crate::ports::capability::ToolDescriptor;
+
+/// The tools the profile agent may use: the contract value
+/// `profile_agent.tools` of the Rocket! settings registry (bw-tools
+/// `3f5742997d`, PRD RKT-CF-7). It never gains file, shell or network
+/// tools.
+pub const PROFILE_AGENT_TOOLS: &[&str] = &[
+    "config.schema",
+    "config.explain",
+    "config.evidence",
+    "config.propose",
+    "config.simulate",
+    "config.apply",
+    "config.history",
+    "config.rollback",
+];
+
+/// The agent roles: the contract value `roles` (PRD RKT-UC-1).
+pub const ROLES: &[&str] = &[
+    "control",
+    "implement",
+    "review",
+    "research",
+    "mechanical",
+    "fast",
+    "oracle",
+];
+
+/// The exit code that reads as a block: the contract value
+/// `hooks.block_exit_code`, from the Claude hook JSON contract (PRD
+/// RKT-PL-1, RKT-PL-7).
+pub const HOOK_BLOCK_EXIT_CODE: i32 = 2;
+
+/// The slash words a package may not alias: the ones the Rocket! closure
+/// (`docs/implementation/closure/rocket.json`) maps to canonical rows.
+pub const RESERVED_SLASH_WORDS: &[&str] = &[
+    "config",
+    "context",
+    "cost",
+    "usage",
+    "lanes",
+    "session",
+    "tree",
+    "fork",
+    "clone",
+    "compact",
+    "side",
+    "settings",
+    "ultracode",
+    "set",
+];
+
+/// The profile agent's name.
+const PROFILE_AGENT: &str = "profile";
+
+/// The tier a contribution runs at (PRD section 5B.13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tier {
+    /// Files are data (PRD RKT-PL-1).
+    Declarative,
+    /// A QuickJS isolate with a capability manifest (PRD RKT-PL-2).
+    Script,
+    /// A process speaking `rocket.app/1` (PRD RKT-PL-3).
+    Process,
+    /// WASM components. A decision record comes first (PRD RKT-PL-4); until
+    /// it exists the tier allows nothing.
+    Wasm,
+}
+
+impl Tier {
+    /// Every tier.
+    pub const ALL: [Tier; 4] = [Tier::Declarative, Tier::Script, Tier::Process, Tier::Wasm];
+
+    /// The closed allowance table. A kind outside it is refused at
+    /// registration, never ignored.
+    pub fn allows(self, kind: ContributionKind) -> bool {
+        use ContributionKind as K;
+        match self {
+            Tier::Declarative => matches!(
+                kind,
+                K::Skill
+                    | K::Agent
+                    | K::Workflow
+                    | K::Command
+                    | K::Hook
+                    | K::McpServer
+                    | K::Theme
+                    | K::Keymap
+                    | K::StatusLineScript
+                    | K::Roles
+                    | K::Ratings
+            ),
+            Tier::Script => matches!(
+                kind,
+                K::Command | K::Tool | K::Hook | K::SelectorPreference
+            ),
+            Tier::Process => matches!(kind, K::Tool | K::Engine | K::Panel),
+            Tier::Wasm => false,
+        }
+    }
+}
+
+/// What a contribution is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContributionKind {
+    /// A skill.
+    Skill,
+    /// An agent definition.
+    Agent,
+    /// A workflow.
+    Workflow,
+    /// A slash alias of an existing command.
+    Command,
+    /// A hook.
+    Hook,
+    /// An MCP server.
+    McpServer,
+    /// A theme.
+    Theme,
+    /// A keymap.
+    Keymap,
+    /// A status line script.
+    StatusLineScript,
+    /// Roles (narrowing only).
+    Roles,
+    /// Ratings (narrowing only).
+    Ratings,
+    /// A tool.
+    Tool,
+    /// A selector preference.
+    SelectorPreference,
+    /// A declarative panel.
+    Panel,
+    /// An engine.
+    Engine,
+}
+
+impl ContributionKind {
+    /// Every kind.
+    pub const ALL: [ContributionKind; 15] = [
+        ContributionKind::Skill,
+        ContributionKind::Agent,
+        ContributionKind::Workflow,
+        ContributionKind::Command,
+        ContributionKind::Hook,
+        ContributionKind::McpServer,
+        ContributionKind::Theme,
+        ContributionKind::Keymap,
+        ContributionKind::StatusLineScript,
+        ContributionKind::Roles,
+        ContributionKind::Ratings,
+        ContributionKind::Tool,
+        ContributionKind::SelectorPreference,
+        ContributionKind::Panel,
+        ContributionKind::Engine,
+    ];
+}
+
+/// Why a contribution is refused.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ContributionError {
+    /// The tier does not allow the kind.
+    #[error("tier {tier:?} does not allow {kind:?}")]
+    TierForbids {
+        /// The tier.
+        tier: Tier,
+        /// The kind.
+        kind: ContributionKind,
+    },
+    /// The id is not `<package>/<name>` with lowercase segments.
+    #[error("not a namespaced contribution id: {0}")]
+    BadId(String),
+    /// The digest is not `sha256:` and 64 lowercase hex digits.
+    #[error("not a payload digest: {0}")]
+    BadDigest(String),
+    /// A package-relative path that is absolute, empty or leaves the package.
+    #[error("not a package-relative path: {0}")]
+    BadPath(String),
+    /// The profile agent names a tool outside its contract list.
+    #[error("the profile agent may not use {0}")]
+    ProfileAgentTool(String),
+    /// A role outside the contract value `roles`.
+    #[error("unknown role {0}")]
+    UnknownRole(String),
+    /// A narrowed candidate that the preference does not list.
+    #[error("narrowed candidate {0} is not in the preferred order")]
+    NarrowOutsideReorder(String),
+    /// An ActionId the command registry does not know.
+    #[error("unknown action id {0}")]
+    UnknownActionId(String),
+    /// A slash word that is reserved or not a word.
+    #[error("reserved or malformed slash word {0}")]
+    ReservedSlash(String),
+    /// A roles or ratings contribution that is not narrowing only.
+    #[error("{0:?} contributions are narrowing only")]
+    NotNarrowing(ContributionKind),
+    /// A hook result whose decision and exit code disagree.
+    #[error("hook exit code {exit_code} does not match its decision")]
+    InconsistentHook {
+        /// The exit code.
+        exit_code: i32,
+    },
+}
+
+fn is_id_segment(segment: &str) -> bool {
+    let mut chars = segment.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-')
+        })
+}
+
+/// Check a namespaced id, `<package>/<name>`.
+fn check_id(id: &str) -> Result<(), ContributionError> {
+    match id.split_once('/') {
+        Some((package, name)) if is_id_segment(package) && is_id_segment(name) => Ok(()),
+        _ => Err(ContributionError::BadId(id.to_owned())),
+    }
+}
+
+/// Check a package-relative path: not empty, not absolute, no `..`.
+fn check_path(path: &str) -> Result<(), ContributionError> {
+    let escapes = path.split('/').any(|part| part == "..");
+    if path.is_empty() || path.starts_with('/') || escapes {
+        Err(ContributionError::BadPath(path.to_owned()))
+    } else {
+        Ok(())
+    }
+}
+
+fn check_action(action: &str) -> Result<(), ContributionError> {
+    if command::by_id(action).is_some() {
+        Ok(())
+    } else {
+        Err(ContributionError::UnknownActionId(action.to_owned()))
+    }
+}
+
+/// What every contribution carries.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContributionHeader {
+    /// `<package>/<name>`, each segment lowercase `[a-z0-9][a-z0-9._-]*`.
+    pub id: String,
+    /// The contribution's revision.
+    pub version: u32,
+    /// `sha256:` and the hex digest of the reviewed bytes the registry
+    /// recorded.
+    pub digest: String,
+    /// The tier it runs at.
+    pub tier: Tier,
+}
+
+impl ContributionHeader {
+    /// Check the id and the digest.
+    pub fn check(&self) -> Result<(), ContributionError> {
+        check_id(&self.id)?;
+        if is_payload_digest(&self.digest) {
+            Ok(())
+        } else {
+            Err(ContributionError::BadDigest(self.digest.clone()))
+        }
+    }
+
+    /// The reference a hook input carries.
+    pub fn reference(&self) -> ContributionRef {
+        ContributionRef {
+            id: self.id.clone(),
+            version: self.version,
+        }
+    }
+}
+
+/// A reference to one contribution revision.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContributionRef {
+    /// The contribution id.
+    pub id: String,
+    /// Its revision.
+    pub version: u32,
+}
+
+/// A contributed tool: a descriptor like any built-in one. A tool that
+/// brings no descriptor takes [`ToolDescriptor::conservative`] (PRD
+/// RKT-TL-1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolContribution {
+    /// The header.
+    pub header: ContributionHeader,
+    /// The tool's descriptor.
+    pub descriptor: ToolDescriptor,
+}
+
+/// Where a command contribution is visible. A flag applies only to the
+/// channel it names (PRD RKT-PL-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvocationChannel {
+    /// The command line.
+    Cli,
+    /// The terminal's command list.
+    TuiCommandList,
+    /// The palette.
+    Palette,
+    /// The model's tool list.
+    ModelToolList,
+}
+
+/// A slash word that aliases one existing ActionId
+/// (`docs/architecture/authority-and-commands.md`: "Register explicit aliases
+/// to one ActionId and reserve core namespaces"). A package cannot add an
+/// ActionId.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandContribution {
+    /// The header.
+    pub header: ContributionHeader,
+    /// The slash word, without `/`.
+    pub slash: String,
+    /// The registered ActionId it aliases.
+    pub action: String,
+    /// Where it is visible.
+    pub visibility: Vec<InvocationChannel>,
+}
+
+impl CommandContribution {
+    /// Check the slash word and the ActionId.
+    pub fn check(&self) -> Result<(), ContributionError> {
+        let word = self.slash.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+            && self
+                .slash
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !word || RESERVED_SLASH_WORDS.contains(&self.slash.as_str()) {
+            return Err(ContributionError::ReservedSlash(self.slash.clone()));
+        }
+        check_action(&self.action)
+    }
+}
+
+/// When a hook runs (PRD section 5B.13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookEvent {
+    /// Before a tool call.
+    PreTool,
+    /// After a tool call.
+    PostTool,
+    /// At a turn boundary.
+    Turn,
+    /// At a session boundary.
+    Session,
+    /// Around compaction.
+    Compaction,
+    /// On a notification.
+    Notification,
+}
+
+/// A hook's class: the contract value `hooks.classes` (PRD RKT-SF-1).
+/// Security and privacy hooks fail closed; advisory hooks may warn and
+/// continue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookClass {
+    /// Fails closed.
+    Security,
+    /// Fails closed.
+    Privacy,
+    /// May warn and continue.
+    Advisory,
+}
+
+impl HookClass {
+    /// Whether an error, a timeout or no answer blocks.
+    pub fn fails_closed(self) -> bool {
+        matches!(self, HookClass::Security | HookClass::Privacy)
+    }
+}
+
+/// A contributed hook.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookContribution {
+    /// The header.
+    pub header: ContributionHeader,
+    /// When it runs.
+    pub event: HookEvent,
+    /// Its class.
+    pub class: HookClass,
+    /// Which tool calls it matches; `None` matches all.
+    pub matcher: Option<String>,
+    /// Its time limit in milliseconds; `None` takes the hook owner's
+    /// setting.
+    pub timeout_ms: Option<u64>,
+    /// Whether the call waits for it.
+    pub blocking: bool,
+}
+
+/// What a hook is given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookInput {
+    /// The event.
+    pub event: HookEvent,
+    /// The hook being run.
+    pub contribution: ContributionRef,
+    /// The thread, as text.
+    pub thread: String,
+    /// The turn, as text.
+    pub turn: String,
+    /// The thread revision.
+    pub revision: u64,
+    /// The engine generation.
+    pub generation: Generation,
+    /// The Claude hook JSON contract body, opaque here.
+    pub payload: String,
+}
+
+/// A hook's decision. A rewrite re-enters policy with the rewritten
+/// arguments (decision A11; PRD RKT-SF-1: "re-evaluate effective arguments
+/// after hooks"). An allow is advisory until policy and the host's checks
+/// pass, and competing decisions resolve deny first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum HookDecision {
+    /// Go on.
+    Continue,
+    /// Go on with these arguments, after policy decides again.
+    Rewrite {
+        /// The rewritten arguments.
+        arguments: String,
+    },
+    /// Stop the call.
+    Block {
+        /// Why, for a person.
+        reason: String,
+    },
+}
+
+/// What a hook returned: a decision, never an effect. A block is exactly
+/// exit code [`HOOK_BLOCK_EXIT_CODE`]; a result whose decision and exit code
+/// disagree does not decode.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawHookResult", into = "RawHookResult")]
+pub struct HookResult {
+    decision: HookDecision,
+    exit_code: i32,
+}
+
+/// The wire form of a [`HookResult`], before the decision and the exit code
+/// are checked against each other.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawHookResult {
+    decision: HookDecision,
+    exit_code: i32,
+}
+
+impl HookResult {
+    /// A result, refused when the decision and the exit code disagree.
+    pub fn new(decision: HookDecision, exit_code: i32) -> Result<HookResult, ContributionError> {
+        let blocks = matches!(decision, HookDecision::Block { .. });
+        if blocks == (exit_code == HOOK_BLOCK_EXIT_CODE) {
+            Ok(HookResult {
+                decision,
+                exit_code,
+            })
+        } else {
+            Err(ContributionError::InconsistentHook { exit_code })
+        }
+    }
+
+    /// The decision.
+    pub fn decision(&self) -> &HookDecision {
+        &self.decision
+    }
+
+    /// The exit code.
+    pub fn exit_code(&self) -> i32 {
+        self.exit_code
+    }
+}
+
+impl TryFrom<RawHookResult> for HookResult {
+    type Error = ContributionError;
+
+    fn try_from(raw: RawHookResult) -> Result<Self, ContributionError> {
+        HookResult::new(raw.decision, raw.exit_code)
+    }
+}
+
+impl From<HookResult> for RawHookResult {
+    fn from(result: HookResult) -> RawHookResult {
+        RawHookResult {
+            decision: result.decision,
+            exit_code: result.exit_code,
+        }
+    }
+}
+
+/// A permission rule's decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleDecision {
+    /// Allow.
+    Allow,
+    /// Ask a person.
+    Ask,
+    /// Deny.
+    Deny,
+}
+
+/// A `Tool(specifier)` permission rule (PRD RKT-SF-1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionRule {
+    /// The tool.
+    pub tool: String,
+    /// The specifier the request is matched with.
+    pub specifier: String,
+    /// The decision.
+    pub decision: RuleDecision,
+}
+
+/// An agent definition (PRD RKT-CF-6). Model and effort are preferences
+/// inside the allowed set; tools and permissions only tighten.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentDefinition {
+    /// The agent's name.
+    pub name: String,
+    /// Its role (contract value `roles`).
+    pub role: String,
+    /// A preferred model, inside the allowed set.
+    pub model: Option<ModelRef>,
+    /// A preferred effort, inside the allowed set.
+    pub effort: Option<String>,
+    /// The tools it may use, by name: narrowing only.
+    pub tools: Vec<String>,
+    /// Its permission rules: tightening only.
+    pub permissions: Vec<PermissionRule>,
+    /// Its instructions.
+    pub prompt: String,
+    /// The MCP servers it may use, by contribution id.
+    pub mcp_servers: Vec<String>,
+}
+
+impl AgentDefinition {
+    /// Check the role, and that the profile agent keeps to its tool list
+    /// (PRD RKT-CF-7).
+    pub fn check(&self) -> Result<(), ContributionError> {
+        if !ROLES.contains(&self.role.as_str()) {
+            return Err(ContributionError::UnknownRole(self.role.clone()));
+        }
+        if self.name == PROFILE_AGENT
+            && let Some(tool) = self
+                .tools
+                .iter()
+                .find(|tool| !PROFILE_AGENT_TOOLS.contains(&tool.as_str()))
+        {
+            return Err(ContributionError::ProfileAgentTool(tool.clone()));
+        }
+        Ok(())
+    }
+}
+
+/// The built-in profile agent (PRD RKT-CF-7).
+pub struct ProfileAgent;
+
+impl ProfileAgent {
+    /// The request class of every profile agent call.
+    pub const REQUEST_CLASS: RequestClass = RequestClass::Profile;
+
+    /// The built-in definition: role `research`, the contract tool list,
+    /// no permissions of its own, no MCP server. It never gains file, shell
+    /// or network tools.
+    pub fn definition() -> AgentDefinition {
+        AgentDefinition {
+            name: PROFILE_AGENT.to_owned(),
+            role: "research".to_owned(),
+            model: None,
+            effort: None,
+            tools: PROFILE_AGENT_TOOLS
+                .iter()
+                .map(|tool| (*tool).to_owned())
+                .collect(),
+            permissions: Vec::new(),
+            prompt: "Change configuration through the config tools only.".to_owned(),
+            mcp_servers: Vec::new(),
+        }
+    }
+}
+
+/// A contributed agent definition.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentContribution {
+    /// The header.
+    pub header: ContributionHeader,
+    /// The definition.
+    pub definition: AgentDefinition,
+}
+
+/// A selector preference (PRD RKT-PL-2). It may reorder or narrow candidates
+/// inside the effective policy. It cannot add a candidate, relax a gate or
+/// floor, raise a ceiling, change the adoption mode, grant spend or call a
+/// model: it has no field for any of them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectorPreference {
+    /// The header.
+    pub header: ContributionHeader,
+    /// Candidate ids, in preferred order.
+    pub reorder: Vec<String>,
+    /// The candidates to keep; each must be in `reorder`.
+    pub narrow_to: Option<Vec<String>>,
+}
+
+impl SelectorPreference {
+    /// Check that every narrowed candidate is in the preferred order.
+    pub fn check(&self) -> Result<(), ContributionError> {
+        match self
+            .narrow_to
+            .iter()
+            .flatten()
+            .find(|candidate| !self.reorder.contains(*candidate))
+        {
+            Some(candidate) => Err(ContributionError::NarrowOutsideReorder(candidate.clone())),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A declarative panel the terminal renders, so a plugin cannot break the
+/// frame budget (PRD section 5B.13, RKT-PL-3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PanelContribution {
+    /// The header.
+    pub header: ContributionHeader,
+    /// The panel's name.
+    pub name: String,
+    /// The declarative panel document's schema id, `name/version`.
+    pub schema: String,
+    /// The existing ActionIds the panel offers.
+    pub actions: Vec<String>,
+    /// The panel document's byte bound.
+    pub max_bytes: u64,
+}
+
+impl PanelContribution {
+    /// Check the schema id and the ActionIds.
+    pub fn check(&self) -> Result<(), ContributionError> {
+        let schema = self
+            .schema
+            .split_once('/')
+            .is_some_and(|(name, version)| !name.is_empty() && !version.is_empty());
+        if !schema {
+            return Err(ContributionError::BadId(self.schema.clone()));
+        }
+        self.actions
+            .iter()
+            .try_for_each(|action| check_action(action.as_str()))
+    }
+}
+
+/// How a contributed engine is driven (PRD section 5B.13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineKindContribution {
+    /// A native engine over `rocket.app/1`.
+    Native,
+    /// A compatibility child. It never masquerades (PRD RKT-LN-11) and
+    /// gets exactly its pool's attachment (PRD RKT-SF-2).
+    CompatChild,
+    /// An ACP agent.
+    Acp,
+}
+
+/// A contributed engine, driven through the protocol it names. It has no
+/// credential, endpoint or header field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineContribution {
+    /// The header.
+    pub header: ContributionHeader,
+    /// The engine's name.
+    pub name: String,
+    /// `rocket.app/1` or another registered conversation protocol id.
+    pub protocol: String,
+    /// How it is driven.
+    pub kind: EngineKindContribution,
+}
+
+/// A declarative file contribution: data at a package-relative path (PRD
+/// RKT-PL-1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileContribution {
+    /// The header.
+    pub header: ContributionHeader,
+    /// The package-relative path.
+    pub path: String,
+}
+
+/// How an MCP server is reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTransport {
+    /// Standard input and output of a process.
+    Stdio,
+    /// Streamable HTTP.
+    StreamableHttp,
+}
+
+/// A contributed MCP server. It inherits no provider credential and no
+/// Throttle token (PRD RKT-TH-0): the type has no field for one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpServerContribution {
+    /// The header.
+    pub header: ContributionHeader,
+    /// The package-relative path of its declaration.
+    pub path: String,
+    /// How it is reached.
+    pub transport: McpTransport,
+    /// The address for HTTP, or the command line for a process.
+    pub url_or_argv: String,
+}
+
+/// Roles or ratings from a repository or plugin location: narrowing input
+/// only (PRD RKT-CF-1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NarrowingContribution {
+    /// The header.
+    pub header: ContributionHeader,
+    /// The package-relative path.
+    pub path: String,
+    /// Always `true`; [`check_contribution`] refuses `false`.
+    pub narrowing_only: bool,
+}
+
+/// Any contribution.
+///
+/// A contribution is checked once and stored, so the size of the largest
+/// variant is not worth an allocation per contribution.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Contribution {
+    /// A skill.
+    Skill(FileContribution),
+    /// An agent.
+    Agent(AgentContribution),
+    /// A workflow.
+    Workflow(FileContribution),
+    /// A slash alias.
+    Command(CommandContribution),
+    /// A hook.
+    Hook(HookContribution),
+    /// An MCP server.
+    McpServer(McpServerContribution),
+    /// A theme.
+    Theme(FileContribution),
+    /// A keymap.
+    Keymap(FileContribution),
+    /// A status line script.
+    StatusLineScript(FileContribution),
+    /// Roles.
+    Roles(NarrowingContribution),
+    /// Ratings.
+    Ratings(NarrowingContribution),
+    /// A tool.
+    Tool(ToolContribution),
+    /// A selector preference.
+    SelectorPreference(SelectorPreference),
+    /// A panel.
+    Panel(PanelContribution),
+    /// An engine.
+    Engine(EngineContribution),
+}
+
+impl Contribution {
+    /// The contribution's kind.
+    pub fn kind(&self) -> ContributionKind {
+        match self {
+            Contribution::Skill(_) => ContributionKind::Skill,
+            Contribution::Agent(_) => ContributionKind::Agent,
+            Contribution::Workflow(_) => ContributionKind::Workflow,
+            Contribution::Command(_) => ContributionKind::Command,
+            Contribution::Hook(_) => ContributionKind::Hook,
+            Contribution::McpServer(_) => ContributionKind::McpServer,
+            Contribution::Theme(_) => ContributionKind::Theme,
+            Contribution::Keymap(_) => ContributionKind::Keymap,
+            Contribution::StatusLineScript(_) => ContributionKind::StatusLineScript,
+            Contribution::Roles(_) => ContributionKind::Roles,
+            Contribution::Ratings(_) => ContributionKind::Ratings,
+            Contribution::Tool(_) => ContributionKind::Tool,
+            Contribution::SelectorPreference(_) => ContributionKind::SelectorPreference,
+            Contribution::Panel(_) => ContributionKind::Panel,
+            Contribution::Engine(_) => ContributionKind::Engine,
+        }
+    }
+
+    /// The contribution's header.
+    pub fn header(&self) -> &ContributionHeader {
+        match self {
+            Contribution::Skill(c)
+            | Contribution::Workflow(c)
+            | Contribution::Theme(c)
+            | Contribution::Keymap(c)
+            | Contribution::StatusLineScript(c) => &c.header,
+            Contribution::Agent(c) => &c.header,
+            Contribution::Command(c) => &c.header,
+            Contribution::Hook(c) => &c.header,
+            Contribution::McpServer(c) => &c.header,
+            Contribution::Roles(c) | Contribution::Ratings(c) => &c.header,
+            Contribution::Tool(c) => &c.header,
+            Contribution::SelectorPreference(c) => &c.header,
+            Contribution::Panel(c) => &c.header,
+            Contribution::Engine(c) => &c.header,
+        }
+    }
+}
+
+/// Check a contribution: its header, the tier table, and the structural
+/// rules of its kind.
+pub fn check_contribution(contribution: &Contribution) -> Result<(), ContributionError> {
+    let header = contribution.header();
+    header.check()?;
+    let kind = contribution.kind();
+    if !header.tier.allows(kind) {
+        return Err(ContributionError::TierForbids {
+            tier: header.tier,
+            kind,
+        });
+    }
+    match contribution {
+        Contribution::Skill(c)
+        | Contribution::Workflow(c)
+        | Contribution::Theme(c)
+        | Contribution::Keymap(c)
+        | Contribution::StatusLineScript(c) => check_path(&c.path),
+        Contribution::Agent(c) => c.definition.check(),
+        Contribution::Command(c) => c.check(),
+        Contribution::Hook(_) | Contribution::Tool(_) | Contribution::Engine(_) => Ok(()),
+        Contribution::McpServer(c) => check_path(&c.path),
+        Contribution::Roles(c) | Contribution::Ratings(c) => {
+            check_path(&c.path)?;
+            if c.narrowing_only {
+                Ok(())
+            } else {
+                Err(ContributionError::NotNarrowing(kind))
+            }
+        }
+        Contribution::SelectorPreference(c) => c.check(),
+        Contribution::Panel(c) => c.check(),
+    }
+}

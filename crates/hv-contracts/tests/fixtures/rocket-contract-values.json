@@ -1,0 +1,263 @@
+{
+  "source": {
+    "repository": "bwllaming/bw-tools",
+    "commit": "3f5742997de2a2465ff3b44bdbb2b14b0b7a7d3b",
+    "path": "docs/contracts/rocket/settings-registry.json",
+    "member": "contract.values",
+    "note": "A verbatim copy of the named contract values, for the Rocket! drift tests (PRD RKT-CF-4). It is a fixture, not the registry: the registry stays in bw-tools until the rocket slice imports it."
+  },
+  "values": {
+    "request_class": {
+      "owner": "rocket",
+      "source": "PRD RKT-CE-1",
+      "values": [
+        "main",
+        "subagent",
+        "workflow",
+        "command",
+        "compaction",
+        "classifier",
+        "memory",
+        "title",
+        "summary",
+        "side_question",
+        "suggestion",
+        "recap",
+        "webfetch",
+        "probe",
+        "profile"
+      ]
+    },
+    "cache_intent_fields": {
+      "owner": "rocket",
+      "source": "PRD RKT-CE-4; tokenomics §7",
+      "values": [
+        "segment_ids",
+        "segment_revisions",
+        "block_boundaries",
+        "stability_class",
+        "reuse_horizon",
+        "remaining_reuse",
+        "scope",
+        "retention_ceiling",
+        "deadline",
+        "permitted_profile"
+      ]
+    },
+    "cache_decision_receipt_fields": {
+      "owner": "throttle",
+      "source": "PRD T3; tokenomics §7",
+      "values": [
+        "applied_profile",
+        "reason",
+        "adapter_transformation_version",
+        "eligible_tokens",
+        "native_counters",
+        "completeness_flags",
+        "unknowns",
+        "applied_cache_betas",
+        "stripped_betas"
+      ]
+    },
+    "tool_descriptor_fields": {
+      "owner": "rocket",
+      "source": "PRD RKT-TL-1",
+      "values": [
+        "pack",
+        "visibility_class",
+        "effect_class",
+        "resource_footprint",
+        "idempotency",
+        "cancellation_policy",
+        "required_capability",
+        "output_contract",
+        "reconciliation_method",
+        "exact_reuse_key_fields"
+      ],
+      "conservative_default": {
+        "effect_class": "unknown",
+        "idempotency": "non_idempotent",
+        "exact_reuse": "none",
+        "parallel": false
+      }
+    },
+    "attempt.owner": {
+      "owner": "rocket",
+      "source": "PRD RKT-CE-8, RKT-MP-3 (#928 P0-13; hypervibe.rocket follow-up)",
+      "values": [
+        "throttle",
+        "compat_client",
+        "rocket_engine"
+      ],
+      "missing": "unattributed"
+    },
+    "inbox.disposition": {
+      "owner": "rocket",
+      "source": "PRD RKT-RT-2, RKT-RT-14 (#928 P0-10, P0-03)",
+      "values": [
+        "queued",
+        "taken",
+        "absorbed",
+        "delivered",
+        "cancelled",
+        "requeued"
+      ],
+      "intermediate": [
+        "queued",
+        "taken",
+        "requeued"
+      ],
+      "terminal": [
+        "absorbed",
+        "delivered",
+        "cancelled"
+      ],
+      "cancel_reasons": [
+        "user",
+        "expired",
+        "revoked",
+        "closed"
+      ]
+    },
+    "input.ownership": {
+      "owner": "rocket",
+      "source": "PRD RKT-RT-2 (#928 P0-10; hypervibe.rocket follow-up)",
+      "values": [
+        "read_only",
+        "input"
+      ],
+      "transitions": [
+        "acquire",
+        "transfer",
+        "expire",
+        "revoke",
+        "close",
+        "drain"
+      ]
+    },
+    "mcp.call_outcome": {
+      "owner": "rocket",
+      "source": "PRD RKT-TL-2 (#928 P1-02; hypervibe.rocket follow-up)",
+      "values": [
+        "result",
+        "tool_error",
+        "schema_failure",
+        "tool_error_malformed",
+        "unknown"
+      ]
+    },
+    "exec.outcome_axes": {
+      "owner": "rocket",
+      "source": "PRD §5B.17, RKT-RT-12 (#928 P0-01)",
+      "values": {
+        "execution": [
+          "completed",
+          "failed",
+          "cancelled",
+          "interrupted"
+        ],
+        "validation": [
+          "passed",
+          "failed",
+          "blocked",
+          "not_required"
+        ],
+        "durability": [
+          "durable",
+          "degraded",
+          "failed"
+        ],
+        "delivery": [
+          "complete",
+          "partial",
+          "failed"
+        ],
+        "effects": [
+          "settled",
+          "unresolved"
+        ]
+      }
+    },
+    "exec.exit_reasons": {
+      "owner": "rocket",
+      "source": "PRD §5B.17",
+      "values": [
+        "unresolved_effects",
+        "throttle_unreachable",
+        "binding_refused",
+        "pool_refused",
+        "client_not_admitted",
+        "composition_refused",
+        "pinned_route_unavailable",
+        "stream_interrupted",
+        "output_schema_unsatisfiable",
+        "output_schema_unmet",
+        "session_name_taken"
+      ]
+    },
+    "composition_refusal": {
+      "owner": "rocket",
+      "source": "PRD RKT-UC-18; RKT-UC-15 (`effort_unreachable`)",
+      "values": [
+        "model_not_in_catalog",
+        "client_not_admitted",
+        "paid_posture",
+        "capability",
+        "policy_excluded",
+        "floor_unmet",
+        "pin_conflict",
+        "outside_worker_set",
+        "verifier_not_independent",
+        "verifier_unsatisfiable",
+        "effort_unreachable"
+      ]
+    },
+    "profile_agent.tools": {
+      "owner": "rocket",
+      "source": "PRD RKT-CF-7",
+      "values": [
+        "config.schema",
+        "config.explain",
+        "config.evidence",
+        "config.propose",
+        "config.simulate",
+        "config.apply",
+        "config.history",
+        "config.rollback"
+      ],
+      "never": [
+        "file",
+        "shell",
+        "network"
+      ]
+    },
+    "hooks.classes": {
+      "owner": "rocket",
+      "source": "PRD RKT-SF-1 (#928 P0-16)",
+      "values": [
+        "security",
+        "privacy",
+        "advisory"
+      ],
+      "note": "security and privacy hooks fail closed; advisory hooks may warn and continue"
+    },
+    "hooks.block_exit_code": {
+      "owner": "compatibility contract",
+      "source": "the Claude hook JSON contract (PRD RKT-PL-1, RKT-PL-7)",
+      "values": 2
+    },
+    "roles": {
+      "owner": "rocket",
+      "source": "PRD RKT-UC-1",
+      "values": [
+        "control",
+        "implement",
+        "review",
+        "research",
+        "mechanical",
+        "fast",
+        "oracle"
+      ]
+    }
+  }
+}

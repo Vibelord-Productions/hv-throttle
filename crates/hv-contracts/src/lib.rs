@@ -9,13 +9,19 @@
 //!   only writer will be `hv-control::profile` (HVT-DUP-02);
 //! * [`command`], the typed command descriptors generated from the registry
 //!   and the handler port that connects an ActionId to its owner (A03);
+//! * [`contribution`], what an extension package may contribute to the
+//!   Rocket! engine by tier, as types only (PRD section 5B.13);
 //! * [`ident`], bounded wire strings, lists and the identities every contract
 //!   shares (the lanes2 bounds and alphabets);
 //! * [`model`], model references, engine kinds, request classes and the other
 //!   contract enums the ports and protocols name;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
-//!   5B.22 rule 1, O-HC5 option (c)).
+//!   5B.22 rule 1, O-HC5 option (c));
+//! * [`ports`], the small transport-neutral ports the Rocket! engine drives:
+//!   work, inference and the model catalog, policy, capabilities, the
+//!   generic inbox, session identity, the context store, settings reads and
+//!   instruction documents.
 //!
 //! The crate does no I/O and starts no process. Its root denies
 //! `clippy::disallowed_methods`, as every production crate root does.
@@ -23,6 +29,7 @@
 #![forbid(unsafe_code)]
 
 pub mod command;
+pub mod contribution;
 pub mod conversation;
 pub mod ident;
 pub mod model;
