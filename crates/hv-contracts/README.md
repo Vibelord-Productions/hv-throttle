@@ -9,6 +9,9 @@ refusal codes and document (`refusal`), the admitted-attempt carrier header
 (`attempt`), the run receipt and its pure join (`run_receipt`), the
 installation contracts (`installation`), bounded wire
 values (`ident`), model references and contract enums (`model`), the
+evaluation contracts for one candidate (`eval`: `EvalCase`, `EvalRun` and
+`Verdict`, with pure checks that refuse a mismatched source revision, a
+rewritten candidate and a self-verifying producer), the
 Rocket! conversation body protocol `rocket.app/1`
 (`conversation::rocket_app`), the small ports the Rocket! engine drives
 (`ports`), and the types an extension package may contribute to the engine

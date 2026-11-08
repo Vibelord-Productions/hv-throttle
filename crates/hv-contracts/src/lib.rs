@@ -32,6 +32,12 @@
 //!   a grant is for: a principal, a team or a workspace (hypervibe-service);
 //! * [`model`], model references, engine kinds, request classes and the other
 //!   contract enums the ports and protocols name;
+//! * [`eval`], the evaluation contracts for one candidate: the
+//!   [`eval::EvalCase`] pinned before the check, the [`eval::EvalRun`] that
+//!   executed it and the independent [`eval::Verdict`] bound to the candidate
+//!   digest and the base, with the pure checks that refuse a mismatched
+//!   source revision, a rewritten candidate and a self-verifying producer
+//!   (BEY-7593; Reactor owns them since 8 November 2026);
 //! * [`installation`], the installation contracts (HV-INST-01): release set,
 //!   trust policy, installation policy, local installation, bootstrap
 //!   bindings, activation receipt, `doctor/1` and the setup outcome, plus
@@ -61,6 +67,7 @@ pub mod attempt;
 pub mod command;
 pub mod contribution;
 pub mod conversation;
+pub mod eval;
 pub mod ident;
 pub mod identity;
 pub mod installation;
