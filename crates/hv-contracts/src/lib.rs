@@ -34,9 +34,9 @@
 //!   capabilities, hooks, the generic inbox, session identity, the context
 //!   store, settings reads and instruction documents;
 //! * [`tools`], the native tool set's typed arguments, hand-written
-//!   schemas, native descriptors, request footprint and typed results
-//!   (PRD RKT-TL-1), feature-free so the node executor and `hv-policy` read
-//!   them without the body protocol;
+//!   schemas, native descriptors, request footprint, resolved effect and
+//!   typed results (PRD RKT-TL-1), feature-free so the node executor and
+//!   `hv-policy` read them without the body protocol;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).

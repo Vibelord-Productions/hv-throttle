@@ -1,6 +1,10 @@
 {
   "spec": {
     "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000001",
+    "scope": {
+      "principal": "owner",
+      "session": "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    },
     "generation": 1,
     "thread": "t-1",
     "turn": "turn-1",
@@ -32,6 +36,13 @@
       "opaque": false
     },
     "arguments_digest": "sha256:c86e382c94533190f7fbdaed22e4a5cd210b0532267f2d181e1374f53882ca4d",
+    "context": {
+      "workspace_root": "/work/repo",
+      "isolation": "none"
+    },
+    "env_refs": [],
+    "credential_refs": [],
+    "effect_digest": "sha256:2ac3dd3850fe710fa6e7465c48249acb2db6fb365dc63cee9ee7c209a4a76a07",
     "approval": null,
     "policy_revision": 1,
     "inline_output_max_bytes": 65536
@@ -62,6 +73,12 @@
             }
           ]
         }
+      }
+    },
+    {
+      "failed": {
+        "reason": "notes.txt changed after it was read",
+        "code": "preimage_mismatch"
       }
     }
   ]

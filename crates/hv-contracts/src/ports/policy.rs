@@ -26,6 +26,10 @@ use crate::tools::footprint::RequestFootprint;
 /// (PRD RKT-SF-1; settings registry at bw-tools `3f5742997d`), spelled
 /// exactly as the registry lists them.
 ///
+/// The variants follow the registry's `values` list, which is not its
+/// restrictiveness order, so the type has no `Ord`: compare modes by
+/// [`PermissionMode::rank`] only.
+///
 /// ```
 /// use hv_contracts::model::WireEnum;
 /// use hv_contracts::ports::policy::PermissionMode;
@@ -37,7 +41,7 @@ use crate::tools::footprint::RequestFootprint;
 /// }
 /// assert_eq!(PermissionMode::AcceptEdits.wire(), "acceptEdits");
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PermissionMode {
     /// Ask for anything a rule does not allow.
     #[serde(rename = "default")]
@@ -81,6 +85,26 @@ impl WireEnum for PermissionMode {
     }
 }
 
+impl PermissionMode {
+    /// The mode's place in the registry's restrictiveness order, most
+    /// restrictive first: `policy.permission_mode.order` at bw-tools
+    /// `3f5742997d` is `plan`, `dontAsk`, `default`, `acceptEdits`, `auto`,
+    /// `bypassPermissions`. `dontAsk` turns prompts into denials, so it
+    /// ranks below `default`. The effective mode is the requested mode or
+    /// [`PolicySnapshot::mode_cap`], whichever ranks lower; this is the one
+    /// source of that order.
+    pub fn rank(self) -> u8 {
+        match self {
+            PermissionMode::Plan => 0,
+            PermissionMode::DontAsk => 1,
+            PermissionMode::Default => 2,
+            PermissionMode::AcceptEdits => 3,
+            PermissionMode::Auto => 4,
+            PermissionMode::BypassPermissions => 5,
+        }
+    }
+}
+
 /// The policy state a decision reads. The caller supplies it; the port never
 /// fetches one. Every member after `revision` defaults, so a snapshot written
 /// before them still decodes, and an empty list adds nothing: no rule, no
@@ -115,7 +139,8 @@ pub struct PolicySnapshot {
     #[serde(default = "untrusted")]
     pub trust: WorkspaceTrust,
     /// The most permissive mode the trusted layers allow; `None` is no cap
-    /// beyond the floor.
+    /// beyond the floor. A requested mode that ranks above the cap is held
+    /// to the cap, by [`PermissionMode::rank`], never by variant order.
     #[serde(default)]
     pub mode_cap: Option<PermissionMode>,
     /// The session's grants from `allow_always`, which the engine adds
@@ -268,7 +293,12 @@ pub struct ProtectedPath {
 }
 
 /// A grant a person made in this session with `allow_always` (SPEC-TOOLS
-/// decisions D-T4 and D-T8). It never widens past the protected floor.
+/// decisions D-T4 and D-T8). Its reviewable scope ceiling is its tool, its
+/// specifier and its expiry (`docs/architecture/verified-workspace-changes.md`,
+/// "Exact review and execution binding"): it covers calls of `tool` that
+/// `specifier` matches until `expires_at_unix_ms`, and it is never an
+/// unbounded replay of a one-time approval. It never widens past the
+/// protected floor.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionGrant {
@@ -279,11 +309,22 @@ pub struct SessionGrant {
     pub specifier: Option<String>,
     /// When it was granted, milliseconds since the Unix epoch.
     pub granted_at_unix_ms: u64,
+    /// When it stops covering calls, milliseconds since the Unix epoch.
+    /// Required: a grant with no expiry would be an unbounded replay.
+    pub expires_at_unix_ms: u64,
     /// The request whose answer granted it.
     pub request: String,
     /// The surface that answered, as the host asserted it.
     #[serde(default)]
     pub answered_via: Option<String>,
+}
+
+impl SessionGrant {
+    /// Whether the grant still covers calls at `now_unix_ms`: before its
+    /// expiry, never at or after it.
+    pub fn is_current(&self, now_unix_ms: u64) -> bool {
+        now_unix_ms < self.expires_at_unix_ms
+    }
 }
 
 /// Auto mode's switch, fallback limits and counters (settings

@@ -691,7 +691,13 @@ impl ToolArguments {
     /// The canonical arguments digest, `sha256:<hex>` over
     /// [`ToolArguments::canonical_json`]: the digest the engine admits and
     /// the executor recomputes (SPEC-TOOLS decision D-T5). It does not
-    /// depend on the member order or the spacing of the model's text.
+    /// depend on the member order or the spacing of the model's text. Both
+    /// sides compute it one way, through
+    /// [`crate::ports::work::AttemptPayload::arguments_digest`], which is
+    /// this digest for every native payload. The second canonical digest is
+    /// [`crate::tools::effect::ResolvedEffect::effect_digest`]: the same
+    /// encoding over the payload together with its working directory,
+    /// execution context, references and footprint.
     pub fn digest(&self) -> String {
         text_digest(&self.canonical_json())
     }

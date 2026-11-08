@@ -4,7 +4,9 @@
 //! A snapshot and a request written before the extensions still decode, and
 //! a request that names no provenance is the model's, never a person's; the
 //! layer words are the registry's; the decision sources have their words;
-//! `decide` is `admit`'s decision.
+//! `decide` is `admit`'s decision; a session grant has a scope ceiling with
+//! a required expiry; permission modes rank in the registry's
+//! restrictiveness order, never in variant order.
 
 mod contract_values;
 
@@ -162,6 +164,7 @@ fn a_full_snapshot_round_trips_and_grants_are_added_at_the_same_revision() {
         tool: "shell".to_owned(),
         specifier: Some("cargo test".to_owned()),
         granted_at_unix_ms: 1_762_610_460_000,
+        expires_at_unix_ms: 1_762_614_060_000,
         request: "req-1".to_owned(),
         answered_via: Some("desk".to_owned()),
     };
@@ -262,4 +265,97 @@ fn decide_is_the_admissions_decision() {
     // The port is usable as a trait object, as the engine borrows it.
     let port: &dyn PolicyPort = &policy;
     assert_eq!(port.decide(&snapshot, &asked), admission.decision);
+}
+
+#[test]
+fn a_session_grant_has_a_scope_ceiling_with_a_required_expiry() {
+    let grant = SessionGrant {
+        tool: "shell".to_owned(),
+        specifier: Some("cargo test".to_owned()),
+        granted_at_unix_ms: 1_762_610_460_000,
+        expires_at_unix_ms: 1_762_614_060_000,
+        request: "req-1".to_owned(),
+        answered_via: None,
+    };
+    let text = serde_json::to_string(&grant).unwrap();
+    assert_eq!(serde_json::from_str::<SessionGrant>(&text).unwrap(), grant);
+    // A grant with no expiry would be an unbounded replay: it does not
+    // decode.
+    let unbounded = json!({
+        "tool": "shell",
+        "specifier": "cargo test",
+        "granted_at_unix_ms": 1_762_610_460_000_u64,
+        "request": "req-1",
+        "answered_via": null,
+    });
+    let error = serde_json::from_value::<SessionGrant>(unbounded).unwrap_err();
+    assert!(error.to_string().contains("expires_at_unix_ms"), "{error}");
+    // It covers calls before its expiry, never at or after it.
+    assert!(grant.is_current(grant.granted_at_unix_ms));
+    assert!(grant.is_current(grant.expires_at_unix_ms - 1));
+    assert!(!grant.is_current(grant.expires_at_unix_ms));
+    assert!(!grant.is_current(grant.expires_at_unix_ms + 1));
+}
+
+#[test]
+fn permission_modes_rank_in_the_registry_restrictiveness_order() {
+    // `policy.permission_mode.order` at bw-tools `3f5742997d`, most
+    // restrictive first. It is not the `values` order the variants follow.
+    let order = [
+        PermissionMode::Plan,
+        PermissionMode::DontAsk,
+        PermissionMode::Default,
+        PermissionMode::AcceptEdits,
+        PermissionMode::Auto,
+        PermissionMode::BypassPermissions,
+    ];
+    let words: Vec<&str> = order.iter().map(|mode| mode.wire()).collect();
+    assert_eq!(
+        words,
+        [
+            "plan",
+            "dontAsk",
+            "default",
+            "acceptEdits",
+            "auto",
+            "bypassPermissions"
+        ]
+    );
+    let ranks: Vec<u8> = order.iter().map(|mode| mode.rank()).collect();
+    assert_eq!(ranks, [0, 1, 2, 3, 4, 5]);
+    // The rank is injective over every mode, so a clamp has one answer.
+    let mut all: Vec<u8> = PermissionMode::ALL.iter().map(|mode| mode.rank()).collect();
+    assert_eq!(all.len(), order.len());
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), PermissionMode::ALL.len());
+    // The variant order differs: `default` is the first value but ranks
+    // above `plan` and `dontAsk`, so a clamp by variant order would be wrong.
+    assert_eq!(PermissionMode::ALL[0], PermissionMode::Default);
+    assert!(PermissionMode::Default.rank() > PermissionMode::Plan.rank());
+    assert!(PermissionMode::DontAsk.rank() < PermissionMode::Default.rank());
+    assert!(PermissionMode::DontAsk.rank() < PermissionMode::Auto.rank());
+    // The effective mode is the lower-ranked of the requested mode and the
+    // cap, which is how `hv-policy` clamps.
+    let effective = |requested: PermissionMode, cap: PermissionMode| {
+        [requested, cap]
+            .into_iter()
+            .min_by_key(|mode| mode.rank())
+            .unwrap()
+    };
+    assert_eq!(
+        effective(PermissionMode::Plan, PermissionMode::Default),
+        PermissionMode::Plan
+    );
+    assert_eq!(
+        effective(PermissionMode::Auto, PermissionMode::DontAsk),
+        PermissionMode::DontAsk
+    );
+    assert_eq!(
+        effective(
+            PermissionMode::BypassPermissions,
+            PermissionMode::AcceptEdits
+        ),
+        PermissionMode::AcceptEdits
+    );
 }

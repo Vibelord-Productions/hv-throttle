@@ -11,8 +11,11 @@
 //! (`docs/architecture/authority-and-commands.md`: "Local navigation and pure
 //! reads need no synthetic durable work record"). A call with any effect is
 //! refused here ([`CapabilityError::NotPureRead`]); it goes through policy
-//! and then to Work as an attempt (decision A21). The one implementation this
-//! port anticipates is `hv-capabilities`, which is not in this cut.
+//! and then to Work as an attempt (decision A21). A pure read may also go to
+//! Work, so one executor serves reads and effects until a capability adapter
+//! serves reads ([`crate::ports::work::AttemptPayload`]). The one
+//! implementation this port anticipates is `hv-capabilities`, which is not
+//! in this cut.
 //!
 //! A pack has a generation (an MCP server connection's; 1 for the native
 //! pack) and a state, so the engine refuses a call admitted under a stale

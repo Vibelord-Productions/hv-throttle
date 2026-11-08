@@ -3,10 +3,10 @@
 //!
 //! The pack is in the fixed order; each descriptor matches the section 3.3
 //! table, written out here independently; only the reads without writes,
-//! network or terminal skip Work; engine-internal tools name the internal
-//! capability; every descriptor is revision 1 and carries its schema and
-//! its supplied text; the payload mapping covers exactly the calls that go
-//! to Work.
+//! network or terminal may skip Work; engine-internal tools name the
+//! internal capability; every descriptor is revision 1 and carries its
+//! schema and its supplied text; the payload mapping covers every tool that
+//! reaches a port, pure reads included, and no engine-internal tool.
 
 mod native_fixture;
 
@@ -449,15 +449,44 @@ fn a_missing_duplicate_or_misdirected_text_is_refused() {
 
 #[test]
 fn the_payload_mapping_covers_exactly_the_calls_that_go_to_work() {
+    // Every tool that reaches a port has a payload, pure reads included, so
+    // one executor behind Work serves reads and effects (cross-check section
+    // 5); the nine engine-internal tools have none.
     let descriptors = native_descriptors(PACK, &bounds(), &output(), &texts()).unwrap();
-    for (tool, text) in examples() {
+    let examples = examples();
+    let covered: Vec<NativeTool> = examples.iter().map(|(tool, _)| *tool).collect();
+    assert_eq!(covered, NativeTool::ALL, "one example per native tool");
+    let mut internal = Vec::new();
+    let mut pure_reads = Vec::new();
+    for (tool, text) in examples {
         let arguments = ToolArguments::decode(tool, text, &bounds()).unwrap();
         let descriptor = descriptors.iter().find(|d| d.name == tool.wire()).unwrap();
-        let to_work = !descriptor.is_pure_read() && !tool.is_engine_internal();
-        assert_eq!(
-            AttemptPayload::from_arguments(&arguments).is_some(),
-            to_work,
-            "{tool}"
-        );
+        let payload = AttemptPayload::from_arguments(&arguments);
+        assert_eq!(payload.is_some(), !tool.is_engine_internal(), "{tool}");
+        match payload {
+            // The one canonical arguments digest: the payload's is the typed
+            // arguments' for every native tool.
+            Some(payload) => assert_eq!(payload.arguments_digest(), arguments.digest(), "{tool}"),
+            None => internal.push(tool.wire()),
+        }
+        // The pure reads that reach a port: they go through Work too.
+        if descriptor.is_pure_read() && !tool.is_engine_internal() {
+            pure_reads.push(tool.wire());
+        }
     }
+    assert_eq!(
+        internal,
+        [
+            "ask_user",
+            "todo",
+            "context_edit",
+            "memory_write",
+            "spawn_agent",
+            "send_message",
+            "wait_agent",
+            "interrupt_agent",
+            "list_agents",
+        ]
+    );
+    assert_eq!(pure_reads, ["read", "ls", "glob", "grep"]);
 }

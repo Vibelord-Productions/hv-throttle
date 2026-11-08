@@ -8,8 +8,10 @@
 //! stack of its own (negative gate N15):
 //!
 //! * [`work`] submits, controls and reads one attempt, whose payload is the
-//!   call's typed arguments (decision A21: one Work port joins Reactor and
-//!   node execution, registered in `hv-contracts`);
+//!   call's typed arguments, and looks an operation up by its scoped id;
+//!   submission is idempotent by that id and the canonical payload (decision
+//!   A21: one Work port joins Reactor and node execution, registered in
+//!   `hv-contracts`; hypervibe #135);
 //! * [`inference`] starts one model call through Throttle and reads its
 //!   events, and reads the qualified model catalog (PRD RKT-TH-0: inference
 //!   goes through Throttle only);
@@ -19,7 +21,7 @@
 //! * [`capability`] carries the versioned tool descriptors, the pack
 //!   generations and states, and runs bounded pure reads that may ask for
 //!   input (PRD RKT-TL-1, RKT-TL-2); every call with an effect still goes to
-//!   Work;
+//!   Work, and a pure read may go to Work too;
 //! * [`hooks`] runs one hook command node-side and reads its outcome (PRD
 //!   RKT-SF-1, RKT-PL-7);
 //! * [`messaging`] is the generic inbox of harness model HC-4 item 2, which

@@ -6,22 +6,35 @@
 //! and polls its status. Work owns the queue, placement, reservations and
 //! receipts; the executor owns containment and capture. An attempt carries
 //! the call's typed arguments as an [`AttemptPayload`] with the digest the
-//! engine admitted, and the executor recomputes the digest and refuses a
-//! mismatch ([`AttemptSpec::verified_payload`]). An attempt whose result
-//! the executor cannot state is [`AttemptStatus::Unknown`], and the engine
-//! then records an unresolved effect, never a result (PRD section 5B.20,
-//! "Outcome unknown"). No payload carries a credential, a base URL or a
-//! header block (PRD RKT-SF-2).
+//! engine admitted, and, when the engine resolved the effect, the declared
+//! execution context and the effect digest a decision bound
+//! ([`crate::tools::effect::ResolvedEffect`]). The executor recomputes both
+//! digests and refuses a mismatch ([`AttemptSpec::verified_payload`]). An
+//! attempt whose result the executor cannot state is
+//! [`AttemptStatus::Unknown`], and the engine then records an unresolved
+//! effect, never a result (PRD section 5B.20, "Outcome unknown"). No
+//! payload carries a credential, a base URL or a header block (PRD
+//! RKT-SF-2).
+//!
+//! An operation lives in a [`WorkScope`]: the principal and the session,
+//! never the engine generation and never the thread branch, so a restarted
+//! engine finds its operations again. [`WorkPort::submit`] is idempotent by
+//! the scoped operation id and the canonical payload, and
+//! [`WorkPort::lookup`] answers for an operation id before the engine holds
+//! an attempt id (`docs/architecture/verified-workspace-changes.md`,
+//! "Lookup before an AttemptId exists" and "Retry means the same request";
+//! hypervibe #135).
 
 use serde::{Deserialize, Serialize};
 
 use crate::ident::{Generation, OperationId};
 use crate::model::wire_enum;
 use crate::ports::capability::DescriptorRef;
+use crate::tools::effect::{ExecutionContext, ResolvedEffect};
 use crate::tools::footprint::RequestFootprint;
 use crate::tools::native::{
-    ApplyPatchArgs, EditArgs, ShellArgs, ShellInputArgs, ShellPollArgs, ShellStopArgs,
-    ToolArguments, WebFetchArgs, WriteArgs, text_digest,
+    ApplyPatchArgs, EditArgs, GlobArgs, GrepArgs, LsArgs, ReadArgs, ShellArgs, ShellInputArgs,
+    ShellPollArgs, ShellStopArgs, ToolArguments, WebFetchArgs, WriteArgs, text_digest,
 };
 use crate::tools::result::{
     ArtifactRef, ElicitationAnswer, McpElicitationRequest, PathDigests, StructuredResult,
@@ -34,7 +47,12 @@ pub struct AttemptSpec {
     /// The attempt's operation id, stable across retries of the same
     /// submission (harness model HC-3 item 7).
     pub operation_id: OperationId,
-    /// The engine generation that submitted it (PRD section 5B.4).
+    /// The scope the operation id lives in. Required: an attempt with no
+    /// scope could be neither looked up nor told apart from another
+    /// caller's.
+    pub scope: WorkScope,
+    /// The engine generation that submitted it (PRD section 5B.4). It is
+    /// not part of the scope.
     pub generation: Generation,
     /// The `rocket.app/1` thread id, as text.
     pub thread: String,
@@ -66,6 +84,24 @@ pub struct AttemptSpec {
     /// ([`AttemptPayload::arguments_digest`]).
     #[serde(default)]
     pub arguments_digest: Option<String>,
+    /// The execution context the effect declared. With the payload and the
+    /// footprint it makes the resolved effect recomputable
+    /// ([`AttemptSpec::resolved_effect`]).
+    #[serde(default)]
+    pub context: Option<ExecutionContext>,
+    /// The environment entries the call receives, as references, never
+    /// values.
+    #[serde(default)]
+    pub env_refs: Vec<String>,
+    /// The credentials the call receives, as references under separate
+    /// custody, never secret values.
+    #[serde(default)]
+    pub credential_refs: Vec<String>,
+    /// `sha256:<hex>` of the resolved effect a decision covered
+    /// ([`ResolvedEffect::effect_digest`]). Present exactly when the effect
+    /// is recomputable from this attempt.
+    #[serde(default)]
+    pub effect_digest: Option<String>,
     /// The approval that admitted the call, when policy asked.
     #[serde(default)]
     pub approval: Option<ApprovalRef>,
@@ -89,6 +125,12 @@ pub enum PayloadRefusal {
     /// The attempt names no digest, or a digest the payload does not have.
     #[error("arguments_digest_mismatch")]
     DigestMismatch,
+    /// The effect digest is not the one recomputed from the attempt: it is
+    /// absent while the effect is recomputable, present while it is not,
+    /// different from the recomputed one, or different from the digest
+    /// the approval bound.
+    #[error("effect_digest_mismatch")]
+    EffectDigestMismatch,
 }
 
 impl PayloadRefusal {
@@ -97,26 +139,78 @@ impl PayloadRefusal {
         match self {
             PayloadRefusal::Missing => "payload_missing",
             PayloadRefusal::DigestMismatch => "arguments_digest_mismatch",
+            PayloadRefusal::EffectDigestMismatch => "effect_digest_mismatch",
         }
     }
 }
 
 impl AttemptSpec {
-    /// The payload, when its recomputed digest is the one the engine
-    /// admitted. The executor calls this before it runs anything.
+    /// The resolved effect, when the attempt carries everything it is made
+    /// of: the payload, the declared context and the footprint.
+    pub fn resolved_effect(&self) -> Option<ResolvedEffect> {
+        Some(ResolvedEffect {
+            tool: self.tool.clone(),
+            payload: self.payload.clone()?,
+            cwd: self.cwd.clone(),
+            context: self.context.clone()?,
+            env_refs: self.env_refs.clone(),
+            credential_refs: self.credential_refs.clone(),
+            footprint: self.footprint.clone()?,
+        })
+    }
+
+    /// The payload, when its recomputed digests are the ones the engine
+    /// admitted. The executor calls this before it runs anything. The
+    /// arguments digest must match the payload. The effect digest must be
+    /// present exactly when the resolved effect is recomputable
+    /// ([`AttemptSpec::resolved_effect`]) and then match it, and an approval
+    /// that bound an effect digest must have bound this one.
     pub fn verified_payload(&self) -> Result<&AttemptPayload, PayloadRefusal> {
         let payload = self.payload.as_ref().ok_or(PayloadRefusal::Missing)?;
         match &self.arguments_digest {
-            Some(admitted) if *admitted == payload.arguments_digest() => Ok(payload),
-            _ => Err(PayloadRefusal::DigestMismatch),
+            Some(admitted) if *admitted == payload.arguments_digest() => {}
+            _ => return Err(PayloadRefusal::DigestMismatch),
         }
+        let recomputed = self.resolved_effect().map(|effect| effect.effect_digest());
+        if recomputed != self.effect_digest {
+            return Err(PayloadRefusal::EffectDigestMismatch);
+        }
+        let bound = self
+            .approval
+            .as_ref()
+            .and_then(|approval| approval.effect_digest.as_ref());
+        if bound.is_some_and(|bound| Some(bound) != self.effect_digest.as_ref()) {
+            return Err(PayloadRefusal::EffectDigestMismatch);
+        }
+        Ok(payload)
     }
 }
 
-/// What an attempt runs, one variant per native tool with an effect or a
-/// live stream, plus MCP and opaque calls; adjacently tagged (`kind`,
-/// `body`). Pure reads go through the capability port and engine-internal
-/// tools reach no port, so neither has a variant.
+/// The scope an operation id lives in: the principal and the session
+/// (`docs/architecture/verified-workspace-changes.md`, "Work operation
+/// scope"). It never includes the engine generation, so recovery across a
+/// restart finds the operation, and never the thread branch. A lookup or a
+/// submission under another scope reads as [`WorkError::NotFound`] and
+/// leaks nothing of the record.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkScope {
+    /// The principal the session runs for, as the host or the authenticated
+    /// transport asserted it: a reference, never a credential. Text until
+    /// `hv_contracts::identity::PrincipalRef` lands (hv-service #114).
+    pub principal: String,
+    /// The session, as `Attribution.session` names it: the native session
+    /// id.
+    pub session: String,
+}
+
+/// What an attempt runs, one variant per native tool that reaches a port,
+/// plus MCP and opaque calls; adjacently tagged (`kind`, `body`). Pure
+/// reads (`read`, `ls`, `glob`, `grep`) may go through either port: through
+/// Work, so one executor serves reads and effects, or through the
+/// capability port once a capability adapter serves them (cross-check
+/// section 5, "the shortest honest path"). Engine-internal tools reach no
+/// port, so they have no variant.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -125,6 +219,14 @@ impl AttemptSpec {
     deny_unknown_fields
 )]
 pub enum AttemptPayload {
+    /// `read`: a pure read.
+    Read(ReadArgs),
+    /// `ls`: a pure read.
+    Ls(LsArgs),
+    /// `glob`: a pure read.
+    Glob(GlobArgs),
+    /// `grep`: a pure read.
+    Grep(GrepArgs),
     /// `write`.
     Write(WriteArgs),
     /// `edit`.
@@ -162,11 +264,15 @@ pub enum AttemptPayload {
 }
 
 impl AttemptPayload {
-    /// The payload of typed native arguments: total for the tools with an
-    /// effect or a live stream, `None` for pure reads and engine-internal
-    /// tools.
+    /// The payload of typed native arguments: total for every tool that
+    /// reaches a port, pure reads included; `None` for the engine-internal
+    /// tools ([`crate::tools::native::NativeTool::is_engine_internal`]).
     pub fn from_arguments(arguments: &ToolArguments) -> Option<AttemptPayload> {
         match arguments {
+            ToolArguments::Read(args) => Some(AttemptPayload::Read(args.clone())),
+            ToolArguments::Ls(args) => Some(AttemptPayload::Ls(args.clone())),
+            ToolArguments::Glob(args) => Some(AttemptPayload::Glob(args.clone())),
+            ToolArguments::Grep(args) => Some(AttemptPayload::Grep(args.clone())),
             ToolArguments::Write(args) => Some(AttemptPayload::Write(args.clone())),
             ToolArguments::Edit(args) => Some(AttemptPayload::Edit(args.clone())),
             ToolArguments::ApplyPatch(args) => Some(AttemptPayload::ApplyPatch(args.clone())),
@@ -175,11 +281,7 @@ impl AttemptPayload {
             ToolArguments::ShellInput(args) => Some(AttemptPayload::ShellInput(args.clone())),
             ToolArguments::ShellStop(args) => Some(AttemptPayload::ShellStop(args.clone())),
             ToolArguments::WebFetch(args) => Some(AttemptPayload::WebFetch(args.clone())),
-            ToolArguments::Read(_)
-            | ToolArguments::Ls(_)
-            | ToolArguments::Glob(_)
-            | ToolArguments::Grep(_)
-            | ToolArguments::AskUser(_)
+            ToolArguments::AskUser(_)
             | ToolArguments::Todo(_)
             | ToolArguments::ContextEdit(_)
             | ToolArguments::MemoryWrite(_)
@@ -191,11 +293,18 @@ impl AttemptPayload {
         }
     }
 
-    /// The canonical arguments digest: of the typed arguments for a native
-    /// tool ([`ToolArguments::digest`]), of the raw argument text for an MCP
-    /// or an opaque call.
+    /// The one canonical arguments digest, `sha256:<hex>`: of the typed
+    /// arguments for a native tool ([`ToolArguments::digest`], the compact
+    /// JSON of the argument struct with members in declaration order), of
+    /// the raw argument text for an MCP or an opaque call. The engine
+    /// computes it before it admits a call and the executor recomputes it
+    /// before it runs one, through this function only.
     pub fn arguments_digest(&self) -> String {
         let typed = match self {
+            AttemptPayload::Read(args) => ToolArguments::Read(args.clone()),
+            AttemptPayload::Ls(args) => ToolArguments::Ls(args.clone()),
+            AttemptPayload::Glob(args) => ToolArguments::Glob(args.clone()),
+            AttemptPayload::Grep(args) => ToolArguments::Grep(args.clone()),
             AttemptPayload::Write(args) => ToolArguments::Write(args.clone()),
             AttemptPayload::Edit(args) => ToolArguments::Edit(args.clone()),
             AttemptPayload::ApplyPatch(args) => ToolArguments::ApplyPatch(args.clone()),
@@ -218,12 +327,16 @@ wire_enum! {
     pub enum ApprovalDecisionWord {
         /// Allowed this once.
         AllowOnce = "allow_once",
-        /// Allowed for the session.
+        /// Allowed by a session grant with a scope ceiling: a tool, a
+        /// specifier and an expiry ([`crate::ports::policy::SessionGrant`]).
         AllowAlways = "allow_always",
     }
 }
 
-/// The approval that admitted a call.
+/// The approval that admitted a call: what was answered, by whom, and what
+/// the answer binds (`docs/architecture/verified-workspace-changes.md`,
+/// "Exact review and execution binding"). The binding members default, so
+/// a reference written before them still decodes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalRef {
@@ -239,6 +352,18 @@ pub struct ApprovalRef {
     /// The person, as the host asserted it.
     #[serde(default)]
     pub principal: Option<String>,
+    /// The effect digest the answer binds
+    /// ([`ResolvedEffect::effect_digest`]). The executor refuses an attempt
+    /// whose effect digest is another one.
+    #[serde(default)]
+    pub effect_digest: Option<String>,
+    /// The policy or grant revision the request was made under.
+    #[serde(default)]
+    pub policy_revision: Option<u64>,
+    /// When the answer stops admitting the effect, milliseconds since the
+    /// Unix epoch. The effect owner rechecks it at dispatch.
+    #[serde(default)]
+    pub expires_at_unix_ms: Option<u64>,
 }
 
 /// An attempt, as Work names it. Opaque to the engine.
@@ -260,8 +385,11 @@ pub enum AttemptControl {
 }
 
 /// The failure codes an executor puts in [`AttemptStatus::Failed`]: the
-/// proposed contract value `tools.failure_codes` (SPEC-TOOLS section 4.4
-/// item 10), a closed list the engine maps to error items.
+/// proposed contract value `tools.failure_codes`, a closed list the engine
+/// maps to error items. The first seventeen are SPEC-TOOLS section 4.4
+/// item 10's. The last two are the E1 failure-code decision (Reactor, 8
+/// November): `preimage_mismatch`, a write or an edit whose journaled read
+/// is stale, and `not_text`, an edit or a patch whose target is not UTF-8.
 pub const FAILURE_CODES: &[&str] = &[
     "edit_no_match",
     "edit_ambiguous",
@@ -280,6 +408,8 @@ pub const FAILURE_CODES: &[&str] = &[
     "mcp_stale_schema",
     "mcp_server_unavailable",
     "artifact_unsaved",
+    "preimage_mismatch",
+    "not_text",
 ];
 
 /// Where an attempt is, as Work reports it.
@@ -352,6 +482,53 @@ impl AttemptStatus {
     }
 }
 
+/// What Work recorded when it admitted an attempt: the digests it verified
+/// and the isolation the executor runs under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttemptReceipt {
+    /// The arguments digest the attempt carried. `None` only for an attempt
+    /// written before payloads, which an executor refuses.
+    pub arguments_digest: Option<String>,
+    /// The effect digest the attempt carried, when it carried one.
+    pub effect_digest: Option<String>,
+    /// The isolation mechanism, as the executor names it (`none` in wave 1:
+    /// no OS boundary).
+    pub isolation: String,
+}
+
+/// What Work knows of one scoped operation id
+/// (`docs/architecture/verified-workspace-changes.md`, "Lookup before an
+/// AttemptId exists").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Lookup {
+    /// Work committed the admission. The attempt's status is read through
+    /// [`WorkPort::status`].
+    Admitted {
+        /// The attempt.
+        attempt: AttemptId,
+        /// What Work recorded at admission.
+        receipt: AttemptReceipt,
+    },
+    /// Work refused the operation; nothing ran.
+    Refused {
+        /// Why, for a person.
+        reason: String,
+    },
+    /// Work holds the operation and has decided neither admission nor
+    /// refusal yet.
+    Pending,
+    /// Work holds requests under this operation id that do not agree on one
+    /// payload. Nothing ran for the disagreeing request; the caller
+    /// reconciles explicitly and never retries under this id.
+    Conflicting,
+    /// Work cannot say whether the operation was admitted (a lost record, a
+    /// remote owner without an authoritative lookup). The caller keeps the
+    /// effect unresolved and never mints a new operation id for it.
+    Indeterminate,
+}
+
 /// Why Work refused a call.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -365,16 +542,44 @@ pub enum WorkError {
     /// Work cannot be reached now.
     #[error("work unavailable")]
     Unavailable,
-    /// Work knows no such attempt.
+    /// Work knows no such attempt, or no such operation in the caller's
+    /// scope.
     #[error("attempt not found")]
     NotFound,
+    /// The operation id is held in this scope with another payload. Nothing
+    /// ran for this request.
+    #[error("conflicting operation")]
+    Conflicting,
 }
 
 /// The Work port (decision A21). Every call is synchronous and returns at
 /// once; the engine polls [`WorkPort::status`] instead of waiting.
 pub trait WorkPort {
-    /// Submit one attempt.
+    /// Submit one attempt. Submission is idempotent by the scope, the
+    /// operation id and the canonical payload: the arguments digest and the
+    /// effect digest.
+    ///
+    /// * A retry with the same scope, operation id and digests returns the
+    ///   original [`AttemptId`] and runs nothing again, whatever generation
+    ///   sent it.
+    /// * The same scope and operation id with other digests is
+    ///   [`WorkError::Conflicting`]; nothing runs, and the original record
+    ///   stands.
+    /// * An operation id another scope holds is [`WorkError::NotFound`];
+    ///   nothing runs and nothing of the other record is shown.
+    ///
+    /// A transport timeout is not a refusal: the caller asks
+    /// [`WorkPort::lookup`] under the same operation id.
     fn submit(&mut self, spec: AttemptSpec) -> Result<AttemptId, WorkError>;
+
+    /// What Work knows of `operation` in `scope`, valid before the caller
+    /// holds an attempt id (the acknowledgement may have been lost). An
+    /// operation id this scope never submitted, and one another scope
+    /// holds, are both [`WorkError::NotFound`], so the answer leaks nothing.
+    /// A missing entry in a local cache is never proof that the effect did
+    /// not happen: an owner that cannot say answers
+    /// [`Lookup::Indeterminate`].
+    fn lookup(&mut self, scope: &WorkScope, operation: &OperationId) -> Result<Lookup, WorkError>;
 
     /// Send a control to a submitted attempt.
     fn control(&mut self, attempt: &AttemptId, control: AttemptControl) -> Result<(), WorkError>;

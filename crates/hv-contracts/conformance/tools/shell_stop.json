@@ -1,6 +1,10 @@
 {
   "spec": {
     "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000007",
+    "scope": {
+      "principal": "owner",
+      "session": "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    },
     "generation": 1,
     "thread": "t-1",
     "turn": "turn-1",
@@ -29,6 +33,13 @@
       "opaque": false
     },
     "arguments_digest": "sha256:3b0b91129fa0ac524b55ddc64c4e1e91ccbdf8057747d5145eea9f83eb99b65f",
+    "context": {
+      "workspace_root": "/work/repo",
+      "isolation": "none"
+    },
+    "env_refs": [],
+    "credential_refs": [],
+    "effect_digest": "sha256:f9fe8c334187e9717265d83e07a5daa45c660aa3922d8a697d28353ebdad1c0c",
     "approval": null,
     "policy_revision": 1,
     "inline_output_max_bytes": 65536

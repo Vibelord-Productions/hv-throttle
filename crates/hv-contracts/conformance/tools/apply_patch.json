@@ -1,6 +1,10 @@
 {
   "spec": {
     "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000003",
+    "scope": {
+      "principal": "owner",
+      "session": "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    },
     "generation": 1,
     "thread": "t-1",
     "turn": "turn-1",
@@ -33,6 +37,13 @@
       "opaque": false
     },
     "arguments_digest": "sha256:65f57e0381b7ecd207e80a51ed0a83c02b343bb0cfb404f2631fdc3a9fa8d94d",
+    "context": {
+      "workspace_root": "/work/repo",
+      "isolation": "none"
+    },
+    "env_refs": [],
+    "credential_refs": [],
+    "effect_digest": "sha256:7758e7276f30921b30b29c1513acf806f907605da38da8c75f95e36295855f73",
     "approval": null,
     "policy_revision": 1,
     "inline_output_max_bytes": 65536
@@ -81,6 +92,12 @@
       "failed": {
         "reason": "hunk 1 did not apply",
         "code": "patch_failed"
+      }
+    },
+    {
+      "failed": {
+        "reason": "src/main.rs is not UTF-8 text",
+        "code": "not_text"
       }
     }
   ]

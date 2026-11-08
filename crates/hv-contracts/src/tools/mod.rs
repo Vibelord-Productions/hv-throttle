@@ -19,6 +19,8 @@
 //!   the fixed pack order, from supplied bounds and supplied texts;
 //! * [`footprint`] is what one call touches, derived from its typed
 //!   arguments;
+//! * [`effect`] is the resolved effect a decision covers and its digest,
+//!   the second canonical digest beside the arguments digest;
 //! * [`result`] holds the typed results, artifact references and MCP
 //!   elicitation values an executor or a connector returns.
 //!
@@ -26,6 +28,7 @@
 //! 10.1): the composition root fills them from the settings.
 
 pub mod descriptors;
+pub mod effect;
 pub mod footprint;
 pub mod native;
 pub mod result;
