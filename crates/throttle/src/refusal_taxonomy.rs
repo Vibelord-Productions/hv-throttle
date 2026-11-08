@@ -801,16 +801,19 @@ mod tests {
         },
         // Refinery execution seam (card P2.5): `RefusalCode::http_status`, the
         // contracts §8 code → HTTP status lookup of the attempt executor
-        // (moved from `throttle-worker` into hv-node-runtime). The same
-        // shape as the two rows above — a total function from the typed
-        // `RefusalCode` enum to a number — and again not an emission site: the
-        // worker relay renders `capacity_wait`/`budget_exhausted` only as the
-        // §8 refusal DOCUMENT of an attempt-scoped decision, never a
-        // provider-attributed 429 to a supply client, and the crate is not
-        // linked by the serve path. Registered, not reworded (same reasoning
-        // as the platform row); the table pins the line in both directions.
+        // (moved from `throttle-worker` into hv-node-runtime, then into the
+        // shared `hv_contracts::refusal`, which hv-node-runtime re-exports).
+        // The same shape as the two rows above — a total function from the
+        // typed `RefusalCode` enum to a number — and again not an emission
+        // site: the worker relay renders `capacity_wait`/`budget_exhausted`
+        // only as the §8 refusal DOCUMENT of an attempt-scoped decision, never
+        // a provider-attributed 429 to a supply client. This crate links
+        // hv-contracts, but the serve path never calls the lookup: the edge
+        // renders its own `DispatchRefusal` (the row below). Registered, not
+        // reworded (same reasoning as the platform row); the table pins the
+        // line in both directions.
         RegisteredSite {
-            file: "crates/hv-node-runtime/src/attempt/refusal.rs",
+            file: "crates/hv-contracts/src/refusal.rs",
             line: "Self::CapacityWait | Self::BudgetExhausted => 429,",
             count: 1,
             status: SiteStatus::Typed,

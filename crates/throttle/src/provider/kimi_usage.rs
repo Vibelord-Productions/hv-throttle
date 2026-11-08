@@ -439,6 +439,11 @@ pub fn to_rate_limit_info(payload: &KimiUsage, now_ms: u64) -> RateLimitInfo {
         // per-window freshness stamps; producers never pre-stamp).
         window_5h_updated_ms: None,
         window_7d_updated_ms: None,
+        // Only Codex records a declared window duration and label.
+        window_secs_5h: None,
+        window_label_5h: None,
+        window_secs_7d: None,
+        window_label_7d: None,
         updated_ms: now_ms,
         // SEC-01: the provider's own strings and every window, consumed only
         // at the store's capture point.

@@ -6277,8 +6277,9 @@ fn load_config_text_with_broker(
     // `priority_accounts` is retained only so old configuration files keep
     // loading. Whole-pool routing ignores it for both providers: every eligible
     // subscription account participates in the same capacity market. Normalize
-    // recognized names for stable status output, then emit one explicit warning
-    // instead of silently preserving the former reserve behavior.
+    // recognized names to their resolved form (the status document no longer
+    // carries them), then emit one explicit warning instead of silently
+    // preserving the former reserve behavior.
     for (kind, reserve) in [
         (PoolKind::Claude, &mut pools.claude.priority_accounts),
         (PoolKind::Codex, &mut pools.codex.priority_accounts),
