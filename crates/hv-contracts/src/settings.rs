@@ -67,8 +67,9 @@
 //!
 //! Implemented and tested as pure types. Its one consumer is the profile
 //! writer, `hv-control::profile::settings`; no store, transport or client
-//! uses it yet. The Lanes presentation registry in this crate's test
-//! fixtures pins the shape of the Lanes shared set. The Rocket! settings
+//! uses it yet. The Lanes settings registry projection in this crate's test
+//! fixtures, generated from `docs/contracts/lanes2/manifests/settings.json`,
+//! pins the shape of the Lanes keys and their shared set. The Rocket! settings
 //! registry imports as data when the rocket slice imports (HV-ROCKET-22):
 //! the model carries its kinds, chains, reload points, range statuses,
 //! protection and requirements, and [`Scope::from_import`] reads its scope
