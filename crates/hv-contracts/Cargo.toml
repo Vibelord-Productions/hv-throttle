@@ -4,7 +4,7 @@ version.workspace = true
 edition = "2024"
 license = "MIT"
 publish = false
-description = "Hypervibe shared contracts: `settings`, the one settings descriptor model (decision R10, HVT-DUP-02); `command`, the typed command descriptors and handler port (A03); `money`, the money types and arithmetic over supplied rates (HVT-EDGE-03); `usage` and `account_identity`, the QuotaObservation v1 usage observation types and the physical-account keys they name (HVT-EDGE-03); bounded identities and model references; and, behind `conv-rocket-app`, the Rocket! `rocket.app/1` body protocol."
+description = "Hypervibe shared contracts: `settings`, the one settings descriptor model (decision R10, HVT-DUP-02); `command`, the typed command descriptors and handler port (A03); `money`, the money types and arithmetic over supplied rates (HVT-EDGE-03); `usage` and `account_identity`, the QuotaObservation v1 usage observation types and the physical-account keys they name (HVT-EDGE-03); `refusal` and `attempt`, the contracts §8 refusal codes and document and the attempt carrier header (HVT-WORKER-02); bounded identities and model references; and, behind `conv-rocket-app`, the Rocket! `rocket.app/1` body protocol."
 
 [lints]
 workspace = true
