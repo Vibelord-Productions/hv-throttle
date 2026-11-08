@@ -25,7 +25,7 @@ use super::outcome::{Delivery, Durability, Effects, Execution, TurnOutcome, Vali
 use super::request::ServerRequest;
 use super::telemetry::UsageReport;
 use crate::ident::{BoundedVec, Content, Generation, LIST_MAX, OperationId};
-use crate::model::{ModelRef, wire_enum};
+use crate::model::{ModelRef, WireEnum, wire_enum};
 
 /// The JSONL stream version every line carries as `v`.
 pub const EXEC_STREAM_VERSION: u32 = 1;
@@ -205,6 +205,9 @@ pub enum ExecInvariant {
     /// The reason's axis is clean in the outcome.
     #[error("reason `{0}` names an axis the outcome reports clean")]
     ReasonAxis(ExitReason),
+    /// The outcome's own reason does not spell the result's reason.
+    #[error("reason `{0}` is not the word the outcome's reason spells")]
+    ReasonWord(ExitReason),
     /// The exit code disagrees with the outcome and the reason.
     #[error("exit code {found} disagrees with the outcome and reason, which give {expected}")]
     ExitCode {
@@ -345,9 +348,9 @@ pub enum ExecPayload {
 /// The one terminal result of a `rocket exec` run (PRD RKT-RT-8, section
 /// 5B.17). It is consistent by construction: [`ExecResult::checked`] and
 /// decoding refuse a reason on a success or none on a failure, a reason
-/// whose axis is clean, an exit code that [`exit_code`] does not give, and
-/// unresolved effects under a settled effects axis
-/// (`outcome.success_requires_all_axes`).
+/// whose axis is clean, a reason the outcome's own `reason` does not spell,
+/// an exit code that [`exit_code`] does not give, and unresolved effects
+/// under a settled effects axis (`outcome.success_requires_all_axes`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "ExecResultWire")]
 pub struct ExecResult {
@@ -414,6 +417,11 @@ impl ExecResult {
             && !axis_unclean(&self.outcome, axis_of(reason))
         {
             return Err(ExecInvariant::ReasonAxis(reason));
+        }
+        if let Some(reason) = self.reason
+            && self.outcome.reason.as_ref().map(|word| word.as_str()) != Some(reason.wire())
+        {
+            return Err(ExecInvariant::ReasonWord(reason));
         }
         let expected = exit_code(&self.outcome, self.reason);
         if self.exit_code != expected {

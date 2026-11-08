@@ -35,9 +35,11 @@ use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, RiskFlag, wire
 /// "the action ids it offers"). Action ids are strings, not behaviour.
 pub type ActionId = Name;
 
-/// Expand an item's body. Offered on every item.
+/// Expand an item's body. Offered by most kinds; the presentation
+/// declaration says which.
 pub const ACTION_ITEM_EXPAND: &str = "item.expand";
-/// Copy an item's text. Offered on every item.
+/// Copy an item's text. Offered by most kinds; the presentation
+/// declaration says which.
 pub const ACTION_ITEM_COPY: &str = "item.copy";
 /// Answer the server request an approval item shows. Offered on approvals.
 pub const ACTION_APPROVAL_ANSWER: &str = "approval.answer";

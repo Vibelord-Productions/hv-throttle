@@ -88,7 +88,11 @@ impl ServerRequest {
     /// Check the decision fields against the options: `recommended` and
     /// `fallback` name options, a fallback never approves (registry
     /// `approval.expiry_s`: waiting never authorizes an effect), and an
-    /// expiry and a fallback come together.
+    /// expiry and a fallback come together. The coupling is Lanes': its
+    /// agreed decision field list (8 November) says "the host applies
+    /// `fallback` at `expires_at_unix_ms`, closes with cause `expired`", so
+    /// an expiry with no fallback gives the host nothing to apply, and a
+    /// fallback with no expiry is never applied.
     pub fn check(&self) -> Result<(), DecisionError> {
         let fields = &self.decision;
         if fields.expires_at_unix_ms.is_some() != fields.fallback.is_some() {
@@ -240,7 +244,8 @@ pub struct DecisionFields {
 /// as `DecodeError::Invalid` at the value's pointer.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DecisionError {
-    /// An expiry without a fallback, or a fallback without an expiry.
+    /// An expiry without a fallback, or a fallback without an expiry
+    /// ([`ServerRequest::check`] cites the Lanes rule).
     #[error("a decision has an expiry exactly when it has a fallback")]
     ExpiryWithoutFallback,
     /// `recommended` or `fallback` names no option of the request.

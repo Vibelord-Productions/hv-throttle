@@ -221,6 +221,30 @@ fn a_result_is_consistent_by_construction() {
         ),
         Err(ExecInvariant::ReasonAxis(ExitReason::DurabilityFailed))
     );
+    // A reason the outcome's own reason does not spell: the axis is right
+    // (both are execution) but the word is another.
+    assert_eq!(
+        ExecResult::new(
+            interrupted.clone(),
+            Some(ExitReason::PoolRefused),
+            thread_id(),
+            1
+        ),
+        Err(ExecInvariant::ReasonWord(ExitReason::PoolRefused))
+    );
+    let unspelled = TurnOutcome {
+        reason: None,
+        ..interrupted.clone()
+    };
+    assert_eq!(
+        ExecResult::new(
+            unspelled,
+            Some(ExitReason::StreamInterrupted),
+            thread_id(),
+            1
+        ),
+        Err(ExecInvariant::ReasonWord(ExitReason::StreamInterrupted))
+    );
     // A planted exit code.
     let planted = ExecResult {
         exit_code: 0,
