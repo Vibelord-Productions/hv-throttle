@@ -82,7 +82,7 @@ fn fixtures_cover_every_method_result_and_event() {
         .collect();
     assert_eq!(request_methods, methods);
     assert_eq!(result_methods, methods);
-    assert_eq!(ItemKind::ALL.len(), 17, "seventeen item kinds");
+    assert_eq!(ItemKind::ALL.len(), 18, "eighteen item kinds");
     assert_eq!(
         item_kinds,
         ItemKind::ALL.iter().copied().collect::<BTreeSet<_>>()
@@ -90,8 +90,8 @@ fn fixtures_cover_every_method_result_and_event() {
     assert_eq!(event_kinds.len(), 15, "{event_kinds:?}");
     assert_eq!(
         MethodName::ALL.len(),
-        45,
-        "39 client methods, 5 server requests, 1 notification"
+        46,
+        "39 client methods, 6 server requests, 1 notification"
     );
 }
 
@@ -409,6 +409,7 @@ fn decision_options_carry_their_roles_and_kinds() {
             DecisionKind::Permission,
             DecisionKind::Question,
             DecisionKind::Input,
+            DecisionKind::Result,
         ]
     );
     let item_kinds = [

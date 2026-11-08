@@ -210,6 +210,8 @@ fn every_wire_enum_agrees_with_serde_and_its_schema() {
     wire_enum_agrees::<BackgroundOwnerState>();
     wire_enum_agrees::<DecisionKind>();
     wire_enum_agrees::<OptionRole>();
+    wire_enum_agrees::<VerdictState>();
+    wire_enum_agrees::<ResultDecision>();
     wire_enum_agrees::<PageDirection>();
     wire_enum_agrees::<BranchScope>();
     wire_enum_agrees::<ConsequenceClass>();
@@ -556,6 +558,7 @@ fn instances() -> Vec<(String, &'static str, Value)> {
             choice: None,
             text: Some(common::short("the codex pool")),
         },
+        AnswerBody::Result(ResultDecision::Reject),
     ] {
         let answer = common::answer(1, body);
         out.push((
