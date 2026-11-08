@@ -1,0 +1,82 @@
+//! Threads and turns (PRD section 5B.6: a thread holds turns, a turn holds
+//! items).
+
+use serde::{Deserialize, Serialize};
+
+use super::ids::{ItemId, ThreadId, TurnId};
+use super::outcome::TurnOutcome;
+use crate::ident::{Generation, Label, Name, Revision};
+use crate::model::{ModelRef, wire_enum};
+
+/// A thread's metadata. Threads carry their model and effort (PRD RKT-RT-2;
+/// Rocket plan section 5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Thread {
+    /// The thread.
+    pub id: ThreadId,
+    /// Its revision; every change raises it, and a writer names the one it
+    /// expects.
+    pub revision: Revision,
+    /// The engine generation that serves it.
+    pub generation: Generation,
+    /// Its title, once there is one.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub title: Option<Label>,
+    /// The model new turns use, unless a turn names its own.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub model: Option<ModelRef>,
+    /// The effort new turns use, unless a turn names its own.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub effort: Option<Name>,
+    /// Creation time, milliseconds since the Unix epoch.
+    pub created_at_unix_ms: u64,
+    /// The head of the active branch of the item tree (PRD RKT-RT-7).
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub head: Option<ItemId>,
+    /// The turn running now, if any.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub active_turn: Option<TurnId>,
+}
+
+wire_enum! {
+    /// Where a turn is.
+    pub enum TurnState {
+        /// Streaming or working.
+        Running = "running",
+        /// A steer is queued for the next model call.
+        Steering = "steering",
+        /// Waiting for an approval answer.
+        AwaitingApproval = "awaiting_approval",
+        /// Waiting for an input answer.
+        AwaitingInput = "awaiting_input",
+        /// Finished normally.
+        Completed = "completed",
+        /// Interrupted by a person or by an engine restart.
+        Interrupted = "interrupted",
+        /// Finished with an error.
+        Failed = "failed",
+    }
+}
+
+/// A turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Turn {
+    /// The turn.
+    pub id: TurnId,
+    /// The thread it belongs to.
+    pub thread: ThreadId,
+    /// The engine generation it started under.
+    pub generation: Generation,
+    /// Where it is.
+    pub state: TurnState,
+    /// Start time, milliseconds since the Unix epoch.
+    pub started_at_unix_ms: u64,
+    /// End time, milliseconds since the Unix epoch; `None` while it runs.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub completed_at_unix_ms: Option<u64>,
+    /// The terminal outcome; `Some` once the turn has ended.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub outcome: Option<TurnOutcome>,
+}

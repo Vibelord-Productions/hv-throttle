@@ -1,0 +1,638 @@
+//! Bounded wire values shared by every Hypervibe contract.
+//!
+//! Every string on a Hypervibe wire is one of a few bounded types with a
+//! declared byte bound and an alphabet, and every list has an item bound
+//! (PRD section 5B.12: "every envelope string has a declared byte bound";
+//! harness model HC-3 item 3: bounded strings, alphabets, no maps). The types
+//! here refuse an out-of-bound value when they are built and when they are
+//! decoded, so no decoded value can hold more than its bound.
+//!
+//! The bounds and alphabets are the lanes2 ones (`lanes-protocol` at bw-tools
+//! `3f5742997d`, `src/limits.rs` and `src/schema/mod.rs`), reused so that
+//! Hypervibe adds no second vocabulary. They are structural limits of the
+//! wire, not behaviour settings. The conversation body bound is not here: it
+//! is Lanes-owned and always passed in (PRD section 10.1).
+//!
+//! This module is feature-free: the ports and the `rocket.app/1` body module
+//! both use it.
+
+use std::fmt;
+use std::marker::PhantomData;
+use std::ops::Deref;
+
+use serde::de::{self, Deserializer, SeqAccess, Visitor};
+use serde::{Deserialize, Serialize, Serializer};
+
+/// Largest identifier on the wire, in bytes. Source: `lanes-protocol`
+/// `limits.rs` `ID_MAX_BYTES` at bw-tools `3f5742997d`.
+pub const ID_MAX_BYTES: usize = 128;
+/// Largest short name token (kinds, engines, model references, method
+/// names), in bytes. Source: `limits.rs` `NAME_MAX_BYTES`.
+pub const NAME_MAX_BYTES: usize = 64;
+/// Largest display label (titles, paths, command summaries), in bytes.
+/// Source: `limits.rs` `LABEL_MAX_BYTES`.
+pub const LABEL_MAX_BYTES: usize = 256;
+/// Largest short free text (a prompt question, a refusal reason), in bytes.
+/// Source: `limits.rs` `TEXT_MAX_BYTES`.
+pub const TEXT_MAX_BYTES: usize = 4096;
+/// Largest content chunk (a delta, a page, a message text), in bytes. Source:
+/// `lanes-protocol` `panels/builds.rs` `LOG_TEXT_MAX_BYTES = 160 * 1024`, the
+/// `build_log` page precedent that harness model HC-3 item 4 names for item
+/// page reads. Larger content is read in pages.
+pub const CONTENT_MAX_BYTES: usize = 163_840;
+/// Largest opaque cursor, in bytes. Source: `limits.rs` `OPAQUE_MAX_BYTES`.
+pub const OPAQUE_MAX_BYTES: usize = 512;
+/// Largest small list (capabilities, risk flags, action ids). Source:
+/// `limits.rs` `LIST_MAX`.
+pub const LIST_MAX: usize = 64;
+/// Largest page of items or replayed events. Source: `limits.rs`
+/// `PAGE_MAX_ITEMS`.
+pub const PAGE_MAX_ITEMS: usize = 500;
+/// Largest option list of one server request. Source: `limits.rs`
+/// `PROMPT_OPTIONS_MAX`.
+pub const PROMPT_OPTIONS_MAX: usize = 32;
+/// Length of an operation id: the canonical hyphenated form of a UUIDv7
+/// (harness model HC-3 item 7: `operation_id` is a UUIDv7).
+pub const OPERATION_ID_BYTES: usize = 36;
+/// Length of a payload digest: `sha256:` and 64 lowercase hex digits.
+pub const DIGEST_BYTES: usize = 71;
+
+/// The `x-lanes-alphabet` of a [`Token`] (lanes2 `schema/mod.rs`).
+pub const ALPHABET_TOKEN: &str = "token";
+/// The `x-lanes-alphabet` of a [`Text`] (lanes2 `schema/mod.rs`).
+pub const ALPHABET_TEXT: &str = "text";
+/// The `x-lanes-alphabet` of a [`Digest`] (lanes2 `schema/mod.rs`).
+pub const ALPHABET_PAYLOAD_DIGEST: &str = "payload-digest";
+
+const DIGEST_PREFIX: &str = "sha256:";
+
+/// Whether `byte` may appear in a [`Token`]: visible ASCII other than `"`
+/// and `\` (lanes2 `limits.rs` `is_token_byte`).
+pub fn is_token_byte(byte: u8) -> bool {
+    byte.is_ascii_graphic() && byte != b'"' && byte != b'\\'
+}
+
+/// Whether `c` may appear in a [`Text`]: no control character other than
+/// newline and tab (lanes2 `limits.rs` `is_text_char`).
+pub fn is_text_char(c: char) -> bool {
+    !c.is_control() || c == '\n' || c == '\t'
+}
+
+/// Whether `text` is a payload digest: `sha256:` and exactly 64 lowercase hex
+/// digits (the lanes2 `payload-digest` alphabet).
+pub fn is_payload_digest(text: &str) -> bool {
+    check_digest(text).is_ok()
+}
+
+/// Whether `text` is a canonical UUIDv7 in lowercase hyphenated form.
+pub fn is_operation_id(text: &str) -> bool {
+    check_operation_id(text).is_ok()
+}
+
+/// A bound a value refused.
+///
+/// The `Display` text of every variant starts with `bound:`, and
+/// [`BoundError::from_message`] reads that text back. A decoder that only
+/// sees the text of a serde error (the `rocket.app/1` codec) recovers the
+/// typed error that way.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum BoundError {
+    /// An empty value where one is required.
+    #[error("bound: empty value")]
+    Empty,
+    /// A string longer than its bound, in bytes.
+    #[error("bound: {len} bytes exceed the {max}-byte bound")]
+    TooLong {
+        /// The bound.
+        max: usize,
+        /// The refused length.
+        len: usize,
+    },
+    /// A character outside the value's alphabet. `byte_or_char` names the
+    /// first offending character as `U+XXXX`, or says that the value ended
+    /// early.
+    #[error("bound: {alphabet} alphabet refuses {byte_or_char}")]
+    Alphabet {
+        /// One of [`ALPHABET_TOKEN`], [`ALPHABET_TEXT`],
+        /// [`ALPHABET_PAYLOAD_DIGEST`].
+        alphabet: &'static str,
+        /// The offending character, or `a short value`.
+        byte_or_char: String,
+    },
+    /// More list items than the bound. A decoder stops at the first item
+    /// beyond the bound, so `len` is then the bound plus one.
+    #[error("bound: {len} items exceed the bound of {max}")]
+    TooMany {
+        /// The bound.
+        max: usize,
+        /// The refused count.
+        len: usize,
+    },
+    /// Not a canonical UUIDv7 in lowercase hyphenated form.
+    #[error("bound: not a canonical UUIDv7 operation id")]
+    NotAnOperationId,
+    /// An integer outside its declared range (a page or byte limit).
+    #[error("bound: {value} is outside {min}..={max}")]
+    OutOfRange {
+        /// Smallest accepted value.
+        min: u64,
+        /// Largest accepted value.
+        max: u64,
+        /// The refused value.
+        value: u64,
+    },
+}
+
+const SHORT_VALUE: &str = "a short value";
+
+impl BoundError {
+    /// Read back the `Display` text of a bound error, or `None` when `message`
+    /// is not one. This is the exact inverse of `Display`.
+    pub fn from_message(message: &str) -> Option<BoundError> {
+        let rest = message.strip_prefix("bound: ")?;
+        if rest == "empty value" {
+            return Some(BoundError::Empty);
+        }
+        if rest == "not a canonical UUIDv7 operation id" {
+            return Some(BoundError::NotAnOperationId);
+        }
+        if let Some((alphabet, byte_or_char)) = rest.split_once(" alphabet refuses ") {
+            let alphabet = [ALPHABET_TOKEN, ALPHABET_TEXT, ALPHABET_PAYLOAD_DIGEST]
+                .into_iter()
+                .find(|known| *known == alphabet)?;
+            return Some(BoundError::Alphabet {
+                alphabet,
+                byte_or_char: byte_or_char.to_owned(),
+            });
+        }
+        if let Some((len, max)) = rest.split_once(" bytes exceed the ") {
+            let max = max.strip_suffix("-byte bound")?;
+            return Some(BoundError::TooLong {
+                max: max.parse().ok()?,
+                len: len.parse().ok()?,
+            });
+        }
+        if let Some((len, max)) = rest.split_once(" items exceed the bound of ") {
+            return Some(BoundError::TooMany {
+                max: max.parse().ok()?,
+                len: len.parse().ok()?,
+            });
+        }
+        let (value, range) = rest.split_once(" is outside ")?;
+        let (min, max) = range.split_once("..=")?;
+        Some(BoundError::OutOfRange {
+            min: min.parse().ok()?,
+            max: max.parse().ok()?,
+            value: value.parse().ok()?,
+        })
+    }
+}
+
+fn describe(c: char) -> String {
+    format!("U+{:04X}", u32::from(c))
+}
+
+fn check_length(value: &str, max: usize) -> Result<(), BoundError> {
+    if value.is_empty() {
+        return Err(BoundError::Empty);
+    }
+    if value.len() > max {
+        return Err(BoundError::TooLong {
+            max,
+            len: value.len(),
+        });
+    }
+    Ok(())
+}
+
+fn check_token(value: &str, max: usize) -> Result<(), BoundError> {
+    check_length(value, max)?;
+    match value
+        .chars()
+        .find(|c| !u8::try_from(*c).is_ok_and(is_token_byte))
+    {
+        Some(c) => Err(BoundError::Alphabet {
+            alphabet: ALPHABET_TOKEN,
+            byte_or_char: describe(c),
+        }),
+        None => Ok(()),
+    }
+}
+
+fn check_text(value: &str, max: usize) -> Result<(), BoundError> {
+    check_length(value, max)?;
+    match value.chars().find(|c| !is_text_char(*c)) {
+        Some(c) => Err(BoundError::Alphabet {
+            alphabet: ALPHABET_TEXT,
+            byte_or_char: describe(c),
+        }),
+        None => Ok(()),
+    }
+}
+
+fn check_digest(value: &str) -> Result<(), BoundError> {
+    check_length(value, DIGEST_BYTES)?;
+    for (index, c) in value.chars().enumerate() {
+        let accepted = match DIGEST_PREFIX.as_bytes().get(index) {
+            Some(expected) => u32::from(c) == u32::from(*expected),
+            None => c.is_ascii_digit() || ('a'..='f').contains(&c),
+        };
+        if !accepted {
+            return Err(BoundError::Alphabet {
+                alphabet: ALPHABET_PAYLOAD_DIGEST,
+                byte_or_char: describe(c),
+            });
+        }
+    }
+    if value.len() < DIGEST_BYTES {
+        return Err(BoundError::Alphabet {
+            alphabet: ALPHABET_PAYLOAD_DIGEST,
+            byte_or_char: SHORT_VALUE.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn check_operation_id(value: &str) -> Result<(), BoundError> {
+    check_length(value, OPERATION_ID_BYTES)?;
+    let bytes = value.as_bytes();
+    let canonical = bytes.len() == OPERATION_ID_BYTES
+        && bytes.iter().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => *byte == b'-',
+            // RFC 9562: the version nibble of a UUIDv7 is 7, and the variant
+            // bits are 10, so the first digit of the fourth group is 8 to b.
+            14 => *byte == b'7',
+            19 => matches!(byte, b'8' | b'9' | b'a' | b'b'),
+            _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(byte),
+        });
+    if canonical {
+        Ok(())
+    } else {
+        Err(BoundError::NotAnOperationId)
+    }
+}
+
+/// A string type checked by one of the alphabets above.
+trait WireStr: Sized {
+    fn expecting(f: &mut fmt::Formatter<'_>) -> fmt::Result;
+    fn parse_wire(value: &str) -> Result<Self, BoundError>;
+}
+
+/// Decodes a bounded string from a borrowed `&str`, so an over-long value is
+/// refused before it is copied.
+struct StrVisitor<T>(PhantomData<T>);
+
+impl<T: WireStr> Visitor<'_> for StrVisitor<T> {
+    type Value = T;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        T::expecting(f)
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<T, E> {
+        T::parse_wire(value).map_err(E::custom)
+    }
+}
+
+fn deserialize_str<'de, D: Deserializer<'de>, T: WireStr>(deserializer: D) -> Result<T, D::Error> {
+    deserializer.deserialize_str(StrVisitor::<T>(PhantomData))
+}
+
+macro_rules! string_type {
+    ($name:ident $(<const $max:ident: usize>)?, $check:expr) => {
+        impl$(<const $max: usize>)? $name$(<$max>)? {
+            /// Validate and wrap `value`.
+            pub fn new(value: &str) -> Result<Self, BoundError> {
+                $check(value)?;
+                Ok(Self(value.to_owned()))
+            }
+
+            /// The validated text.
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+
+            /// The validated text, unwrapped.
+            pub fn into_string(self) -> String {
+                self.0
+            }
+        }
+
+        impl$(<const $max: usize>)? TryFrom<String> for $name$(<$max>)? {
+            type Error = BoundError;
+
+            fn try_from(value: String) -> Result<Self, BoundError> {
+                $check(&value)?;
+                Ok(Self(value))
+            }
+        }
+
+        impl$(<const $max: usize>)? TryFrom<&str> for $name$(<$max>)? {
+            type Error = BoundError;
+
+            fn try_from(value: &str) -> Result<Self, BoundError> {
+                Self::new(value)
+            }
+        }
+
+        impl$(<const $max: usize>)? AsRef<str> for $name$(<$max>)? {
+            fn as_ref(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl$(<const $max: usize>)? fmt::Display for $name$(<$max>)? {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl$(<const $max: usize>)? Serialize for $name$(<$max>)? {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(&self.0)
+            }
+        }
+
+        impl<'de $(, const $max: usize)?> Deserialize<'de> for $name$(<$max>)? {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                deserialize_str(deserializer)
+            }
+        }
+    };
+}
+
+impl<const MAX: usize> WireStr for Token<MAX> {
+    fn expecting(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a token of at most {MAX} bytes")
+    }
+
+    fn parse_wire(value: &str) -> Result<Self, BoundError> {
+        Self::new(value)
+    }
+}
+
+impl<const MAX: usize> WireStr for Text<MAX> {
+    fn expecting(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a text of at most {MAX} bytes")
+    }
+
+    fn parse_wire(value: &str) -> Result<Self, BoundError> {
+        Self::new(value)
+    }
+}
+
+impl WireStr for Digest {
+    fn expecting(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("sha256: and 64 lowercase hex digits")
+    }
+
+    fn parse_wire(value: &str) -> Result<Self, BoundError> {
+        Self::new(value)
+    }
+}
+
+impl WireStr for OperationId {
+    fn expecting(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a UUIDv7 in lowercase hyphenated form")
+    }
+
+    fn parse_wire(value: &str) -> Result<Self, BoundError> {
+        Self::new(value)
+    }
+}
+
+/// A non-empty string of at most `MAX` bytes of visible ASCII other than `"`
+/// and `\`: identifiers, names and opaque tokens (`x-lanes-alphabet:
+/// token`). A token never needs a JSON escape.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Token<const MAX: usize>(String);
+
+string_type!(Token<const MAX: usize>, |value: &str| check_token(value, MAX));
+
+/// A non-empty string of at most `MAX` bytes with no control character other
+/// than newline and tab: labels, reasons and content (`x-lanes-alphabet:
+/// text`). Empty content is spelled by absence (`null`), never by an empty
+/// string.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Text<const MAX: usize>(String);
+
+string_type!(Text<const MAX: usize>, |value: &str| check_text(value, MAX));
+
+/// A payload digest: `sha256:` and exactly 64 lowercase hex digits
+/// (`x-lanes-alphabet: payload-digest`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Digest(String);
+
+string_type!(Digest, check_digest);
+
+/// An operation id: a UUIDv7 in canonical lowercase hyphenated form, 36
+/// bytes (harness model HC-3 item 7). It identifies one logical invocation
+/// across retries. The lanes2 subset has no `uuid` alphabet yet, so the
+/// exported schema calls it a 36-byte token and the decoder checks the form.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OperationId(String);
+
+string_type!(OperationId, check_operation_id);
+
+/// A list of at most `MAX` items. Decoding refuses the first item beyond the
+/// bound instead of collecting the whole array.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BoundedVec<T, const MAX: usize>(Vec<T>);
+
+impl<T, const MAX: usize> BoundedVec<T, MAX> {
+    /// Validate and wrap `items`.
+    pub fn new(items: Vec<T>) -> Result<Self, BoundError> {
+        if items.len() > MAX {
+            return Err(BoundError::TooMany {
+                max: MAX,
+                len: items.len(),
+            });
+        }
+        Ok(Self(items))
+    }
+
+    /// An empty list.
+    pub fn empty() -> Self {
+        Self(Vec::new())
+    }
+
+    /// The items.
+    pub fn as_slice(&self) -> &[T] {
+        &self.0
+    }
+
+    /// The items, unwrapped.
+    pub fn into_inner(self) -> Vec<T> {
+        self.0
+    }
+}
+
+impl<T, const MAX: usize> Default for BoundedVec<T, MAX> {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl<T, const MAX: usize> Deref for BoundedVec<T, MAX> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        &self.0
+    }
+}
+
+impl<T, const MAX: usize> TryFrom<Vec<T>> for BoundedVec<T, MAX> {
+    type Error = BoundError;
+
+    fn try_from(items: Vec<T>) -> Result<Self, BoundError> {
+        Self::new(items)
+    }
+}
+
+impl<T, const MAX: usize> IntoIterator for BoundedVec<T, MAX> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl<'a, T, const MAX: usize> IntoIterator for &'a BoundedVec<T, MAX> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<T: Serialize, const MAX: usize> Serialize for BoundedVec<T, MAX> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+struct BoundedVecVisitor<T, const MAX: usize>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>, const MAX: usize> Visitor<'de> for BoundedVecVisitor<T, MAX> {
+    type Value = BoundedVec<T, MAX>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "an array of at most {MAX} items")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(MAX));
+        while let Some(item) = seq.next_element()? {
+            if items.len() == MAX {
+                return Err(de::Error::custom(BoundError::TooMany {
+                    max: MAX,
+                    len: MAX + 1,
+                }));
+            }
+            items.push(item);
+        }
+        Ok(BoundedVec(items))
+    }
+}
+
+impl<'de, T: Deserialize<'de>, const MAX: usize> Deserialize<'de> for BoundedVec<T, MAX> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_seq(BoundedVecVisitor::<T, MAX>(PhantomData))
+    }
+}
+
+/// A count from 1 to `MAX`: the `limit` of a page read. Zero and anything
+/// above `MAX` are refused, never clamped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Limit<const MAX: usize>(u32);
+
+impl<const MAX: usize> Limit<MAX> {
+    /// Validate and wrap `value`.
+    pub fn new(value: u32) -> Result<Self, BoundError> {
+        let accepted = usize::try_from(value).is_ok_and(|count| (1..=MAX).contains(&count));
+        if accepted {
+            Ok(Self(value))
+        } else {
+            Err(BoundError::OutOfRange {
+                min: 1,
+                max: u64::try_from(MAX).unwrap_or(u64::MAX),
+                value: u64::from(value),
+            })
+        }
+    }
+
+    /// The count.
+    pub fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl<const MAX: usize> Serialize for Limit<MAX> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u32(self.0)
+    }
+}
+
+impl<'de, const MAX: usize> Deserialize<'de> for Limit<MAX> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = u32::deserialize(deserializer)?;
+        Self::new(value).map_err(de::Error::custom)
+    }
+}
+
+/// An engine incarnation. An engine restart is a new generation (PRD
+/// section 5B.4), and a request that names an older one is refused.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct Generation(pub u64);
+
+impl Generation {
+    /// The generation after this one.
+    pub fn successor(self) -> Generation {
+        Generation(self.0.saturating_add(1))
+    }
+}
+
+/// The revision of a thread or of a server request. A writer names the
+/// revision it expects, and a stale one is refused (PRD section 5B.12).
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct Revision(pub u64);
+
+impl Revision {
+    /// The revision after this one.
+    pub fn successor(self) -> Revision {
+        Revision(self.0.saturating_add(1))
+    }
+}
+
+/// An identifier: a token of at most [`ID_MAX_BYTES`].
+pub type Id = Token<ID_MAX_BYTES>;
+/// A short name: a token of at most [`NAME_MAX_BYTES`].
+pub type Name = Token<NAME_MAX_BYTES>;
+/// A display label: a text of at most [`LABEL_MAX_BYTES`].
+pub type Label = Text<LABEL_MAX_BYTES>;
+/// Short free text: a text of at most [`TEXT_MAX_BYTES`].
+pub type ShortText = Text<TEXT_MAX_BYTES>;
+/// One content chunk: a text of at most [`CONTENT_MAX_BYTES`].
+pub type Content = Text<CONTENT_MAX_BYTES>;
+/// An opaque token, such as a cursor: a token of at most [`OPAQUE_MAX_BYTES`].
+pub type Opaque = Token<OPAQUE_MAX_BYTES>;
+
+/// Deserialize an `Option` that must be present on the wire, as `null` or a
+/// value. Serde's default treats a missing `Option` member as `None`; the
+/// lanes2 subset requires every member (FC-T1: a member that may be null is
+/// always present), so every optional wire field uses this.
+pub(crate) fn nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}

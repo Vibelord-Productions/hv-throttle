@@ -1,0 +1,675 @@
+//! Spec 1.14 (f): the export stays inside the lanes2 schema subset, every
+//! wire enum agrees with serde, every fixture validates against its
+//! document, every tagged variant of every document is covered by a
+//! fixture, and the body module never decodes into a dynamic JSON value.
+#![cfg(feature = "conv-rocket-app")]
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::fmt::Debug;
+use std::fs;
+use std::path::Path;
+
+use hv_contracts::conversation::rocket_app::schema::{self, WireSchema};
+use hv_contracts::conversation::rocket_app::*;
+use hv_contracts::ident::{is_payload_digest, is_text_char, is_token_byte};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+/// The keywords of the subset (lanes2 `validator.rs` `ANNOTATIONS` and
+/// `ASSERTIONS`, less `$ref`, `allOf` and `x-lanes-civil-time`).
+const ALLOWED: &[&str] = &[
+    "$schema",
+    "$id",
+    "title",
+    "description",
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "enum",
+    "const",
+    "minLength",
+    "maxLength",
+    "minimum",
+    "maximum",
+    "maxItems",
+    "items",
+    "oneOf",
+    "x-lanes-max-bytes",
+    "x-lanes-alphabet",
+];
+
+/// Every rule of spec 1.14 (f) that `schema` breaks, with its path.
+fn subset_violations(schema: &Value, path: &str, out: &mut Vec<String>) {
+    let Some(map) = schema.as_object() else {
+        out.push(format!("{path}: schema is not an object"));
+        return;
+    };
+    for key in map.keys() {
+        if !ALLOWED.contains(&key.as_str()) {
+            out.push(format!("{path}: keyword {key} outside the subset"));
+        }
+    }
+    match map.get("type").and_then(Value::as_str) {
+        Some("object") => {
+            if map.get("additionalProperties") != Some(&Value::Bool(false)) {
+                out.push(format!(
+                    "{path}: object without additionalProperties: false"
+                ));
+            }
+            let required: BTreeSet<&str> = map
+                .get("required")
+                .and_then(Value::as_array)
+                .map(|names| names.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            if let Some(properties) = map.get("properties").and_then(Value::as_object) {
+                for name in properties.keys() {
+                    if !required.contains(name.as_str()) {
+                        out.push(format!("{path}: member {name} is not required"));
+                    }
+                }
+            }
+        }
+        Some("string") => {
+            let fixed = map.contains_key("const") || map.contains_key("enum");
+            match map.get("x-lanes-alphabet").and_then(Value::as_str) {
+                None if !fixed => out.push(format!("{path}: string without an alphabet")),
+                Some(alphabet @ ("token" | "text" | "payload-digest")) => {
+                    let bytes = map.get("x-lanes-max-bytes").and_then(Value::as_u64);
+                    if bytes.is_none() {
+                        out.push(format!(
+                            "{path}: {alphabet} string without x-lanes-max-bytes"
+                        ));
+                    }
+                    if alphabet == "token" && map.get("maxLength").and_then(Value::as_u64) != bytes
+                    {
+                        out.push(format!(
+                            "{path}: token maxLength differs from its byte bound"
+                        ));
+                    }
+                }
+                Some(other) => out.push(format!("{path}: unknown alphabet {other}")),
+                None => {}
+            }
+        }
+        Some("array") => {
+            if !map.contains_key("maxItems") {
+                out.push(format!("{path}: array without maxItems"));
+            }
+        }
+        _ => {}
+    }
+    if let Some(properties) = map.get("properties").and_then(Value::as_object) {
+        for (name, sub) in properties {
+            subset_violations(sub, &format!("{path}/properties/{name}"), out);
+        }
+    }
+    if let Some(items) = map.get("items") {
+        subset_violations(items, &format!("{path}/items"), out);
+    }
+    if let Some(options) = map.get("oneOf").and_then(Value::as_array) {
+        for (index, option) in options.iter().enumerate() {
+            subset_violations(option, &format!("{path}/oneOf/{index}"), out);
+        }
+    }
+}
+
+#[test]
+fn every_document_stays_inside_the_subset() {
+    let mut violations = Vec::new();
+    for (name, document) in schema::documents() {
+        subset_violations(&document, &name, &mut violations);
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn the_subset_check_catches_planted_violations() {
+    let planted = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "a": { "type": "string" },
+            "b": { "type": "array", "items": { "type": "integer" } },
+            "c": { "$ref": "x.schema.json" },
+            "d": { "type": "string", "x-lanes-alphabet": "token", "maxLength": 4 },
+            "e": { "type": "object", "properties": {}, "required": [] }
+        },
+        "required": ["a", "b", "c", "d"]
+    });
+    let mut violations = Vec::new();
+    subset_violations(&planted, "planted", &mut violations);
+    let expected = [
+        "planted: object without additionalProperties: false",
+        "planted: member e is not required",
+        "planted/properties/a: string without an alphabet",
+        "planted/properties/b: array without maxItems",
+        "planted/properties/c: keyword $ref outside the subset",
+        "planted/properties/d: token string without x-lanes-max-bytes",
+        "planted/properties/d: token maxLength differs from its byte bound",
+        "planted/properties/e: object without additionalProperties: false",
+    ];
+    for line in expected {
+        assert!(
+            violations.iter().any(|found| found == line),
+            "missed {line}: {violations:?}"
+        );
+    }
+    assert_eq!(violations.len(), expected.len(), "{violations:?}");
+}
+
+fn wire_enum_agrees<E>()
+where
+    E: WireEnum + WireSchema + Serialize + DeserializeOwned + Debug,
+{
+    let mut seen = BTreeSet::new();
+    for variant in E::ALL {
+        let wire = variant.wire();
+        assert!(seen.insert(wire), "{wire} spelled twice");
+        assert_eq!(
+            serde_json::to_value(variant).expect("encode"),
+            Value::from(wire)
+        );
+        let back: E = serde_json::from_value(Value::from(wire)).expect("decode");
+        assert_eq!(back, *variant);
+        assert_eq!(E::from_wire(wire), Some(*variant));
+    }
+    let names: Vec<Value> = E::ALL.iter().map(|v| Value::from(v.wire())).collect();
+    assert_eq!(E::schema()["enum"], Value::Array(names));
+    assert!(serde_json::from_value::<E>(Value::from("no_such_variant")).is_err());
+}
+
+#[test]
+fn every_wire_enum_agrees_with_serde_and_its_schema() {
+    wire_enum_agrees::<Engine>();
+    wire_enum_agrees::<RequestClass>();
+    wire_enum_agrees::<ReasoningForm>();
+    wire_enum_agrees::<RiskFlag>();
+    wire_enum_agrees::<ItemStatus>();
+    wire_enum_agrees::<ItemKind>();
+    wire_enum_agrees::<MessageRole>();
+    wire_enum_agrees::<ApprovalKind>();
+    wire_enum_agrees::<ApprovalDecision>();
+    wire_enum_agrees::<TurnState>();
+    wire_enum_agrees::<Execution>();
+    wire_enum_agrees::<Validation>();
+    wire_enum_agrees::<Durability>();
+    wire_enum_agrees::<Delivery>();
+    wire_enum_agrees::<Effects>();
+    wire_enum_agrees::<WithdrawalReason>();
+    wire_enum_agrees::<MethodName>();
+}
+
+fn wires<E: WireEnum>() -> Vec<&'static str> {
+    E::ALL.iter().map(|variant| variant.wire()).collect()
+}
+
+/// The contract enums are the settings registry's contract values, verbatim
+/// (`docs/contracts/rocket/settings-registry.json` at bw-tools `3f5742997d`).
+#[test]
+fn contract_enums_are_the_registry_values() {
+    assert_eq!(
+        wires::<RequestClass>(),
+        [
+            "main",
+            "subagent",
+            "workflow",
+            "command",
+            "compaction",
+            "classifier",
+            "memory",
+            "title",
+            "summary",
+            "side_question",
+            "suggestion",
+            "recap",
+            "webfetch",
+            "probe",
+            "profile"
+        ]
+    );
+    assert_eq!(
+        wires::<Execution>(),
+        ["completed", "failed", "cancelled", "interrupted"]
+    );
+    assert_eq!(
+        wires::<Validation>(),
+        ["passed", "failed", "blocked", "not_required"]
+    );
+    assert_eq!(wires::<Durability>(), ["durable", "degraded", "failed"]);
+    assert_eq!(wires::<Delivery>(), ["complete", "partial", "failed"]);
+    assert_eq!(wires::<Effects>(), ["settled", "unresolved"]);
+    assert_eq!(wires::<ReasoningForm>(), ["readable", "summary", "opaque"]);
+    assert_eq!(
+        wires::<Engine>(),
+        ["native", "claude-code", "codex", "acp", "pty"]
+    );
+}
+
+// A small validator for the subset, after lanes2 `validator.rs`, without
+// `$ref` or `allOf` (every document is self-contained).
+
+fn validate(schema: &Value, instance: &Value, path: &str, errors: &mut Vec<String>) {
+    let Some(map) = schema.as_object() else {
+        errors.push(format!("{path}: schema is not an object"));
+        return;
+    };
+    if let Some(expected) = map.get("type").and_then(Value::as_str) {
+        let matches = match expected {
+            "object" => instance.is_object(),
+            "array" => instance.is_array(),
+            "string" => instance.is_string(),
+            "boolean" => instance.is_boolean(),
+            "null" => instance.is_null(),
+            "integer" => instance.is_u64() || instance.is_i64(),
+            _ => false,
+        };
+        if !matches {
+            errors.push(format!("{path}: expected {expected}"));
+            return;
+        }
+    }
+    if let Some(constant) = map.get("const") {
+        if constant != instance {
+            errors.push(format!("{path}: expected constant {constant}"));
+        }
+    }
+    if let Some(Value::Array(options)) = map.get("enum") {
+        if !options.contains(instance) {
+            errors.push(format!("{path}: {instance} is not enumerated"));
+        }
+    }
+    if let Some(text) = instance.as_str() {
+        check_string(map, text, path, errors);
+    }
+    if let Some(number) = integer(instance) {
+        if let Some(minimum) = map.get("minimum").and_then(integer) {
+            if number < minimum {
+                errors.push(format!("{path}: {number} is below {minimum}"));
+            }
+        }
+        if let Some(maximum) = map.get("maximum").and_then(integer) {
+            if number > maximum {
+                errors.push(format!("{path}: {number} is above {maximum}"));
+            }
+        }
+    }
+    if let Some(items) = instance.as_array() {
+        if let Some(max) = map.get("maxItems").and_then(Value::as_u64) {
+            if items.len() as u64 > max {
+                errors.push(format!("{path}: more than {max} items"));
+            }
+        }
+        if let Some(item_schema) = map.get("items") {
+            for (index, item) in items.iter().enumerate() {
+                validate(item_schema, item, &format!("{path}/{index}"), errors);
+            }
+        }
+    }
+    if let Some(object) = instance.as_object() {
+        let properties = map.get("properties").and_then(Value::as_object);
+        if let Some(Value::Array(names)) = map.get("required") {
+            for name in names.iter().filter_map(Value::as_str) {
+                if !object.contains_key(name) {
+                    errors.push(format!("{path}: missing required {name}"));
+                }
+            }
+        }
+        for (key, value) in object {
+            match properties.and_then(|props| props.get(key)) {
+                Some(sub) => validate(sub, value, &format!("{path}/{key}"), errors),
+                None if map.get("additionalProperties") == Some(&Value::Bool(false)) => {
+                    errors.push(format!("{path}: unknown property {key}"));
+                }
+                None => {}
+            }
+        }
+    }
+    if let Some(Value::Array(options)) = map.get("oneOf") {
+        let matching = options
+            .iter()
+            .filter(|option| valid(option, instance))
+            .count();
+        if matching != 1 {
+            errors.push(format!("{path}: matches {matching} oneOf alternatives"));
+        }
+    }
+}
+
+fn valid(schema: &Value, instance: &Value) -> bool {
+    let mut errors = Vec::new();
+    validate(schema, instance, "", &mut errors);
+    errors.is_empty()
+}
+
+fn integer(value: &Value) -> Option<i128> {
+    value
+        .as_u64()
+        .map(i128::from)
+        .or_else(|| value.as_i64().map(i128::from))
+}
+
+fn check_string(
+    map: &serde_json::Map<String, Value>,
+    text: &str,
+    path: &str,
+    errors: &mut Vec<String>,
+) {
+    let chars = text.chars().count() as u64;
+    if let Some(min) = map.get("minLength").and_then(Value::as_u64) {
+        if chars < min {
+            errors.push(format!("{path}: shorter than {min}"));
+        }
+    }
+    if let Some(max) = map.get("maxLength").and_then(Value::as_u64) {
+        if chars > max {
+            errors.push(format!("{path}: longer than {max}"));
+        }
+    }
+    if let Some(max) = map.get("x-lanes-max-bytes").and_then(Value::as_u64) {
+        if text.len() as u64 > max {
+            errors.push(format!("{path}: more than {max} bytes"));
+        }
+    }
+    let accepted = match map.get("x-lanes-alphabet").and_then(Value::as_str) {
+        None => true,
+        Some("token") => text.bytes().all(is_token_byte),
+        Some("text") => text.chars().all(is_text_char),
+        Some("payload-digest") => is_payload_digest(text),
+        Some(_) => false,
+    };
+    if !accepted {
+        errors.push(format!("{path}: outside its alphabet"));
+    }
+}
+
+/// The `const` members of a tagged alternative, as `name=value` pairs.
+fn tag_of(option: &Value) -> Option<String> {
+    let properties = option.get("properties")?.as_object()?;
+    let pairs: Vec<String> = properties
+        .iter()
+        .filter_map(|(name, sub)| Some(format!("{name}={}", sub.get("const")?.as_str()?)))
+        .collect();
+    (!pairs.is_empty()).then(|| pairs.join(","))
+}
+
+/// The identity of a tagged union: its alternatives' tags.
+fn union_of(options: &[Value]) -> Option<String> {
+    let tags: Option<Vec<String>> = options.iter().map(tag_of).collect();
+    tags.map(|tags| tags.join("|"))
+}
+
+/// Every tagged alternative `instance` takes, recorded as `union#tag`.
+fn cover(schema: &Value, instance: &Value, out: &mut BTreeSet<String>) {
+    if let Some(options) = schema.get("oneOf").and_then(Value::as_array) {
+        if let Some(option) = options.iter().find(|option| valid(option, instance)) {
+            if let (Some(union), Some(tag)) = (union_of(options), tag_of(option)) {
+                out.insert(format!("{union}#{tag}"));
+            }
+            cover(option, instance, out);
+        }
+    }
+    if let (Some(properties), Some(object)) = (
+        schema.get("properties").and_then(Value::as_object),
+        instance.as_object(),
+    ) {
+        for (key, value) in object {
+            if let Some(sub) = properties.get(key) {
+                cover(sub, value, out);
+            }
+        }
+    }
+    if let (Some(items), Some(array)) = (schema.get("items"), instance.as_array()) {
+        for item in array {
+            cover(items, item, out);
+        }
+    }
+}
+
+/// Every tagged alternative of every union in `schema`.
+fn alternatives(schema: &Value, out: &mut BTreeSet<String>) {
+    match schema {
+        Value::Object(map) => {
+            if let Some(options) = map.get("oneOf").and_then(Value::as_array) {
+                if let Some(union) = union_of(options) {
+                    for option in options {
+                        if let Some(tag) = tag_of(option) {
+                            out.insert(format!("{union}#{tag}"));
+                        }
+                    }
+                }
+            }
+            for value in map.values() {
+                alternatives(value, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                alternatives(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn document(name: &str) -> Value {
+    schema::schema_by_name(name).unwrap_or_else(|| panic!("no document {name}"))
+}
+
+/// Every fixture value with the document it must validate against.
+fn instances() -> Vec<(String, &'static str, Value)> {
+    let mut out = Vec::new();
+    for (name, message) in common::fixtures() {
+        let document = match &message {
+            Message::Request(_) => "rpc_request",
+            Message::Response(_) => "rpc_response",
+            Message::Error(_) => "rpc_error",
+            Message::Notification(notification) => {
+                let event = serde_json::to_value(&notification.params).expect("event");
+                out.push((format!("{name} params"), "event", event));
+                "rpc_notification"
+            }
+        };
+        out.push((
+            name,
+            document,
+            serde_json::to_value(&message).expect("value"),
+        ));
+    }
+    for item in common::items_every_kind() {
+        out.push((
+            format!("item {}", item.id),
+            "item",
+            serde_json::to_value(&item).expect("item"),
+        ));
+    }
+    for thread in [common::thread(), common::bare_thread()] {
+        out.push((
+            "thread".to_owned(),
+            "thread",
+            serde_json::to_value(thread).expect("thread"),
+        ));
+    }
+    for turn in [
+        common::turn_running(),
+        common::turn_completed(),
+        common::turn_interrupted(),
+    ] {
+        out.push((
+            "turn".to_owned(),
+            "turn",
+            serde_json::to_value(&turn).expect("turn"),
+        ));
+        if let Some(outcome) = &turn.outcome {
+            out.push((
+                "turn outcome".to_owned(),
+                "turn_outcome",
+                serde_json::to_value(outcome).expect("outcome"),
+            ));
+        }
+    }
+    for request in common::server_requests() {
+        out.push((
+            format!("server request {}", request.request),
+            "server_request",
+            serde_json::to_value(&request).expect("request"),
+        ));
+    }
+    for body in [
+        AnswerBody::Approval(ApprovalDecision::Edit),
+        AnswerBody::Cancel {},
+        AnswerBody::Input {
+            choice: None,
+            text: Some(common::short("the codex pool")),
+        },
+    ] {
+        let answer = common::answer(1, body);
+        out.push((
+            "answer".to_owned(),
+            "answer",
+            serde_json::to_value(answer).expect("answer"),
+        ));
+    }
+    for reason in WithdrawalReason::ALL {
+        let withdrawal = Withdrawal {
+            request: common::request_id(1),
+            revision: Revision(1),
+            reason: *reason,
+        };
+        out.push((
+            format!("withdrawal {reason}"),
+            "withdrawal",
+            serde_json::to_value(withdrawal).expect("withdrawal"),
+        ));
+    }
+    out
+}
+
+#[test]
+fn every_fixture_validates_against_its_document() {
+    let mut failures = Vec::new();
+    for (name, document_name, instance) in instances() {
+        let mut errors = Vec::new();
+        validate(&document(document_name), &instance, "", &mut errors);
+        if !errors.is_empty() {
+            failures.push(format!(
+                "{name} against {document_name}: {}",
+                errors.join("; ")
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn fixtures_cover_every_tagged_alternative_of_every_document() {
+    let mut expected = BTreeSet::new();
+    for (_, document) in schema::documents() {
+        alternatives(&document, &mut expected);
+    }
+    let mut covered = BTreeSet::new();
+    for (_, document_name, instance) in instances() {
+        cover(&document(document_name), &instance, &mut covered);
+    }
+    let missing: Vec<&String> = expected.difference(&covered).collect();
+    assert!(missing.is_empty(), "no fixture takes: {missing:#?}");
+    // The request document is one alternative per method, the response
+    // result one per method, and the item body one per kind.
+    assert!(expected.len() > 60, "{}", expected.len());
+}
+
+#[test]
+fn the_validator_refuses_what_the_decoder_refuses() {
+    let request = document("rpc_request");
+    let initialize = serde_json::to_value(common::requests().remove(0).1).expect("value");
+    assert!(valid(&request, &initialize));
+    let mutations: [(&str, Value); 6] = [
+        ("/jsonrpc", Value::from("1.0")),
+        ("/method", Value::from("thread/start")),
+        ("/params/body/client", Value::from("c".repeat(65))),
+        ("/params/body/client", Value::from("has space")),
+        ("/params/body/version", Value::from(-1)),
+        ("/params/body/capabilities", Value::from(vec!["x"; 65])),
+    ];
+    for (pointer, replacement) in mutations {
+        let mut mutated = initialize.clone();
+        *mutated.pointer_mut(pointer).expect("pointer") = replacement;
+        assert!(!valid(&request, &mutated), "{pointer} accepted");
+        let bytes = serde_json::to_vec(&mutated).expect("bytes");
+        assert!(
+            codec::decode(&bytes, common::BODY_MAX).is_err(),
+            "{pointer} decoded"
+        );
+    }
+    let mut extra = initialize.clone();
+    extra["params"]["body"]["extra"] = Value::from(1);
+    assert!(!valid(&request, &extra));
+    let mut missing = initialize;
+    missing["params"]["body"]
+        .as_object_mut()
+        .expect("body")
+        .remove("client");
+    assert!(!valid(&request, &missing));
+}
+
+/// Lines of `source` that name a dynamic JSON value, outside comments.
+fn dynamic_value_uses(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .filter(|line| {
+            line.contains("serde_json::Value")
+                || line.contains("serde_json::from_value")
+                || line.contains("serde_json::to_value")
+                || (line.contains("use serde_json") && line.contains("Value"))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The body module and the two feature-free modules it decodes through. The
+/// rest of the crate (`settings` carries values as JSON by design) is not
+/// the conversation decoder.
+#[test]
+fn the_body_module_never_decodes_into_a_dynamic_value() {
+    assert_eq!(
+        dynamic_value_uses("use serde_json::{json, Value};").len(),
+        1
+    );
+    assert_eq!(dynamic_value_uses("let v: serde_json::Value = x;").len(), 1);
+    assert!(dynamic_value_uses("// serde_json::Value in a comment").is_empty());
+
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![src.join("ident.rs"), src.join("model.rs")];
+    let mut stack = vec![src.join("conversation")];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).expect("read the conversation module") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    let mut scanned = 0;
+    let mut found = Vec::new();
+    for path in files {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if name == "schema.rs" || name == "registration.rs" || !name.ends_with(".rs") {
+            continue;
+        }
+        scanned += 1;
+        let source = fs::read_to_string(&path).expect("read source");
+        for line in dynamic_value_uses(&source) {
+            found.push(format!("{}: {line}", path.display()));
+        }
+    }
+    assert!(scanned >= 12, "scanned only {scanned} files");
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}

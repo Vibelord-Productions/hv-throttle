@@ -1,0 +1,55 @@
+//! The `rocket.app/1` conversation protocol: Rocket's engine-owned body
+//! protocol (PRD section 5B.12, the wire contract; section 5B.22 rule 1).
+//!
+//! It is strict JSON-RPC 2.0 with `jsonrpc` kept (Rocket plan section 5,
+//! "Protocol `rocket.app/1`"). A client calls the engine with ten methods
+//! (`initialize`, `thread/{start,resume,read}`, `item/page`,
+//! `turn/{start,steer,interrupt}`, `request/answer`, `events/subscribe`);
+//! the engine sends five server requests (`approval/command`,
+//! `approval/fileChange`, `approval/permissions`, `input/request`,
+//! `mcp/elicitation`) and streams the item log as `event` notifications.
+//! Every item carries its engine, requested and served model reference,
+//! timing and parent (PRD RKT-RT-7). The methods the plan names beyond these
+//! are not in this cut.
+//!
+//! Every message is at most the negotiated body bound, which the caller
+//! passes to [`codec::decode`] and [`codec::encode`]; this module holds no
+//! copy of it (PRD section 10.1; the bound is Lanes' `CONVERSATION_BODY_MAX_BYTES`,
+//! negotiated as `conversation_session.max_body_bytes`, harness model HC-3
+//! item 4). Every string is a bounded type ([`crate::ident`]), and content
+//! larger than one chunk is read in pages with `item/page`.
+//!
+//! [`schema`] exports the message schemas inside the lanes2 schema subset
+//! (bounded strings with `x-lanes-max-bytes` and `x-lanes-alphabet`, no
+//! maps), and [`registration`] builds the `lanes.conversation-protocols/1`
+//! row with the export's digest (HC-3 item 3).
+
+pub mod codec;
+pub mod ids;
+pub mod item;
+pub mod method;
+pub mod outcome;
+pub mod registration;
+pub mod request;
+pub mod rpc;
+pub mod schema;
+mod strict;
+pub mod thread;
+
+pub use crate::ident::*;
+pub use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, RiskFlag, WireEnum};
+pub use ids::*;
+pub use item::*;
+pub use method::*;
+pub use outcome::*;
+pub use request::*;
+pub use rpc::*;
+pub use thread::*;
+
+/// The registered protocol id (harness model HC-3 item 3; PRD section 5B.12).
+pub const PROTOCOL_ID: &str = "rocket.app";
+/// The protocol's major version.
+pub const PROTOCOL_VERSION: u32 = 1;
+/// The JSON-RPC version every frame carries (Rocket plan section 5: strict
+/// JSON-RPC 2.0, `jsonrpc` kept).
+pub const JSONRPC: &str = "2.0";

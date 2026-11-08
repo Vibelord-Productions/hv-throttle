@@ -2,11 +2,20 @@
 //!
 //! The planned crate holds the shared wire, schema and descriptor types that
 //! every other Hypervibe crate may depend on; it depends on no other Hypervibe
-//! crate (`docs/architecture/cargo/dependency-map.json`). It holds two modules:
-//! [`settings`], the one settings descriptor model of decision R10, whose only
-//! writer will be `hv-control::profile` (HVT-DUP-02); and [`command`], the typed
-//! command descriptors generated from the registry and the handler port that
-//! connects an ActionId to its owner (A03).
+//! crate (`docs/architecture/cargo/dependency-map.json`). It holds these
+//! modules:
+//!
+//! * [`settings`], the one settings descriptor model of decision R10, whose
+//!   only writer will be `hv-control::profile` (HVT-DUP-02);
+//! * [`command`], the typed command descriptors generated from the registry
+//!   and the handler port that connects an ActionId to its owner (A03);
+//! * [`ident`], bounded wire strings, lists and the identities every contract
+//!   shares (the lanes2 bounds and alphabets);
+//! * [`model`], model references, engine kinds, request classes and the other
+//!   contract enums the ports and protocols name;
+//! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
+//!   compiled only with the cargo feature `conv-rocket-app` (PRD section
+//!   5B.22 rule 1, O-HC5 option (c)).
 //!
 //! The crate does no I/O and starts no process. Its root denies
 //! `clippy::disallowed_methods`, as every production crate root does.
@@ -14,4 +23,7 @@
 #![forbid(unsafe_code)]
 
 pub mod command;
+pub mod conversation;
+pub mod ident;
+pub mod model;
 pub mod settings;
