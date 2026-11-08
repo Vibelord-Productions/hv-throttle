@@ -1,16 +1,3 @@
-[workspace]
-members = ["crates/*", "apps/*"]
-exclude = ["apps/throttle-ios"]
-
-[workspace.lints.clippy]
-# `disallowed_methods` is warn-by-default once `.clippy.toml` names a method.
-# Build scripts and test-only detector controls legitimately spawn raw
-# processes, so packages start from allow; every production crate root restores
-# deny, and the RC11 isolation gate pins both halves of this boundary. `deny`
-# (not `forbid`) lets proc-macro expansions carry their own generated style
-# allowances; source-level lowering remains rejected by RC11.
-disallowed_methods = "allow"
-
 [package]
 name = "throttle"
 version = "0.6.58"
@@ -162,9 +149,9 @@ redb = { version = "2", optional = true }
 # requires the cipher. Proven as an isolated substrate gate before any context
 # code landed on top.
 rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl", "hooks", "serialize"], optional = true }
-throttle-base = { path = "crates/throttle-base" }
-throttle-core = { path = "crates/throttle-core" }
-throttle-providers = { path = "crates/throttle-providers" }
+throttle-base = { path = "../throttle-base" }
+throttle-core = { path = "../throttle-core" }
+throttle-providers = { path = "../throttle-providers" }
 
 [dev-dependencies]
 tempfile = "3"
