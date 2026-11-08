@@ -1,0 +1,89 @@
+{
+  "claims": [
+    "C6"
+  ],
+  "final_turn_state": "completed",
+  "gaps": [],
+  "hidden_text": [],
+  "items": [
+    {
+      "actions": [
+        "item.expand",
+        "plan.run",
+        "plan.edit",
+        "plan.save",
+        "plan.dismiss"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-17",
+      "kind": "plan",
+      "must_hide": [],
+      "must_show": [
+        "Make pool selection"
+      ],
+      "risk_flags": [],
+      "status": "awaiting_input",
+      "status_role": "status-input"
+    },
+    {
+      "actions": [
+        "item.expand",
+        "agent.open",
+        "workflow.resume",
+        "workflow.cancel",
+        "workflow.save"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-16",
+      "kind": "workflow_stage",
+      "must_hide": [],
+      "must_show": [
+        "Implement"
+      ],
+      "risk_flags": [],
+      "status": "running",
+      "status_role": "status-working"
+    },
+    {
+      "actions": [
+        "item.expand",
+        "agent.open",
+        "agent.send",
+        "agent.wait",
+        "agent.interrupt",
+        "item.label"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-14",
+      "kind": "agent",
+      "must_hide": [],
+      "must_show": [
+        "review"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    },
+    {
+      "actions": [
+        "item.expand",
+        "agent.open",
+        "agent.send",
+        "agent.wait",
+        "agent.interrupt",
+        "item.label"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-15",
+      "kind": "agent",
+      "must_hide": [],
+      "must_show": [
+        "abandoned"
+      ],
+      "risk_flags": [],
+      "status": "failed",
+      "status_role": "status-error"
+    }
+  ],
+  "stream": "agents_workflow"
+}

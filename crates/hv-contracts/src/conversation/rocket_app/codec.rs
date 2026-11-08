@@ -158,8 +158,9 @@ pub enum EncodeError {
     },
 }
 
-/// Decode one body of at most `max_body_bytes` bytes.
-pub fn decode(bytes: &[u8], max_body_bytes: usize) -> Result<Message, DecodeError> {
+/// The checks every body passes before any parser runs: the byte bound
+/// (one byte over is refused), emptiness, UTF-8 and nesting.
+fn precheck(bytes: &[u8], max_body_bytes: usize) -> Result<(), DecodeError> {
     if bytes.len() > max_body_bytes {
         return Err(DecodeError::BodyTooLarge {
             len: bytes.len(),
@@ -174,7 +175,44 @@ pub fn decode(bytes: &[u8], max_body_bytes: usize) -> Result<Message, DecodeErro
             valid_up_to: error.valid_up_to(),
         });
     }
-    check_depth(bytes, NESTING_MAX)?;
+    check_depth(bytes, NESTING_MAX)
+}
+
+/// Decode one exported document that is not a JSON-RPC frame, such as a
+/// `rocket exec` line ([`super::exec::ExecLine`]) or a conformance
+/// expectation ([`super::conformance::Expectation`]), from at most
+/// `max_body_bytes` bytes. It runs the same checks, in the same order, and
+/// the same strict typed decode as [`decode`].
+pub fn decode_document<T: DeserializeOwned>(
+    bytes: &[u8],
+    max_body_bytes: usize,
+) -> Result<T, DecodeError> {
+    precheck(bytes, max_body_bytes)?;
+    typed(bytes)
+}
+
+/// Encode one exported document that is not a JSON-RPC frame, refusing an
+/// encoding longer than `max_body_bytes`. The encoding is compact, with
+/// members in declaration order.
+pub fn encode_document<T: serde::Serialize>(
+    document: &T,
+    max_body_bytes: usize,
+) -> Result<Vec<u8>, EncodeError> {
+    let bytes = serde_json::to_vec(document).map_err(|error| EncodeError::Serialize {
+        message: error.to_string(),
+    })?;
+    if bytes.len() > max_body_bytes {
+        return Err(EncodeError::BodyTooLarge {
+            len: bytes.len(),
+            max: max_body_bytes,
+        });
+    }
+    Ok(bytes)
+}
+
+/// Decode one body of at most `max_body_bytes` bytes.
+pub fn decode(bytes: &[u8], max_body_bytes: usize) -> Result<Message, DecodeError> {
+    precheck(bytes, max_body_bytes)?;
     let shape: Shape = typed(bytes).map_err(|error| match error {
         DecodeError::Invalid { message, .. } if message.starts_with("invalid type") => {
             DecodeError::UnknownFrame
@@ -210,16 +248,7 @@ pub fn decode(bytes: &[u8], max_body_bytes: usize) -> Result<Message, DecodeErro
 /// Encode `message`, refusing an encoding longer than `max_body_bytes`.
 /// The encoding is compact, with members in declaration order.
 pub fn encode(message: &Message, max_body_bytes: usize) -> Result<Vec<u8>, EncodeError> {
-    let bytes = serde_json::to_vec(message).map_err(|error| EncodeError::Serialize {
-        message: error.to_string(),
-    })?;
-    if bytes.len() > max_body_bytes {
-        return Err(EncodeError::BodyTooLarge {
-            len: bytes.len(),
-            max: max_body_bytes,
-        });
-    }
-    Ok(bytes)
+    encode_document(message, max_body_bytes)
 }
 
 /// Decode a body that must be a request.

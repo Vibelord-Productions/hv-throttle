@@ -1,0 +1,219 @@
+{
+  "source": "bwllaming/bw-tools 3f5742997d, docs/contracts/rocket/settings-registry.json, contract.values: the contract values rocket.app/1 spells, copied unchanged. A registry change is a deliberate change of this file.",
+  "values": {
+    "request_class": {
+      "owner": "rocket",
+      "source": "PRD RKT-CE-1",
+      "values": [
+        "main",
+        "subagent",
+        "workflow",
+        "command",
+        "compaction",
+        "classifier",
+        "memory",
+        "title",
+        "summary",
+        "side_question",
+        "suggestion",
+        "recap",
+        "webfetch",
+        "probe",
+        "profile"
+      ]
+    },
+    "consequence_class": {
+      "owner": "rocket",
+      "source": "PRD RKT-UC-11; tokenomics §10",
+      "values": [
+        "D0",
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "V"
+      ]
+    },
+    "roles": {
+      "owner": "rocket",
+      "source": "PRD RKT-UC-1",
+      "values": [
+        "control",
+        "implement",
+        "review",
+        "research",
+        "mechanical",
+        "fast",
+        "oracle"
+      ]
+    },
+    "exec.exit_codes": {
+      "owner": "rocket",
+      "source": "PRD §5B.17 (sysexits)",
+      "values": {
+        "tempfail": 75,
+        "no_permission": 77,
+        "cancelled": 130
+      }
+    },
+    "exec.exit_reasons": {
+      "owner": "rocket",
+      "source": "PRD §5B.17",
+      "values": [
+        "unresolved_effects",
+        "throttle_unreachable",
+        "binding_refused",
+        "pool_refused",
+        "client_not_admitted",
+        "composition_refused",
+        "pinned_route_unavailable",
+        "stream_interrupted",
+        "output_schema_unsatisfiable",
+        "output_schema_unmet",
+        "session_name_taken"
+      ]
+    },
+    "exec.outcome_axes": {
+      "owner": "rocket",
+      "source": "PRD §5B.17, RKT-RT-12 (#928 P0-01)",
+      "values": {
+        "execution": [
+          "completed",
+          "failed",
+          "cancelled",
+          "interrupted"
+        ],
+        "validation": [
+          "passed",
+          "failed",
+          "blocked",
+          "not_required"
+        ],
+        "durability": [
+          "durable",
+          "degraded",
+          "failed"
+        ],
+        "delivery": [
+          "complete",
+          "partial",
+          "failed"
+        ],
+        "effects": [
+          "settled",
+          "unresolved"
+        ]
+      }
+    },
+    "exec.outcome_exits": {
+      "owner": "rocket",
+      "source": "PRD §5B.17 (sysexits: 74 EX_IOERR, 75 EX_TEMPFAIL, 78 EX_CONFIG; 1 for a failed required validation)",
+      "values": {
+        "validation_failed": 1,
+        "durability_failed": 74,
+        "output_failed": 74,
+        "config_invalid": 78,
+        "run_active": 75,
+        "session_live": 75,
+        "writer_fenced": 75,
+        "registry_disabled": 78
+      }
+    },
+    "inbox.disposition": {
+      "owner": "rocket",
+      "source": "PRD RKT-RT-2, RKT-RT-14 (#928 P0-10, P0-03)",
+      "values": [
+        "queued",
+        "taken",
+        "absorbed",
+        "delivered",
+        "cancelled",
+        "requeued"
+      ],
+      "intermediate": [
+        "queued",
+        "taken",
+        "requeued"
+      ],
+      "terminal": [
+        "absorbed",
+        "delivered",
+        "cancelled"
+      ],
+      "cancel_reasons": [
+        "user",
+        "expired",
+        "revoked",
+        "closed"
+      ]
+    },
+    "input.ownership": {
+      "owner": "rocket",
+      "source": "PRD RKT-RT-2 (#928 P0-10; hypervibe.rocket follow-up)",
+      "values": [
+        "read_only",
+        "input"
+      ],
+      "transitions": [
+        "acquire",
+        "transfer",
+        "expire",
+        "revoke",
+        "close",
+        "drain"
+      ]
+    },
+    "attempt.owner": {
+      "owner": "rocket",
+      "source": "PRD RKT-CE-8, RKT-MP-3 (#928 P0-13; hypervibe.rocket follow-up)",
+      "values": [
+        "throttle",
+        "compat_client",
+        "rocket_engine"
+      ],
+      "missing": "unattributed"
+    },
+    "background.owner_state": {
+      "owner": "rocket",
+      "source": "PRD RKT-RT-14 (#928 P0-03)",
+      "values": [
+        "running",
+        "completed",
+        "stopped",
+        "abandoned",
+        "unknown"
+      ]
+    },
+    "artifact.state": {
+      "owner": "rocket",
+      "source": "PRD RKT-CE-6 (#928 P0-12; hypervibe.rocket follow-up)",
+      "values": [
+        "committed",
+        "unsaved",
+        "missing",
+        "altered"
+      ]
+    },
+    "mcp.discovery_empty_reason": {
+      "owner": "rocket",
+      "source": "PRD RKT-TL-2 (#928 P1-02)",
+      "values": [
+        "connecting",
+        "failed",
+        "policy_blocked",
+        "empty"
+      ]
+    },
+    "mcp.call_outcome": {
+      "owner": "rocket",
+      "source": "PRD RKT-TL-2 (#928 P1-02; hypervibe.rocket follow-up)",
+      "values": [
+        "result",
+        "tool_error",
+        "schema_failure",
+        "tool_error_malformed",
+        "unknown"
+      ]
+    }
+  }
+}
