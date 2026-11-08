@@ -30,6 +30,7 @@ use crate::ident::{CONTENT_MAX_BYTES, OperationId};
 use crate::model::wire_enum;
 use crate::ports::inference::ToolSpec;
 use crate::ports::policy::Layer;
+use crate::ports::work::ApprovalRef;
 use crate::tools::footprint::RequestFootprint;
 use crate::tools::result::{
     ArtifactRef, ElicitationAnswer, McpElicitationRequest, StructuredResult,
@@ -268,7 +269,11 @@ pub struct DescriptorRef {
     pub version: u32,
 }
 
-/// What the engine asks a pure-read capability to run.
+/// What the engine asks a pure-read capability to run. The engine fills the
+/// footprint and the arguments digest for every call it invokes: from the
+/// typed arguments for a native tool, pure reads included, and as an opaque
+/// footprint over the raw text otherwise. An adapter refuses an invocation
+/// without a footprint, since nothing was admitted without one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Invocation {
@@ -283,12 +288,23 @@ pub struct Invocation {
     pub arguments: String,
     /// The working directory, when the call names one.
     pub cwd: Option<String>,
-    /// The footprint the engine admitted.
+    /// The footprint the engine admitted
+    /// ([`RequestFootprint::of`] for a native tool). `None` only in records
+    /// written before the engine filled it; an adapter refuses it then.
     #[serde(default)]
     pub footprint: Option<RequestFootprint>,
-    /// `sha256:<hex>` of the canonical arguments the engine admitted.
+    /// `sha256:<hex>` of the canonical arguments the engine admitted: the
+    /// one canonical arguments digest
+    /// ([`crate::tools::native::ToolArguments::digest`] for a native tool,
+    /// the digest of the raw text otherwise), which the adapter recomputes.
     #[serde(default)]
     pub arguments_digest: Option<String>,
+    /// The approval that admitted the call, when policy asked: the same
+    /// shape as [`crate::ports::work::AttemptSpec::approval`]. With one, a
+    /// read outside the workspace root may run when policy allows it;
+    /// without one it stays refused.
+    #[serde(default)]
+    pub approval: Option<ApprovalRef>,
     /// The output the engine wants inline, in bytes; the rest goes to an
     /// artifact.
     #[serde(default)]
@@ -301,8 +317,10 @@ pub struct Invocation {
 #[serde(transparent)]
 pub struct InvocationHandle(pub String);
 
-/// How a pure-read invocation ended. The variants are the contract value
-/// `mcp.call_outcome`, in its order (PRD RKT-TL-2).
+/// How a pure-read invocation ended. The first five variants are the
+/// contract value `mcp.call_outcome`, in its order (PRD RKT-TL-2).
+/// [`InvocationOutcome::Cancelled`] is the port's own: a call stopped by a
+/// cancel says so, and is never a tool error with a prefix.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum InvocationOutcome {
@@ -341,6 +359,10 @@ pub enum InvocationOutcome {
     /// The owner cannot say what happened. The engine records the effect
     /// as unresolved, as for Work's unknown outcome (PRD section 5B.20).
     Unknown,
+    /// The call stopped on [`CapabilityPort::cancel`] before it ended. A
+    /// pure read changes nothing, so a cancelled read is settled; its
+    /// partial output, if any, is dropped.
+    Cancelled,
 }
 
 /// Where a started invocation is.
@@ -405,6 +427,15 @@ pub enum CapabilityError {
         /// The tool.
         name: String,
     },
+    /// The owner knows no invocation by this handle: it never started
+    /// here, or its outcome was already delivered or lost. It is not a
+    /// refusal of a call, so the caller cannot tell from it whether a read
+    /// ran.
+    #[error("unknown invocation handle: {handle}")]
+    UnknownHandle {
+        /// The handle, as the caller gave it.
+        handle: String,
+    },
     /// The capability owner cannot be reached now.
     #[error("capability unavailable: {reason}")]
     Unavailable {
@@ -439,7 +470,8 @@ pub trait CapabilityPort {
     /// [`CapabilityError::NotPureRead`].
     fn invoke(&mut self, invocation: Invocation) -> Result<InvocationHandle, CapabilityError>;
 
-    /// Read a started invocation.
+    /// Read a started invocation. A handle the owner does not know is
+    /// [`CapabilityError::UnknownHandle`].
     fn poll(&mut self, handle: &InvocationHandle) -> Result<Poll, CapabilityError>;
 
     /// Answer the input a started invocation needs ([`Poll::NeedsInput`]).
@@ -451,6 +483,7 @@ pub trait CapabilityPort {
     ) -> Result<(), CapabilityError>;
 
     /// Stop a started invocation. An acknowledgement does not prove it
-    /// stopped; the next poll says.
+    /// stopped; the next poll says, with [`InvocationOutcome::Cancelled`]
+    /// when the cancel stopped it.
     fn cancel(&mut self, handle: &InvocationHandle) -> Result<(), CapabilityError>;
 }
