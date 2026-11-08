@@ -2633,7 +2633,7 @@ mod tests {
                 include_str!("codex_entitlement.rs"),
             ),
         ] {
-            // `throttle-core` (the AIMD limiter) is a dependency of this
+            // `hv-inference::admission` (the AIMD limiter, formerly `throttle-core`) is a dependency of this
             // crate, so it cannot name these types at all.
             let offending: Vec<&str> = source
                 .lines()

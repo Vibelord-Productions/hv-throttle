@@ -1,0 +1,15 @@
+[package]
+name = "hv-inference"
+version.workspace = true
+edition = "2021"
+authors = ["Beyond Work"]
+description = "Hypervibe inference domain: admission primitives (moved intact from the donor's throttle-core), with the serve path, dispatch and provider modules to follow"
+license = "MIT"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
