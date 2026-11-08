@@ -1280,6 +1280,20 @@
       ],
       "type": "object"
     },
+    "unverified_reason": {
+      "oneOf": [
+        {
+          "enum": [
+            "no_candidate",
+            "not_verified"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "verdict": {
       "oneOf": [
         {
@@ -1303,6 +1317,7 @@
     "base_revision",
     "candidate_revision",
     "verdict",
+    "unverified_reason",
     "disposition",
     "attempts",
     "orphans",

@@ -34,8 +34,9 @@
 //!   ([`UnknownReason::NoJobReceipt`]).
 //! - **Nothing is dropped.** A usage fact or a job receipt that matches no
 //!   attempt of the run is kept as an orphan line and counts in the totals.
-//! - **Not checked is not a pass.** A `null` verdict means no verifier
-//!   checked the candidate. Only [`Verdict::Pass`] is a pass.
+//! - **Not checked is not a pass.** A `null` verdict means no verdict
+//!   exists, and [`UnverifiedReason`] says why. Only [`Verdict::Pass`] is a
+//!   pass, and a verdict needs the candidate it was given on.
 //! - **Deterministic.** Attempts are ordered by number and lines by kind and
 //!   identity, so the same records in any order give the same bytes.
 //! - **Bounded.** Every string is an [`ident`](crate::ident) type; a receipt
@@ -94,10 +95,13 @@ pub struct RunReceipt {
     /// The revision of the candidate the run produced, when it produced one.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub candidate_revision: Option<Name>,
-    /// The independent verifier's verdict on the candidate. `null` means not
-    /// checked, which is never a pass.
+    /// The independent verifier's verdict on the candidate. `null` means no
+    /// verdict exists ("not checked"), which is never a pass.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub verdict: Option<Verdict>,
+    /// Why there is no verdict; `null` exactly when there is one.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub unverified_reason: Option<UnverifiedReason>,
     /// The named receiver's disposition. `null` means not decided yet.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub disposition: Option<Disposition>,
@@ -124,18 +128,45 @@ pub struct RunIdentity {
 }
 
 wire_enum! {
-    /// The independent verifier's verdict on the exact candidate. A
-    /// receipt-side vocabulary until the evaluation owner publishes its
-    /// verdict type (BEY-7593).
+    /// The independent verifier's verdict on the exact candidate, in the
+    /// words of `docs/implementation/acceptance-and-evals.md`. A
+    /// receipt-side vocabulary until Reactor's `eval::Outcome` (BEY-7593)
+    /// lands; the receipt's verdict then becomes an `Option<eval::Outcome>`
+    /// with the same four spellings.
     pub enum Verdict {
-        /// Every required check passed.
+        /// A verifier other than the producer ran the pinned recipe on the
+        /// exact candidate, and every required check passed. A pass is not
+        /// acceptance: it reads "awaiting acceptance".
         Pass = "pass",
-        /// A required check failed.
+        /// It ran, and a required check failed.
         Fail = "fail",
-        /// The evidence is missing or not enough to decide.
+        /// It ran, and its evidence does not decide.
         Inconclusive = "inconclusive",
-        /// The verifier could not run.
+        /// The verification did not run to a result, so it says nothing about
+        /// the candidate.
         Error = "error",
+    }
+}
+
+wire_enum! {
+    /// Why a receipt has no verdict. Derived from the run: a "not checked"
+    /// receipt says whether there was anything to check.
+    pub enum UnverifiedReason {
+        /// The run produced no candidate, so there is nothing to verify.
+        NoCandidate = "no_candidate",
+        /// A candidate exists and no verifier has recorded a verdict on it.
+        /// The verification job lines show whether one is pending.
+        NotVerified = "not_verified",
+    }
+}
+
+impl UnverifiedReason {
+    /// The reason a run with this candidate and no verdict has.
+    pub fn for_candidate(candidate_revision: Option<&Name>) -> Self {
+        match candidate_revision {
+            Some(_) => Self::NotVerified,
+            None => Self::NoCandidate,
+        }
     }
 }
 
@@ -705,6 +736,9 @@ pub enum ReceiptError {
     /// The disposition accepts a candidate the receipt does not name.
     #[error("run receipt: accepted without a candidate revision")]
     AcceptedWithoutCandidate,
+    /// A verdict on a candidate the receipt does not name.
+    #[error("run receipt: a verdict without a candidate revision")]
+    VerdictWithoutCandidate,
     /// A total leaves the microdollar range.
     #[error("run receipt: a cost total exceeds the microdollar range")]
     Overflow,
@@ -760,6 +794,20 @@ impl RunReceipt {
         }
         if self.disposition == Some(Disposition::Accepted) && self.candidate_revision.is_none() {
             return Err(ReceiptError::AcceptedWithoutCandidate);
+        }
+        if self.verdict.is_some() && self.candidate_revision.is_none() {
+            return Err(ReceiptError::VerdictWithoutCandidate);
+        }
+        let reason = match self.verdict {
+            Some(_) => None,
+            None => Some(UnverifiedReason::for_candidate(
+                self.candidate_revision.as_ref(),
+            )),
+        };
+        if self.unverified_reason != reason {
+            return Err(invalid(
+                "the unverified reason does not match the verdict and the candidate",
+            ));
         }
         let lines = self.lines().count();
         if lines > RUN_RECEIPT_LINES_MAX {

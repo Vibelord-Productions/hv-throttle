@@ -14,7 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{
     AttemptCost, AttemptState, CostLine, CostTotals, Disposition, ErrorCause, ErrorClass,
     EstimateBasis, JobOutcome, JobPurpose, JobState, LineCost, MemoryEvents, RUN_RECEIPT_LINES_MAX,
-    RUN_RECEIPT_SCHEMA, ReceiptError, RunIdentity, RunReceipt, UnknownReason, Verdict,
+    RUN_RECEIPT_SCHEMA, ReceiptError, RunIdentity, RunReceipt, UnknownReason, UnverifiedReason,
+    Verdict,
 };
 use crate::ident::{BoundedVec, Id, Name, OperationId};
 use crate::model::RequestClass;
@@ -243,7 +244,9 @@ struct Slot {
 /// or job id; a job named by two attempts; a reported error cause that does
 /// not refine its class; an out-of-bound attempt id; more than
 /// [`RUN_RECEIPT_LINES_MAX`] lines; a total outside the microdollar range;
-/// an accepted disposition without a candidate.
+/// an accepted disposition or a verdict without a candidate. With no
+/// verdict, the receipt's [`UnverifiedReason`] says whether there was a
+/// candidate to check.
 pub fn assemble(
     run: RunRecord,
     mut usage: Vec<UsageRecord>,
@@ -429,6 +432,10 @@ pub fn assemble(
             operation_id,
         },
         base_revision,
+        unverified_reason: match verdict {
+            Some(_) => None,
+            None => Some(UnverifiedReason::for_candidate(candidate_revision.as_ref())),
+        },
         candidate_revision,
         verdict,
         disposition,

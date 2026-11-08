@@ -536,7 +536,17 @@ fn accepted_needs_a_candidate() {
         Err(ReceiptError::AcceptedWithoutCandidate)
     );
     records.disposition = Some(Disposition::Rejected);
-    assert!(assemble(records, Vec::new(), Vec::new()).is_ok());
+    assert_eq!(
+        assemble(records.clone(), Vec::new(), Vec::new()),
+        Err(ReceiptError::VerdictWithoutCandidate),
+        "a verdict is given on a candidate"
+    );
+    records.verdict = None;
+    let receipt = assembled(records, Vec::new(), Vec::new());
+    assert_eq!(
+        receipt.unverified_reason,
+        Some(UnverifiedReason::NoCandidate)
+    );
 }
 
 /// Not checked is not a pass: only a `pass` verdict passes, and a missing
@@ -548,10 +558,16 @@ fn not_checked_is_not_a_pass() {
     let receipt = assembled(records.clone(), Vec::new(), Vec::new());
     assert!(!receipt.passed());
     assert_eq!(to_value(&receipt)["verdict"], Value::Null);
+    assert_eq!(
+        to_value(&receipt)["unverified_reason"],
+        json!("not_verified"),
+        "a candidate without a verdict says so"
+    );
     for verdict in Verdict::ALL {
         records.verdict = Some(*verdict);
         let receipt = assembled(records.clone(), Vec::new(), Vec::new());
         assert_eq!(receipt.passed(), *verdict == Verdict::Pass, "{verdict}");
+        assert_eq!(receipt.unverified_reason, None, "{verdict}");
     }
     let mut value = to_value(&assembled(
         run(vec![attempt(1, &[])]),
@@ -933,6 +949,20 @@ fn the_decoder_refuses_a_forged_receipt() {
         forged(|v| v["schema"] = json!("hypervibe.run-receipt/2")),
         Err(ReceiptError::Schema { .. })
     ));
+
+    // The verdict and its absence.
+    assert!(is_invalid(forged(|v| v["unverified_reason"] = Value::Null)));
+    assert!(is_invalid(forged(|v| {
+        v["unverified_reason"] = json!("not_verified");
+    })));
+    assert_eq!(
+        forged(|v| v["verdict"] = json!("pass")),
+        Err(ReceiptError::VerdictWithoutCandidate)
+    );
+    assert!(is_invalid(forged(|v| {
+        v["candidate_revision"] = json!("9f3e5a1b");
+        v["verdict"] = json!("fail");
+    })));
 
     // Totals.
     assert!(is_invalid(

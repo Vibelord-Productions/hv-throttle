@@ -13,7 +13,8 @@ use serde_json::{Map, Value, json};
 
 use super::{
     AttemptState, Disposition, ErrorCause, ErrorClass, EstimateBasis, JobPurpose, JobState,
-    RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, UnknownReason, Verdict,
+    RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, UnknownReason,
+    UnverifiedReason, Verdict,
 };
 use crate::ident::{ALPHABET_TOKEN, ID_MAX_BYTES, NAME_MAX_BYTES, OPERATION_ID_BYTES};
 use crate::model::{RequestClass, WireEnum};
@@ -205,6 +206,7 @@ pub fn document() -> Value {
         ("base_revision", nullable(name())),
         ("candidate_revision", nullable(name())),
         ("verdict", nullable(wire::<Verdict>())),
+        ("unverified_reason", nullable(wire::<UnverifiedReason>())),
         ("disposition", nullable(wire::<Disposition>())),
         ("attempts", array(attempt(), RUN_RECEIPT_ATTEMPTS_MAX)),
         ("orphans", array(cost_line(), RUN_RECEIPT_LINES_MAX)),

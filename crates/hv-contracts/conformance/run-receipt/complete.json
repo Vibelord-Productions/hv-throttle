@@ -8,6 +8,7 @@
   "base_revision": "277102c8a1f0e3b4c5d6e7f8091a2b3c4d5e6f70",
   "candidate_revision": "9f3e5a1b2c4d6e8f0a1b2c3d4e5f60718293a4b5",
   "verdict": "pass",
+  "unverified_reason": null,
   "disposition": "accepted",
   "attempts": [
     {
