@@ -193,6 +193,22 @@
                     }
                   ]
                 },
+                "attempt_owner": {
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "throttle",
+                        "compat_client",
+                        "rocket_engine",
+                        "unattributed"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "call_id": {
                   "maxLength": 128,
                   "minLength": 1,
@@ -223,6 +239,23 @@
                     }
                   ]
                 },
+                "mcp_outcome": {
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "result",
+                        "tool_error",
+                        "schema_failure",
+                        "tool_error_malformed",
+                        "unknown"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "output": {
                   "oneOf": [
                     {
@@ -231,6 +264,135 @@
                       "type": "string",
                       "x-lanes-alphabet": "text",
                       "x-lanes-max-bytes": 163840
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "structured": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "columns": {
+                          "items": {
+                            "maxLength": 256,
+                            "minLength": 1,
+                            "type": "string",
+                            "x-lanes-alphabet": "text",
+                            "x-lanes-max-bytes": 256
+                          },
+                          "maxItems": 16,
+                          "type": "array"
+                        },
+                        "rest": {
+                          "oneOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "bytes": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "digest": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 71,
+                                      "minLength": 71,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "payload-digest",
+                                      "x-lanes-max-bytes": 71
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "inline": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 163840,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 163840
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "kind": {
+                                  "enum": [
+                                    "markdown",
+                                    "diff_ref",
+                                    "ansi_ref",
+                                    "table",
+                                    "reasoning_digest",
+                                    "approval_prompt",
+                                    "agent_card",
+                                    "plan_card",
+                                    "workflow_stage"
+                                  ],
+                                  "type": "string"
+                                },
+                                "part": {
+                                  "enum": [
+                                    "content",
+                                    "ansi",
+                                    "structured",
+                                    "summary",
+                                    "replacement",
+                                    "rationale"
+                                  ],
+                                  "type": "string"
+                                },
+                                "truncated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "part",
+                                "bytes",
+                                "digest",
+                                "inline",
+                                "truncated"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "rows": {
+                          "items": {
+                            "items": {
+                              "maxLength": 256,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "text",
+                              "x-lanes-max-bytes": 256
+                            },
+                            "maxItems": 16,
+                            "type": "array"
+                          },
+                          "maxItems": 64,
+                          "type": "array"
+                        },
+                        "truncated": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "columns",
+                        "rows",
+                        "truncated",
+                        "rest"
+                      ],
+                      "type": "object"
                     },
                     {
                       "type": "null"
@@ -263,7 +425,10 @@
                 "exit_code",
                 "duration_ms",
                 "truncated",
-                "attempt"
+                "attempt",
+                "mcp_outcome",
+                "structured",
+                "attempt_owner"
               ],
               "type": "object"
             },
@@ -348,8 +513,7 @@
                         "allow_once",
                         "allow_always",
                         "deny",
-                        "edit",
-                        "cancel"
+                        "edit"
                       ],
                       "type": "string"
                     },
@@ -358,13 +522,26 @@
                     }
                   ]
                 },
+                "generation": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
                 "kind": {
                   "enum": [
                     "command",
                     "file_change",
-                    "permissions"
+                    "permissions",
+                    "input",
+                    "elicitation"
                   ],
                   "type": "string"
+                },
+                "operation_id": {
+                  "maxLength": 36,
+                  "minLength": 36,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 36
                 },
                 "request": {
                   "maxLength": 128,
@@ -402,7 +579,9 @@
               },
               "required": [
                 "request",
+                "operation_id",
                 "revision",
+                "generation",
                 "kind",
                 "summary",
                 "risk_flags",
@@ -456,6 +635,1940 @@
             "body"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "ansi": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "bytes": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "digest": {
+                          "oneOf": [
+                            {
+                              "maxLength": 71,
+                              "minLength": 71,
+                              "type": "string",
+                              "x-lanes-alphabet": "payload-digest",
+                              "x-lanes-max-bytes": 71
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "inline": {
+                          "oneOf": [
+                            {
+                              "maxLength": 163840,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "text",
+                              "x-lanes-max-bytes": 163840
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "kind": {
+                          "enum": [
+                            "markdown",
+                            "diff_ref",
+                            "ansi_ref",
+                            "table",
+                            "reasoning_digest",
+                            "approval_prompt",
+                            "agent_card",
+                            "plan_card",
+                            "workflow_stage"
+                          ],
+                          "type": "string"
+                        },
+                        "part": {
+                          "enum": [
+                            "content",
+                            "ansi",
+                            "structured",
+                            "summary",
+                            "replacement",
+                            "rationale"
+                          ],
+                          "type": "string"
+                        },
+                        "truncated": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "part",
+                        "bytes",
+                        "digest",
+                        "inline",
+                        "truncated"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "background": {
+                  "type": "boolean"
+                },
+                "cols": {
+                  "oneOf": [
+                    {
+                      "maximum": 4294967295,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "command": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "text",
+                  "x-lanes-max-bytes": 256
+                },
+                "cwd": {
+                  "oneOf": [
+                    {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "text",
+                      "x-lanes-max-bytes": 256
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "duration_ms": {
+                  "oneOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "exit_code": {
+                  "oneOf": [
+                    {
+                      "maximum": 9223372036854775807,
+                      "minimum": -9223372036854775808,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "monitor": {
+                  "oneOf": [
+                    {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "owner_state": {
+                  "enum": [
+                    "running",
+                    "completed",
+                    "stopped",
+                    "abandoned",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "rows": {
+                  "oneOf": [
+                    {
+                      "maximum": 4294967295,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "shell_session": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "to_context": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                }
+              },
+              "required": [
+                "command",
+                "cwd",
+                "shell_session",
+                "owner_state",
+                "exit_code",
+                "duration_ms",
+                "cols",
+                "rows",
+                "background",
+                "monitor",
+                "ansi",
+                "to_context"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "pty_block"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "agent": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "attempts": {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "budget_tokens": {
+                  "oneOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "completed_at_unix_ms": {
+                  "oneOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "completion": {
+                  "oneOf": [
+                    {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "consequence": {
+                  "enum": [
+                    "D0",
+                    "D1",
+                    "D2",
+                    "D3",
+                    "D4",
+                    "V"
+                  ],
+                  "type": "string"
+                },
+                "engine": {
+                  "enum": [
+                    "native",
+                    "claude-code",
+                    "codex",
+                    "acp",
+                    "pty"
+                  ],
+                  "type": "string"
+                },
+                "isolation": {
+                  "enum": [
+                    "none",
+                    "worktree"
+                  ],
+                  "type": "string"
+                },
+                "owner_state": {
+                  "enum": [
+                    "running",
+                    "completed",
+                    "stopped",
+                    "abandoned",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "parent_thread": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "rationale": {
+                  "oneOf": [
+                    {
+                      "maxLength": 4096,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "text",
+                      "x-lanes-max-bytes": 4096
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "requested_model": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "effort": {
+                          "oneOf": [
+                            {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "model": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        "pool": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        }
+                      },
+                      "required": [
+                        "pool",
+                        "model",
+                        "effort"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "role": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                },
+                "served_model": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "effort": {
+                          "oneOf": [
+                            {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "model": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        "pool": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        }
+                      },
+                      "required": [
+                        "pool",
+                        "model",
+                        "effort"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "started_at_unix_ms": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "task_class": {
+                  "oneOf": [
+                    {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 64
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thread": {
+                  "oneOf": [
+                    {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "agent",
+                "parent_thread",
+                "thread",
+                "role",
+                "consequence",
+                "task_class",
+                "engine",
+                "requested_model",
+                "served_model",
+                "isolation",
+                "budget_tokens",
+                "owner_state",
+                "started_at_unix_ms",
+                "completed_at_unix_ms",
+                "completion",
+                "rationale",
+                "attempts"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "agent"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "agent": {
+                  "oneOf": [
+                    {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "candidate": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "effort": {
+                          "oneOf": [
+                            {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "model": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        "pool": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        }
+                      },
+                      "required": [
+                        "pool",
+                        "model",
+                        "effort"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "consequence": {
+                  "enum": [
+                    "D0",
+                    "D1",
+                    "D2",
+                    "D3",
+                    "D4",
+                    "V"
+                  ],
+                  "type": "string"
+                },
+                "name": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "text",
+                  "x-lanes-max-bytes": 256
+                },
+                "ordinal": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "prerequisites": {
+                  "items": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 64,
+                  "type": "array"
+                },
+                "reasoning_digest": {
+                  "oneOf": [
+                    {
+                      "maxLength": 4096,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "text",
+                      "x-lanes-max-bytes": 4096
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "receipt": {
+                  "oneOf": [
+                    {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "role": {
+                  "oneOf": [
+                    {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 64
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "run": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "state": {
+                  "enum": [
+                    "pending",
+                    "running",
+                    "verifying",
+                    "completed",
+                    "failed",
+                    "blocked",
+                    "cancelled",
+                    "skipped"
+                  ],
+                  "type": "string"
+                },
+                "task_class": {
+                  "oneOf": [
+                    {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 64
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "verifier": {
+                  "oneOf": [
+                    {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "text",
+                      "x-lanes-max-bytes": 256
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "run",
+                "ordinal",
+                "name",
+                "consequence",
+                "task_class",
+                "role",
+                "candidate",
+                "state",
+                "prerequisites",
+                "verifier",
+                "receipt",
+                "reasoning_digest",
+                "agent"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "workflow_stage"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "alternatives": {
+                  "items": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "text",
+                    "x-lanes-max-bytes": 256
+                  },
+                  "maxItems": 64,
+                  "type": "array"
+                },
+                "confidence": {
+                  "oneOf": [
+                    {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 64
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "estimate_high_turns": {
+                  "oneOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "estimate_low_turns": {
+                  "oneOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "goal": {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "text",
+                  "x-lanes-max-bytes": 4096
+                },
+                "revision": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "risks": {
+                  "items": {
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "text",
+                    "x-lanes-max-bytes": 4096
+                  },
+                  "maxItems": 64,
+                  "type": "array"
+                },
+                "run": {
+                  "oneOf": [
+                    {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "script_path": {
+                  "oneOf": [
+                    {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "text",
+                      "x-lanes-max-bytes": 256
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "stages": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "candidate": {
+                        "oneOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "effort": {
+                                "oneOf": [
+                                  {
+                                    "maxLength": 64,
+                                    "minLength": 1,
+                                    "type": "string",
+                                    "x-lanes-alphabet": "token",
+                                    "x-lanes-max-bytes": 64
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "model": {
+                                "maxLength": 64,
+                                "minLength": 1,
+                                "type": "string",
+                                "x-lanes-alphabet": "token",
+                                "x-lanes-max-bytes": 64
+                              },
+                              "pool": {
+                                "maxLength": 64,
+                                "minLength": 1,
+                                "type": "string",
+                                "x-lanes-alphabet": "token",
+                                "x-lanes-max-bytes": 64
+                              }
+                            },
+                            "required": [
+                              "pool",
+                              "model",
+                              "effort"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "consequence": {
+                        "enum": [
+                          "D0",
+                          "D1",
+                          "D2",
+                          "D3",
+                          "D4",
+                          "V"
+                        ],
+                        "type": "string"
+                      },
+                      "name": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-lanes-alphabet": "text",
+                        "x-lanes-max-bytes": 256
+                      },
+                      "ordinal": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "receipt_reason": {
+                        "oneOf": [
+                          {
+                            "maxLength": 4096,
+                            "minLength": 1,
+                            "type": "string",
+                            "x-lanes-alphabet": "text",
+                            "x-lanes-max-bytes": 4096
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "rejected": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "effort": {
+                              "oneOf": [
+                                {
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "model": {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            },
+                            "pool": {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            }
+                          },
+                          "required": [
+                            "pool",
+                            "model",
+                            "effort"
+                          ],
+                          "type": "object"
+                        },
+                        "maxItems": 64,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "ordinal",
+                      "name",
+                      "consequence",
+                      "candidate",
+                      "receipt_reason",
+                      "rejected"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 500,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "run",
+                "revision",
+                "goal",
+                "estimate_low_turns",
+                "estimate_high_turns",
+                "confidence",
+                "stages",
+                "alternatives",
+                "risks",
+                "script_path"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "plan"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "head": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "reason": {
+                  "enum": [
+                    "turn_start",
+                    "turn_end",
+                    "manual",
+                    "rewind"
+                  ],
+                  "type": "string"
+                },
+                "snapshot": {
+                  "oneOf": [
+                    {
+                      "maxLength": 71,
+                      "minLength": 71,
+                      "type": "string",
+                      "x-lanes-alphabet": "payload-digest",
+                      "x-lanes-max-bytes": 71
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "reason",
+                "snapshot",
+                "head"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "checkpoint"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "ledger": {
+                  "items": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 128
+                  },
+                  "maxItems": 64,
+                  "type": "array"
+                },
+                "reason": {
+                  "enum": [
+                    "threshold",
+                    "manual",
+                    "context_limit"
+                  ],
+                  "type": "string"
+                },
+                "served_model": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "effort": {
+                          "oneOf": [
+                            {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "model": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        "pool": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        }
+                      },
+                      "required": [
+                        "pool",
+                        "model",
+                        "effort"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "summary": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "bytes": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "digest": {
+                      "oneOf": [
+                        {
+                          "maxLength": 71,
+                          "minLength": 71,
+                          "type": "string",
+                          "x-lanes-alphabet": "payload-digest",
+                          "x-lanes-max-bytes": 71
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "inline": {
+                      "oneOf": [
+                        {
+                          "maxLength": 163840,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "text",
+                          "x-lanes-max-bytes": 163840
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "kind": {
+                      "enum": [
+                        "markdown",
+                        "diff_ref",
+                        "ansi_ref",
+                        "table",
+                        "reasoning_digest",
+                        "approval_prompt",
+                        "agent_card",
+                        "plan_card",
+                        "workflow_stage"
+                      ],
+                      "type": "string"
+                    },
+                    "part": {
+                      "enum": [
+                        "content",
+                        "ansi",
+                        "structured",
+                        "summary",
+                        "replacement",
+                        "rationale"
+                      ],
+                      "type": "string"
+                    },
+                    "truncated": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "part",
+                    "bytes",
+                    "digest",
+                    "inline",
+                    "truncated"
+                  ],
+                  "type": "object"
+                },
+                "supersedes_from": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "supersedes_to": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "tokens_after": {
+                  "oneOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "tokens_before": {
+                  "oneOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "reason",
+                "supersedes_from",
+                "supersedes_to",
+                "summary",
+                "ledger",
+                "tokens_before",
+                "tokens_after",
+                "served_model"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "compaction"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "approval": {
+                  "oneOf": [
+                    {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "cache_cost_tokens": {
+                  "oneOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "op": {
+                  "enum": [
+                    "omit",
+                    "replace",
+                    "pin",
+                    "restore"
+                  ],
+                  "type": "string"
+                },
+                "proposed_by": {
+                  "enum": [
+                    "you",
+                    "agent"
+                  ],
+                  "type": "string"
+                },
+                "replacement": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "bytes": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "digest": {
+                          "oneOf": [
+                            {
+                              "maxLength": 71,
+                              "minLength": 71,
+                              "type": "string",
+                              "x-lanes-alphabet": "payload-digest",
+                              "x-lanes-max-bytes": 71
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "inline": {
+                          "oneOf": [
+                            {
+                              "maxLength": 163840,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "text",
+                              "x-lanes-max-bytes": 163840
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "kind": {
+                          "enum": [
+                            "markdown",
+                            "diff_ref",
+                            "ansi_ref",
+                            "table",
+                            "reasoning_digest",
+                            "approval_prompt",
+                            "agent_card",
+                            "plan_card",
+                            "workflow_stage"
+                          ],
+                          "type": "string"
+                        },
+                        "part": {
+                          "enum": [
+                            "content",
+                            "ansi",
+                            "structured",
+                            "summary",
+                            "replacement",
+                            "rationale"
+                          ],
+                          "type": "string"
+                        },
+                        "truncated": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "part",
+                        "bytes",
+                        "digest",
+                        "inline",
+                        "truncated"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "saving_tokens": {
+                  "oneOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "target": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                }
+              },
+              "required": [
+                "target",
+                "op",
+                "proposed_by",
+                "approval",
+                "replacement",
+                "cache_cost_tokens",
+                "saving_tokens"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "context_edit"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "label": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "text",
+                  "x-lanes-max-bytes": 256
+                },
+                "target": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                }
+              },
+              "required": [
+                "target",
+                "label"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "label"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "entered_head": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "files_changed": {
+                  "items": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "text",
+                    "x-lanes-max-bytes": 256
+                  },
+                  "maxItems": 64,
+                  "type": "array"
+                },
+                "files_read": {
+                  "items": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "text",
+                    "x-lanes-max-bytes": 256
+                  },
+                  "maxItems": 64,
+                  "type": "array"
+                },
+                "left_head": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "summary": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "bytes": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "digest": {
+                      "oneOf": [
+                        {
+                          "maxLength": 71,
+                          "minLength": 71,
+                          "type": "string",
+                          "x-lanes-alphabet": "payload-digest",
+                          "x-lanes-max-bytes": 71
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "inline": {
+                      "oneOf": [
+                        {
+                          "maxLength": 163840,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "text",
+                          "x-lanes-max-bytes": 163840
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "kind": {
+                      "enum": [
+                        "markdown",
+                        "diff_ref",
+                        "ansi_ref",
+                        "table",
+                        "reasoning_digest",
+                        "approval_prompt",
+                        "agent_card",
+                        "plan_card",
+                        "workflow_stage"
+                      ],
+                      "type": "string"
+                    },
+                    "part": {
+                      "enum": [
+                        "content",
+                        "ansi",
+                        "structured",
+                        "summary",
+                        "replacement",
+                        "rationale"
+                      ],
+                      "type": "string"
+                    },
+                    "truncated": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "part",
+                    "bytes",
+                    "digest",
+                    "inline",
+                    "truncated"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "left_head",
+                "entered_head",
+                "summary",
+                "files_read",
+                "files_changed"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "branch_summary"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "from_model": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "effort": {
+                          "oneOf": [
+                            {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "model": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        "pool": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        }
+                      },
+                      "required": [
+                        "pool",
+                        "model",
+                        "effort"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "lowered_to": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                },
+                "omitted": {
+                  "items": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 128
+                  },
+                  "maxItems": 64,
+                  "type": "array"
+                },
+                "reason": {
+                  "enum": [
+                    "reasoning_scope_changed",
+                    "model_changed",
+                    "engine_changed",
+                    "carry_over"
+                  ],
+                  "type": "string"
+                },
+                "to_model": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "effort": {
+                          "oneOf": [
+                            {
+                              "maxLength": 64,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "token",
+                              "x-lanes-max-bytes": 64
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "model": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        "pool": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        }
+                      },
+                      "required": [
+                        "pool",
+                        "model",
+                        "effort"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "omitted",
+                "reason",
+                "from_model",
+                "to_model",
+                "lowered_to"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "omission"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "bytes": {
+                  "oneOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "content": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "bytes": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "digest": {
+                          "oneOf": [
+                            {
+                              "maxLength": 71,
+                              "minLength": 71,
+                              "type": "string",
+                              "x-lanes-alphabet": "payload-digest",
+                              "x-lanes-max-bytes": 71
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "inline": {
+                          "oneOf": [
+                            {
+                              "maxLength": 163840,
+                              "minLength": 1,
+                              "type": "string",
+                              "x-lanes-alphabet": "text",
+                              "x-lanes-max-bytes": 163840
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "kind": {
+                          "enum": [
+                            "markdown",
+                            "diff_ref",
+                            "ansi_ref",
+                            "table",
+                            "reasoning_digest",
+                            "approval_prompt",
+                            "agent_card",
+                            "plan_card",
+                            "workflow_stage"
+                          ],
+                          "type": "string"
+                        },
+                        "part": {
+                          "enum": [
+                            "content",
+                            "ansi",
+                            "structured",
+                            "summary",
+                            "replacement",
+                            "rationale"
+                          ],
+                          "type": "string"
+                        },
+                        "truncated": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "part",
+                        "bytes",
+                        "digest",
+                        "inline",
+                        "truncated"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "digest": {
+                  "oneOf": [
+                    {
+                      "maxLength": 71,
+                      "minLength": 71,
+                      "type": "string",
+                      "x-lanes-alphabet": "payload-digest",
+                      "x-lanes-max-bytes": 71
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "exit_code": {
+                  "oneOf": [
+                    {
+                      "maximum": 9223372036854775807,
+                      "minimum": -9223372036854775808,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "handle": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "mime_class": {
+                  "oneOf": [
+                    {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 64
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "path": {
+                  "oneOf": [
+                    {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "text",
+                      "x-lanes-max-bytes": 256
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "source": {
+                  "oneOf": [
+                    {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "enum": [
+                    "committed",
+                    "unsaved",
+                    "missing",
+                    "altered"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "handle",
+                "state",
+                "path",
+                "mime_class",
+                "bytes",
+                "digest",
+                "source",
+                "exit_code",
+                "content"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "artifact"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -495,6 +2608,33 @@
           "type": "string",
           "x-lanes-alphabet": "token",
           "x-lanes-max-bytes": 128
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "request_class": {
+      "oneOf": [
+        {
+          "enum": [
+            "main",
+            "subagent",
+            "workflow",
+            "command",
+            "compaction",
+            "classifier",
+            "memory",
+            "title",
+            "summary",
+            "side_question",
+            "suggestion",
+            "recap",
+            "webfetch",
+            "probe",
+            "profile"
+          ],
+          "type": "string"
         },
         {
           "type": "null"
@@ -624,6 +2764,120 @@
       "type": "string",
       "x-lanes-alphabet": "token",
       "x-lanes-max-bytes": 128
+    },
+    "usage": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "request_id": {
+              "oneOf": [
+                {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "tokens": {
+              "additionalProperties": false,
+              "properties": {
+                "cache_read_tokens": {
+                  "oneOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "cache_write_tokens": {
+                  "oneOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "input_tokens": {
+                  "oneOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "output_tokens": {
+                  "oneOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "reasoning_tokens": {
+                  "oneOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "input_tokens",
+                "output_tokens",
+                "cache_read_tokens",
+                "cache_write_tokens",
+                "reasoning_tokens"
+              ],
+              "type": "object"
+            },
+            "turn_key": {
+              "oneOf": [
+                {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "tokens",
+            "request_id",
+            "turn_key"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -634,6 +2888,8 @@
     "engine",
     "requested_model",
     "served_model",
+    "request_class",
+    "usage",
     "started_at_unix_ms",
     "completed_at_unix_ms",
     "status",

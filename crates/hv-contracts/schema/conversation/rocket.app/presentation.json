@@ -1,0 +1,370 @@
+{
+  "kinds": [
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.edit",
+        "item.restore",
+        "item.fork_here",
+        "item.label",
+        "context.omit",
+        "context.replace",
+        "context.pin",
+        "context.restore"
+      ],
+      "body_kinds": [
+        "markdown"
+      ],
+      "compact": "message.role_first_line",
+      "kind": "message",
+      "pageable": [
+        "content"
+      ],
+      "risk_flags": false,
+      "statuses": [
+        "pending",
+        "running",
+        "completed",
+        "failed",
+        "interrupted",
+        "substituted"
+      ]
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "reasoning.expand",
+        "item.label"
+      ],
+      "body_kinds": [
+        "reasoning_digest",
+        "markdown"
+      ],
+      "compact": "reasoning.form_digest",
+      "kind": "reasoning",
+      "pageable": [
+        "content"
+      ],
+      "risk_flags": false,
+      "statuses": [
+        "pending",
+        "running",
+        "completed",
+        "interrupted"
+      ]
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.label",
+        "artifact.open",
+        "context.omit",
+        "context.replace",
+        "context.pin",
+        "context.restore"
+      ],
+      "body_kinds": [
+        "ansi_ref",
+        "table",
+        "markdown"
+      ],
+      "compact": "tool.summary_exit_duration",
+      "kind": "tool",
+      "pageable": [
+        "content",
+        "structured"
+      ],
+      "risk_flags": false,
+      "statuses": [
+        "pending",
+        "running",
+        "completed",
+        "failed",
+        "interrupted",
+        "refused",
+        "awaiting_approval"
+      ]
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.label"
+      ],
+      "body_kinds": [
+        "diff_ref"
+      ],
+      "compact": "file_change.path_added_removed",
+      "kind": "file_change",
+      "pageable": [
+        "content"
+      ],
+      "risk_flags": false,
+      "statuses": [
+        "pending",
+        "running",
+        "completed",
+        "failed",
+        "interrupted",
+        "refused",
+        "awaiting_approval"
+      ]
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "approval.answer"
+      ],
+      "body_kinds": [
+        "approval_prompt"
+      ],
+      "compact": "approval.summary_decision",
+      "kind": "approval",
+      "pageable": [],
+      "risk_flags": true,
+      "statuses": [
+        "awaiting_approval",
+        "awaiting_input",
+        "completed",
+        "refused",
+        "interrupted"
+      ]
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy"
+      ],
+      "body_kinds": [],
+      "compact": "error.message_code",
+      "kind": "error",
+      "pageable": [],
+      "risk_flags": false,
+      "statuses": [
+        "failed"
+      ]
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "pty.focus",
+        "pty.detach",
+        "pty.background",
+        "pty.reattach",
+        "pty.open_tile",
+        "item.label"
+      ],
+      "body_kinds": [
+        "ansi_ref"
+      ],
+      "compact": "pty_block.command_exit_duration",
+      "kind": "pty_block",
+      "pageable": [
+        "ansi"
+      ],
+      "risk_flags": false,
+      "statuses": [
+        "pending",
+        "running",
+        "completed",
+        "failed",
+        "interrupted"
+      ]
+    },
+    {
+      "actions": [
+        "item.expand",
+        "agent.open",
+        "agent.send",
+        "agent.wait",
+        "agent.interrupt",
+        "item.label"
+      ],
+      "body_kinds": [
+        "agent_card"
+      ],
+      "compact": "agent.role_owner_state",
+      "kind": "agent",
+      "pageable": [],
+      "risk_flags": false,
+      "statuses": [
+        "running",
+        "completed",
+        "failed"
+      ]
+    },
+    {
+      "actions": [
+        "item.expand",
+        "agent.open",
+        "workflow.resume",
+        "workflow.cancel",
+        "workflow.save"
+      ],
+      "body_kinds": [
+        "workflow_stage",
+        "reasoning_digest"
+      ],
+      "compact": "workflow_stage.name_state",
+      "kind": "workflow_stage",
+      "pageable": [],
+      "risk_flags": false,
+      "statuses": [
+        "pending",
+        "running",
+        "completed",
+        "failed",
+        "interrupted",
+        "awaiting_approval"
+      ]
+    },
+    {
+      "actions": [
+        "item.expand",
+        "plan.run",
+        "plan.edit",
+        "plan.save",
+        "plan.dismiss"
+      ],
+      "body_kinds": [
+        "plan_card"
+      ],
+      "compact": "plan.goal_stages",
+      "kind": "plan",
+      "pageable": [],
+      "risk_flags": false,
+      "statuses": [
+        "awaiting_input",
+        "completed",
+        "interrupted"
+      ]
+    },
+    {
+      "actions": [
+        "item.restore",
+        "item.fork_here",
+        "item.label"
+      ],
+      "body_kinds": [],
+      "compact": "checkpoint.reason_head",
+      "kind": "checkpoint",
+      "pageable": [],
+      "risk_flags": false,
+      "statuses": [
+        "completed"
+      ]
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.label"
+      ],
+      "body_kinds": [
+        "markdown"
+      ],
+      "compact": "compaction.span_tokens",
+      "kind": "compaction",
+      "pageable": [
+        "summary"
+      ],
+      "risk_flags": false,
+      "statuses": [
+        "running",
+        "completed",
+        "failed"
+      ]
+    },
+    {
+      "actions": [
+        "item.expand",
+        "context.restore"
+      ],
+      "body_kinds": [
+        "markdown"
+      ],
+      "compact": "context_edit.op_target",
+      "kind": "context_edit",
+      "pageable": [
+        "replacement"
+      ],
+      "risk_flags": false,
+      "statuses": [
+        "completed"
+      ]
+    },
+    {
+      "actions": [
+        "item.copy"
+      ],
+      "body_kinds": [],
+      "compact": "label.text",
+      "kind": "label",
+      "pageable": [],
+      "risk_flags": false,
+      "statuses": [
+        "completed"
+      ]
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy"
+      ],
+      "body_kinds": [
+        "markdown"
+      ],
+      "compact": "branch_summary.files",
+      "kind": "branch_summary",
+      "pageable": [
+        "summary"
+      ],
+      "risk_flags": false,
+      "statuses": [
+        "completed"
+      ]
+    },
+    {
+      "actions": [
+        "item.expand"
+      ],
+      "body_kinds": [],
+      "compact": "omission.reason_count",
+      "kind": "omission",
+      "pageable": [],
+      "risk_flags": false,
+      "statuses": [
+        "completed"
+      ]
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "artifact.open"
+      ],
+      "body_kinds": [
+        "markdown",
+        "ansi_ref",
+        "table"
+      ],
+      "compact": "artifact.path_state",
+      "kind": "artifact",
+      "pageable": [
+        "content"
+      ],
+      "risk_flags": false,
+      "statuses": [
+        "completed",
+        "failed"
+      ]
+    }
+  ],
+  "protocol": "rocket.app",
+  "version": 1
+}

@@ -26,13 +26,23 @@
 //!   edge reads (contracts §4), where the attempt descriptor arrives later;
 //! * [`ident`], bounded wire strings, lists and the identities every contract
 //!   shares (the lanes2 bounds and alphabets);
+//! * [`identity`], the [`identity::PrincipalRef`] that names a person,
+//!   device, machine or lane agent acting inside one organization, as the
+//!   service's `identity` module records it, and the [`identity::GrantSubject`]
+//!   a grant is for: a principal, a team or a workspace (hypervibe-service);
 //! * [`model`], model references, engine kinds, request classes and the other
 //!   contract enums the ports and protocols name;
+//! * [`installation`], the installation contracts (HV-INST-01): release set,
+//!   trust policy, installation policy, local installation, bootstrap
+//!   bindings, activation receipt, `doctor/1` and the setup outcome, plus
+//!   the owner migration contract (`hypervibe.migration/1`, installer
+//!   gate 3) in [`installation::migration`];
 //! * [`ports`], the small transport-neutral ports the Rocket! engine drives,
 //!   each a trait plus the plain values that cross it (A21, Rocket! plan
 //!   section 4): work, inference and the model catalog, policy,
 //!   capabilities, hooks, the generic inbox, session identity, the context
-//!   store, settings reads and instruction documents;
+//!   store, settings reads, instruction documents, the checkout owner and
+//!   the control store;
 //! * [`tools`], the native tool set's typed arguments, hand-written
 //!   schemas, native descriptors, request footprint, resolved effect and
 //!   typed results (PRD RKT-TL-1), feature-free so the node executor and
@@ -52,6 +62,8 @@ pub mod command;
 pub mod contribution;
 pub mod conversation;
 pub mod ident;
+pub mod identity;
+pub mod installation;
 pub mod model;
 pub mod money;
 pub mod ports;
