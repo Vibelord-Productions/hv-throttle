@@ -465,7 +465,7 @@ fn decision_fields_are_checked_against_the_options_on_decode() {
 
 #[test]
 fn error_reasons_are_sorted_unique_names() {
-    assert_eq!(ERROR_REASONS.len(), 26);
+    assert_eq!(ERROR_REASONS.len(), 28);
     for reason in ERROR_REASONS {
         assert!(Name::new(reason).is_ok(), "{reason}");
     }
