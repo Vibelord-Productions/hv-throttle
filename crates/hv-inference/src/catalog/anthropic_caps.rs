@@ -247,63 +247,64 @@ const OPUS_4_8: ModelCaps = ModelCaps {
 /// a catalogue published under an older value keeps that value.
 pub const MODEL_CAPS_VERSION: &str = "2026-11-08";
 
-/// One variant per row of the prefix table, named after the row's model-id
-/// prefix. The table is keyed by it, so a new row is a new variant, and every
-/// exhaustive `match` over `CapsRow` ([`effort_ladder`],
-/// [`forced_tool_choice_allowed`], [`row_caps`], and the catalogue's
-/// `ModelControls` builder, [`super::controls::row_cells`]) fails to compile
-/// until it covers that row (BEY-7522 plan, graft 8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CapsRow {
-    /// `claude-opus-5`: dated variants and, by longest prefix, `claude-opus-5-5`.
-    Opus5,
-    /// `claude-opus-4-8`.
-    Opus4_8,
-    /// `claude-opus-4-7`.
-    Opus4_7,
-    /// `claude-opus-4`: 4.0 through 4.6 (4-1, 4-5, 4-6, dated variants).
-    Opus4,
-    /// `claude-sonnet-5`.
-    Sonnet5,
-    /// `claude-sonnet-4`: the 4.x Sonnet line, legacy semantics.
-    Sonnet4,
-    /// `claude-fable-5-1`.
-    Fable5_1,
-    /// `claude-fable-5`.
-    Fable5,
-    /// `claude-mythos-5`.
-    Mythos5,
-    /// `claude-haiku`.
-    Haiku,
-    /// `claude-3-5-haiku`.
-    Claude3_5Haiku,
-    /// `claude-3-haiku`.
-    Claude3Haiku,
-    /// `claude-3`: the remaining claude-3-* (opus/sonnet legacy line).
-    Claude3,
+/// Generates [`CapsRow`] and `TABLE` from one row list
+/// (`Variant => "prefix", CAPS;`), so a variant cannot exist without its table
+/// row, nor a row without its variant: the exhaustiveness guard holds at the
+/// source, not only in a test (BEY-7522 plan, graft 8).
+macro_rules! caps_rows {
+    ($($(#[$attr:meta])* $row:ident => $prefix:literal, $caps:ident;)+) => {
+        /// One variant per row of the prefix table, generated with the table from
+        /// one list. A new row is a new variant, so every exhaustive `match` over
+        /// `CapsRow` ([`effort_ladder`], [`forced_tool_choice_allowed`], and the
+        /// catalogue's `ModelControls` builder,
+        /// [`super::controls::row_cells`]) fails to compile until it covers
+        /// that row.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum CapsRow {
+            $(
+                #[doc = concat!("`", $prefix, "`.")]
+                $(#[$attr])*
+                $row,
+            )+
+        }
+
+        /// The prefix table, keyed by [`CapsRow`]. Longest matching prefix wins,
+        /// so keep more specific rows alongside their generic family prefix
+        /// (`claude-opus-4-8` vs `claude-opus-4`) — ORDER in the list does not
+        /// matter.
+        const TABLE: &[(CapsRow, &str, ModelCaps)] = &[$((CapsRow::$row, $prefix, $caps)),+];
+
+        /// The cells of `row`: the [`ModelCaps`] its table row carries,
+        /// generated from the same list, so it cannot disagree with `TABLE`.
+        /// The catalogue's `ModelControls` builder reads a row's cells
+        /// through it.
+        pub const fn row_caps(row: CapsRow) -> ModelCaps {
+            match row {
+                $(CapsRow::$row => $caps,)+
+            }
+        }
+    };
 }
 
-/// The prefix table, keyed by [`CapsRow`]. Longest matching prefix wins, so
-/// keep more specific rows alongside their generic family prefix
-/// (`claude-opus-4-8` vs `claude-opus-4`) — ORDER in this array does not
-/// matter.
-const TABLE: &[(CapsRow, &str, ModelCaps)] = &[
-    (CapsRow::Opus5, "claude-opus-5", OPUS_5),
-    (CapsRow::Opus4_8, "claude-opus-4-8", OPUS_4_8),
-    (CapsRow::Opus4_7, "claude-opus-4-7", GEN_4_7),
-    // 4.0 through 4.6 (4-1, 4-5, 4-6, dated variants) — legacy semantics.
-    (CapsRow::Opus4, "claude-opus-4", LEGACY_4_6),
-    (CapsRow::Sonnet5, "claude-sonnet-5", SONNET_5),
-    (CapsRow::Sonnet4, "claude-sonnet-4", LEGACY_4_6),
-    (CapsRow::Fable5_1, "claude-fable-5-1", ALWAYS_ON_5),
-    (CapsRow::Fable5, "claude-fable-5", ALWAYS_ON_5),
-    (CapsRow::Mythos5, "claude-mythos-5", ALWAYS_ON_5),
-    (CapsRow::Haiku, "claude-haiku", HAIKU),
-    (CapsRow::Claude3_5Haiku, "claude-3-5-haiku", HAIKU),
-    (CapsRow::Claude3Haiku, "claude-3-haiku", HAIKU),
-    // Remaining claude-3-* (opus/sonnet legacy line).
-    (CapsRow::Claude3, "claude-3", LEGACY_4_6),
-];
+caps_rows! {
+    /// Dated variants and, by longest prefix, `claude-opus-5-5`.
+    Opus5 => "claude-opus-5", OPUS_5;
+    Opus4_8 => "claude-opus-4-8", OPUS_4_8;
+    Opus4_7 => "claude-opus-4-7", GEN_4_7;
+    /// 4.0 through 4.6 (4-1, 4-5, 4-6, dated variants) — legacy semantics.
+    Opus4 => "claude-opus-4", LEGACY_4_6;
+    Sonnet5 => "claude-sonnet-5", SONNET_5;
+    /// The 4.x Sonnet line, legacy semantics.
+    Sonnet4 => "claude-sonnet-4", LEGACY_4_6;
+    Fable5_1 => "claude-fable-5-1", ALWAYS_ON_5;
+    Fable5 => "claude-fable-5", ALWAYS_ON_5;
+    Mythos5 => "claude-mythos-5", ALWAYS_ON_5;
+    Haiku => "claude-haiku", HAIKU;
+    Claude3_5Haiku => "claude-3-5-haiku", HAIKU;
+    Claude3Haiku => "claude-3-haiku", HAIKU;
+    /// Remaining claude-3-* (opus/sonnet legacy line).
+    Claude3 => "claude-3", LEGACY_4_6;
+}
 
 /// The table row `model` resolves to: the longest matching prefix, or `None`.
 fn resolve(model: &str) -> Option<&'static (CapsRow, &'static str, ModelCaps)> {
@@ -327,23 +328,6 @@ pub fn model_caps(model: &str) -> ModelCaps {
 /// a catalogue source.
 pub fn caps_row(model: &str) -> Option<CapsRow> {
     resolve(model).map(|(row, _, _)| *row)
-}
-
-/// The cells of `row`: the same [`ModelCaps`] the prefix table keys by `row`.
-/// An exhaustive `match`, so a new [`CapsRow`] fails to compile here until it
-/// names its cells; `row_caps_agree_with_the_table` holds every arm equal to
-/// the table row it keys. The catalogue's `ModelControls` builder reads a
-/// row's cells through it.
-pub const fn row_caps(row: CapsRow) -> ModelCaps {
-    match row {
-        CapsRow::Opus5 => OPUS_5,
-        CapsRow::Opus4_8 => OPUS_4_8,
-        CapsRow::Opus4_7 => GEN_4_7,
-        CapsRow::Opus4 | CapsRow::Sonnet4 | CapsRow::Claude3 => LEGACY_4_6,
-        CapsRow::Sonnet5 => SONNET_5,
-        CapsRow::Fable5_1 | CapsRow::Fable5 | CapsRow::Mythos5 => ALWAYS_ON_5,
-        CapsRow::Haiku | CapsRow::Claude3_5Haiku | CapsRow::Claude3Haiku => HAIKU,
-    }
 }
 
 /// The ≤4.6 ladder and Opus 5's: `xhigh` is absent (see [`effort_ladder`]).
@@ -1355,9 +1339,10 @@ mod tests {
 
     #[test]
     fn every_table_row_is_named_by_caps_row() {
-        // Exhaustive: a new CapsRow variant fails to compile here until it
-        // names its prefix, and a new TABLE row needs a new variant because
-        // the table is keyed by it.
+        // Exhaustive, no wildcard: a row added to `caps_rows!` adds its variant,
+        // which fails to compile here (and in every other match over CapsRow)
+        // until it names its prefix. A variant cannot be declared without its
+        // TABLE row: both come from the one list.
         fn named(row: CapsRow) -> &'static str {
             match row {
                 CapsRow::Opus5 => "claude-opus-5",
@@ -1375,29 +1360,14 @@ mod tests {
                 CapsRow::Claude3 => "claude-3",
             }
         }
-        let rows = [
-            CapsRow::Opus5,
-            CapsRow::Opus4_8,
-            CapsRow::Opus4_7,
-            CapsRow::Opus4,
-            CapsRow::Sonnet5,
-            CapsRow::Sonnet4,
-            CapsRow::Fable5_1,
-            CapsRow::Fable5,
-            CapsRow::Mythos5,
-            CapsRow::Haiku,
-            CapsRow::Claude3_5Haiku,
-            CapsRow::Claude3Haiku,
-            CapsRow::Claude3,
-        ];
-        assert_eq!(TABLE.len(), rows.len(), "one TABLE row per CapsRow");
-        for row in rows {
-            let keyed: Vec<_> = TABLE.iter().filter(|(key, _, _)| *key == row).collect();
-            assert_eq!(keyed.len(), 1, "{row:?} keys exactly one TABLE row");
-            let (_, prefix, caps) = keyed[0];
-            assert_eq!(*prefix, named(row), "{row:?} names its own prefix");
+        let mut keys = std::collections::HashSet::new();
+        let mut prefixes = std::collections::HashSet::new();
+        for (row, prefix, caps) in TABLE {
+            assert!(keys.insert(*row), "{row:?} keys exactly one TABLE row");
+            assert!(prefixes.insert(*prefix), "{prefix} is one row's prefix");
+            assert_eq!(*prefix, named(*row), "{row:?} names its own prefix");
             // A row's own prefix resolves to that row and its cells.
-            assert_eq!(caps_row(prefix), Some(row), "{prefix}");
+            assert_eq!(caps_row(prefix), Some(*row), "{prefix}");
             assert_eq!(model_caps(prefix), *caps, "{prefix}");
         }
         // Longest prefix: specific rows beat their family row.
