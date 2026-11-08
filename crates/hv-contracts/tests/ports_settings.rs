@@ -34,7 +34,11 @@ fn trait_methods(source: &str, name: &str) -> Vec<String> {
 fn write_methods(source: &str, name: &str) -> Vec<String> {
     trait_methods(source, name)
         .into_iter()
-        .filter(|method| WRITE_PREFIXES.iter().any(|prefix| method.starts_with(prefix)))
+        .filter(|method| {
+            WRITE_PREFIXES
+                .iter()
+                .any(|prefix| method.starts_with(prefix))
+        })
         .collect()
 }
 

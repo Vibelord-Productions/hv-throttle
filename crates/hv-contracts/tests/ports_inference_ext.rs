@@ -199,7 +199,10 @@ fn attempt_owner_missing_reads_unattributed() {
     let names: Vec<String> = owners.iter().map(variant_name).collect();
     assert_eq!(names, list("attempt.owner", "values"));
     let missing = contract_values::values()["attempt.owner"]["missing"].clone();
-    assert_eq!(Value::from(variant_name(&AttemptOwner::Unattributed)), missing);
+    assert_eq!(
+        Value::from(variant_name(&AttemptOwner::Unattributed)),
+        missing
+    );
     for owner in owners.into_iter().chain([AttemptOwner::Unattributed]) {
         let json = serde_json::to_string(&owner).unwrap();
         assert_eq!(serde_json::from_str::<AttemptOwner>(&json).unwrap(), owner);
@@ -275,7 +278,10 @@ fn cache_intent_check() {
 #[test]
 fn no_realization_field_in_the_request() {
     let request = serde_json::to_value(full_request()).unwrap();
-    assert_eq!(forbidden_keys(&request, REALIZATION_KEYS), Vec::<String>::new());
+    assert_eq!(
+        forbidden_keys(&request, REALIZATION_KEYS),
+        Vec::<String>::new()
+    );
 
     let outcome = InferenceOutcome {
         served_model: model(),
@@ -310,12 +316,18 @@ fn no_realization_field_in_the_request() {
         turn_key: Some("turn-1".to_owned()),
     };
     let outcome = serde_json::to_value(&outcome).unwrap();
-    assert_eq!(forbidden_keys(&outcome, REALIZATION_KEYS), Vec::<String>::new());
+    assert_eq!(
+        forbidden_keys(&outcome, REALIZATION_KEYS),
+        Vec::<String>::new()
+    );
     let event = serde_json::to_value(InferenceEvent::Completed(
         serde_json::from_value(outcome).unwrap(),
     ))
     .unwrap();
-    assert_eq!(forbidden_keys(&event, REALIZATION_KEYS), Vec::<String>::new());
+    assert_eq!(
+        forbidden_keys(&event, REALIZATION_KEYS),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -323,14 +335,20 @@ fn the_realization_detector_catches_a_planted_key() {
     let mut request = serde_json::to_value(full_request()).unwrap();
     request["cache_intent"]["ttl_s"] = Value::from(3600);
     request["attribution"]["account"] = Value::from("acct-1");
-    assert_eq!(forbidden_keys(&request, REALIZATION_KEYS), ["account", "ttl_s"]);
+    assert_eq!(
+        forbidden_keys(&request, REALIZATION_KEYS),
+        ["account", "ttl_s"]
+    );
 }
 
 #[test]
 fn the_full_request_round_trips() {
     let request = full_request();
     let json = serde_json::to_string(&request).unwrap();
-    assert_eq!(serde_json::from_str::<InferenceRequest>(&json).unwrap(), request);
+    assert_eq!(
+        serde_json::from_str::<InferenceRequest>(&json).unwrap(),
+        request
+    );
 }
 
 #[test]

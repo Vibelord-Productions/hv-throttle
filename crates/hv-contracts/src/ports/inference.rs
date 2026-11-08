@@ -272,18 +272,18 @@ impl CacheIntent {
         if self.segment_revisions.len() != segments || self.stability_class.len() != segments {
             return Err(CacheIntentError::LengthMismatch);
         }
-        if self.block_boundaries.windows(2).any(|pair| pair[0] >= pair[1]) {
+        if self
+            .block_boundaries
+            .windows(2)
+            .any(|pair| pair[0] >= pair[1])
+        {
             return Err(CacheIntentError::BoundaryOrder);
         }
-        if let Some(boundary) = self
-            .block_boundaries
-            .iter()
-            .find(|boundary| {
-                usize::try_from(**boundary)
-                    .ok()
-                    .is_none_or(|index| index >= segments)
-            })
-        {
+        if let Some(boundary) = self.block_boundaries.iter().find(|boundary| {
+            usize::try_from(**boundary)
+                .ok()
+                .is_none_or(|index| index >= segments)
+        }) {
             return Err(CacheIntentError::BoundaryOutOfRange(*boundary));
         }
         let first_volatile = self

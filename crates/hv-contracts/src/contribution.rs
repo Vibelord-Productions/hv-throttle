@@ -113,10 +113,7 @@ impl Tier {
                     | K::Roles
                     | K::Ratings
             ),
-            Tier::Script => matches!(
-                kind,
-                K::Command | K::Tool | K::Hook | K::SelectorPreference
-            ),
+            Tier::Script => matches!(kind, K::Command | K::Tool | K::Hook | K::SelectorPreference),
             Tier::Process => matches!(kind, K::Tool | K::Engine | K::Panel),
             Tier::Wasm => false,
         }
@@ -231,9 +228,8 @@ fn is_id_segment(segment: &str) -> bool {
     chars
         .next()
         .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && chars.all(|c| {
-            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-')
-        })
+        && chars
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
 }
 
 /// Check a namespaced id, `<package>/<name>`.
@@ -354,7 +350,11 @@ pub struct CommandContribution {
 impl CommandContribution {
     /// Check the slash word and the ActionId.
     pub fn check(&self) -> Result<(), ContributionError> {
-        let word = self.slash.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        let word = self
+            .slash
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase())
             && self
                 .slash
                 .chars()

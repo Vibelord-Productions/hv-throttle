@@ -15,7 +15,8 @@ use serde_json::Value;
 
 /// The `values` member of the committed fixture.
 pub fn values() -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rocket-contract-values.json");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rocket-contract-values.json");
     let text = fs::read_to_string(path).expect("read the contract-values fixture");
     let document: Value = serde_json::from_str(&text).expect("the fixture is JSON");
     assert_eq!(

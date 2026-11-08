@@ -104,7 +104,10 @@ fn references_are_tagged_by_kind() {
         json,
         serde_json::json!({ "kind": "alias", "value": "brisk-amber-lantern" })
     );
-    assert_eq!(serde_json::from_value::<SessionRef>(json).unwrap(), reference);
+    assert_eq!(
+        serde_json::from_value::<SessionRef>(json).unwrap(),
+        reference
+    );
     let planted = serde_json::json!({ "kind": "alias", "value": "@board.slug" });
     assert!(serde_json::from_value::<SessionRef>(planted).is_err());
 }

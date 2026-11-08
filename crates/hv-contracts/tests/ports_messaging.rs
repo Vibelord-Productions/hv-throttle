@@ -49,7 +49,10 @@ fn a_session_alias_or_native_id_is_never_a_lane_address() {
 fn lane_addresses_decode_through_their_grammar() {
     let address: LaneAddress = serde_json::from_str("\"@hypervibe.rocket\"").unwrap();
     assert_eq!(address.as_str(), "hypervibe.rocket");
-    assert_eq!(serde_json::to_string(&address).unwrap(), "\"hypervibe.rocket\"");
+    assert_eq!(
+        serde_json::to_string(&address).unwrap(),
+        "\"hypervibe.rocket\""
+    );
     assert!(serde_json::from_str::<LaneAddress>("\"brisk-amber-lantern\"").is_err());
 }
 
@@ -104,5 +107,8 @@ fn the_inbox_result_is_tagged_by_outcome() {
         expected_native_generation: Generation(1),
     };
     let json = serde_json::to_string(&delivery).unwrap();
-    assert_eq!(serde_json::from_str::<InboxDelivery>(&json).unwrap(), delivery);
+    assert_eq!(
+        serde_json::from_str::<InboxDelivery>(&json).unwrap(),
+        delivery
+    );
 }
