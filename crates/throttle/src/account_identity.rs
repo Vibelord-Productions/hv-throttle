@@ -20,100 +20,29 @@
 //!   absent email) map to non-joinable states, never to a joinable `""`
 //!   key that would merge every unidentified account.
 //!
+//! The pure keys, [`KeyRank`] and [`PhysicalAccountKey`] with the email-witness
+//! digest, live in `hv_contracts::account_identity` (HVT-EDGE-03) and are
+//! re-exported here at their old paths. This module supplies the Codex
+//! credential digest to [`PhysicalAccountKey::codex_credential`] through
+//! [`CodexPhysicalCredential`] and keeps the evidence states and classifiers.
+//!
 //! Everything here is pure: no clock reads (`now_ms` is an input, per the
 //! `throttle_base::clock` rule), no I/O, and no serving decision.
 
 use crate::credential::Credential;
 use crate::oauth::OAuthCredential;
 use crate::state::{CodexAuthFreshness, CodexLimitSignal};
-use sha2::{Digest, Sha256};
 
-/// How strongly a physical-account key asserts identity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeyRank {
-    /// Establishes physical identity: equal keys ARE one account.
-    Authority,
-    /// Proposes identity: equal keys group aliases for review but never
-    /// force an entitlement merge — one email can own many organizations.
-    Witness,
-}
+pub use hv_contracts::account_identity::{CodexPhysicalCredential, KeyRank, PhysicalAccountKey};
 
-/// Provider-tagged physical-account key. Variants never compare equal
-/// across providers, so a Kimi user id can never join a Codex digest.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum PhysicalAccountKey {
-    /// Codex: `codex_resources::physical_credential_key` verbatim —
-    /// domain-separated SHA-256, workspace id preferred (authority).
-    CodexCredential(String),
-    /// Anthropic: domain-separated digest of the normalized OAuth email.
-    /// WITNESS rank only — see [`KeyRank::Witness`].
-    AnthropicEmailWitness(String),
-    /// Kimi: the provider-asserted `/usages` `user.userId` (authority).
-    KimiUserId(String),
-}
-
-impl PhysicalAccountKey {
-    /// The Codex authority key: the existing physical-credential digest,
-    /// consumed verbatim so this module and the resource inventory can
-    /// never disagree about which credentials are one account.
-    pub fn codex_credential(credential: &OAuthCredential) -> Self {
-        Self::CodexCredential(crate::codex_resources::physical_credential_key(credential))
-    }
-
-    /// Witness key from an OAuth email. Normalization is trim plus ASCII
-    /// lowercase; an empty or whitespace-only email yields `None` — a
-    /// missing label must never become a joinable key. Only the
-    /// domain-separated digest leaves this function, mirroring the codex
-    /// key's redaction posture: the raw address never appears in a key.
-    pub fn anthropic_email_witness(email: &str) -> Option<Self> {
-        let normalized = email.trim().to_ascii_lowercase();
-        if normalized.is_empty() {
-            return None;
-        }
-        let mut digest = Sha256::new();
-        digest.update(b"throttle/account-identity/email-witness/v1\0");
-        digest.update(normalized.as_bytes());
-        let encoded = hex::encode(digest.finalize());
-        Some(Self::AnthropicEmailWitness(format!(
-            "email-{}",
-            &encoded[..24]
-        )))
-    }
-
-    /// Authority key from the Kimi provider-asserted user id. An empty or
-    /// whitespace-only id — the serde-default an omitted `user.userId`
-    /// produces through `#[serde(default)]` — yields `None`: a joinable
-    /// `""` key would merge every account whose payload omitted identity.
-    pub fn kimi_user_id(user_id: &str) -> Option<Self> {
-        let trimmed = user_id.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        Some(Self::KimiUserId(trimmed.to_owned()))
-    }
-
-    pub fn rank(&self) -> KeyRank {
-        match self {
-            Self::CodexCredential(_) | Self::KimiUserId(_) => KeyRank::Authority,
-            Self::AnthropicEmailWitness(_) => KeyRank::Witness,
-        }
-    }
-
-    /// Stable kind token (the future `/status` `physical_account.kind`).
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Self::CodexCredential(_) => "codex-credential",
-            Self::AnthropicEmailWitness(_) => "anthropic-email-witness",
-            Self::KimiUserId(_) => "kimi-user-id",
-        }
-    }
-
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::CodexCredential(key)
-            | Self::AnthropicEmailWitness(key)
-            | Self::KimiUserId(key) => key,
-        }
+/// The Codex authority key's digest: the resource inventory's
+/// `codex_resources::physical_credential_key`, which
+/// [`PhysicalAccountKey::codex_credential`] consumes verbatim, so the
+/// identity key and the inventory can never disagree about which credentials
+/// are one account.
+impl CodexPhysicalCredential for OAuthCredential {
+    fn physical_credential_key(&self) -> String {
+        crate::codex_resources::physical_credential_key(self)
     }
 }
 
@@ -405,42 +334,6 @@ mod tests {
             "/tests/fixtures/provider/kimi/usages-2026-07-29.body.json"
         ))
         .expect("corpus kimi capture readable")
-    }
-
-    #[test]
-    fn email_witness_normalizes_and_never_keys_an_empty_label() {
-        let upper = PhysicalAccountKey::anthropic_email_witness(" Owner@Example.com ");
-        let lower = PhysicalAccountKey::anthropic_email_witness("owner@example.com");
-        assert_eq!(upper, lower, "trim + ASCII lowercase normalization");
-        assert!(upper.is_some());
-        assert_ne!(
-            lower,
-            PhysicalAccountKey::anthropic_email_witness("other@example.com"),
-            "different emails, different witnesses"
-        );
-        assert_eq!(PhysicalAccountKey::anthropic_email_witness(""), None);
-        assert_eq!(PhysicalAccountKey::anthropic_email_witness("   "), None);
-        // The raw address never appears in the key.
-        let key = lower.expect("witness key");
-        assert!(!key.as_str().contains("owner") && !key.as_str().contains('@'));
-        assert_eq!(key.rank(), KeyRank::Witness, "email never ranks authority");
-    }
-
-    #[test]
-    fn empty_kimi_user_id_never_forms_a_joinable_key() {
-        assert_eq!(PhysicalAccountKey::kimi_user_id(""), None);
-        assert_eq!(PhysicalAccountKey::kimi_user_id("  "), None);
-        assert!(PhysicalAccountKey::kimi_user_id("d9cj462e0m7fofju0p1g").is_some());
-    }
-
-    #[test]
-    fn keys_never_join_across_providers() {
-        let kimi = PhysicalAccountKey::KimiUserId("same-string".to_owned());
-        let codex = PhysicalAccountKey::CodexCredential("same-string".to_owned());
-        let witness = PhysicalAccountKey::AnthropicEmailWitness("same-string".to_owned());
-        assert_ne!(kimi, codex);
-        assert_ne!(kimi, witness);
-        assert_ne!(codex, witness);
     }
 
     #[test]
