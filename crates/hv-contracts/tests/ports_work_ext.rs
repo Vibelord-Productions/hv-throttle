@@ -670,7 +670,11 @@ fn submission_is_idempotent_by_the_scoped_operation_and_its_payload() {
 
     let mut work = Ledger::default();
     the_retry_contract(&mut work, &spec, &changed);
-    assert_eq!(work.ran, [spec.clone()], "the attempt ran once");
+    assert_eq!(
+        work.ran,
+        std::slice::from_ref(&spec),
+        "the attempt ran once"
+    );
 
     // A retry that changes only the effect (the working directory) is a
     // changed payload too.
