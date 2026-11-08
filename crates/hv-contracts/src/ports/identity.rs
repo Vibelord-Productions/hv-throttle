@@ -1,0 +1,283 @@
+//! Session identity, aliases and the session registry port (PRD section
+//! 5B.19, RKT-CM-8, T10; harness model HC-5 item 7).
+//!
+//! Three identities are never conflated: the native session id the harness
+//! mints, the registry's session ULID, and the generated three-word alias.
+//! Aliases and ULIDs are minted only by the registry owner, `hv-control`
+//! (`docs/implementation/port-architecture/rocket.md` section 5; T10 names
+//! the context plane's registry as today's minting authority). The engine
+//! registers through [`SessionRegistryPort`] and observes; it never mints.
+//! With the registry disabled the engine runs with the native id only.
+//!
+//! Observations are metadata only (DM-SESSION-OBSERVATION, T10): no
+//! [`SessionObservation`] field can carry content.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::ident::Generation;
+use crate::ports::GrammarError;
+use crate::ports::messaging::LaneAddress;
+
+/// The prefix of a Rocket! native session id.
+const NATIVE_PREFIX: &str = "rk_";
+/// The Crockford base32 characters of a ULID body.
+const ULID_CHARS: usize = 26;
+/// The shortest and longest word of a session alias.
+const ALIAS_WORD_CHARS: std::ops::RangeInclusive<usize> = 3..=12;
+/// The words of a session alias.
+const ALIAS_WORDS: usize = 3;
+/// The longest custom session name, in characters (PRD section 5B.19).
+const CUSTOM_NAME_MAX_CHARS: usize = 64;
+
+/// Whether `c` is an uppercase Crockford base32 character: a digit or an
+/// uppercase letter other than I, L, O and U.
+fn is_crockford(c: char) -> bool {
+    c.is_ascii_digit() || (c.is_ascii_uppercase() && !matches!(c, 'I' | 'L' | 'O' | 'U'))
+}
+
+fn is_crockford_body(text: &str) -> bool {
+    text.len() == ULID_CHARS && text.chars().all(is_crockford)
+}
+
+macro_rules! grammar_string {
+    ($(#[$meta:meta])* $name:ident, $grammar:literal, $check:expr) => {
+        $(#[$meta])*
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(String);
+
+        impl $name {
+            /// Parse a value, refusing any spelling outside the grammar.
+            pub fn parse(text: &str) -> Result<$name, GrammarError> {
+                let check: fn(&str) -> bool = $check;
+                if check(text) {
+                    Ok($name(text.to_owned()))
+                } else {
+                    Err(GrammarError { grammar: $grammar })
+                }
+            }
+
+            /// The value as text.
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = GrammarError;
+
+            fn try_from(text: String) -> Result<Self, GrammarError> {
+                $name::parse(&text)
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(value: $name) -> String {
+                value.0
+            }
+        }
+    };
+}
+
+grammar_string! {
+    /// Rocket!'s native session id: `rk_` followed by 26 Crockford base32
+    /// characters (uppercase digits and letters without I, L, O, U), 29
+    /// bytes, in the lanes2 `token` alphabet. This is the registered grammar
+    /// of PRD RKT-CM-8, `^rk_[0-9A-HJKMNP-TV-Z]{26}$`; Throttle's
+    /// `validate_native_id` (T-ASK-4) is asked to adopt the same expression.
+    /// The composition root mints it from time and entropy; the engine only
+    /// validates it.
+    ///
+    /// ```
+    /// use hv_contracts::ports::identity::NativeSessionId;
+    ///
+    /// assert!(NativeSessionId::parse("rk_01JC3X9V8Q7M5N4P2R1T0W6YZA").is_ok());
+    /// assert!(NativeSessionId::parse("rk_01jc3x9v8q7m5n4p2r1t0w6yza").is_err());
+    /// ```
+    NativeSessionId,
+    "native session id",
+    |text| text
+        .strip_prefix(NATIVE_PREFIX)
+        .is_some_and(is_crockford_body)
+}
+
+grammar_string! {
+    /// The registry's session ULID: 26 uppercase Crockford base32
+    /// characters. Minted by `hv-control` only.
+    SessionUlid,
+    "session ULID",
+    is_crockford_body
+}
+
+grammar_string! {
+    /// The generated three-word session alias, `word-word-word`: lowercase
+    /// ASCII letters, each word 3 to 12 of them. Minted by `hv-control` only.
+    SessionAlias,
+    "session alias",
+    |text| {
+        let words: Vec<&str> = text.split('-').collect();
+        words.len() == ALIAS_WORDS
+            && words.iter().all(|word| {
+                ALIAS_WORD_CHARS.contains(&word.len())
+                    && word.chars().all(|c| c.is_ascii_lowercase())
+            })
+    }
+}
+
+grammar_string! {
+    /// A name a person chose for a session, unique among the principal's
+    /// sessions (PRD section 5B.19): 1 to 64 characters, no control
+    /// character, no leading `@` (which marks a lane address).
+    CustomName,
+    "custom session name",
+    |text| {
+        let count = text.chars().count();
+        (1..=CUSTOM_NAME_MAX_CHARS).contains(&count)
+            && !text.starts_with('@')
+            && !text.chars().any(char::is_control)
+    }
+}
+
+/// What the engine registers when a session starts (launcher-first
+/// registration, T10).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRegistration {
+    /// The native session id the composition root minted.
+    pub native_session_id: NativeSessionId,
+    /// The harness, from the closed harness enum (PRD RKT-LN-10).
+    pub harness: String,
+    /// The Lanes workspace, when the session is embedded.
+    pub workspace: Option<String>,
+    /// The registered lane address, when embedded (PRD RKT-LN-2). Metadata
+    /// only.
+    pub lane: Option<LaneAddress>,
+    /// A compatibility child's parent (PRD RKT-LN-11). A child is recorded
+    /// as an engine binding; no alias is minted for it.
+    pub parent: Option<NativeSessionId>,
+    /// The name a person asked for.
+    pub custom_name: Option<CustomName>,
+}
+
+/// What the registry answered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionIdentity {
+    /// The native session id.
+    pub native_session_id: NativeSessionId,
+    /// The registry's ULID; `None` when the registry is disabled.
+    pub session_ulid: Option<SessionUlid>,
+    /// The alias; `None` when the registry is disabled or has not minted
+    /// one.
+    pub alias: Option<SessionAlias>,
+}
+
+/// A reference to a session, as a person or a command names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
+pub enum SessionRef {
+    /// A native session id.
+    Native(NativeSessionId),
+    /// A registry ULID.
+    Ulid(SessionUlid),
+    /// A generated alias.
+    Alias(SessionAlias),
+    /// One word of an alias.
+    Word(String),
+    /// A custom name.
+    Name(CustomName),
+}
+
+/// A resolved session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolvedSession {
+    /// Its identities.
+    pub identity: SessionIdentity,
+    /// Whether another process holds it live. Resuming a live session is
+    /// refused `session_live` (RKT-ASK-12).
+    pub live_elsewhere: bool,
+}
+
+/// A metadata-only observation of a session (DM-SESSION-OBSERVATION, T10).
+/// It has no field for content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionObservation {
+    /// The session.
+    pub native_session_id: NativeSessionId,
+    /// The engine generation.
+    pub generation: Generation,
+    /// What happened.
+    pub kind: ObservationKind,
+    /// When, as the caller's time.
+    pub at_unix_ms: u64,
+}
+
+/// What an observation reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObservationKind {
+    /// The session started.
+    Started,
+    /// The session resumed.
+    Resumed,
+    /// A turn started.
+    TurnStarted,
+    /// A turn ended.
+    TurnCompleted,
+    /// The session ended.
+    Ended,
+}
+
+/// Why the registry refused.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum IdentityError {
+    /// The registry is disabled. `rocket exec` maps it to the exit reason
+    /// `registry_disabled`.
+    #[error("registry disabled")]
+    RegistryDisabled,
+    /// The custom name is taken (contract value `exec.exit_reasons`,
+    /// `session_name_taken`).
+    #[error("session name taken")]
+    SessionNameTaken,
+    /// No such session.
+    #[error("session not found")]
+    NotFound,
+    /// The session is live elsewhere (`session_live`).
+    #[error("session live")]
+    Live,
+    /// The registry cannot be reached, or answered something the engine
+    /// refuses.
+    #[error("registry unavailable: {reason}")]
+    Unavailable {
+        /// Why, for a person.
+        reason: String,
+    },
+}
+
+/// The session registry port. The registry mints ULIDs and aliases; the
+/// engine registers once, observes, and resolves references.
+pub trait SessionRegistryPort {
+    /// Register a session. A disabled registry answers
+    /// [`IdentityError::RegistryDisabled`].
+    fn register(
+        &mut self,
+        registration: SessionRegistration,
+    ) -> Result<SessionIdentity, IdentityError>;
+
+    /// Record one metadata-only observation.
+    fn observe(&mut self, observation: SessionObservation) -> Result<(), IdentityError>;
+
+    /// Resolve a reference to a session.
+    fn resolve(&self, reference: &SessionRef) -> Result<ResolvedSession, IdentityError>;
+}
