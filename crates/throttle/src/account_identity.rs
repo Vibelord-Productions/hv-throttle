@@ -35,12 +35,18 @@ use crate::state::{CodexAuthFreshness, CodexLimitSignal};
 
 pub use hv_contracts::account_identity::{CodexPhysicalCredential, KeyRank, PhysicalAccountKey};
 
+/// The owner type of throttle's [`CodexPhysicalCredential`] impl.
+/// `OAuthCredential` is defined in `throttle-providers` and the digest here,
+/// so the impl is coherent only through a type this crate owns. No caller
+/// names it: `PhysicalAccountKey::codex_credential` infers it.
+pub enum InventoryDigest {}
+
 /// The Codex authority key's digest: the resource inventory's
 /// `codex_resources::physical_credential_key`, which
 /// [`PhysicalAccountKey::codex_credential`] consumes verbatim, so the
 /// identity key and the inventory can never disagree about which credentials
 /// are one account.
-impl CodexPhysicalCredential for OAuthCredential {
+impl CodexPhysicalCredential<InventoryDigest> for OAuthCredential {
     fn physical_credential_key(&self) -> String {
         crate::codex_resources::physical_credential_key(self)
     }

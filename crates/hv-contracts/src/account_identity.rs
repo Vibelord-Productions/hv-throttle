@@ -37,11 +37,17 @@ pub enum KeyRank {
 ///
 /// The digest is `codex_resources::physical_credential_key` in `throttle`
 /// (domain-separated SHA-256, workspace id preferred), the same authority the
-/// resource inventory dedups on; `throttle` implements this trait for its
+/// resource inventory dedups on; `throttle` implements this trait for
 /// `OAuthCredential`. Contracts hold no credential type, so the owner supplies
 /// the digest and [`PhysicalAccountKey::codex_credential`] consumes it
 /// verbatim.
-pub trait CodexPhysicalCredential {
+///
+/// `Owner` is a type of the crate that implements the trait. The credential
+/// type and its digest live in different crates (`OAuthCredential` in
+/// `throttle-providers`, the digest in `throttle`), so the coherence rules
+/// admit the digest owner's impl only through a type that crate owns. Callers
+/// never name it: with one impl per credential type, the compiler infers it.
+pub trait CodexPhysicalCredential<Owner> {
     /// The credential's physical-credential digest, never credential
     /// material.
     fn physical_credential_key(&self) -> String;
@@ -67,7 +73,9 @@ impl PhysicalAccountKey {
     /// never disagree about which credentials are one account. The
     /// credential owner supplies the digest through
     /// [`CodexPhysicalCredential`].
-    pub fn codex_credential<C: CodexPhysicalCredential + ?Sized>(credential: &C) -> Self {
+    pub fn codex_credential<Owner, C: CodexPhysicalCredential<Owner> + ?Sized>(
+        credential: &C,
+    ) -> Self {
         Self::CodexCredential(credential.physical_credential_key())
     }
 
@@ -192,7 +200,7 @@ mod tests {
     #[test]
     fn the_codex_key_is_the_owner_digest_verbatim() {
         struct Digested(&'static str);
-        impl CodexPhysicalCredential for Digested {
+        impl CodexPhysicalCredential<Digested> for Digested {
             fn physical_credential_key(&self) -> String {
                 self.0.to_owned()
             }
