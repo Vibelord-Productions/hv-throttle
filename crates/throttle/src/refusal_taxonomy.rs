@@ -885,23 +885,47 @@ mod tests {
         out
     }
 
-    /// The real production multiset: every `*.rs` under `src/` and
-    /// `crates/*/src/`, keyed by (repo-relative path, trimmed line).
-    fn observed_sites() -> BTreeMap<(String, String), usize> {
+    /// The product workspace root. This crate lives at
+    /// `<workspace>/crates/throttle`, so sibling crates and workspace-level
+    /// files resolve two levels above the manifest directory.
+    fn workspace_root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// The directories the production scanners walk, each with the base its
+    /// keys are relative to: this crate's `src/` keyed from the crate root
+    /// (`src/...`, the registries' spelling for the root crate) and every
+    /// sibling crate's `src/` keyed from the workspace root
+    /// (`crates/<name>/src/...`). This crate's own directory under
+    /// `crates/` is skipped so it is not scanned twice.
+    fn scan_roots() -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut roots = vec![root.join("src")];
-        for entry in std::fs::read_dir(root.join("crates")).unwrap() {
-            let src = entry.unwrap().path().join("src");
+        let workspace = workspace_root();
+        let own = root.canonicalize().unwrap();
+        let mut roots = vec![(root.join("src"), root.to_path_buf())];
+        for entry in std::fs::read_dir(workspace.join("crates")).unwrap() {
+            let dir = entry.unwrap().path();
+            if dir.canonicalize().ok().as_deref() == Some(own.as_path()) {
+                continue;
+            }
+            let src = dir.join("src");
             if src.is_dir() {
-                roots.push(src);
+                roots.push((src, workspace.clone()));
             }
         }
+        roots
+    }
+
+    /// The real production multiset: every `*.rs` under this crate's `src/`
+    /// and every sibling `crates/*/src/`, keyed by (repo-relative path,
+    /// trimmed line).
+    fn observed_sites() -> BTreeMap<(String, String), usize> {
         let mut observed = BTreeMap::new();
-        for dir in roots {
+        for (dir, base) in scan_roots() {
             for file in rust_files(&dir) {
                 let source = std::fs::read_to_string(&file).unwrap();
                 let relative = file
-                    .strip_prefix(root)
+                    .strip_prefix(&base)
                     .unwrap()
                     .to_string_lossy()
                     .replace('\\', "/");
@@ -1647,21 +1671,13 @@ mod tests {
     }
 
     fn lane_bus_refuse_call_sites() -> (usize, Vec<String>) {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let constants = lane_bus_table_constants();
-        let mut roots = vec![root.join("src")];
-        for entry in std::fs::read_dir(root.join("crates")).unwrap() {
-            let src = entry.unwrap().path().join("src");
-            if src.is_dir() {
-                roots.push(src);
-            }
-        }
         let mut calls = 0;
         let mut findings = Vec::new();
-        for dir in roots {
+        for (dir, base) in scan_roots() {
             for file in rust_files(&dir) {
                 let relative = file
-                    .strip_prefix(root)
+                    .strip_prefix(&base)
                     .unwrap()
                     .to_string_lossy()
                     .replace('\\', "/");
@@ -2089,8 +2105,7 @@ mod tests {
     }
 
     fn platform_lane_messages_source() -> String {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        std::fs::read_to_string(root.join(PLATFORM_LANE_MESSAGES_FILE))
+        std::fs::read_to_string(workspace_root().join(PLATFORM_LANE_MESSAGES_FILE))
             .expect("the platform lane-message route module exists")
     }
 
