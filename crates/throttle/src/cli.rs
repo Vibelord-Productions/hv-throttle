@@ -29506,7 +29506,10 @@ plan_type = "pro"
         let root =
             std::env::temp_dir().join(format!("throttle-kimi-live-path-{}", uuid::Uuid::new_v4()));
         let home = root.join("home");
-        let managed = throttle_base::ManagedLocalClientTokens::establish().unwrap();
+        // `create_proxy_app` establishes its listener's tokens at the
+        // production path, so this test keeps that path; only the retry is
+        // shared.
+        let managed = crate::test_support::managed_tokens::production();
         let token = managed.for_pool("kimi").unwrap();
         reconcile_kimi_code_attachment(
             &home,
