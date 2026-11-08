@@ -31,7 +31,9 @@
 //!   contract enums the ports and protocols name;
 //! * [`installation`], the installation contracts (HV-INST-01): release set,
 //!   trust policy, installation policy, local installation, bootstrap
-//!   bindings, activation receipt, `doctor/1` and the setup outcome;
+//!   bindings, activation receipt, `doctor/1` and the setup outcome, plus
+//!   the owner migration contract (`hypervibe.migration/1`, installer
+//!   gate 3) in [`installation::migration`];
 //! * [`ports`], the small transport-neutral ports the Rocket! engine drives
 //!   (work, inference and policy), feature-free and synchronous;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
