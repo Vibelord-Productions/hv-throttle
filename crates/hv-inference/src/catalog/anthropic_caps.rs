@@ -237,36 +237,154 @@ const OPUS_4_8: ModelCaps = ModelCaps {
     ..GEN_4_7
 };
 
-/// The prefix table. Longest matching prefix wins, so keep more specific rows
-/// alongside their generic family prefix (`claude-opus-4-8` vs
-/// `claude-opus-4`) — ORDER in this array does not matter.
-const TABLE: &[(&str, ModelCaps)] = &[
-    ("claude-opus-5", OPUS_5),
-    ("claude-opus-4-8", OPUS_4_8),
-    ("claude-opus-4-7", GEN_4_7),
-    // 4.0 through 4.6 (4-1, 4-5, 4-6, dated variants) — legacy semantics.
-    ("claude-opus-4", LEGACY_4_6),
-    ("claude-sonnet-5", SONNET_5),
-    ("claude-sonnet-4", LEGACY_4_6),
-    ("claude-fable-5-1", ALWAYS_ON_5),
-    ("claude-fable-5", ALWAYS_ON_5),
-    ("claude-mythos-5", ALWAYS_ON_5),
-    ("claude-haiku", HAIKU),
-    ("claude-3-5-haiku", HAIKU),
-    ("claude-3-haiku", HAIKU),
-    // Remaining claude-3-* (opus/sonnet legacy line).
-    ("claude-3", LEGACY_4_6),
-];
+/// Provenance identity of the capability table and its data cells
+/// ([`effort_ladder`], [`forced_tool_choice_allowed`]): the date of the last
+/// change to any row or cell, a dated constant in the tradition of the root
+/// crate's `pricing::API_PRICING_VERSION`. `2026-11-08`: the table moved from
+/// the root crate's `model_caps.rs` into `hv-inference::catalog` with every
+/// cell unchanged, was keyed by [`CapsRow`], and gained the effort-ladder and
+/// forced-tool-choice cells (BEY-7522). Bump it with any row or cell change;
+/// a catalogue published under an older value keeps that value.
+pub const MODEL_CAPS_VERSION: &str = "2026-11-08";
+
+/// Generates [`CapsRow`] and `TABLE` from one row list
+/// (`Variant => "prefix", CAPS;`), so a variant cannot exist without its table
+/// row, nor a row without its variant: the exhaustiveness guard holds at the
+/// source, not only in a test (BEY-7522 plan, graft 8).
+macro_rules! caps_rows {
+    ($($(#[$attr:meta])* $row:ident => $prefix:literal, $caps:ident;)+) => {
+        /// One variant per row of the prefix table, generated with the table from
+        /// one list. A new row is a new variant, so every exhaustive `match` over
+        /// `CapsRow` ([`effort_ladder`], [`forced_tool_choice_allowed`], and the
+        /// catalogue's `ModelControls` builder when it lands) fails to compile
+        /// until it covers that row.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum CapsRow {
+            $(
+                #[doc = concat!("`", $prefix, "`.")]
+                $(#[$attr])*
+                $row,
+            )+
+        }
+
+        /// The prefix table, keyed by [`CapsRow`]. Longest matching prefix wins,
+        /// so keep more specific rows alongside their generic family prefix
+        /// (`claude-opus-4-8` vs `claude-opus-4`) — ORDER in the list does not
+        /// matter.
+        const TABLE: &[(CapsRow, &str, ModelCaps)] = &[$((CapsRow::$row, $prefix, $caps)),+];
+    };
+}
+
+caps_rows! {
+    /// Dated variants and, by longest prefix, `claude-opus-5-5`.
+    Opus5 => "claude-opus-5", OPUS_5;
+    Opus4_8 => "claude-opus-4-8", OPUS_4_8;
+    Opus4_7 => "claude-opus-4-7", GEN_4_7;
+    /// 4.0 through 4.6 (4-1, 4-5, 4-6, dated variants) — legacy semantics.
+    Opus4 => "claude-opus-4", LEGACY_4_6;
+    Sonnet5 => "claude-sonnet-5", SONNET_5;
+    /// The 4.x Sonnet line, legacy semantics.
+    Sonnet4 => "claude-sonnet-4", LEGACY_4_6;
+    Fable5_1 => "claude-fable-5-1", ALWAYS_ON_5;
+    Fable5 => "claude-fable-5", ALWAYS_ON_5;
+    Mythos5 => "claude-mythos-5", ALWAYS_ON_5;
+    Haiku => "claude-haiku", HAIKU;
+    Claude3_5Haiku => "claude-3-5-haiku", HAIKU;
+    Claude3Haiku => "claude-3-haiku", HAIKU;
+    /// Remaining claude-3-* (opus/sonnet legacy line).
+    Claude3 => "claude-3", LEGACY_4_6;
+}
+
+/// The table row `model` resolves to: the longest matching prefix, or `None`.
+fn resolve(model: &str) -> Option<&'static (CapsRow, &'static str, ModelCaps)> {
+    TABLE
+        .iter()
+        .filter(|(_, prefix, _)| model.starts_with(prefix))
+        .max_by_key(|(_, prefix, _)| prefix.len())
+}
 
 /// Resolve the capability row for `model` by longest-prefix match; models the
 /// table does not positively recognize get [`ModelCaps::PERMISSIVE`].
 pub fn model_caps(model: &str) -> ModelCaps {
-    TABLE
-        .iter()
-        .filter(|(prefix, _)| model.starts_with(prefix))
-        .max_by_key(|(prefix, _)| prefix.len())
-        .map(|(_, caps)| *caps)
+    resolve(model)
+        .map(|(_, _, caps)| *caps)
         .unwrap_or(ModelCaps::PERMISSIVE)
+}
+
+/// The [`CapsRow`] `model` resolves to, by the same longest-prefix match as
+/// [`model_caps`]. `None` exactly where `model_caps` answers
+/// [`ModelCaps::PERMISSIVE`]: the permissive default is no row, so it is never
+/// a catalogue source.
+pub fn caps_row(model: &str) -> Option<CapsRow> {
+    resolve(model).map(|(row, _, _)| *row)
+}
+
+/// The ≤4.6 ladder and Opus 5's: `xhigh` is absent (see [`effort_ladder`]).
+const LADDER_WITHOUT_XHIGH: &[Effort] = &[Effort::Low, Effort::Medium, Effort::High, Effort::Max];
+
+/// No effort level: the parameter is rejected in any form.
+const NO_EFFORT: &[Effort] = &[];
+
+/// The effort levels a row accepts, in ladder order, as this table can cite
+/// them. `None` where it cannot cite the complete ladder: never guessed, and
+/// read by the catalogue only, never by the sanitizer, so Claude Code traffic
+/// is unchanged. Provenance per cell:
+///
+/// - `Opus5`: `low/medium/high/max`. MEASURED upstream on `claude-opus-5`
+///   ("This model does not support effort level 'xhigh'. Supported levels:
+///   high, low, max, medium", observed fleet-wide 2026-07-26..28; the
+///   `OPUS_5` note above). `claude-opus-5-5` and dated variants inherit it by
+///   longest prefix and were not measured separately.
+/// - `Opus4`, `Sonnet4`, `Claude3`: `low/medium/high/max`, the ≤4.6 ladder
+///   the `LEGACY_4_6` note and `supports_xhigh_effort` state (`xhigh` arrived
+///   with Opus 4.7). The statement covers the generation; the earlier 4.x
+///   models and the claude-3 line inherit it through the table mapping and
+///   were not measured one by one.
+/// - `Haiku`, `Claude3_5Haiku`, `Claude3Haiku`: empty. Effort is rejected
+///   (`supports_effort`, the `HAIKU` note; the sanitizer strips it).
+/// - `Opus4_8`, `Opus4_7`, `Sonnet5`, `Fable5_1`, `Fable5`, `Mythos5`:
+///   `None`. The table cites `xhigh` on these rows (`supports_xhigh_effort`),
+///   not their complete ladder: `max` is not stated for them. The
+///   model-intelligence lane (BEY-7378) fills these cells with a citation.
+pub const fn effort_ladder(row: CapsRow) -> Option<&'static [Effort]> {
+    match row {
+        CapsRow::Opus5 => Some(LADDER_WITHOUT_XHIGH),
+        CapsRow::Opus4 | CapsRow::Sonnet4 | CapsRow::Claude3 => Some(LADDER_WITHOUT_XHIGH),
+        CapsRow::Haiku | CapsRow::Claude3_5Haiku | CapsRow::Claude3Haiku => Some(NO_EFFORT),
+        CapsRow::Opus4_8
+        | CapsRow::Opus4_7
+        | CapsRow::Sonnet5
+        | CapsRow::Fable5_1
+        | CapsRow::Fable5
+        | CapsRow::Mythos5 => None,
+    }
+}
+
+/// Whether a row accepts a forced tool choice (`tool_choice` of type `any` or
+/// a named `tool`), as this table can cite it. `None` where it cannot: never
+/// guessed.
+///
+/// No cell is cited. Neither this table nor the evidence it cites (the July
+/// 2026 release notes and the fleet observations in the notes above) records
+/// how `tool_choice` interacts with a row's thinking mode, so every cell is
+/// absent. The model-intelligence lane (BEY-7378) fills a cell with its
+/// citation; the match stays exhaustive, so a new row must decide too.
+pub const fn forced_tool_choice_allowed(row: CapsRow) -> Option<bool> {
+    match row {
+        CapsRow::Opus5
+        | CapsRow::Opus4_8
+        | CapsRow::Opus4_7
+        | CapsRow::Opus4
+        | CapsRow::Sonnet5
+        | CapsRow::Sonnet4
+        | CapsRow::Fable5_1
+        | CapsRow::Fable5
+        | CapsRow::Mythos5
+        | CapsRow::Haiku
+        | CapsRow::Claude3_5Haiku
+        | CapsRow::Claude3Haiku
+        | CapsRow::Claude3 => None,
+    }
 }
 
 /// Warn once per `(model, resolution)` that a request was adapted to the
@@ -1206,5 +1324,108 @@ mod tests {
                 "{model} predates Opus 4.8 and must fold a system role in messages[]"
             );
         }
+    }
+
+    #[test]
+    fn every_table_row_is_named_by_caps_row() {
+        // Exhaustive, no wildcard: a row added to `caps_rows!` adds its variant,
+        // which fails to compile here (and in every other match over CapsRow)
+        // until it names its prefix. A variant cannot be declared without its
+        // TABLE row: both come from the one list.
+        fn named(row: CapsRow) -> &'static str {
+            match row {
+                CapsRow::Opus5 => "claude-opus-5",
+                CapsRow::Opus4_8 => "claude-opus-4-8",
+                CapsRow::Opus4_7 => "claude-opus-4-7",
+                CapsRow::Opus4 => "claude-opus-4",
+                CapsRow::Sonnet5 => "claude-sonnet-5",
+                CapsRow::Sonnet4 => "claude-sonnet-4",
+                CapsRow::Fable5_1 => "claude-fable-5-1",
+                CapsRow::Fable5 => "claude-fable-5",
+                CapsRow::Mythos5 => "claude-mythos-5",
+                CapsRow::Haiku => "claude-haiku",
+                CapsRow::Claude3_5Haiku => "claude-3-5-haiku",
+                CapsRow::Claude3Haiku => "claude-3-haiku",
+                CapsRow::Claude3 => "claude-3",
+            }
+        }
+        let mut keys = std::collections::HashSet::new();
+        let mut prefixes = std::collections::HashSet::new();
+        for (row, prefix, caps) in TABLE {
+            assert!(keys.insert(*row), "{row:?} keys exactly one TABLE row");
+            assert!(prefixes.insert(*prefix), "{prefix} is one row's prefix");
+            assert_eq!(*prefix, named(*row), "{row:?} names its own prefix");
+            // A row's own prefix resolves to that row and its cells.
+            assert_eq!(caps_row(prefix), Some(*row), "{prefix}");
+            assert_eq!(model_caps(prefix), *caps, "{prefix}");
+        }
+        // Longest prefix: specific rows beat their family row.
+        assert_eq!(caps_row("claude-opus-4-8-20260101"), Some(CapsRow::Opus4_8));
+        assert_eq!(caps_row("claude-opus-4-6"), Some(CapsRow::Opus4));
+        assert_eq!(caps_row("claude-opus-5-5"), Some(CapsRow::Opus5));
+        assert_eq!(
+            caps_row("claude-3-5-haiku-20241022"),
+            Some(CapsRow::Claude3_5Haiku)
+        );
+        assert_eq!(caps_row("claude-3-opus-20240229"), Some(CapsRow::Claude3));
+        // The permissive default is no row.
+        for model in ["claude-opus-6", "claude-nova-1", "gpt-9", ""] {
+            assert_eq!(caps_row(model), None, "{model}");
+        }
+    }
+
+    #[test]
+    fn model_caps_version_is_dated() {
+        // Not empty, and a calendar date: YYYY-MM-DD.
+        let parts: Vec<&str> = MODEL_CAPS_VERSION.split('-').collect();
+        assert_eq!(parts.len(), 3, "{MODEL_CAPS_VERSION} is YYYY-MM-DD");
+        for (part, width) in parts.iter().zip([4, 2, 2]) {
+            assert!(
+                part.len() == width && part.bytes().all(|b| b.is_ascii_digit()),
+                "{MODEL_CAPS_VERSION} is YYYY-MM-DD"
+            );
+        }
+        let [year, month, day] = [0, 1, 2].map(|i| parts[i].parse::<u32>().unwrap());
+        // Not earlier than the move that introduced the constant.
+        assert!(year >= 2026, "{MODEL_CAPS_VERSION}");
+        assert!((1..=12).contains(&month), "{MODEL_CAPS_VERSION}");
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let days = match month {
+            2 if leap => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        assert!((1..=days).contains(&day), "{MODEL_CAPS_VERSION}");
+    }
+
+    #[test]
+    fn effort_ladder_cells_agree_with_the_capability_cells() {
+        for (row, prefix, caps) in TABLE {
+            match effort_ladder(*row) {
+                Some(ladder) => {
+                    assert_eq!(ladder.is_empty(), !caps.supports_effort, "{prefix}");
+                    assert_eq!(
+                        ladder.contains(&Effort::Xhigh),
+                        caps.supports_xhigh_effort,
+                        "{prefix}"
+                    );
+                    assert!(ladder.windows(2).all(|w| w[0] < w[1]), "{prefix} in order");
+                }
+                // Uncited only where the table states xhigh but not the
+                // complete ladder.
+                None => assert!(
+                    caps.supports_effort && caps.supports_xhigh_effort,
+                    "{prefix}"
+                ),
+            }
+            // No forced-tool-choice cell is cited yet (BEY-7378).
+            assert_eq!(forced_tool_choice_allowed(*row), None, "{prefix}");
+        }
+        // The measured Opus 5 ladder: xhigh rejected upstream, max kept.
+        assert_eq!(
+            effort_ladder(CapsRow::Opus5),
+            Some(&[Effort::Low, Effort::Medium, Effort::High, Effort::Max][..])
+        );
     }
 }
