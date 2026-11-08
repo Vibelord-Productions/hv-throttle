@@ -1406,7 +1406,7 @@ impl LiveCredential {
             .map(|attribution| attribution.team_id.as_str())
     }
 
-    fn actor(&self) -> Option<&throttle_core::identity::LeaseActorIdentity> {
+    fn actor(&self) -> Option<&hv_inference::admission::identity::LeaseActorIdentity> {
         self.attribution
             .as_ref()
             .map(|attribution| &attribution.actor)
@@ -4737,8 +4737,8 @@ fn attempt_usage(
             requested_model: (!requested_model.is_empty()).then(|| requested_model.to_owned()),
             fast,
             actor_kind: actor.map(|actor| match actor.kind {
-                throttle_core::identity::LeaseActorKind::Human => "human".into(),
-                throttle_core::identity::LeaseActorKind::Machine => "machine".into(),
+                hv_inference::admission::identity::LeaseActorKind::Human => "human".into(),
+                hv_inference::admission::identity::LeaseActorKind::Machine => "machine".into(),
             }),
             machine: actor.and_then(|actor| actor.machine_id.clone()),
             agent_id: (!agents.0.is_empty()).then(|| agents.0.to_owned()),
@@ -16594,7 +16594,7 @@ impl TapMeta {
             .map(|attribution| attribution.team_id.as_str())
     }
 
-    fn actor(&self) -> Option<&throttle_core::identity::LeaseActorIdentity> {
+    fn actor(&self) -> Option<&hv_inference::admission::identity::LeaseActorIdentity> {
         self.attribution
             .as_ref()
             .map(|attribution| &attribution.actor)
@@ -17072,8 +17072,8 @@ fn record_failed_body_outcome(
         account: meta.account.clone(),
         team_id: meta.team_id().map(str::to_owned),
         actor_kind: meta.actor().map(|actor| match actor.kind {
-            throttle_core::identity::LeaseActorKind::Human => "human".into(),
-            throttle_core::identity::LeaseActorKind::Machine => "machine".into(),
+            hv_inference::admission::identity::LeaseActorKind::Human => "human".into(),
+            hv_inference::admission::identity::LeaseActorKind::Machine => "machine".into(),
         }),
         website_user_id: meta.actor().and_then(|actor| actor.website_user_id.clone()),
         machine_id: meta.actor().and_then(|actor| actor.machine_id.clone()),
@@ -17459,8 +17459,8 @@ async fn tap_usage(
                 account: meta.account.clone(),
                 team_id: meta.team_id().map(str::to_owned),
                 actor_kind: meta.actor().map(|actor| match actor.kind {
-                    throttle_core::identity::LeaseActorKind::Human => "human".into(),
-                    throttle_core::identity::LeaseActorKind::Machine => "machine".into(),
+                    hv_inference::admission::identity::LeaseActorKind::Human => "human".into(),
+                    hv_inference::admission::identity::LeaseActorKind::Machine => "machine".into(),
                 }),
                 website_user_id: meta.actor().and_then(|actor| actor.website_user_id.clone()),
                 machine_id: meta.actor().and_then(|actor| actor.machine_id.clone()),
@@ -17904,8 +17904,8 @@ async fn tap_usage(
             account: meta.account.clone(),
             team_id: meta.team_id().map(str::to_owned),
             actor_kind: meta.actor().map(|actor| match actor.kind {
-                throttle_core::identity::LeaseActorKind::Human => "human".into(),
-                throttle_core::identity::LeaseActorKind::Machine => "machine".into(),
+                hv_inference::admission::identity::LeaseActorKind::Human => "human".into(),
+                hv_inference::admission::identity::LeaseActorKind::Machine => "machine".into(),
             }),
             website_user_id: meta.actor().and_then(|actor| actor.website_user_id.clone()),
             machine_id: meta.actor().and_then(|actor| actor.machine_id.clone()),
@@ -30277,9 +30277,9 @@ mod tests {
             cache_max_secs: None,
             credential_id: "cred-team".into(),
             team_id: Some("4f0c3a2e-9c4b-4c9a-8d1f-2b7a5e6c8d9f".into()),
-            actor: Some(throttle_core::identity::LeaseActorIdentity::human(
-                "user-team".into(),
-            )),
+            actor: Some(
+                hv_inference::admission::identity::LeaseActorIdentity::human("user-team".into()),
+            ),
         });
         let personal = account("claude/personal", Provider::Anthropic);
         let local_overflow = account("claude/api-overflow", Provider::AnthropicApi);
@@ -30375,9 +30375,13 @@ mod tests {
                 })
         }
 
-        let providers = include_str!("../tests/fixtures/donor/docs/design/providers-pools-and-routing.md");
-        let routing = include_str!("../tests/fixtures/donor/docs/architecture/throttle-request-and-routing.md");
-        let teams = include_str!("../tests/fixtures/donor/docs/design/teams-authority-and-identity.md");
+        let providers =
+            include_str!("../tests/fixtures/donor/docs/design/providers-pools-and-routing.md");
+        let routing = include_str!(
+            "../tests/fixtures/donor/docs/architecture/throttle-request-and-routing.md"
+        );
+        let teams =
+            include_str!("../tests/fixtures/donor/docs/design/teams-authority-and-identity.md");
         let capabilities = include_str!("../tests/fixtures/donor/docs/capability-ledger.md");
         assert!(
             contract(providers, routing, teams, capabilities),
@@ -30719,9 +30723,8 @@ mod tests {
         let mut account = broker_account("claude/moved");
         let lease = account.broker_lease.as_mut().unwrap();
         lease.team_id = Some(OLD_TEAM.into());
-        lease.actor = Some(throttle_core::identity::LeaseActorIdentity::human(
-            "user-old".into(),
-        ));
+        lease.actor =
+            Some(hv_inference::admission::identity::LeaseActorIdentity::human("user-old".into()));
         account.credential = Some(leased_credential("old-token", 1));
         let accounts = vec![account];
         let live_creds: LiveCredentials = Arc::new(RwLock::new(HashMap::from([(
@@ -30747,7 +30750,7 @@ mod tests {
                     credential: leased_credential("new-token", 60 * 60_000),
                     attribution: Some(crate::config::BrokerLeaseAttribution {
                         team_id: NEW_TEAM.into(),
-                        actor: throttle_core::identity::LeaseActorIdentity::machine(
+                        actor: hv_inference::admission::identity::LeaseActorIdentity::machine(
                             "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".into(),
                         ),
                     }),
@@ -30822,7 +30825,7 @@ mod tests {
                 credential: leased_credential("broker-new", 60 * 60_000),
                 attribution: Some(crate::config::BrokerLeaseAttribution {
                     team_id: NEW_TEAM.into(),
-                    actor: throttle_core::identity::LeaseActorIdentity::machine(
+                    actor: hv_inference::admission::identity::LeaseActorIdentity::machine(
                         "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".into(),
                     ),
                 }),
@@ -30940,7 +30943,7 @@ mod tests {
                 credential: leased_credential("granted-again", 60 * 60_000),
                 attribution: Some(crate::config::BrokerLeaseAttribution {
                     team_id: TEAM_ID.into(),
-                    actor: throttle_core::identity::LeaseActorIdentity::human(
+                    actor: hv_inference::admission::identity::LeaseActorIdentity::human(
                         "website-user-1".into(),
                     ),
                 }),
@@ -31846,9 +31849,8 @@ credential_source = "none"
         team_account.credential = Some(leased_credential("old-token", 60 * 60_000));
         let lease = team_account.broker_lease.as_mut().unwrap();
         lease.team_id = Some(OLD_TEAM.into());
-        lease.actor = Some(throttle_core::identity::LeaseActorIdentity::human(
-            "old-user".into(),
-        ));
+        lease.actor =
+            Some(hv_inference::admission::identity::LeaseActorIdentity::human("old-user".into()));
         let config = config_with_accounts(vec![team_account]);
         let (state, live_credentials) =
             build_app_state(config, StateStore::new_empty(), None, None, &runtime).unwrap();
@@ -31858,7 +31860,9 @@ credential_source = "none"
                 credential: leased_credential("new-token", 60 * 60_000),
                 attribution: Some(crate::config::BrokerLeaseAttribution {
                     team_id: NEW_TEAM.into(),
-                    actor: throttle_core::identity::LeaseActorIdentity::human("new-user".into()),
+                    actor: hv_inference::admission::identity::LeaseActorIdentity::human(
+                        "new-user".into(),
+                    ),
                 }),
             }
             .into(),
@@ -33004,7 +33008,7 @@ credential_source = "none"
         let mut anthropic = broker_account("claude/broker-race");
         anthropic.broker_lease.as_mut().unwrap().team_id = Some(TEAM_ID.into());
         anthropic.broker_lease.as_mut().unwrap().actor = Some(
-            throttle_core::identity::LeaseActorIdentity::human("website-user-1".into()),
+            hv_inference::admission::identity::LeaseActorIdentity::human("website-user-1".into()),
         );
         anthropic.credential = Some(leased_credential("stale-startup", 60 * 60_000));
         anthropic.upstream_url = Some(format!("http://{address}"));
@@ -33012,7 +33016,9 @@ credential_source = "none"
             credential: leased_credential("fresh-broker", 60 * 60_000),
             attribution: Some(crate::config::BrokerLeaseAttribution {
                 team_id: TEAM_ID.into(),
-                actor: throttle_core::identity::LeaseActorIdentity::human("website-user-1".into()),
+                actor: hv_inference::admission::identity::LeaseActorIdentity::human(
+                    "website-user-1".into(),
+                ),
             }),
         });
         let live_credentials: LiveCredentials = Arc::new(RwLock::new(HashMap::from([(
