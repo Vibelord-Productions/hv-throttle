@@ -1,7 +1,13 @@
 //! Injectable time source (contract addendum A11): monotonic for all internal
 //! timers; wall-clock only for provider resets, guarded against skew.
+//!
+//! [`SystemClock`] implements [`Clock`] over the `hv-sys` clock readings
+//! ([`hv_sys::clock::MonotonicOrigin`] and
+//! [`hv_sys::clock::unix_epoch_millis_at`]). The trait, its scalar wall-time
+//! boundary and the reset guards stay here.
+use hv_sys::clock::MonotonicOrigin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 pub trait Clock: Send + Sync {
     /// Monotonic elapsed time since an arbitrary epoch. Use for every timer.
@@ -22,12 +28,12 @@ pub fn checked_mono_ms(clock: &dyn Clock) -> Option<u64> {
 }
 
 pub struct SystemClock {
-    start: Instant,
+    start: MonotonicOrigin,
 }
 impl SystemClock {
     pub fn new() -> Self {
         Self {
-            start: Instant::now(),
+            start: MonotonicOrigin::now(),
         }
     }
 }
@@ -39,11 +45,10 @@ impl Default for SystemClock {
 
 /// Checked Unix-epoch milliseconds for the process wall clock. Pre-epoch time
 /// and a `Duration::as_millis()` value outside the public `u64` clock domain
-/// are invalid evidence; neither may become a plausible recent timestamp.
+/// are invalid evidence; neither may become a plausible recent timestamp. The
+/// conversion is the `hv-sys` primitive, called unchanged.
 fn wall_millis_at(now: SystemTime) -> Option<u64> {
-    now.duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+    hv_sys::clock::unix_epoch_millis_at(now)
 }
 
 /// [`Clock`] retains its historical scalar wall-time contract. When the host
@@ -169,7 +174,7 @@ pub fn reset_epoch_secs_to_mono_deadline_ms(clock: &dyn Clock, reset_secs: u64) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::time::{Duration, UNIX_EPOCH};
 
     #[test]
     fn test_clock_advances_deterministically() {
@@ -303,31 +308,53 @@ mod tests {
             "the compatibility scalar remains conservatively blocked"
         );
 
-        fn production_contract(source: &str) -> bool {
-            let production = source
+        // The checked conversion moved to `hv-sys`; this file keeps the exact
+        // delegation, the one wall sample and the scalar boundary. The binding
+        // pins both halves, and each half's sabotage turns it red.
+        fn production(source: &str) -> &str {
+            source
                 .split_once("#[cfg(test)]\nmod tests {")
-                .map_or(source, |(production, _)| production);
-            production.contains("fn wall_millis_at(now: SystemTime) -> Option<u64>")
-                && production.contains(
+                .map_or(source, |(production, _)| production)
+        }
+        fn production_contract(base: &str, sys: &str) -> bool {
+            let (base, sys) = (production(base), production(sys));
+            sys.contains("pub fn unix_epoch_millis_at(now: SystemTime) -> Option<u64>")
+                && sys.contains(
                     "now.duration_since(UNIX_EPOCH)\n        .ok()\n        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())",
                 )
-                && production.contains(
+                && !sys.contains("unwrap_or_default()")
+                && base.contains(
+                    "fn wall_millis_at(now: SystemTime) -> Option<u64> {\n    hv_sys::clock::unix_epoch_millis_at(now)\n}",
+                )
+                && base.contains(
                     "wall_millis_or_conservative_boundary_at(SystemTime::now())",
                 )
-                && production.contains("if wall_now_ms == u64::MAX")
-                && !production.contains("duration_since(UNIX_EPOCH)\n            .unwrap_or_default()")
+                && base.contains("if wall_now_ms == u64::MAX")
+                && !base.contains("duration_since(UNIX_EPOCH)")
         }
 
         let source = include_str!("clock.rs");
-        assert!(production_contract(source));
-        let sabotage = source.replacen(
+        let sys_source = include_str!("../../hv-sys/src/clock.rs");
+        assert!(production_contract(source, sys_source));
+        let sabotage = sys_source.replacen(
             "now.duration_since(UNIX_EPOCH)\n        .ok()",
             "Some(now.duration_since(UNIX_EPOCH)\n        .unwrap_or_default())",
             1,
         );
+        assert_ne!(sabotage, sys_source, "hv-sys sabotage premise");
         assert!(
-            !production_contract(&sabotage),
+            !production_contract(source, &sabotage),
             "restoring a pre-epoch default must turn the source binding red"
+        );
+        let bypass = source.replacen(
+            "    hv_sys::clock::unix_epoch_millis_at(now)\n",
+            "    Some(now.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64)\n",
+            1,
+        );
+        assert_ne!(bypass, source, "local-conversion sabotage premise");
+        assert!(
+            !production_contract(&bypass, sys_source),
+            "a local defaulting conversion that bypasses hv-sys must turn the source binding red"
         );
     }
 

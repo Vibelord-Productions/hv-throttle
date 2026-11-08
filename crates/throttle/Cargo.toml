@@ -150,7 +150,7 @@ redb = { version = "2", optional = true }
 # code landed on top.
 rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl", "hooks", "serialize"], optional = true }
 throttle-base = { path = "../throttle-base" }
-throttle-core = { path = "../throttle-core" }
+hv-inference = { path = "../hv-inference" }
 throttle-providers = { path = "../throttle-providers" }
 
 [dev-dependencies]
