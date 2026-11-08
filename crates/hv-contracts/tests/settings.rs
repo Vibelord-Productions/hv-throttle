@@ -12,9 +12,9 @@
 use std::path::PathBuf;
 
 use hv_contracts::settings::{
-    DescriptorError, KeyError, Merge, REGISTRY_SCHEMA, Registry, RegistryDocument, RegistryError,
-    RegistryLoadError, Scope, SettingDescriptor, SettingError, SettingKey, Unit, ValueError,
-    ValueType,
+    Chain, DescriptorError, EditMerge, KeyError, Kind, Merge, REGISTRY_SCHEMA, RangeStatus,
+    Registry, RegistryDocument, RegistryError, RegistryLoadError, Reload, Scope, SettingDescriptor,
+    SettingError, SettingKey, TieBreak, Unit, ValueError, ValueType,
 };
 use serde_json::{Value, json};
 
@@ -316,7 +316,7 @@ fn a_descriptor_with_an_incoherent_declaration_is_refused() {
     let mut d = base();
     d.value_type = ValueType::Bool;
     d.default = json!(true);
-    assert_eq!(refused(d), DescriptorError::UnitOnNonInteger);
+    assert_eq!(refused(d), DescriptorError::UnitOnNonNumeric);
 
     let mut d = base();
     d.unit = Unit::None;
@@ -541,4 +541,610 @@ fn text_and_structured_values_keep_their_bounds() {
             ..
         })
     ));
+}
+
+#[test]
+fn scopes_run_from_the_widest_to_the_narrowest_with_their_chains() {
+    let mut sorted = Scope::ALL;
+    sorted.sort();
+    assert_eq!(sorted, Scope::ALL, "declaration order is the scope order");
+    assert_eq!(
+        Scope::ALL.map(Scope::as_str),
+        [
+            "product",
+            "organization",
+            "account",
+            "plugin",
+            "workspace",
+            "repository",
+            "lane",
+            "device",
+            "run",
+            "workflow",
+            "child"
+        ]
+    );
+    assert!(Scope::Workspace < Scope::Lane && Scope::Lane < Scope::Device);
+    for scope in Scope::ALL {
+        assert_eq!(
+            serde_json::to_value(scope).expect("serialize"),
+            json!(scope.as_str())
+        );
+        assert_eq!(Scope::from_import(scope.as_str()), Some(scope));
+        let run = matches!(scope, Scope::Run | Scope::Workflow | Scope::Child);
+        assert_eq!(
+            scope.chain(),
+            if run { Chain::Run } else { Chain::Profile },
+            "{scope:?}"
+        );
+        let narrow = matches!(
+            scope,
+            Scope::Repository | Scope::Workflow | Scope::Plugin | Scope::Child
+        );
+        assert_eq!(scope.is_narrow_only(), narrow, "{scope:?}");
+    }
+    // Rocket!'s `scopes` list, spelled as its registry spells it.
+    let rocket = [
+        "org",
+        "board",
+        "workspace",
+        "user",
+        "device",
+        "repository",
+        "workflow",
+        "plugin",
+        "run",
+        "child",
+    ];
+    let imported: Vec<Option<Scope>> = rocket.into_iter().map(Scope::from_import).collect();
+    assert_eq!(
+        imported,
+        [
+            Scope::Organization,
+            Scope::Workspace,
+            Scope::Workspace,
+            Scope::Account,
+            Scope::Device,
+            Scope::Repository,
+            Scope::Workflow,
+            Scope::Plugin,
+            Scope::Run,
+            Scope::Child,
+        ]
+        .map(Some)
+    );
+    for unknown in ["Org", "team", "", "site"] {
+        assert_eq!(Scope::from_import(unknown), None, "{unknown:?}");
+    }
+}
+
+#[test]
+fn the_new_fields_default_so_the_lanes_fixture_round_trips_unchanged() {
+    let document: RegistryDocument = serde_json::from_str(LANES_FIXTURE).expect("parse");
+    for d in &document.settings {
+        assert_eq!(d.kind, Kind::Preference, "{}", d.key);
+        assert_eq!(d.chain, Chain::Profile, "{}", d.key);
+        assert_eq!(d.reload, Reload::Hot, "{}", d.key);
+        assert_eq!(d.range_status, RangeStatus::Qualified, "{}", d.key);
+        assert!(!d.protected && d.order.is_none() && d.requirements.is_empty());
+        assert_eq!(d.edit_merge, EditMerge::Conflict, "{}", d.key);
+    }
+    let written = serde_json::to_value(&document).expect("serialize");
+    let original: Value = serde_json::from_str(LANES_FIXTURE).expect("parse");
+    assert_eq!(written, original, "no default is written out");
+}
+
+/// A descriptor of the given type, with no unit and that default.
+fn typed(value_type: Value, default: Value) -> SettingDescriptor {
+    let mut d = base();
+    d.unit = Unit::None;
+    d.value_type = serde_json::from_value(value_type).expect("type");
+    d.default = default;
+    d
+}
+
+#[test]
+fn every_new_field_round_trips_when_set() {
+    let descriptor: SettingDescriptor = serde_json::from_value(json!({
+        "key": "policy.permission_mode",
+        "owner": "policy",
+        "summary": "The permission mode; narrowing layers move it toward plan.",
+        "type": { "kind": "choice", "values": ["default", "plan", "auto"] },
+        "unit": "none",
+        "default": "default",
+        "scopes": ["organization", "account", "repository"],
+        "merge": "replace",
+        "kind": "restriction",
+        "chain": "run",
+        "reload": "stage_boundary",
+        "protected": true,
+        "order": ["plan", "default", "auto"],
+        "requirements": ["RKT-SF-1", "RKT-CF-7"],
+        "edit_merge": { "rule": "join", "tie_break": { "rule": "declaration_order" } }
+    }))
+    .expect("parse");
+    assert_eq!(descriptor.kind, Kind::Restriction);
+    assert_eq!(descriptor.chain, Chain::Run);
+    assert_eq!(descriptor.reload, Reload::StageBoundary);
+    assert!(descriptor.protected);
+    assert_eq!(descriptor.order_index("plan"), Some(0));
+    assert_eq!(descriptor.order_index("auto"), Some(2));
+    assert_eq!(descriptor.order_index("sepia"), None);
+    assert_eq!(
+        descriptor.edit_merge,
+        EditMerge::Join {
+            tie_break: TieBreak::DeclarationOrder
+        }
+    );
+    let registry = registry_of(vec![descriptor]).expect("valid");
+    let text = serde_json::to_string(&registry.to_document()).expect("serialize");
+    assert_eq!(Registry::from_json(&text).expect("reload"), registry);
+
+    let pending: SettingDescriptor = serde_json::from_value(json!({
+        "key": "workflow.stall_ms",
+        "owner": "workflow",
+        "summary": "A workflow step silent this long is stalled; while unset, none is.",
+        "type": { "kind": "integer", "min": 1, "max": 3600000 },
+        "unit": "milliseconds",
+        "default": null,
+        "nullable": true,
+        "scopes": ["organization"],
+        "merge": "replace",
+        "kind": "ceiling",
+        "range_status": { "status": "pending", "evidence": "set at M6" },
+        "edit_merge": { "rule": "conflict" }
+    }))
+    .expect("parse");
+    assert_eq!(
+        pending.range_status,
+        RangeStatus::Pending {
+            evidence: "set at M6".into()
+        }
+    );
+    let written = serde_json::to_value(&pending).expect("serialize");
+    assert_eq!(
+        written["range_status"],
+        json!({ "status": "pending", "evidence": "set at M6" })
+    );
+    assert!(
+        written.get("edit_merge").is_none(),
+        "a default edit merge is not written"
+    );
+    let bad: Result<SettingDescriptor, _> = serde_json::from_value(json!({
+        "key": "workflow.stall_ms", "owner": "workflow", "summary": "s",
+        "type": { "kind": "structured", "schema": "workflow.stall/1", "max_bytes": 64 },
+        "unit": "none", "default": {},
+        "scopes": ["organization"], "merge": "replace",
+        "edit_merge": {
+            "rule": "join",
+            "tie_break": { "rule": "fields", "fields": ["at"], "extra": 1 }
+        }
+    }));
+    assert!(bad.is_err(), "a tie-break refuses unknown fields");
+}
+
+#[test]
+fn a_number_is_checked_as_a_fraction_in_its_range() {
+    let mut fraction = typed(
+        json!({ "kind": "number", "min": 0.0, "max": 0.9 }),
+        json!(0.1),
+    );
+    fraction.unit = Unit::Fraction;
+    let r = registry_of(vec![fraction.clone()]).expect("valid");
+    let key = "example.queue.max_items";
+    for ok in [json!(0), json!(0.0), json!(0.5), json!(0.9)] {
+        assert!(r.check(key, Scope::Account, &ok).is_ok(), "{ok}");
+    }
+    for out in [json!(-0.01), json!(0.91), json!(1)] {
+        assert!(
+            matches!(
+                r.check(key, Scope::Account, &out),
+                Err(SettingError::Value {
+                    error: ValueError::OutOfRange(_),
+                    ..
+                })
+            ),
+            "{out}"
+        );
+    }
+    assert!(matches!(
+        r.check(key, Scope::Account, &json!("0.5")),
+        Err(SettingError::Value {
+            error: ValueError::WrongType("a number"),
+            ..
+        })
+    ));
+
+    let mut d = fraction.clone();
+    d.value_type =
+        serde_json::from_value(json!({ "kind": "number", "min": 1.5, "max": 0.5 })).expect("type");
+    assert!(matches!(refused(d), DescriptorError::Range(_)));
+    let mut d = fraction.clone();
+    d.value_type =
+        serde_json::from_value(json!({ "kind": "number", "min": 0, "max": 1e300 })).expect("type");
+    assert!(matches!(refused(d), DescriptorError::Range(_)));
+    let mut d = fraction;
+    d.default = json!(2.5);
+    assert!(matches!(
+        refused(d),
+        DescriptorError::Default(ValueError::OutOfRange(_))
+    ));
+}
+
+#[test]
+fn an_integer_list_checks_each_element_and_its_length() {
+    let mut list = typed(
+        json!({ "kind": "integer_list", "min": 1, "max": 2000, "max_items": 4 }),
+        json!([120, 40, 250, 300]),
+    );
+    list.unit = Unit::Milliseconds;
+    let r = registry_of(vec![list.clone()]).expect("valid");
+    let key = "example.queue.max_items";
+    assert!(r.check(key, Scope::Account, &json!([])).is_ok());
+    assert!(
+        r.check(key, Scope::Account, &json!([1, 1, 2000])).is_ok(),
+        "repeats are legal"
+    );
+    let value_error = |value: Value| match r.check(key, Scope::Account, &value) {
+        Err(SettingError::Value { error, .. }) => error,
+        other => panic!("{value}: expected a value refusal, got {other:?}"),
+    };
+    assert!(matches!(
+        value_error(json!([1, 2001])),
+        ValueError::OutOfRange(_)
+    ));
+    assert!(matches!(value_error(json!([0])), ValueError::OutOfRange(_)));
+    assert!(matches!(
+        value_error(json!([1, 2, 3, 4, 5])),
+        ValueError::OutOfRange(_)
+    ));
+    assert_eq!(
+        value_error(json!([1.5])),
+        ValueError::WrongType("an array of integers")
+    );
+    assert_eq!(
+        value_error(json!(5)),
+        ValueError::WrongType("an array of integers")
+    );
+
+    for bad in [
+        json!({ "kind": "integer_list", "min": 5, "max": 4, "max_items": 4 }),
+        json!({ "kind": "integer_list", "min": 1, "max": 4, "max_items": 0 }),
+        json!({ "kind": "integer_list", "min": 1, "max": 4, "max_items": 1025 }),
+    ] {
+        let mut d = list.clone();
+        d.value_type = serde_json::from_value(bad.clone()).expect("type");
+        d.default = json!([]);
+        assert!(matches!(refused(d), DescriptorError::Range(_)), "{bad}");
+    }
+}
+
+#[test]
+fn a_unit_fits_only_a_numeric_type() {
+    for unit in [
+        Unit::Days,
+        Unit::Hertz,
+        Unit::Lines,
+        Unit::Chars,
+        Unit::Items,
+        Unit::Fraction,
+        Unit::Usd,
+    ] {
+        let mut d = base();
+        d.unit = unit;
+        assert!(registry_of(vec![d]).is_ok(), "{unit:?} on an integer");
+    }
+    assert_eq!(
+        serde_json::to_value([Unit::Hertz, Unit::Chars, Unit::Usd]).expect("serialize"),
+        json!(["hertz", "chars", "usd"])
+    );
+    let mut d = typed(json!({ "kind": "text", "max_chars": 8 }), json!("x"));
+    d.unit = Unit::Chars;
+    assert_eq!(refused(d), DescriptorError::UnitOnNonNumeric);
+    assert!(ValueType::Integer { min: 0, max: 1 }.is_numeric());
+    assert!(!ValueType::Bool.is_numeric());
+}
+
+#[test]
+fn a_bound_kind_fits_its_type() {
+    let mut d = base();
+    d.kind = Kind::Ceiling;
+    assert!(registry_of(vec![d]).is_ok());
+    let mut d = typed(
+        json!({ "kind": "number", "min": 0.0, "max": 0.9 }),
+        json!(0.1),
+    );
+    d.kind = Kind::Floor;
+    assert!(registry_of(vec![d]).is_ok());
+
+    let mut d = typed(json!({ "kind": "bool" }), json!(true));
+    d.kind = Kind::Floor;
+    assert_eq!(refused(d), DescriptorError::BoundOnNonNumeric);
+    let mut d = typed(
+        json!({ "kind": "choice", "values": ["a", "b"] }),
+        json!("a"),
+    );
+    d.kind = Kind::Ceiling;
+    assert_eq!(refused(d), DescriptorError::BoundOnNonNumeric);
+
+    let adoption = || {
+        let mut d = typed(
+            json!({ "kind": "choice", "values": ["off", "observe", "shadow", "enforce"] }),
+            json!("shadow"),
+        );
+        d.kind = Kind::Restriction;
+        d.order = Some(
+            ["off", "observe", "shadow", "enforce"]
+                .map(String::from)
+                .to_vec(),
+        );
+        d
+    };
+    assert!(registry_of(vec![adoption()]).is_ok());
+    for order in [
+        None,
+        Some(vec!["off", "observe", "shadow"]),
+        Some(vec!["off", "observe", "shadow", "shadow"]),
+        Some(vec!["off", "observe", "shadow", "enforce", "extra"]),
+        Some(vec!["off", "observe", "shadow", "other"]),
+    ] {
+        let mut d = adoption();
+        d.order = order.map(|o| o.into_iter().map(String::from).collect());
+        assert_eq!(refused(d), DescriptorError::RestrictionOrder);
+    }
+    let mut d = base();
+    d.kind = Kind::Restriction;
+    assert_eq!(refused(d), DescriptorError::RestrictionOrder);
+    let mut d = adoption();
+    d.kind = Kind::Preference;
+    assert_eq!(refused(d), DescriptorError::OrderWithoutRestriction);
+}
+
+#[test]
+fn an_unqualified_range_never_carries_an_invented_default() {
+    let pending = || {
+        let mut d = base();
+        d.nullable = true;
+        d.default = Value::Null;
+        d.range_status = RangeStatus::Pending {
+            evidence: "set at M2 from measurement".into(),
+        };
+        d
+    };
+    assert!(registry_of(vec![pending()]).is_ok());
+    let mut d = pending();
+    d.range_status = RangeStatus::External {
+        contract: "T2 capabilities".into(),
+    };
+    assert!(registry_of(vec![d]).is_ok());
+
+    let mut d = pending();
+    d.default = json!(64);
+    assert_eq!(refused(d), DescriptorError::UnqualifiedDefault);
+    let mut d = pending();
+    d.nullable = false;
+    assert_eq!(refused(d), DescriptorError::UnqualifiedDefault);
+    let mut d = pending();
+    d.range_status = RangeStatus::External {
+        contract: String::new(),
+    };
+    assert_eq!(refused(d), DescriptorError::RangeStatusText);
+    let mut d = pending();
+    d.range_status = RangeStatus::Pending {
+        evidence: "two\nlines".into(),
+    };
+    assert_eq!(refused(d), DescriptorError::RangeStatusText);
+}
+
+#[test]
+fn an_edit_merge_rule_fits_its_type() {
+    let id_set = || {
+        typed(
+            json!({ "kind": "id_set", "max_items": 4, "max_id_chars": 8 }),
+            json!([]),
+        )
+    };
+    let id_list = || {
+        typed(
+            json!({ "kind": "id_list", "max_items": 4, "max_id_chars": 8 }),
+            json!([]),
+        )
+    };
+    let records = || {
+        typed(
+            json!({ "kind": "record_set", "schema": "example.mark/1", "max_items": 4, "max_bytes": 1024 }),
+            json!([]),
+        )
+    };
+    let structured = || {
+        typed(
+            json!({ "kind": "structured", "schema": "example.layout/1", "max_bytes": 64 }),
+            json!({}),
+        )
+    };
+    let choice = || {
+        typed(
+            json!({ "kind": "choice", "values": ["a", "b"] }),
+            json!("a"),
+        )
+    };
+    let boolean = || typed(json!({ "kind": "bool" }), json!(false));
+    let join = |tie_break: TieBreak| EditMerge::Join { tie_break };
+    let keyed = |member_key: &str, field: &str| EditMerge::KeyedMax {
+        member_key: member_key.into(),
+        field: field.into(),
+    };
+    fn fields(names: &[&str]) -> TieBreak {
+        TieBreak::Fields {
+            fields: names.iter().map(|n| (*n).to_owned()).collect(),
+        }
+    }
+
+    let accepted = [
+        (id_set(), EditMerge::SetAlgebra),
+        (records(), EditMerge::SetAlgebra),
+        (records(), keyed("lane", "done_revision")),
+        (choice(), join(TieBreak::DeclarationOrder)),
+        (boolean(), join(TieBreak::TrueWins)),
+        (structured(), join(fields(&["theme_revision", "theme_id"]))),
+        (records(), join(fields(&["done_revision"]))),
+        (id_list(), join(TieBreak::Lexicographic)),
+        (base(), join(TieBreak::Lexicographic)),
+        (base(), EditMerge::Conflict),
+    ];
+    for (mut d, rule) in accepted {
+        d.edit_merge = rule.clone();
+        assert!(registry_of(vec![d]).is_ok(), "{rule:?}");
+    }
+    let refused_rules = [
+        (id_list(), EditMerge::SetAlgebra),
+        (base(), EditMerge::SetAlgebra),
+        (id_set(), keyed("lane", "done_revision")),
+        (records(), keyed("Lane", "done_revision")),
+        (records(), keyed("lane", "lane")),
+        (boolean(), join(TieBreak::DeclarationOrder)),
+        (choice(), join(TieBreak::TrueWins)),
+        (base(), join(fields(&["n"]))),
+        (structured(), join(fields(&[]))),
+        (structured(), join(fields(&["a", "a"]))),
+        (structured(), join(fields(&["a-b"]))),
+        (
+            structured(),
+            join(fields(&["a", "b", "c", "d", "e", "f", "g", "h", "i"])),
+        ),
+    ];
+    for (mut d, rule) in refused_rules {
+        d.edit_merge = rule.clone();
+        assert!(
+            matches!(refused(d), DescriptorError::EditMerge(_)),
+            "{rule:?}"
+        );
+    }
+}
+
+#[test]
+fn requirement_ids_are_bounded_and_distinct() {
+    let mut d = base();
+    d.requirements = vec!["RKT-SF-1".into(), "HVT-DUP-02".into(), "PV-10".into()];
+    assert!(registry_of(vec![d]).is_ok());
+    for bad in [
+        vec!["".to_owned()],
+        vec!["RKT SF 1".to_owned()],
+        vec!["x".repeat(65)],
+        vec!["RKT-SF-1".to_owned(), "RKT-SF-1".to_owned()],
+        (0..33).map(|i| format!("R-{i}")).collect(),
+    ] {
+        let mut d = base();
+        d.requirements = bad;
+        assert!(matches!(refused(d), DescriptorError::Requirements(_)));
+    }
+}
+
+#[test]
+fn rocket_shaped_descriptors_load_as_data() {
+    // Keys shaped like Rocket! registry entries (docs/contracts/rocket/
+    // settings-registry.json at bw-tools tools-e2e), with Rocket!'s scope
+    // spellings read through Scope::from_import.
+    fn scopes(names: &[&str]) -> Vec<Scope> {
+        names
+            .iter()
+            .map(|n| Scope::from_import(n).expect("a Rocket! scope"))
+            .collect()
+    }
+    let text = json!({
+        "schema": REGISTRY_SCHEMA,
+        "settings": [
+            {
+                "key": "tui.frame_rate_max_hz",
+                "owner": "tui",
+                "summary": "The most frames the terminal paints per second.",
+                "type": { "kind": "integer", "min": 30, "max": 240 },
+                "unit": "hertz",
+                "default": 120,
+                "scopes": scopes(&["org", "workspace", "user", "device"]),
+                "merge": "replace",
+                "kind": "ceiling",
+                "chain": "run",
+                "requirements": ["RKT-PF-3"]
+            },
+            {
+                "key": "tui.stream.chunking_ms",
+                "owner": "tui",
+                "summary": "The stream chunking delays.",
+                "type": { "kind": "integer_list", "min": 1, "max": 2000, "max_items": 8 },
+                "unit": "milliseconds",
+                "default": [120, 40, 250, 300],
+                "scopes": scopes(&["org", "board", "user", "device"]),
+                "merge": "replace"
+            },
+            {
+                "key": "tokenomics.adoption",
+                "owner": "tokenomics",
+                "summary": "How far the tokenomics policy acts on a run.",
+                "type": { "kind": "choice", "values": ["off", "observe", "shadow", "enforce"] },
+                "unit": "none",
+                "default": "shadow",
+                "scopes": scopes(&["org", "workspace", "user", "repository", "workflow", "plugin", "run", "child"]),
+                "merge": "replace",
+                "kind": "restriction",
+                "order": ["off", "observe", "shadow", "enforce"],
+                "chain": "run",
+                "reload": "stage_boundary"
+            },
+            {
+                "key": "policy.min_headroom",
+                "owner": "policy",
+                "summary": "The fraction of a pool window a run leaves free.",
+                "type": { "kind": "number", "min": 0.0, "max": 0.9 },
+                "unit": "fraction",
+                "default": 0.1,
+                "scopes": scopes(&["org", "workspace", "user"]),
+                "merge": "replace",
+                "kind": "floor",
+                "chain": "run"
+            },
+            {
+                "key": "composer.paste_collapse_lines",
+                "owner": "composer",
+                "summary": "Pasted text over this many lines collapses; while unset, nothing collapses.",
+                "type": { "kind": "integer", "min": 1, "max": 100000 },
+                "unit": "lines",
+                "default": null,
+                "nullable": true,
+                "scopes": scopes(&["org", "board", "user", "device"]),
+                "merge": "replace",
+                "range_status": { "status": "pending", "evidence": "pending: set at M2 from measurement" }
+            },
+            {
+                "key": "engine.verify_before_finish",
+                "owner": "engine",
+                "summary": "The least verification a run does before it finishes.",
+                "type": { "kind": "choice", "values": ["none", "tests", "full"] },
+                "unit": "none",
+                "default": "tests",
+                "scopes": scopes(&["org", "workspace", "user"]),
+                "merge": "replace",
+                "kind": "restriction",
+                "order": ["full", "tests", "none"],
+                "protected": true,
+                "chain": "run"
+            }
+        ]
+    })
+    .to_string();
+    let registry = Registry::from_json(&text).expect("the Rocket!-shaped registry is valid");
+    assert_eq!(registry.len(), 6);
+    let adoption = registry.get("tokenomics.adoption").expect("adoption");
+    assert!(adoption.scopes.iter().any(|s| s.is_narrow_only()));
+    assert!(adoption.scopes.iter().any(|s| s.chain() == Chain::Run));
+    assert!(
+        registry
+            .doc_lines()
+            .contains(&"policy.min_headroom = 0.1".to_owned())
+    );
+    assert!(
+        registry
+            .doc_lines()
+            .contains(&"composer.paste_collapse_lines = null".to_owned())
+    );
 }
