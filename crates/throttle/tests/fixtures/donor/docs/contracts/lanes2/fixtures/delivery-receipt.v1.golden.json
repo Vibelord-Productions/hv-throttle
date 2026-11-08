@@ -1,0 +1,204 @@
+{
+  "_meta": {
+    "what": "Golden INT-08 delivery ladder receipts (lanes2 final contract decision FC-D9; TI 6 INT-08; DM-LANES2-D7-DELIVERY-RECEIPT; BEY-6988): Throttle's lane_bus::delivery::DeliveryReceipt serialized with snake_case rungs, witness kinds and terminal kinds. src/lane_bus/delivery.rs builds each receipt from its events and pins the serialization here; crates/lanes-protocol/tests/owner_contract.rs decodes every one strictly as lanes_protocol::contracts::receipt::DeliveryReceipt.",
+    "events": "each receipt is DeliveryReceipt::in_custody(message_id, recipient, queued_at, expires_at) followed by the events its `events` list names, in order",
+    "rungs": "accepted_into_custody < delivery_attempted < native_acceptance_observed < recipient_acknowledged < work_outcome; each witness establishes exactly one rung and none establishes work_outcome, so no receipt reaches it",
+    "nulls": "the owner writes null for an absent target_generation, native_session, withheld_from or terminal; the Lanes DTO decodes null as absent"
+  },
+  "inputs": {
+    "message_id": "5f0c1d2e3a4b5c6d7e8f901122334455",
+    "recipient": "lanes/bw-tools/bw-tools--b",
+    "queued_at": 1800000000250,
+    "expires_at": 1800003600250,
+    "generation": {
+      "client_id": "claude@local-install:00112233445566778899aabbccddeeff",
+      "native_session": "0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b"
+    },
+    "request_id": "4d7c2b1a-9e8f-4a6b-8c5d-3e2f1a0b9c8d",
+    "provider": "anthropic",
+    "attempted_at_ms": 1800000060000
+  },
+  "receipts": {
+    "in_custody": {
+      "events": [],
+      "receipt": {
+        "message_id": "5f0c1d2e3a4b5c6d7e8f901122334455",
+        "recipient": "lanes/bw-tools/bw-tools--b",
+        "queued_at": 1800000000250,
+        "expires_at": 1800003600250,
+        "rung": "accepted_into_custody",
+        "witness": {
+          "kind": "inbox_commit",
+          "queued_at_ms": 1800000000250
+        },
+        "target_generation": null,
+        "open_attempts": 0,
+        "attempts": 0,
+        "definite_rejections": 0,
+        "withheld_from": null,
+        "terminal": null
+      }
+    },
+    "attempted": {
+      "events": [
+        "attempted"
+      ],
+      "receipt": {
+        "message_id": "5f0c1d2e3a4b5c6d7e8f901122334455",
+        "recipient": "lanes/bw-tools/bw-tools--b",
+        "queued_at": 1800000000250,
+        "expires_at": 1800003600250,
+        "rung": "delivery_attempted",
+        "witness": {
+          "kind": "shaped_attempt_released",
+          "request_id": "4d7c2b1a-9e8f-4a6b-8c5d-3e2f1a0b9c8d",
+          "provider": "anthropic",
+          "at_ms": 1800000060000
+        },
+        "target_generation": {
+          "client_id": "claude@local-install:00112233445566778899aabbccddeeff",
+          "native_session": "0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b"
+        },
+        "open_attempts": 1,
+        "attempts": 1,
+        "definite_rejections": 0,
+        "withheld_from": null,
+        "terminal": null
+      }
+    },
+    "rejected": {
+      "events": [
+        "attempted",
+        "rejected 1800000062000"
+      ],
+      "receipt": {
+        "message_id": "5f0c1d2e3a4b5c6d7e8f901122334455",
+        "recipient": "lanes/bw-tools/bw-tools--b",
+        "queued_at": 1800000000250,
+        "expires_at": 1800003600250,
+        "rung": "delivery_attempted",
+        "witness": {
+          "kind": "shaped_attempt_released",
+          "request_id": "4d7c2b1a-9e8f-4a6b-8c5d-3e2f1a0b9c8d",
+          "provider": "anthropic",
+          "at_ms": 1800000060000
+        },
+        "target_generation": {
+          "client_id": "claude@local-install:00112233445566778899aabbccddeeff",
+          "native_session": "0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b"
+        },
+        "open_attempts": 0,
+        "attempts": 1,
+        "definite_rejections": 1,
+        "withheld_from": null,
+        "terminal": null
+      }
+    },
+    "accepted": {
+      "events": [
+        "attempted",
+        "accepted 1800000061000"
+      ],
+      "receipt": {
+        "message_id": "5f0c1d2e3a4b5c6d7e8f901122334455",
+        "recipient": "lanes/bw-tools/bw-tools--b",
+        "queued_at": 1800000000250,
+        "expires_at": 1800003600250,
+        "rung": "native_acceptance_observed",
+        "witness": {
+          "kind": "upstream_accepted",
+          "request_id": "4d7c2b1a-9e8f-4a6b-8c5d-3e2f1a0b9c8d",
+          "at_ms": 1800000061000
+        },
+        "target_generation": {
+          "client_id": "claude@local-install:00112233445566778899aabbccddeeff",
+          "native_session": "0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b"
+        },
+        "open_attempts": 0,
+        "attempts": 1,
+        "definite_rejections": 0,
+        "withheld_from": null,
+        "terminal": null
+      }
+    },
+    "acknowledged": {
+      "events": [
+        "attempted",
+        "accepted 1800000061000",
+        "acknowledged 1800000120000"
+      ],
+      "receipt": {
+        "message_id": "5f0c1d2e3a4b5c6d7e8f901122334455",
+        "recipient": "lanes/bw-tools/bw-tools--b",
+        "queued_at": 1800000000250,
+        "expires_at": 1800003600250,
+        "rung": "recipient_acknowledged",
+        "witness": {
+          "kind": "recipient_ack",
+          "acked_at_ms": 1800000120000
+        },
+        "target_generation": {
+          "client_id": "claude@local-install:00112233445566778899aabbccddeeff",
+          "native_session": "0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b"
+        },
+        "open_attempts": 0,
+        "attempts": 1,
+        "definite_rejections": 0,
+        "withheld_from": null,
+        "terminal": null
+      }
+    },
+    "delivered_mark": {
+      "events": [
+        "inbox_delivered 1800000090000"
+      ],
+      "receipt": {
+        "message_id": "5f0c1d2e3a4b5c6d7e8f901122334455",
+        "recipient": "lanes/bw-tools/bw-tools--b",
+        "queued_at": 1800000000250,
+        "expires_at": 1800003600250,
+        "rung": "native_acceptance_observed",
+        "witness": {
+          "kind": "inbox_delivered_mark",
+          "delivered_at_ms": 1800000090000
+        },
+        "target_generation": null,
+        "open_attempts": 0,
+        "attempts": 0,
+        "definite_rejections": 0,
+        "withheld_from": null,
+        "terminal": null
+      }
+    },
+    "ack_observed_expired": {
+      "events": [
+        "attempted",
+        "ack_observed 1800000180000",
+        "expired 1800003600250"
+      ],
+      "receipt": {
+        "message_id": "5f0c1d2e3a4b5c6d7e8f901122334455",
+        "recipient": "lanes/bw-tools/bw-tools--b",
+        "queued_at": 1800000000250,
+        "expires_at": 1800003600250,
+        "rung": "recipient_acknowledged",
+        "witness": {
+          "kind": "inbox_ack_observed",
+          "observed_at_ms": 1800000180000
+        },
+        "target_generation": {
+          "client_id": "claude@local-install:00112233445566778899aabbccddeeff",
+          "native_session": "0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b"
+        },
+        "open_attempts": 1,
+        "attempts": 1,
+        "definite_rejections": 0,
+        "withheld_from": null,
+        "terminal": {
+          "kind": "expired",
+          "at_ms": 1800003600250
+        }
+      }
+    }
+  }
+}

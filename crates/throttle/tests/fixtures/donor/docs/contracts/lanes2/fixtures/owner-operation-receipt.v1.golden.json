@@ -1,0 +1,190 @@
+{
+  "_meta": {
+    "what": "Golden owner answers of a lane-message.create operation (lanes2 final contract decision FC-D9; TI 3, 6; BEY-6988): the create, replay, lookup and tombstone-lookup documents both Throttle custody owners emit for one operation. src/lane_bus/lookup.rs (the classic daemon, receipt_json and the answer envelopes) and crates/throttle-platform/src/http/lane_messages.rs (the platform, receipt_doc/create_doc/lookup_doc) pin their producers to these documents; crates/lanes-protocol/tests/owner_contract.rs decodes every one strictly as OwnerCreateAnswer / OwnerLookupAnswer. Only owner, owner_operation_ref, source_revision and lookup differ between the owners.",
+    "inputs": "the operation both owners committed: the contract's example operation id (issued 1800000000000) and the payload digest of the contract's first vector; committed 250 ms after issue, the message expiring one hour later; retry_until is issue time + retry_horizon_ms",
+    "nulls": "an owner writes expires_at null for a tombstone; the Lanes DTO decodes it as absent"
+  },
+  "inputs": {
+    "operation_id": "01a3185c-5000-7def-8123-456789abcdef",
+    "issued_ms": 1800000000000,
+    "payload_digest": "sha256:373878dacf5ae8e91c79db648c01976787a39fe69e919825a6533ea8149001c6",
+    "from": "lanes/bw-tools/bw-tools--a",
+    "to": "lanes/bw-tools/bw-tools--b",
+    "committed_ms": 1800000000250,
+    "expires_ms": 1800003600250,
+    "state_engine": {
+      "owner": "lane-bus/state-engine@local-install:00112233445566778899aabbccddeeff",
+      "message_id": "5f0c1d2e3a4b5c6d7e8f901122334455",
+      "source_revision": "throttle/0.6.58+2680539e3d"
+    },
+    "platform": {
+      "deployment_id": "3f2a6c1e-8d4b-4e0f-9a7c-5b1d2e3f4a5b",
+      "message_id": "0b8e6f4a-2c1d-4e3f-8a9b-7c6d5e4f3a2b",
+      "source_revision": "throttle-rc/0.6.58+2680539e3d"
+    }
+  },
+  "state_engine": {
+    "create": {
+      "v": 1,
+      "id": "5f0c1d2e3a4b5c6d7e8f901122334455",
+      "state": "queued",
+      "expires_at": 1800003600250,
+      "receipt": {
+        "operation_id": "01a3185c-5000-7def-8123-456789abcdef",
+        "operation_kind": "lane-message.create",
+        "payload_digest": "sha256:373878dacf5ae8e91c79db648c01976787a39fe69e919825a6533ea8149001c6",
+        "owner": "lane-bus/state-engine@local-install:00112233445566778899aabbccddeeff",
+        "owner_operation_ref": "5f0c1d2e3a4b5c6d7e8f901122334455",
+        "custody": "committed",
+        "certainty": "definite",
+        "retained": "receipt",
+        "source_revision": "throttle/0.6.58+2680539e3d",
+        "committed_at": 1800000000250,
+        "retry_until": 1800086400000,
+        "lookup": "/v1/lanes/message-operations/01a3185c-5000-7def-8123-456789abcdef?from=lanes/bw-tools/bw-tools--a",
+        "replayed": false
+      }
+    },
+    "replay": {
+      "v": 1,
+      "id": "5f0c1d2e3a4b5c6d7e8f901122334455",
+      "state": "queued",
+      "expires_at": 1800003600250,
+      "receipt": {
+        "operation_id": "01a3185c-5000-7def-8123-456789abcdef",
+        "operation_kind": "lane-message.create",
+        "payload_digest": "sha256:373878dacf5ae8e91c79db648c01976787a39fe69e919825a6533ea8149001c6",
+        "owner": "lane-bus/state-engine@local-install:00112233445566778899aabbccddeeff",
+        "owner_operation_ref": "5f0c1d2e3a4b5c6d7e8f901122334455",
+        "custody": "committed",
+        "certainty": "definite",
+        "retained": "receipt",
+        "source_revision": "throttle/0.6.58+2680539e3d",
+        "committed_at": 1800000000250,
+        "retry_until": 1800086400000,
+        "lookup": "/v1/lanes/message-operations/01a3185c-5000-7def-8123-456789abcdef?from=lanes/bw-tools/bw-tools--a",
+        "replayed": true
+      }
+    },
+    "lookup": {
+      "v": 1,
+      "id": "5f0c1d2e3a4b5c6d7e8f901122334455",
+      "expires_at": 1800003600250,
+      "receipt": {
+        "operation_id": "01a3185c-5000-7def-8123-456789abcdef",
+        "operation_kind": "lane-message.create",
+        "payload_digest": "sha256:373878dacf5ae8e91c79db648c01976787a39fe69e919825a6533ea8149001c6",
+        "owner": "lane-bus/state-engine@local-install:00112233445566778899aabbccddeeff",
+        "owner_operation_ref": "5f0c1d2e3a4b5c6d7e8f901122334455",
+        "custody": "committed",
+        "certainty": "definite",
+        "retained": "receipt",
+        "source_revision": "throttle/0.6.58+2680539e3d",
+        "committed_at": 1800000000250,
+        "retry_until": 1800086400000,
+        "lookup": "/v1/lanes/message-operations/01a3185c-5000-7def-8123-456789abcdef?from=lanes/bw-tools/bw-tools--a"
+      }
+    },
+    "tombstone_lookup": {
+      "v": 1,
+      "id": "5f0c1d2e3a4b5c6d7e8f901122334455",
+      "expires_at": null,
+      "receipt": {
+        "operation_id": "01a3185c-5000-7def-8123-456789abcdef",
+        "operation_kind": "lane-message.create",
+        "payload_digest": "sha256:373878dacf5ae8e91c79db648c01976787a39fe69e919825a6533ea8149001c6",
+        "owner": "lane-bus/state-engine@local-install:00112233445566778899aabbccddeeff",
+        "owner_operation_ref": "5f0c1d2e3a4b5c6d7e8f901122334455",
+        "custody": "committed",
+        "certainty": "definite",
+        "retained": "tombstone",
+        "source_revision": "throttle/0.6.58+2680539e3d",
+        "committed_at": 1800000000250,
+        "retry_until": 1800086400000,
+        "lookup": "/v1/lanes/message-operations/01a3185c-5000-7def-8123-456789abcdef?from=lanes/bw-tools/bw-tools--a"
+      }
+    }
+  },
+  "platform": {
+    "create": {
+      "v": 1,
+      "id": "0b8e6f4a-2c1d-4e3f-8a9b-7c6d5e4f3a2b",
+      "state": "queued",
+      "expires_at": 1800003600250,
+      "receipt": {
+        "operation_id": "01a3185c-5000-7def-8123-456789abcdef",
+        "operation_kind": "lane-message.create",
+        "payload_digest": "sha256:373878dacf5ae8e91c79db648c01976787a39fe69e919825a6533ea8149001c6",
+        "owner": "platform/lanes.messages@3f2a6c1e-8d4b-4e0f-9a7c-5b1d2e3f4a5b",
+        "owner_operation_ref": "0b8e6f4a-2c1d-4e3f-8a9b-7c6d5e4f3a2b",
+        "custody": "committed",
+        "certainty": "definite",
+        "retained": "receipt",
+        "source_revision": "throttle-rc/0.6.58+2680539e3d",
+        "committed_at": 1800000000250,
+        "retry_until": 1800086400000,
+        "lookup": "/api/v1/lanes/messages/operations/01a3185c-5000-7def-8123-456789abcdef",
+        "replayed": false
+      }
+    },
+    "replay": {
+      "v": 1,
+      "id": "0b8e6f4a-2c1d-4e3f-8a9b-7c6d5e4f3a2b",
+      "state": "queued",
+      "expires_at": 1800003600250,
+      "receipt": {
+        "operation_id": "01a3185c-5000-7def-8123-456789abcdef",
+        "operation_kind": "lane-message.create",
+        "payload_digest": "sha256:373878dacf5ae8e91c79db648c01976787a39fe69e919825a6533ea8149001c6",
+        "owner": "platform/lanes.messages@3f2a6c1e-8d4b-4e0f-9a7c-5b1d2e3f4a5b",
+        "owner_operation_ref": "0b8e6f4a-2c1d-4e3f-8a9b-7c6d5e4f3a2b",
+        "custody": "committed",
+        "certainty": "definite",
+        "retained": "receipt",
+        "source_revision": "throttle-rc/0.6.58+2680539e3d",
+        "committed_at": 1800000000250,
+        "retry_until": 1800086400000,
+        "lookup": "/api/v1/lanes/messages/operations/01a3185c-5000-7def-8123-456789abcdef",
+        "replayed": true
+      }
+    },
+    "lookup": {
+      "v": 1,
+      "id": "0b8e6f4a-2c1d-4e3f-8a9b-7c6d5e4f3a2b",
+      "expires_at": 1800003600250,
+      "receipt": {
+        "operation_id": "01a3185c-5000-7def-8123-456789abcdef",
+        "operation_kind": "lane-message.create",
+        "payload_digest": "sha256:373878dacf5ae8e91c79db648c01976787a39fe69e919825a6533ea8149001c6",
+        "owner": "platform/lanes.messages@3f2a6c1e-8d4b-4e0f-9a7c-5b1d2e3f4a5b",
+        "owner_operation_ref": "0b8e6f4a-2c1d-4e3f-8a9b-7c6d5e4f3a2b",
+        "custody": "committed",
+        "certainty": "definite",
+        "retained": "receipt",
+        "source_revision": "throttle-rc/0.6.58+2680539e3d",
+        "committed_at": 1800000000250,
+        "retry_until": 1800086400000,
+        "lookup": "/api/v1/lanes/messages/operations/01a3185c-5000-7def-8123-456789abcdef"
+      }
+    },
+    "tombstone_lookup": {
+      "v": 1,
+      "id": "0b8e6f4a-2c1d-4e3f-8a9b-7c6d5e4f3a2b",
+      "expires_at": null,
+      "receipt": {
+        "operation_id": "01a3185c-5000-7def-8123-456789abcdef",
+        "operation_kind": "lane-message.create",
+        "payload_digest": "sha256:373878dacf5ae8e91c79db648c01976787a39fe69e919825a6533ea8149001c6",
+        "owner": "platform/lanes.messages@3f2a6c1e-8d4b-4e0f-9a7c-5b1d2e3f4a5b",
+        "owner_operation_ref": "0b8e6f4a-2c1d-4e3f-8a9b-7c6d5e4f3a2b",
+        "custody": "committed",
+        "certainty": "definite",
+        "retained": "tombstone",
+        "source_revision": "throttle-rc/0.6.58+2680539e3d",
+        "committed_at": 1800000000250,
+        "retry_until": 1800086400000,
+        "lookup": "/api/v1/lanes/messages/operations/01a3185c-5000-7def-8123-456789abcdef"
+      }
+    }
+  }
+}

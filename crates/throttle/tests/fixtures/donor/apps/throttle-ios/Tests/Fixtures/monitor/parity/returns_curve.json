@@ -1,0 +1,411 @@
+{
+  "cockpit": {
+    "fleet": {
+      "accounts": 9,
+      "apiBudgetUsd": 1500.0,
+      "apiCommittedUsd": 0.0,
+      "apiLanes": 1,
+      "effectiveFree": 2,
+      "segments": [
+        {
+          "accounts": 5,
+          "pool": "claude",
+          "worstUtil": null
+        },
+        {
+          "accounts": 3,
+          "pool": "codex",
+          "worstUtil": null
+        },
+        {
+          "accounts": 1,
+          "pool": "kimi",
+          "worstUtil": null
+        }
+      ],
+      "todayAttempts": 0,
+      "todayPaidReqs": 0
+    },
+    "low": {
+      "pool": "kimi",
+      "window": null,
+      "worstUtil": null
+    },
+    "pools": [
+      {
+        "accounts": 5,
+        "booster": null,
+        "codexCredits": null,
+        "effectiveFree": 1,
+        "interruption": null,
+        "kimiParallel": null,
+        "low": false,
+        "modelCooldownAccounts": 0,
+        "paid": {
+          "account": "claude-api",
+          "alertLevelPct": 0,
+          "budgetUsd": 1500.0,
+          "committedUsd": 0.0,
+          "enabled": true
+        },
+        "pool": "claude",
+        "recovery": null,
+        "reported": 0,
+        "staleAgeMs": null,
+        "subscription": true,
+        "unreported": 5,
+        "worstUtil": null,
+        "worstWindow": null
+      },
+      {
+        "accounts": 3,
+        "booster": null,
+        "codexCredits": null,
+        "effectiveFree": 1,
+        "interruption": null,
+        "kimiParallel": null,
+        "low": false,
+        "modelCooldownAccounts": 0,
+        "paid": null,
+        "pool": "codex",
+        "recovery": null,
+        "reported": 0,
+        "staleAgeMs": null,
+        "subscription": true,
+        "unreported": 3,
+        "worstUtil": null,
+        "worstWindow": null
+      },
+      {
+        "accounts": 1,
+        "booster": null,
+        "codexCredits": null,
+        "effectiveFree": 0,
+        "interruption": null,
+        "kimiParallel": null,
+        "low": true,
+        "modelCooldownAccounts": 0,
+        "paid": null,
+        "pool": "kimi",
+        "recovery": null,
+        "reported": 0,
+        "staleAgeMs": null,
+        "subscription": true,
+        "unreported": 1,
+        "worstUtil": null,
+        "worstWindow": null
+      },
+      {
+        "accounts": 1,
+        "booster": null,
+        "codexCredits": null,
+        "effectiveFree": 1,
+        "interruption": null,
+        "kimiParallel": null,
+        "low": false,
+        "modelCooldownAccounts": 0,
+        "paid": null,
+        "pool": "deepseek",
+        "recovery": null,
+        "reported": 0,
+        "staleAgeMs": null,
+        "subscription": false,
+        "unreported": 1,
+        "worstUtil": null,
+        "worstWindow": null
+      }
+    ]
+  },
+  "returns": {
+    "availableNow": 2,
+    "blockedUnknown": 2,
+    "excluded": 2,
+    "generatedMs": 1790000000000,
+    "returns": [
+      {
+        "label": "soon",
+        "pool": "kimi",
+        "resetSecs": 1790000600
+      },
+      {
+        "label": "b",
+        "pool": "claude",
+        "resetSecs": 1790003600
+      }
+    ],
+    "total": 8
+  },
+  "snapshot": {
+    "event_cursor": "e:1",
+    "events": [],
+    "generated_ms": 1790000000000,
+    "history_window": "1h",
+    "pools": {
+      "claude": {
+        "pool": "claude",
+        "sessions": {
+          "now_ms": 1790000000000,
+          "pool": "claude",
+          "sessions": []
+        },
+        "status": {
+          "accounts": [
+            {
+              "available": true,
+              "name": "claude-ok",
+              "provider": "anthropic",
+              "status": "available"
+            },
+            {
+              "available": false,
+              "exhaustion_reset": 1790003600,
+              "name": "claude-b",
+              "provider": "anthropic",
+              "quota_exhausted": true,
+              "status": "exhausted"
+            },
+            {
+              "available": false,
+              "name": "claude-noreset",
+              "provider": "anthropic",
+              "quota_exhausted": true,
+              "status": "exhausted"
+            },
+            {
+              "auth_failed": true,
+              "available": false,
+              "name": "claude-dead",
+              "provider": "anthropic",
+              "status": "reauth_required"
+            },
+            {
+              "available": true,
+              "name": "claude-api",
+              "provider": "anthropic",
+              "status": "available"
+            }
+          ],
+          "apparent_free": 1,
+          "effective_free": 1,
+          "overflow": {
+            "account": "claude-api",
+            "budget_alert_level_pct": 0,
+            "daily_budget_usd": 1500.0,
+            "enabled": true,
+            "reserved_today_usd": 0.0,
+            "spend_today_usd": 0.0
+          },
+          "pool": "claude",
+          "pressure": {
+            "in_flight": 1,
+            "max_in_flight": 8,
+            "overflow_in_flight": 0,
+            "overflow_max_in_flight": 2,
+            "phase": "steady",
+            "pressure": 0.2,
+            "queue_depth": 0,
+            "spill_fraction": 0.0
+          },
+          "recent_requests": [],
+          "savings": {
+            "today_cost_usd": 100.0,
+            "today_paid_usd": 10.0,
+            "week_paid_usd": 50.0
+          },
+          "started_ms": 1789900000000,
+          "version": "0.6.48"
+        },
+        "throughput_1h": {
+          "bucket_secs": 60,
+          "buckets": [],
+          "now_ms": 1790000000000,
+          "pool": "claude",
+          "totals": {
+            "attempts": 0,
+            "paid_reqs": 0,
+            "reqs": 0,
+            "ts": 0
+          },
+          "window_secs": 3600
+        }
+      },
+      "codex": {
+        "pool": "codex",
+        "sessions": {
+          "now_ms": 1790000000000,
+          "pool": "codex",
+          "sessions": []
+        },
+        "status": {
+          "accounts": [
+            {
+              "available": true,
+              "name": "codex-ok",
+              "provider": "openai",
+              "status": "available"
+            },
+            {
+              "available": false,
+              "exhaustion_reset": 1789999990,
+              "name": "codex_past",
+              "provider": "openai",
+              "quota_exhausted": true,
+              "status": "exhausted"
+            },
+            {
+              "available": false,
+              "name": "codex-x",
+              "provider": "openai",
+              "status": "reauth_required"
+            }
+          ],
+          "apparent_free": 1,
+          "effective_free": 1,
+          "pool": "codex",
+          "pressure": {
+            "in_flight": 1,
+            "max_in_flight": 8,
+            "overflow_in_flight": 0,
+            "overflow_max_in_flight": 2,
+            "phase": "steady",
+            "pressure": 0.2,
+            "queue_depth": 0,
+            "spill_fraction": 0.0
+          },
+          "recent_requests": [],
+          "savings": {
+            "today_cost_usd": 100.0,
+            "today_paid_usd": 10.0,
+            "week_paid_usd": 50.0
+          },
+          "started_ms": 1789900000000,
+          "version": "0.6.48"
+        },
+        "throughput_1h": {
+          "bucket_secs": 60,
+          "buckets": [],
+          "now_ms": 1790000000000,
+          "pool": "codex",
+          "totals": {
+            "attempts": 0,
+            "paid_reqs": 0,
+            "reqs": 0,
+            "ts": 0
+          },
+          "window_secs": 3600
+        }
+      },
+      "deepseek": {
+        "pool": "deepseek",
+        "sessions": {
+          "now_ms": 1790000000000,
+          "pool": "deepseek",
+          "sessions": []
+        },
+        "status": {
+          "accounts": [
+            {
+              "available": false,
+              "exhaustion_reset": 1790000005,
+              "name": "ds",
+              "provider": "deepseek",
+              "quota_exhausted": true,
+              "status": "available"
+            }
+          ],
+          "apparent_free": 1,
+          "effective_free": 1,
+          "pool": "deepseek",
+          "pressure": {
+            "in_flight": 1,
+            "max_in_flight": 8,
+            "overflow_in_flight": 0,
+            "overflow_max_in_flight": 2,
+            "phase": "steady",
+            "pressure": 0.2,
+            "queue_depth": 0,
+            "spill_fraction": 0.0
+          },
+          "recent_requests": [],
+          "savings": {
+            "today_cost_usd": 100.0,
+            "today_paid_usd": 10.0,
+            "week_paid_usd": 50.0
+          },
+          "started_ms": 1789900000000,
+          "version": "0.6.48"
+        },
+        "throughput_1h": {
+          "bucket_secs": 60,
+          "buckets": [],
+          "now_ms": 1790000000000,
+          "pool": "deepseek",
+          "totals": {
+            "attempts": 0,
+            "paid_reqs": 0,
+            "reqs": 0,
+            "ts": 0
+          },
+          "window_secs": 3600
+        }
+      },
+      "kimi": {
+        "pool": "kimi",
+        "sessions": {
+          "now_ms": 1790000000000,
+          "pool": "kimi",
+          "sessions": []
+        },
+        "status": {
+          "accounts": [
+            {
+              "available": false,
+              "exhaustion_reset": 1790000600,
+              "name": "kimi/soon",
+              "provider": "kimi",
+              "quota_exhausted": true,
+              "status": "exhausted"
+            }
+          ],
+          "apparent_free": 0,
+          "effective_free": 0,
+          "pool": "kimi",
+          "pressure": {
+            "in_flight": 1,
+            "max_in_flight": 8,
+            "overflow_in_flight": 0,
+            "overflow_max_in_flight": 2,
+            "phase": "steady",
+            "pressure": 0.2,
+            "queue_depth": 0,
+            "spill_fraction": 0.0
+          },
+          "recent_requests": [],
+          "savings": {
+            "today_cost_usd": 100.0,
+            "today_paid_usd": 10.0,
+            "week_paid_usd": 50.0
+          },
+          "started_ms": 1789900000000,
+          "version": "0.6.48"
+        },
+        "throughput_1h": {
+          "bucket_secs": 60,
+          "buckets": [],
+          "now_ms": 1790000000000,
+          "pool": "kimi",
+          "totals": {
+            "attempts": 0,
+            "paid_reqs": 0,
+            "reqs": 0,
+            "ts": 0
+          },
+          "window_secs": 3600
+        }
+      }
+    },
+    "schema": "throttle.fleet.v1",
+    "snapshot_id": "parity-returns-curve",
+    "version": 1
+  }
+}

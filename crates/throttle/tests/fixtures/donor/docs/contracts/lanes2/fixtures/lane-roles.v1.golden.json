@@ -1,0 +1,42 @@
+{
+  "_meta": {
+    "what": "Golden token of the Lanes role projection v1: the ONE wire format shared by the platform signer (crates/throttle-platform/src/roles.rs, lanes2 Round 1 E2) and the classic daemon's verifier (src/lane_bus/roles.rs, lanes2 D3); BEY-6864, DM-LANE-BUS-ROLE-PROJECTION. The key is a fixed TEST seed (32 bytes of 0x07) and authorizes nothing; never pin it in a deployment.",
+    "token": "<base64url(payload JSON bytes)>.<base64url(Ed25519 signature over the ASCII payload segment)>, both unpadded",
+    "payload_bytes": "serde_json compact serialization, fields in the order kind, v, origin, revision, issued_at_ms, valid_until_ms, fleet_admin, coordinators (board keys sorted)",
+    "origin": "organization-owner/<deployment_id>/<organization_id>/<site>",
+    "payload_digest": "lowercase hex SHA-256 of the payload bytes (the daemon reports it as sha256:<hex>)",
+    "pinned_by": [
+      "crates/throttle-platform/src/roles.rs roles::tests::the_golden_token_is_stable (re-derives the token byte for byte)",
+      "tests/lane_bus_roles.rs a_platform_signed_golden_token_applies_through_the_daemon (re-signs with lane_bus::roles::sign_projection, verifies and applies through the daemon, pins the daemon's bounds to `bounds`)"
+    ],
+    "computed_independently_with": "Python json.dumps(separators=(',', ':')) + OpenSSL 3.0 pkeyutl -sign -rawin (Ed25519)"
+  },
+  "test_seed_hex": "0707070707070707070707070707070707070707070707070707070707070707",
+  "public_key": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+  "key_id": "fe812c12f3ab4ce6",
+  "deployment_id": "00000000-0000-0000-0000-0000000000d0",
+  "organization_id": "00000000-0000-0000-0000-00000000000a",
+  "site": "beyondwork",
+  "origin": "organization-owner/00000000-0000-0000-0000-0000000000d0/00000000-0000-0000-0000-00000000000a/beyondwork",
+  "payload": {
+    "kind": "throttle.lane-roles",
+    "v": 1,
+    "origin": "organization-owner/00000000-0000-0000-0000-0000000000d0/00000000-0000-0000-0000-00000000000a/beyondwork",
+    "revision": 1,
+    "issued_at_ms": 1800000000000,
+    "valid_until_ms": 1800086400000,
+    "fleet_admin": "lanes/fleet-management/fleet-management--fleet-management",
+    "coordinators": {
+      "sakio": "lanes/sakio/sakio--coordinator"
+    }
+  },
+  "payload_digest": "60a9ba679651caeb35cb7b91cef38ab4ef5c72255d9dcd4dae9ce95ca10473f0",
+  "token": "eyJraW5kIjoidGhyb3R0bGUubGFuZS1yb2xlcyIsInYiOjEsIm9yaWdpbiI6Im9yZ2FuaXphdGlvbi1vd25lci8wMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwZDAvMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDBhL2JleW9uZHdvcmsiLCJyZXZpc2lvbiI6MSwiaXNzdWVkX2F0X21zIjoxODAwMDAwMDAwMDAwLCJ2YWxpZF91bnRpbF9tcyI6MTgwMDA4NjQwMDAwMCwiZmxlZXRfYWRtaW4iOiJsYW5lcy9mbGVldC1tYW5hZ2VtZW50L2ZsZWV0LW1hbmFnZW1lbnQtLWZsZWV0LW1hbmFnZW1lbnQiLCJjb29yZGluYXRvcnMiOnsic2FraW8iOiJsYW5lcy9zYWtpby9zYWtpby0tY29vcmRpbmF0b3IifX0.RYjGeVX0-s2Wj59MA8qJKNflSsFcE1ke2PwUmIiIXc2pus7n2efcxLhrz4J-ZwV3Qmfy0EOPGbScfFmFlG4TBg",
+  "bounds": {
+    "max_boards": 128,
+    "max_token_bytes": 24576,
+    "max_horizon_ms": 604800000,
+    "max_future_skew_ms": 300000,
+    "max_origin_bytes": 256
+  }
+}

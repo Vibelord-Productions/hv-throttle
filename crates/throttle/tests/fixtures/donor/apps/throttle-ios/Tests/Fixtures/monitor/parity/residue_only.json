@@ -1,0 +1,201 @@
+{
+  "cockpit": {
+    "fleet": {
+      "accounts": 2,
+      "apiBudgetUsd": 0.0,
+      "apiCommittedUsd": 0.0,
+      "apiLanes": 0,
+      "effectiveFree": 1,
+      "segments": [
+        {
+          "accounts": 1,
+          "pool": "claude",
+          "worstUtil": null
+        },
+        {
+          "accounts": 1,
+          "pool": "codex",
+          "worstUtil": null
+        }
+      ],
+      "todayAttempts": 0,
+      "todayPaidReqs": 0
+    },
+    "low": {
+      "pool": "codex",
+      "window": null,
+      "worstUtil": null
+    },
+    "pools": [
+      {
+        "accounts": 1,
+        "booster": null,
+        "codexCredits": null,
+        "effectiveFree": 1,
+        "interruption": null,
+        "kimiParallel": null,
+        "low": false,
+        "modelCooldownAccounts": 0,
+        "paid": null,
+        "pool": "claude",
+        "recovery": null,
+        "reported": 0,
+        "staleAgeMs": null,
+        "subscription": true,
+        "unreported": 1,
+        "worstUtil": null,
+        "worstWindow": null
+      },
+      {
+        "accounts": 1,
+        "booster": null,
+        "codexCredits": null,
+        "effectiveFree": 0,
+        "interruption": null,
+        "kimiParallel": null,
+        "low": true,
+        "modelCooldownAccounts": 0,
+        "paid": null,
+        "pool": "codex",
+        "recovery": null,
+        "reported": 0,
+        "staleAgeMs": null,
+        "subscription": true,
+        "unreported": 1,
+        "worstUtil": null,
+        "worstWindow": null
+      }
+    ]
+  },
+  "returns": {
+    "availableNow": 2,
+    "blockedUnknown": 0,
+    "excluded": 0,
+    "generatedMs": 1790000000000,
+    "returns": [],
+    "total": 2
+  },
+  "snapshot": {
+    "event_cursor": "e:1",
+    "events": [],
+    "generated_ms": 1790000000000,
+    "history_window": "1h",
+    "pools": {
+      "claude": {
+        "pool": "claude",
+        "sessions": {
+          "now_ms": 1790000000000,
+          "pool": "claude",
+          "sessions": []
+        },
+        "status": {
+          "accounts": [
+            {
+              "available": true,
+              "name": "claude-a",
+              "provider": "anthropic",
+              "rate_limit": null,
+              "reset_5h": 1790003600,
+              "reset_7d": 1790400000,
+              "status": "available",
+              "utilization_5h": 0.95,
+              "utilization_7d": 0.99
+            }
+          ],
+          "apparent_free": 1,
+          "effective_free": 1,
+          "pool": "claude",
+          "pressure": {
+            "in_flight": 1,
+            "max_in_flight": 8,
+            "overflow_in_flight": 0,
+            "overflow_max_in_flight": 2,
+            "phase": "steady",
+            "pressure": 0.2,
+            "queue_depth": 0,
+            "spill_fraction": 0.0
+          },
+          "recent_requests": [],
+          "savings": {
+            "today_cost_usd": 100.0,
+            "today_paid_usd": 10.0,
+            "week_paid_usd": 50.0
+          },
+          "started_ms": 1789900000000,
+          "version": "0.6.48"
+        },
+        "throughput_1h": {
+          "bucket_secs": 60,
+          "buckets": [],
+          "now_ms": 1790000000000,
+          "pool": "claude",
+          "totals": {
+            "attempts": 0,
+            "paid_reqs": 0,
+            "reqs": 0,
+            "ts": 0
+          },
+          "window_secs": 3600
+        }
+      },
+      "codex": {
+        "pool": "codex",
+        "sessions": {
+          "now_ms": 1790000000000,
+          "pool": "codex",
+          "sessions": []
+        },
+        "status": {
+          "accounts": [
+            {
+              "available": true,
+              "name": "codex-a",
+              "provider": "openai",
+              "rate_limit": null,
+              "status": "available",
+              "utilization_5h": 0.5,
+              "utilization_7d": 0.5
+            }
+          ],
+          "apparent_free": 0,
+          "effective_free": 0,
+          "pool": "codex",
+          "pressure": {
+            "in_flight": 1,
+            "max_in_flight": 8,
+            "overflow_in_flight": 0,
+            "overflow_max_in_flight": 2,
+            "phase": "steady",
+            "pressure": 0.2,
+            "queue_depth": 0,
+            "spill_fraction": 0.0
+          },
+          "recent_requests": [],
+          "savings": {
+            "today_cost_usd": 100.0,
+            "today_paid_usd": 10.0,
+            "week_paid_usd": 50.0
+          },
+          "started_ms": 1789900000000,
+          "version": "0.6.48"
+        },
+        "throughput_1h": {
+          "bucket_secs": 60,
+          "buckets": [],
+          "now_ms": 1790000000000,
+          "pool": "codex",
+          "totals": {
+            "attempts": 0,
+            "paid_reqs": 0,
+            "reqs": 0,
+            "ts": 0
+          },
+          "window_secs": 3600
+        }
+      }
+    },
+    "schema": "throttle.fleet.v1",
+    "snapshot_id": "parity-residue-only",
+    "version": 1
+  }
+}
