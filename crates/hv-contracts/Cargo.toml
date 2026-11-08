@@ -1,0 +1,9 @@
+[package]
+name = "hv-contracts"
+version.workspace = true
+edition = "2024"
+publish = false
+description = "Hypervibe shared contracts: typed command descriptors, invocations and the handler port."
+
+[lints]
+workspace = true
