@@ -7,7 +7,8 @@
 //! unenrolled installs ([`LocalInstallation`]), the bootstrap bindings
 //! ([`Bootstrap`], [`NodeBootstrap`]), the host-owned activation record
 //! ([`ActivationReceipt`]), the doctor report ([`DoctorReport`], `doctor/1`)
-//! and what `hyper setup` reports ([`SetupOutcome`]).
+//! and what `hyper setup` reports ([`SetupOutcome`]). The owner migration
+//! contract (`hypervibe.migration/1`, installer gate 3) is in [`migration`].
 //!
 //! Sources: `docs/operations/setup-and-profiles.md`,
 //! `docs/operations/installation-experience.md` and the examples under
@@ -37,6 +38,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub mod migration;
+
+use migration::MigrationResultKind;
 
 /// The marker every open proposal value contains.
 pub const UNRESOLVED: &str = "UNRESOLVED";
@@ -272,6 +277,11 @@ pub struct StateOwner {
     pub owner: String,
     pub store: String,
     pub reader_schema_range: String,
+    /// Whether this release's reader also reads the store ahead of its range
+    /// by `expand` steps only. The activation owner passes it to the owner's
+    /// `migration compat` (`ReaderRange`). Absent is false.
+    #[serde(default)]
+    pub reader_tolerates_expand_ahead: bool,
     pub writer_schema: String,
     pub migration: String,
     pub migration_digest: String,
@@ -783,9 +793,11 @@ pub struct RoleStep {
     pub observed_artifact_digest: String,
     pub state_owner: String,
     pub migration: String,
-    pub from_schema: String,
-    pub to_schema: String,
-    pub migration_result: String,
+    /// The store's writer schema before the step; 0 is an absent store.
+    pub from_schema: u64,
+    pub to_schema: u64,
+    /// What the owner's `apply` answered (`hypervibe.migration/1`).
+    pub migration_result: MigrationResultKind,
     pub readiness: String,
 }
 
