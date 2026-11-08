@@ -12,11 +12,14 @@
 //! # Scopes and chains
 //!
 //! [`Scope`] lists every layer from the widest to the narrowest: product,
-//! organization, account, plugin, workspace, repository, lane, device, run,
-//! workflow and child. `docs/operations/setup-and-profiles.md` sets the
-//! profile fallback order: product, then organization, then account, then a
-//! permitted device override. Workspace and lane layers sit between account
-//! and device. Run, workflow and child are run-chain scopes
+//! organization, machine, account, plugin, workspace, repository, lane,
+//! device, run, workflow and child. `docs/operations/setup-and-profiles.md`
+//! sets the profile fallback order: product, then organization, then
+//! account, then a permitted device override. Workspace and lane layers sit
+//! between account and device. A machine layer holds one machine's value,
+//! shared by every principal on it, for node-level processes such as the
+//! Lanes host, `hv-node` and the Reactor client; it sits between
+//! organization and account. Run, workflow and child are run-chain scopes
 //! ([`Scope::chain`]): their values come from a run request and never enter
 //! a stored profile layer. Repository, workflow, plugin and child are
 //! narrow-only ([`Scope::is_narrow_only`]). A descriptor names the scopes
@@ -224,7 +227,7 @@ impl std::error::Error for KeyError {}
 /// Where a value of a key may be stored, from the widest layer to the
 /// narrowest; the declaration order is that order.
 ///
-/// The profile chain runs product, organization, account, plugin,
+/// The profile chain runs product, organization, machine, account, plugin,
 /// workspace, repository, lane and device. Run, workflow and child belong to
 /// the run chain ([`Scope::chain`]): their values come from the run request
 /// and resolve only into a pinned manifest, never into a profile layer.
@@ -235,6 +238,12 @@ pub enum Scope {
     Product,
     /// An organization's value for its members.
     Organization,
+    /// One machine's value, shared by every principal on that machine and
+    /// stored in the service against its inventory record (A34). The
+    /// machine's administrator or Fleet under an operator grant writes it;
+    /// node-level processes read it. Unlike a device value it is a service
+    /// record, never device-local.
+    Machine,
     /// One account's (principal's) value, shared by its devices.
     Account,
     /// One plugin's value. Narrow-only.
@@ -257,9 +266,10 @@ pub enum Scope {
 
 impl Scope {
     /// Every scope, from the widest to the narrowest.
-    pub const ALL: [Scope; 11] = [
+    pub const ALL: [Scope; 12] = [
         Scope::Product,
         Scope::Organization,
+        Scope::Machine,
         Scope::Account,
         Scope::Plugin,
         Scope::Workspace,
@@ -276,6 +286,7 @@ impl Scope {
         match self {
             Self::Product => "product",
             Self::Organization => "organization",
+            Self::Machine => "machine",
             Self::Account => "account",
             Self::Plugin => "plugin",
             Self::Workspace => "workspace",
@@ -309,11 +320,12 @@ impl Scope {
 
     /// Read a scope name from an imported registry. Rocket!'s spellings map
     /// `org` to organization, `user` to account and `board` to workspace;
-    /// every snake_case scope name reads as itself. `None` for any other
-    /// spelling.
+    /// Lanes' `host` maps to machine. Every snake_case scope name reads as
+    /// itself. `None` for any other spelling.
     pub fn from_import(name: &str) -> Option<Self> {
         match name {
             "org" => Some(Self::Organization),
+            "host" => Some(Self::Machine),
             "user" => Some(Self::Account),
             "board" => Some(Self::Workspace),
             _ => Self::ALL.into_iter().find(|scope| scope.as_str() == name),
