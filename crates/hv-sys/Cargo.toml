@@ -1,0 +1,19 @@
+[package]
+name = "hv-sys"
+version.workspace = true
+edition = "2021"
+authors = ["Beyond Work"]
+description = "Hypervibe OS-primitive leaf: child pre-exec primitives (new session, parent-death signal, liveness-descriptor inheritance), process-group kill, process-state hardening and system clock readings (no policy, no async runtime, no workspace dependency)"
+license = "MIT"
+publish = false
+
+[lints]
+workspace = true
+
+# OS primitives only (docs/implementation/port-architecture/throttle-base.md,
+# section 4.1): no workspace crate, no async runtime and no policy. The libc
+# version is the one the committed Cargo.lock already pins
+# (closure-and-import.md, "Workspace-level inputs"); `npm run check:cargo`
+# refuses any other.
+[dependencies]
+libc = "0.2.185"
