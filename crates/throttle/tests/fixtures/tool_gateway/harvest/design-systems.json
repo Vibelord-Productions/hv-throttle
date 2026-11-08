@@ -1,0 +1,854 @@
+{
+  "id": 2,
+  "jsonrpc": "2.0",
+  "result": {
+    "tools": [
+      {
+        "description": "The working-context handshake: repo model, systems table, doctrine law, tool cheat-sheet. With a system id, appends that system’s full context block.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "system": {
+              "description": "System id, e.g. \"chassis\" (see list_systems)",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "get_started"
+      },
+      {
+        "description": "Every design system in the ledger: id, tier, status, version, path, dependsOn.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "list_systems"
+      },
+      {
+        "description": "One system in full: docs, cards (with design intent), indexed public components, showcases.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "system": {
+              "description": "System id, e.g. \"chassis\" (see list_systems)",
+              "type": "string"
+            }
+          },
+          "required": [
+            "system"
+          ],
+          "type": "object"
+        },
+        "name": "get_system"
+      },
+      {
+        "description": "The two documents to read BEFORE generating UI in a system’s language: its SKILL.md and its design doctrine, full contents inline.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "system": {
+              "description": "System id, e.g. \"chassis\" (see list_systems)",
+              "type": "string"
+            }
+          },
+          "required": [
+            "system"
+          ],
+          "type": "object"
+        },
+        "name": "get_doctrine"
+      },
+      {
+        "description": "One public component: source JSX, .d.ts contract, .prompt.md usage guidance, token dependencies, owning specimen, Mat route.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "id": {
+              "description": "Component id from get_system, e.g. \"blockwork/KanbanBoard\"",
+              "type": "string"
+            },
+            "system": {
+              "description": "System id, e.g. \"chassis\" (see list_systems)",
+              "type": "string"
+            }
+          },
+          "required": [
+            "system",
+            "id"
+          ],
+          "type": "object"
+        },
+        "name": "get_component"
+      },
+      {
+        "description": "The \"let’s use this component here\" gesture: the get_component payload wrapped in placement guidance.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "id": {
+              "description": "Component id from get_system",
+              "type": "string"
+            },
+            "system": {
+              "description": "System id, e.g. \"chassis\" (see list_systems)",
+              "type": "string"
+            }
+          },
+          "required": [
+            "system",
+            "id"
+          ],
+          "type": "object"
+        },
+        "name": "use_component"
+      },
+      {
+        "description": "Design tokens: fleet primitives ledger when called bare, or one system’s live-parsed CSS custom properties.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "system": {
+              "description": "System id, e.g. \"chassis\" (see list_systems)",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "get_tokens"
+      },
+      {
+        "description": "The semantic role model: the 16-category role contract resolved into a per-system token matrix, plus each role’s binding classes and rendering components (the fleet Rosetta stone that /model renders).",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "get_model"
+      },
+      {
+        "description": "The canonical glyph registry (foundations/glyphs) + consumer sync state.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "get_glyphs"
+      },
+      {
+        "description": "The canonical field mark registry (foundations/field-marks) + consumer sync state. Second-nature owns the grammar; foundations owns the bytes. Distinct from blockwork glyphs by ruling: the two registries share no names.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "get_field_marks"
+      },
+      {
+        "description": "Search systems, prototypes, cards, components, knowledge docs, the grammar standards, and every skill by name/path.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "query": {
+              "description": "Search text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        },
+        "name": "search_design_systems"
+      },
+      {
+        "description": "The design-knowledge index; pass a doc id or path to get that doc’s markdown. Also reads two neighbours of knowledge/ by exact repo path: standards/*.md (the class and token grammar) and skills/design-knowledge/**/SKILL.md (the portable design task skills).",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "id": {
+              "description": "Doc id, knowledge-relative path (e.g. \"guides/foo.md\"), or an exact repo path under standards/ or skills/design-knowledge/",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "get_knowledge"
+      },
+      {
+        "description": "List guide workflow records from the generated routing ledgers. Filter by family, flow type, or guide status.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "family": {
+              "description": "Guide family, for example \"interaction\".",
+              "type": "string"
+            },
+            "flow_type": {
+              "enum": [
+                "framing",
+                "making",
+                "review",
+                "validation",
+                "governance"
+              ],
+              "type": "string"
+            },
+            "schema_version": {
+              "const": 1,
+              "description": "Request schema version. V1 is 1.",
+              "type": "number"
+            },
+            "status": {
+              "description": "Guide status, for example \"proposed\".",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "list_guide_flows"
+      },
+      {
+        "description": "Get one complete guide workflow record, including source hashes, skills, phases, critics, gates, validation, and open gaps.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "guide_id": {
+              "description": "Guide id from list_guide_flows, for example \"interaction/state-modeling\".",
+              "type": "string"
+            },
+            "schema_version": {
+              "const": 1,
+              "description": "Request schema version. V1 is 1.",
+              "type": "number"
+            }
+          },
+          "required": [
+            "guide_id"
+          ],
+          "type": "object"
+        },
+        "name": "get_guide_flow"
+      },
+      {
+        "description": "Compose a deterministic, read-only workflow profile from explicit guides or task signals. This method never edits files, runs commands, controls Git, or launches agents.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "artifact_kinds": {
+              "description": "Artifact kinds matched against guide activation signals.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "consequence": {
+              "description": "Consequence class, normally \"normal\" or \"consequential\".",
+              "type": "string"
+            },
+            "guide_ids": {
+              "description": "Primary guide ids. Related guides are included once in stable order.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "mode": {
+              "description": "Requested lifecycle depth. Defaults to strategy.",
+              "enum": [
+                "strategy",
+                "implement"
+              ],
+              "type": "string"
+            },
+            "path_signals": {
+              "description": "Repository paths or path signals for guide routing.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "schema_version": {
+              "const": 1,
+              "description": "Request schema version. V1 is 1.",
+              "type": "number"
+            },
+            "system_id": {
+              "description": "Target design-system id.",
+              "type": "string"
+            },
+            "task_kind": {
+              "description": "Task kind matched against guide activation signals.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "compose_design_profile"
+      },
+      {
+        "description": "The writing agent’s voice contract for one register, as a single markdown payload: the copy core (knowledge/copywriting/copy.md), the register specification (application → bw-app-copy.md, commercial → bw-web-copy.md), and the voice chart. With a system id, appends that system’s copy addendum or marketing guide when one exists (second-nature has systems/second-nature/copy.md). Read it before any word choice.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "register": {
+              "description": "application: functional copy that helps someone understand state, act, decide, or recover. commercial: persuasive copy for websites, campaigns, decks, memos, and commercial documents.",
+              "enum": [
+                "application",
+                "commercial"
+              ],
+              "type": "string"
+            },
+            "system": {
+              "description": "System id, e.g. \"chassis\" (see list_systems)",
+              "type": "string"
+            }
+          },
+          "required": [
+            "register"
+          ],
+          "type": "object"
+        },
+        "name": "writing_contract"
+      },
+      {
+        "description": "Interface text patterns (knowledge/guides/content/interface-text-patterns.md): the whole guide, or the single pattern section whose heading matches a component name — titles, buttons, descriptions, empty states, labels, controls, text inputs, transitional text, confirmations, status, notifications, errors.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "component": {
+              "description": "Component or pattern name matched against the guide’s headings, e.g. \"button\", \"error\", \"empty state\"",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "writing_patterns"
+      },
+      {
+        "description": "The deterministic copy gate (tooling/copy/verify-copy.mjs) run over a draft: em dash, emoji, exclamation mark, banned intensifiers, all-caps, placeholder text, CTA periods, pipe metadata, ambient reassurance. Compute-only, so it keeps this server’s read-only philosophy honest: the draft goes to a throwaway tree under the OS tmpdir, the gate runs there, and the tree is always deleted; nothing in the repo is written or changed. strict additionally fails the run (exitCode 1) on any failing check or zero scannable text.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "strict": {
+              "description": "Run the gate with --strict: exitCode 1 on any failing check or zero scannable text.",
+              "type": "boolean"
+            },
+            "text": {
+              "description": "The draft to check. Markup is scanned as HTML, so button labels meet the CTA period rule; anything else is scanned as markdown prose.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        },
+        "name": "writing_check"
+      },
+      {
+        "description": "The how-to guides Mat publishes at /howto: id, title, and what each one builds. Pass an id to howto_prompt for the full prompt.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "howto_list"
+      },
+      {
+        "description": "One how-to guide's full agent prompt, the same text Mat renders at /howto/<guide>: jtbd (Run a jobs to be done analysis), site (Create a campaign site in Second Nature), deck (Create a Second Nature deck), workblock (Design a workblock in Blockwork), new-design (Design a new workblock language). Each prompt runs six passes: ground in the contracts, agree a brief, make, write, review, deliver residuals. With a goal, the goal replaces the first slot line; without one, the bracketed slots come through for the reader to fill.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "goal": {
+              "description": "What this run is making, in one or two sentences. Slotted into the prompt in place of the goal placeholder.",
+              "type": "string"
+            },
+            "guide": {
+              "description": "Guide id: site, deck, workblock, or new-design (see howto_list)",
+              "enum": [
+                "jtbd",
+                "site",
+                "deck",
+                "workblock",
+                "new-design"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "guide"
+          ],
+          "type": "object"
+        },
+        "name": "howto_prompt"
+      },
+      {
+        "description": "Every design system's deck-export capability from its manifests: native, candidate, exhibit-only, or unsupported, with templates and the explicit blocker where one exists. Mirrors `ds deck systems`.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "deck_targets"
+      },
+      {
+        "description": "One system's deck contract in full: owning skill, doctrine, export profile, templates, canvas, fonts, rights posture, notes contract, and blockers. Mirrors `ds deck inspect`.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "system": {
+              "description": "System id, e.g. \"chassis\" (see list_systems)",
+              "type": "string"
+            }
+          },
+          "required": [
+            "system"
+          ],
+          "type": "object"
+        },
+        "name": "deck_inspect"
+      },
+      {
+        "description": "Submit a deck-export job: the named template renders to editable PPTX through the shared engine, then the deterministic gate runs over the artifact. Only native and candidate systems export. Returns a job id for deck_status. The bounded source bundle comes from the system's own directory, never an arbitrary path.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "mode": {
+              "description": "editable (default) keeps text and geometry editable; screenshot is the disclosed pixel-exact fallback",
+              "enum": [
+                "editable",
+                "screenshot"
+              ],
+              "type": "string"
+            },
+            "system": {
+              "description": "System id, e.g. \"chassis\" (see list_systems)",
+              "type": "string"
+            },
+            "template": {
+              "description": "Template id from deck_inspect, e.g. \"architecture-deck\"",
+              "type": "string"
+            }
+          },
+          "required": [
+            "system",
+            "template"
+          ],
+          "type": "object"
+        },
+        "name": "deck_export"
+      },
+      {
+        "description": "A deck-export job's state, gate result, report summary, and artifact names. A red gate carries structured { where, problem, fix } findings plus repairPrompt, a ready-to-follow repair instruction (the MCP mirror of `ds deck check -prompt`). Artifacts download over /api/deck/jobs/<id>/artifact/<name> with the same Mat authorization. Mirrors `ds deck status`.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "job": {
+              "description": "Job id returned by deck_export",
+              "type": "string"
+            }
+          },
+          "required": [
+            "job"
+          ],
+          "type": "object"
+        },
+        "name": "deck_status"
+      },
+      {
+        "description": "Request Google Drive publication of a finished, gate-green deck job: the PPTX converts to native Google Slides in the connected account's Drive, and the answer carries the Slides URL plus conversion residuals (slide and note counts read back, thumbnail drift). Fails closed when the deployment has no Google OAuth client, no encrypted token storage, no named principal, or no connected account. Delegated tokens never appear in any response.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "folderId": {
+              "description": "Destination Drive folder id; omit for the connection's default",
+              "type": "string"
+            },
+            "job": {
+              "description": "Finished job id whose gate is green",
+              "type": "string"
+            }
+          },
+          "required": [
+            "job"
+          ],
+          "type": "object"
+        },
+        "name": "deck_publish"
+      },
+      {
+        "description": "The glyph-registry handshake a request must satisfy: the grammar summary, current keys, collision cohorts, the research contract, the review routing, and the registry ceiling. Read-only.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "system": {
+              "description": "Registry namespace, e.g. \"blockwork\" (see list_systems)",
+              "type": "string"
+            }
+          },
+          "required": [
+            "system"
+          ],
+          "type": "object"
+        },
+        "name": "glyph_capability"
+      },
+      {
+        "description": "Search the existing glyph keys and collision cohorts by substring. Read-only; drives referent and collision-set choices during research.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "query": {
+              "description": "Search text matched against glyph key names and cohort ids/titles/members",
+              "type": "string"
+            },
+            "system": {
+              "description": "Registry namespace, e.g. \"blockwork\" (see list_systems)",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        },
+        "name": "glyph_search"
+      },
+      {
+        "description": "The lifecycle state of one request: its ADR-004 status, the open gates (missing research fields, missing or stale reviews, open findings), and the next action. Read-only.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "id": {
+              "description": "The kebab record id from glyph_request, e.g. \"row-above\" (the CLI key; the uppercase OFFICE-ICON-ROW-ABOVE is the display requestId)",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        "name": "glyph_status"
+      },
+      {
+        "description": "Point at the specimen evidence for a request or a shipped registry. Read-only. Per-request live specimen hosting (render-baseline/render-eval served over HTTP) is the deferred specimen-host plumbing; today this returns the review-status snapshot plus the committed specimen source location.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "id": {
+              "description": "The kebab record id from glyph_request, e.g. \"row-above\" (the CLI key; the uppercase OFFICE-ICON-ROW-ABOVE is the display requestId)",
+              "type": "string"
+            },
+            "system": {
+              "description": "Registry namespace, e.g. \"blockwork\" (see list_systems)",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "glyph_specimen"
+      },
+      {
+        "description": "Open a glyph request against an owning system. Requires a named owning surface (registry law R12: a glyph without one is decoration and is rejected) and a one-sentence need. Seeds the research contract and returns the fields still missing. Pro or maintainer.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "id": {
+              "description": "Override the derived kebab record id",
+              "type": "string"
+            },
+            "need": {
+              "description": "One sentence: the message the icon must carry",
+              "type": "string"
+            },
+            "surface": {
+              "description": "The exact owning surface, e.g. \"office/composer table context toolbar (tableRowAbove)\"",
+              "type": "string"
+            },
+            "system": {
+              "description": "Registry namespace, e.g. \"blockwork\" (see list_systems)",
+              "type": "string"
+            },
+            "tier": {
+              "description": "Caller tier. Read verbs work at any tier; the request..propose loop needs pro or maintainer. Self-asserted until auth maps identity to tier.",
+              "enum": [
+                "consumer",
+                "pro",
+                "maintainer"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "system",
+            "surface",
+            "need"
+          ],
+          "type": "object"
+        },
+        "name": "glyph_request"
+      },
+      {
+        "description": "Fill or refine the research contract for a request, validate it against research.schema.json, and resolve the collision set against the cohorts. When a meaning reviewer verdict is supplied (reviewer), also records the concept approval and advances to concept-approved. The meaning judgment itself is a separate reviewer agent pass, never the requester. Pro or maintainer.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "fields": {
+              "additionalProperties": {},
+              "description": "Research contract fields (conventions, candidates, rejectedMetaphors, collisionSet, comprehensionHypothesis, meaning, etc.) per research.schema.json",
+              "propertyNames": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "id": {
+              "description": "The kebab record id from glyph_request, e.g. \"row-above\" (the CLI key; the uppercase OFFICE-ICON-ROW-ABOVE is the display requestId)",
+              "type": "string"
+            },
+            "reviewer": {
+              "description": "If the concept passed meaning review, the reviewer role; records the concept-approved transition",
+              "type": "string"
+            },
+            "scope": {
+              "description": "Approval scope note for the concept approval",
+              "type": "string"
+            },
+            "tier": {
+              "description": "Caller tier. Read verbs work at any tier; the request..propose loop needs pro or maintainer. Self-asserted until auth maps identity to tier.",
+              "enum": [
+                "consumer",
+                "pro",
+                "maintainer"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "fields"
+          ],
+          "type": "object"
+        },
+        "name": "glyph_research"
+      },
+      {
+        "description": "Construct a glyph from an authored primitive graph: write the icon source, then run validate-source, compile --check, compile --out (scratch only), validate-geometry, and the cohort collision report. Advances to constructed on a clean pass, or returns the exact failing stage and findings to loop on. Geometry is grammar-constrained primitive assembly, never image or prose-to-SVG. Pro or maintainer.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "collisionRaster": {
+              "description": "Run a pixel nearest-neighbor against cohort siblings (needs Playwright; degrades to null if absent)",
+              "type": "boolean"
+            },
+            "icon": {
+              "additionalProperties": {},
+              "description": "The composed icon.json: name equal to the request id and a construction graph of grammar primitives (see grammar.json). A raw path needs an exception record and grammar-reviewer approval.",
+              "propertyNames": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "id": {
+              "description": "The kebab record id from glyph_request, e.g. \"row-above\" (the CLI key; the uppercase OFFICE-ICON-ROW-ABOVE is the display requestId)",
+              "type": "string"
+            },
+            "tier": {
+              "description": "Caller tier. Read verbs work at any tier; the request..propose loop needs pro or maintainer. Self-asserted until auth maps identity to tier.",
+              "enum": [
+                "consumer",
+                "pro",
+                "maintainer"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "icon"
+          ],
+          "type": "object"
+        },
+        "name": "glyph_draft"
+      },
+      {
+        "description": "File one reviewer verdict (a finding or a hash-bound approval) against a constructed glyph, then return the routed review-status snapshot (which roles are present, missing, or stale, and the open blockers). Reviewers are independent readers; this records their verdict and never converts a rejection into an approval. Pro or maintainer.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "id": {
+              "description": "The kebab record id from glyph_request, e.g. \"row-above\" (the CLI key; the uppercase OFFICE-ICON-ROW-ABOVE is the display requestId)",
+              "type": "string"
+            },
+            "record": {
+              "additionalProperties": {},
+              "description": "The finding (has a severity) or approval (binds the source hash) object, per finding.schema.json / approval.schema.json",
+              "propertyNames": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "role": {
+              "description": "The reviewer role that produced the record",
+              "enum": [
+                "accessibility",
+                "adoption",
+                "confusability",
+                "grammar",
+                "localization",
+                "meaning",
+                "optics",
+                "production"
+              ],
+              "type": "string"
+            },
+            "tier": {
+              "description": "Caller tier. Read verbs work at any tier; the request..propose loop needs pro or maintainer. Self-asserted until auth maps identity to tier.",
+              "enum": [
+                "consumer",
+                "pro",
+                "maintainer"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "role",
+            "record"
+          ],
+          "type": "object"
+        },
+        "name": "glyph_review"
+      },
+      {
+        "description": "Package the evidence (research record, icon source, closed reviews, specimen reference) into a proposal and advance to reviewed. Refuses if any routed review is missing or stale or any finding is open. No canonical bytes change; a maintainer merges and CI cuts the release. Pro or maintainer.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "properties": {
+            "date": {
+              "description": "Proposal date YYYY-MM-DD (default today; not part of any hash)",
+              "type": "string"
+            },
+            "id": {
+              "description": "The kebab record id from glyph_request, e.g. \"row-above\" (the CLI key; the uppercase OFFICE-ICON-ROW-ABOVE is the display requestId)",
+              "type": "string"
+            },
+            "tier": {
+              "description": "Caller tier. Read verbs work at any tier; the request..propose loop needs pro or maintainer. Self-asserted until auth maps identity to tier.",
+              "enum": [
+                "consumer",
+                "pro",
+                "maintainer"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        "name": "glyph_propose"
+      }
+    ]
+  }
+}

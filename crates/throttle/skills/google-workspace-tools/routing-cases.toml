@@ -1,0 +1,20 @@
+schema = "throttle.skill.routing-cases"
+version = 1
+
+[[case]]
+id = "positive"
+class = "positive"
+prompt = "Apply google-workspace-tools: a Drive search, a file's metadata, an export into the workspace, a Docs/Slides/Sheets import, a mail search or draft, a calendar window or a meeting, through the google__* tools — or a google__* tool refused."
+expected = "invoke"
+
+[[case]]
+id = "negative"
+class = "negative"
+prompt = "Write an unrelated note; do not use google-workspace-tools."
+expected = "do-not-invoke"
+
+[[case]]
+id = "near-miss"
+class = "near-miss"
+prompt = "Configure the throttle tool registry gateway listen address; no Google tool is involved."
+expected = "do-not-invoke"

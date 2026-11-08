@@ -1,0 +1,46 @@
+{
+  "provenance": {
+    "provider": "anthropic",
+    "fidelity": "reconstructed",
+    "capture": "No raw 429 capture exists in-repo. Shape reconstructed from the A1 real name set plus the window_is_exhausted production contract (status=rejected with utilization>=1.0 and a future reset); values copied from the readiness characterization corpus in src/proxy.rs (readiness_and_status_flip_on_production_rejected_window).",
+    "derivation": "tests/v2_calibration_real_headers.rs (names) + src/state.rs RateLimitInfo::window_is_exhausted (envelope) + src/proxy.rs readiness test set (values)",
+    "needs_operator_capture": true
+  },
+  "kind": "headers",
+  "gate": {
+    "now_ms": 1786000000000
+  },
+  "headers": [
+    {
+      "name": "anthropic-ratelimit-unified-status",
+      "value": "rejected",
+      "role": "parsed",
+      "note": "Windowless status. Not a field of the normalized record (the fable-share classifier reads it only inside its full conjunction), but parse_anthropic captures its exact text into the SEC-01 raw sample (RateLimitInfo::raw, ratelimit::ANTHROPIC_RAW_HEADERS), so dropping it changes the production parse. Whether Anthropic sends it on an ordinary 429 needs operator capture."
+    },
+    {
+      "name": "anthropic-ratelimit-unified-5h-status",
+      "value": "allowed",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-5h-utilization",
+      "value": "0.5",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-7d-status",
+      "value": "rejected",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-7d-utilization",
+      "value": "1.0",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-7d-reset",
+      "value": "1786089600",
+      "role": "parsed"
+    }
+  ]
+}

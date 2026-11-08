@@ -1,0 +1,196 @@
+{
+  "$id": "runtime_binding.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "boot_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token"
+    },
+    "capability_epoch": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "credential_source": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token"
+        },
+        "reference": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token"
+        }
+      },
+      "required": [
+        "kind",
+        "reference"
+      ],
+      "type": "object"
+    },
+    "edge": {
+      "additionalProperties": false,
+      "properties": {
+        "authenticated_identity": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token"
+        },
+        "endpoint_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token"
+        }
+      },
+      "required": [
+        "endpoint_id",
+        "authenticated_identity"
+      ],
+      "type": "object"
+    },
+    "host_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token"
+    },
+    "install_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token"
+    },
+    "machine_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token"
+    },
+    "negotiated_operations": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "capability": {
+            "enum": [
+              "holder_view_mode",
+              "prompt_observation",
+              "atomic_prompt_answer",
+              "verified_terminal_answer",
+              "exact_focus_return",
+              "independent_resize",
+              "durable_command_query",
+              "replay_horizon",
+              "inbox",
+              "builds_panel",
+              "capacity_panel",
+              "economics_panel",
+              "tools_panel",
+              "connectors",
+              "schedules",
+              "projects",
+              "presentation_preferences",
+              "view_navigation",
+              "diagnostics",
+              "lane_lifecycle"
+            ],
+            "type": "string"
+          },
+          "initiator": {
+            "enum": [
+              "client",
+              "host"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "capability",
+          "version",
+          "initiator"
+        ],
+        "type": "object"
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
+    "platform": {
+      "additionalProperties": false,
+      "properties": {
+        "authenticated_identity": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token"
+        },
+        "endpoint_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token"
+        }
+      },
+      "required": [
+        "endpoint_id",
+        "authenticated_identity"
+      ],
+      "type": "object"
+    },
+    "product": {
+      "enum": [
+        "throttle_classic",
+        "throttle_rc"
+      ],
+      "type": "string"
+    },
+    "product_version": {
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token"
+    },
+    "schema_epoch": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "session_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token"
+    },
+    "v": {
+      "const": 1
+    }
+  },
+  "required": [
+    "v",
+    "product",
+    "product_version",
+    "install_id",
+    "edge",
+    "machine_id",
+    "host_id",
+    "boot_id",
+    "session_id",
+    "credential_source",
+    "schema_epoch",
+    "capability_epoch",
+    "negotiated_operations"
+  ],
+  "title": "RuntimeBinding (TI 3, INT-01)",
+  "type": "object"
+}

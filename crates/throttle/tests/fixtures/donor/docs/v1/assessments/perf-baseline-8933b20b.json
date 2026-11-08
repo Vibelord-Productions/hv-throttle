@@ -1,0 +1,769 @@
+{
+  "schema": "throttle-v1/perf-baseline@1",
+  "sha": "8933b20b9ee6a0df081559f7236eee17d3f269f5",
+  "recorded_at": "2026-08-17T18:05:00Z",
+  "host": {
+    "os": "linux",
+    "kernel": "6.8.0-106-generic",
+    "cores": 64,
+    "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+    "cargo": "cargo 1.97.1 (c980f4866 2026-06-30)",
+    "worktree": "/home/coder/bw-tools-worktrees/lane-034b1-inertness"
+  },
+  "status": {
+    "evidence_scope": "linux-shaped-loopback-debug-harness",
+    "real_cli_measured": false,
+    "release_binary_measured": false,
+    "qualifier_defects": [
+      "DEF-265",
+      "DEF-266",
+      "DEF-273"
+    ]
+  },
+  "figures": [
+    {
+      "id": "char.serve_loop_tests_passed",
+      "value": 32,
+      "unit": "tests",
+      "source_run": "step1-char.log",
+      "label": "measured",
+      "prior": {
+        "value": 31,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --no-fail-fast --test serve_loop_characterization ... (7 char suites)"
+    },
+    {
+      "id": "char.wire_dispatch_tests_passed",
+      "value": 19,
+      "unit": "tests",
+      "source_run": "step1-char.log",
+      "label": "measured",
+      "prior": {
+        "value": 19,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --no-fail-fast --test wire_dispatch_characterization ..."
+    },
+    {
+      "id": "char.durability_tests_passed",
+      "value": 6,
+      "unit": "tests",
+      "source_run": "step1-char.log",
+      "label": "measured",
+      "prior": {
+        "value": 6,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --no-fail-fast --test state_durability_characterization ..."
+    },
+    {
+      "id": "parser.real_headers_tests_passed",
+      "value": 7,
+      "unit": "tests",
+      "source_run": "step2a-realheaders.log",
+      "label": "measured",
+      "prior": {
+        "value": 7,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --features sqlite --test v2_calibration_real_headers"
+    },
+    {
+      "id": "parser.incident_replays_passed",
+      "value": 8,
+      "unit": "tests",
+      "source_run": "step2b-incidents.log",
+      "label": "measured",
+      "prior": {
+        "value": 8,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --test incident_replay"
+    },
+    {
+      "id": "unit.tests_passed",
+      "value": 2564,
+      "unit": "tests",
+      "source_run": "step2c-postpromo.log (step2c-unit.log pre-promotion: 1 fail-closed register-stale red)",
+      "label": "measured",
+      "prior": {
+        "value": 2422,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --workspace --features sqlite --lib --bins --no-fail-fast"
+    },
+    {
+      "id": "money.conservation_suites_passed",
+      "value": 92,
+      "unit": "tests over 10 suite runs",
+      "source_run": "step3a-money.log step3a-money-sqlite.log step3a2-nosqlite.log step3b-heavy-durable.log step3c-reserved-svc.log step3d-reserved-mon.log",
+      "label": "measured",
+      "prior": {
+        "value": 92,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "the 0.2-C ten-suite money/Reserved set (see md S3)"
+    },
+    {
+      "id": "money.shadow_scenario_conservation_gate",
+      "value": "green",
+      "unit": "gate",
+      "source_run": "shadow-battery run 32043889782 on ea87aa42 (CI authority)",
+      "label": "measured",
+      "prior": {
+        "value": "green (31918599173)",
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "shadow-battery.yml dispatch (v2_scenario_gates in shadow-heavy job)"
+    },
+    {
+      "id": "attach.doctor_readiness_status",
+      "value": "green 6/6",
+      "unit": "gates",
+      "source_run": "step4-postpromo.log (step4-attachment.log pre-promotion: register-stale reds)",
+      "label": "measured",
+      "prior": {
+        "value": "green 6/6",
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --features sqlite,heavy --test v2_p7_doctor_readiness"
+    },
+    {
+      "id": "resume.argv_pins_passed",
+      "value": 9,
+      "unit": "tests",
+      "source_run": "step5-sessionargv.log",
+      "label": "measured",
+      "prior": {
+        "value": 9,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --features sqlite --test context_cli"
+    },
+    {
+      "id": "serve.i_p50_ms",
+      "value": 12301,
+      "unit": "ms",
+      "source_run": "step6-load.log",
+      "label": "measured",
+      "prior": {
+        "value": 5693,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --test load_harness -- --ignored --nocapture"
+    },
+    {
+      "id": "serve.i_p95_ms",
+      "value": 34834,
+      "unit": "ms",
+      "source_run": "step6-load.log",
+      "label": "measured",
+      "prior": {
+        "value": 39803,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --test load_harness -- --ignored --nocapture"
+    },
+    {
+      "id": "serve.i_p99_ms",
+      "value": 36360,
+      "unit": "ms",
+      "source_run": "step6-load.log",
+      "label": "measured",
+      "prior": {
+        "value": 39853,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --test load_harness -- --ignored --nocapture"
+    },
+    {
+      "id": "serve.i_errors",
+      "value": 0,
+      "unit": "errors",
+      "source_run": "step6-load.log",
+      "label": "measured",
+      "prior": {
+        "value": 0,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --test load_harness -- --ignored --nocapture"
+    },
+    {
+      "id": "serve.s_p50_ms",
+      "value": 38414,
+      "unit": "ms",
+      "source_run": "step6-load.log",
+      "label": "measured",
+      "prior": {
+        "value": 40916,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --test load_harness -- --ignored --nocapture"
+    },
+    {
+      "id": "serve.s_p95_ms",
+      "value": 48116,
+      "unit": "ms",
+      "source_run": "step6-load.log",
+      "label": "measured",
+      "prior": {
+        "value": 48116,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --test load_harness -- --ignored --nocapture"
+    },
+    {
+      "id": "serve.throughput_rps",
+      "value": 4.3,
+      "unit": "req/s",
+      "source_run": "step6-load.log",
+      "label": "measured",
+      "prior": {
+        "value": 4.4,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --test load_harness -- --ignored --nocapture"
+    },
+    {
+      "id": "serve.upstream_429s",
+      "value": 15,
+      "unit": "responses",
+      "source_run": "step6-load.log",
+      "label": "measured",
+      "prior": {
+        "value": 16,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --test load_harness -- --ignored --nocapture"
+    },
+    {
+      "id": "serve.rss_warm_mb",
+      "value": 33,
+      "unit": "MB",
+      "source_run": "step6-load.log",
+      "label": "measured",
+      "prior": {
+        "value": 33,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --test load_harness -- --ignored --nocapture"
+    },
+    {
+      "id": "serve.rss_end_mb",
+      "value": 34,
+      "unit": "MB",
+      "source_run": "step6-load.log",
+      "label": "measured",
+      "prior": {
+        "value": 34,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --test load_harness -- --ignored --nocapture"
+    },
+    {
+      "id": "serve.rss_growth_mb",
+      "value": 0.6,
+      "unit": "MB",
+      "source_run": "step6-load.log",
+      "label": "measured",
+      "prior": {
+        "value": 0.6,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --test load_harness -- --ignored --nocapture"
+    },
+    {
+      "id": "serve.write_rate_per_s",
+      "value": 3.3,
+      "unit": "writes/s",
+      "source_run": "step6-load.log",
+      "label": "measured",
+      "prior": {
+        "value": 3.4,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --test load_harness -- --ignored --nocapture"
+    },
+    {
+      "id": "serve.write_amp_per_req",
+      "value": 1.8482,
+      "unit": "writes/req",
+      "source_run": "step6-load.log",
+      "label": "measured",
+      "prior": {
+        "value": 1.9298,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --test load_harness -- --ignored --nocapture"
+    },
+    {
+      "id": "cpu.load_harness_whole_process_avg_pct",
+      "value": 8.0,
+      "unit": "% of wall",
+      "source_run": "step6-cpu-time.log",
+      "label": "measured",
+      "prior": {
+        "value": null,
+        "source": "\u2014 (new measured basis; predecessor used manual ps sampling)"
+      },
+      "command": "time cargo test --test load_harness -- --ignored (user+sys over wall)"
+    },
+    {
+      "id": "serve.account_spread_under_load",
+      "value": null,
+      "unit": "",
+      "source_run": "",
+      "label": "omitted",
+      "prior": {
+        "value": null,
+        "source": "gap G2 in perf-baseline-ad9656ca"
+      },
+      "gap_owner": "DL4 (harness) / 0.3.1 R-006 (operator-gated comparison)"
+    },
+    {
+      "id": "route.acquire_dispatch_p99",
+      "value": "10 ms-bound-held",
+      "unit": "bound",
+      "source_run": "step7-p99.log",
+      "label": "measured",
+      "prior": {
+        "value": "10 ms-bound-held",
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "bash scripts/verify.sh p99"
+    },
+    {
+      "id": "route.decision_step_bound",
+      "value": null,
+      "unit": "",
+      "source_run": "",
+      "label": "omitted",
+      "prior": {
+        "value": null,
+        "source": "gap G6 in perf-baseline-ad9656ca"
+      },
+      "gap_owner": "DL4"
+    },
+    {
+      "id": "monitor.snapshot_cold_build_ms",
+      "value": 845.0,
+      "unit": "ms",
+      "source_run": "step8-monitor-cost.log",
+      "label": "measured",
+      "prior": {
+        "value": 830.4,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --features sqlite --test v2_monitor_snapshot_cost -- --ignored --nocapture"
+    },
+    {
+      "id": "monitor.snapshot_warm_build_ms",
+      "value": 827.5,
+      "unit": "ms",
+      "source_run": "step8-monitor-cost.log",
+      "label": "measured",
+      "prior": {
+        "value": 825.6,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --features sqlite --test v2_monitor_snapshot_cost -- --ignored --nocapture"
+    },
+    {
+      "id": "monitor.snapshot_serialize_ms",
+      "value": 10.0,
+      "unit": "ms",
+      "source_run": "step8-monitor-cost.log",
+      "label": "measured",
+      "prior": {
+        "value": 10.0,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --features sqlite --test v2_monitor_snapshot_cost -- --ignored --nocapture"
+    },
+    {
+      "id": "monitor.body_bytes_total",
+      "value": 176547,
+      "unit": "bytes",
+      "source_run": "step8-monitor-cost.log",
+      "label": "measured",
+      "prior": {
+        "value": 176547,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --features sqlite --test v2_monitor_snapshot_cost -- --ignored --nocapture"
+    },
+    {
+      "id": "residency.rss_trajectory_per_10k_rows",
+      "value": "+586,072 KB over 360k rows ~= 16,280 KB per 10k",
+      "unit": "KB",
+      "source_run": "step9-residency-default.log step9-residency-2.log step9-residency-1.log",
+      "label": "measured",
+      "prior": {
+        "value": "+585,688 KB ~= 16,269 KB per 10k",
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "MALLOC_ARENA_MAX={unset|2|1} THROTTLE_RESIDENCY_DB=<scratch work copy> cargo test --features sqlite --test residency_probe -- --ignored --test-threads=1"
+    },
+    {
+      "id": "residency.steady_tick_ms",
+      "value": null,
+      "unit": "",
+      "source_run": "",
+      "label": "omitted",
+      "prior": {
+        "value": null,
+        "source": "DEF-003 adoption gate (unchanged from ad9656ca)"
+      },
+      "gap_owner": "operator (DEF-003 adoption gate)"
+    },
+    {
+      "id": "cpu.serve_pct",
+      "value": 16.2,
+      "unit": "% of wall",
+      "source_run": "judged-acceptance.log (leg 2 reference daemon, G4 split)",
+      "label": "measured",
+      "prior": {
+        "value": "23.4 (peak, inferred via ps)",
+        "source": "perf-baseline-ad9656ca.json (different basis)"
+      },
+      "command": "THROTTLE_AB_JUDGED=1 cargo test --features sqlite,heavy --test v2_shadow_none_ab -- ab_judged_none_vs_shadow_within_preregistered_budget --exact --ignored --test-threads=1"
+    },
+    {
+      "id": "cpu.tick_pct",
+      "value": "0.03 (none) / 0.97 (shadow)",
+      "unit": "% of wall",
+      "source_run": "judged-acceptance.log (G4 split, both judged legs)",
+      "label": "measured",
+      "prior": {
+        "value": null,
+        "source": "omitted in perf-baseline-ad9656ca (gap G4)"
+      },
+      "command": "THROTTLE_AB_JUDGED=1 cargo test --features sqlite,heavy --test v2_shadow_none_ab -- ab_judged_none_vs_shadow_within_preregistered_budget --exact --ignored --test-threads=1"
+    },
+    {
+      "id": "p7.nine_shape_lane_secs",
+      "value": 346.65,
+      "unit": "s",
+      "source_run": "shadow-battery run 32043889782 (load-phase7 job)",
+      "label": "measured",
+      "prior": {
+        "value": 346.19,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "shadow-battery.yml dispatch on ea87aa42"
+    },
+    {
+      "id": "p7.gc_growth_gate",
+      "value": "1/1",
+      "unit": "gate",
+      "source_run": "shadow-battery run 32043889782",
+      "label": "measured",
+      "prior": {
+        "value": "1/1",
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "shadow-battery.yml dispatch on ea87aa42"
+    },
+    {
+      "id": "p7.equality_gates",
+      "value": "3/3",
+      "unit": "gates",
+      "source_run": "shadow-battery run 32043889782",
+      "label": "measured",
+      "prior": {
+        "value": "3/3",
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "shadow-battery.yml dispatch on ea87aa42"
+    },
+    {
+      "id": "p7.restart_behavior_pinned",
+      "value": "pass",
+      "unit": "gate",
+      "source_run": "shadow-battery run 32043889782",
+      "label": "measured",
+      "prior": {
+        "value": "pass",
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "shadow-battery.yml dispatch on ea87aa42"
+    },
+    {
+      "id": "p7.restart_catchup_duration",
+      "value": "232 ms respawn-to-healthy / 161 ms catch-up",
+      "unit": "ms",
+      "source_run": "0.3.5 G5 probe first run (02-core-hardening.md section 0.3.5 status; register R-036)",
+      "label": "measured",
+      "prior": {
+        "value": null,
+        "source": "omitted in perf-baseline-ad9656ca (gap G5)"
+      },
+      "command": "cargo test --features sqlite,heavy --test restart_catchup_watermark -- --ignored (0.3.5 lane run; carried forward)",
+      "carried_forward": true
+    },
+    {
+      "id": "latency.event_to_decision_p99",
+      "value": null,
+      "unit": "",
+      "source_run": "",
+      "label": "omitted",
+      "prior": {
+        "value": null,
+        "source": "gap G1 in perf-baseline-ad9656ca"
+      },
+      "gap_owner": "DL4"
+    },
+    {
+      "id": "shadow.none_parity_gates_passed",
+      "value": 7,
+      "unit": "gates",
+      "source_run": "step11-reconciler-mode.log",
+      "label": "measured",
+      "prior": {
+        "value": 5,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "cargo test --features sqlite,heavy --test v2_reconciler_mode"
+    },
+    {
+      "id": "shadow.none_vs_shadow_perf_delta",
+      "value": "RED: |dp99| 3,409 us (budget 758), 23 bp (budget 16), p50 +652 us, CPU +5,240 ms/300 req (G4: +4,150 ms serve, +1,090 ms plane)",
+      "unit": "us/bp/ms",
+      "source_run": "judged-acceptance.log (session 3, leg 2)",
+      "label": "measured",
+      "prior": {
+        "value": "unmeasured (gap G3); first judged run at d200badb: RED 1,467 us / 19 bp",
+        "source": "shadow-none-ab-d200badb.md"
+      },
+      "command": "THROTTLE_AB_JUDGED=1 cargo test --features sqlite,heavy --test v2_shadow_none_ab -- ab_judged_none_vs_shadow_within_preregistered_budget --exact --ignored --test-threads=1"
+    },
+    {
+      "id": "shadow.i4_cotenant_degradation",
+      "value": "RED: |dp99| +22,004 us (budget 758), 166 bp (budget 16); 9,336 polls served; 0 mirror losses, DEF-575 identities held",
+      "unit": "us/bp",
+      "source_run": "judged-acceptance.log (session 3, leg 4)",
+      "label": "measured",
+      "prior": {
+        "value": "RED +42,668 us / 255 bp (pre-repair)",
+        "source": "shadow-none-ab-d200badb.md section 7"
+      },
+      "command": "THROTTLE_AB_JUDGED=1 cargo test --features sqlite,heavy --test v2_shadow_none_ab -- i4_cotenant_deferrable_reads_do_not_starve_the_serve_path --exact --ignored --test-threads=1"
+    },
+    {
+      "id": "envelope.first_token_p95_ms",
+      "value": 38768,
+      "unit": "ms",
+      "source_run": "step12-envelope-measure.log; promoted docs/evidence/decision-envelopes.json @ 46d5359c",
+      "label": "measured",
+      "prior": {
+        "value": 36765,
+        "source": "perf-baseline-ad9656ca.json (register b9ac4a00...); immediately-prior promotion 38,796 @ subject 5b9a3a9e"
+      },
+      "command": "bash scripts/measure-decision-envelopes.sh"
+    },
+    {
+      "id": "envelope.queue_p95_ms",
+      "value": 38763,
+      "unit": "ms",
+      "source_run": "step12-envelope-measure.log",
+      "label": "measured",
+      "prior": {
+        "value": 36760,
+        "source": "perf-baseline-ad9656ca.json; immediately-prior promotion 38,791"
+      },
+      "command": "bash scripts/measure-decision-envelopes.sh"
+    },
+    {
+      "id": "envelope.retry_after_upstream_ms",
+      "value": 3000,
+      "unit": "ms",
+      "source_run": "step12-envelope-measure.log",
+      "label": "measured",
+      "prior": {
+        "value": 3000,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "bash scripts/measure-decision-envelopes.sh"
+    },
+    {
+      "id": "envelope.retry_after_client_ms",
+      "value": 5000,
+      "unit": "ms",
+      "source_run": "step12-envelope-measure.log",
+      "label": "measured",
+      "prior": {
+        "value": 5000,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "bash scripts/measure-decision-envelopes.sh"
+    },
+    {
+      "id": "envelope.artifact_identity",
+      "value": "19,611 B sha256 f39de5d180a54a5e1ac1ad6ea3afb295b766f375344cf68bf4614a00d5e8358d recorded 2026-08-17T17:14:21Z subject c42458a1 promoted 46d5359c",
+      "unit": "identity",
+      "source_run": "docs/evidence/decision-envelopes.json",
+      "label": "measured",
+      "prior": {
+        "value": "19,613 B sha256 b9ac4a00... source 32d13d36",
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "sha256sum docs/evidence/decision-envelopes.json"
+    },
+    {
+      "id": "tier.nightly_run_id",
+      "value": "32043887664",
+      "unit": "run id",
+      "source_run": "gh run view 32043887664 (on ea87aa42)",
+      "label": "measured",
+      "prior": {
+        "value": "31918598134",
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "nightly.yml (scheduled on exact main)"
+    },
+    {
+      "id": "tier.shadow_battery_run_id",
+      "value": "32043889782",
+      "unit": "run id",
+      "source_run": "gh run view 32043889782 (on ea87aa42)",
+      "label": "measured",
+      "prior": {
+        "value": "31918599173",
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "shadow-battery.yml"
+    },
+    {
+      "id": "tier.sqlite_secs",
+      "value": 718,
+      "unit": "s job wall",
+      "source_run": "gh run view 32043887664 job timestamps",
+      "label": "measured",
+      "prior": {
+        "value": 618,
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "nightly.yml sqlite-tier job"
+    },
+    {
+      "id": "tier.per_suite_secs",
+      "value": "nightly: quality 394, static-gates 310, default 351, heavy 279, load-p99 160, review-loop 112; shadow: load-phase7 973, shadow-heavy 1,833 (incl. new 992.5 s shadow-ab lane)",
+      "unit": "s job wall",
+      "source_run": "gh run view job timestamps (both runs)",
+      "label": "measured",
+      "prior": {
+        "value": "see ad9656ca S13",
+        "source": "perf-baseline-ad9656ca.json"
+      },
+      "command": "nightly.yml + shadow-battery.yml job walls"
+    }
+  ],
+  "dropped_figures": [
+    {
+      "id": "envelope.attempt_conservation",
+      "reason": "conservation lives in the decision register itself (docs/evidence/decision-envelopes.json d3_retry_after, re-validated by v2_p8_decision_register on every promotion); a baseline copy goes stale on each register promotion"
+    },
+    {
+      "id": "envelope.full_drain_conservation",
+      "reason": "conservation lives in the decision register itself (d3_retry_after.full_drain_conservation); the register stays the one authority, re-validated on every promotion"
+    },
+    {
+      "id": "obs.terminal_observations_2026_08_12",
+      "reason": "dated one-off production observation of the pre-DEF-537-repair observation substrate; point-in-time evidence owned by reconciler-performance-and-continuity-2026-08-12.md, not re-measurable at this tree"
+    },
+    {
+      "id": "obs.work_intents_2026_08_12",
+      "reason": "dated one-off production observation of the pre-DEF-537-repair observation substrate; owned by its dated source doc, not re-measurable at this tree"
+    },
+    {
+      "id": "obs.terminal_observations_2026_08_13",
+      "reason": "dated one-off production observation (DEF-537 recurrence sample); owned by its dated source doc, not re-measurable at this tree"
+    },
+    {
+      "id": "obs.retained_permit_bytes_2026_08_13",
+      "reason": "dated one-off production observation of the repaired-away permit-retention mechanism; owned by its dated source doc, not re-measurable at this tree"
+    },
+    {
+      "id": "obs.event_cursor_stall_2026_08_13",
+      "reason": "dated one-off production observation; owned by its dated source doc, not re-measurable at this tree"
+    },
+    {
+      "id": "prod.codex_local_429s_2026_08_15",
+      "reason": "dated 2026-08-15 production-log observation (proxy.log.2026-08-15 via DEF-565/566); production comparison stays operator-gated (G2/R-006), not a harness-re-measurable baseline figure"
+    },
+    {
+      "id": "prod.upstream_429s_2026_08_15",
+      "reason": "dated 2026-08-15 production-log observation; same custody as prod.codex_local_429s_2026_08_15"
+    },
+    {
+      "id": "prod.codex_zero_request_accounts_2026_08_15",
+      "reason": "dated 2026-08-15 production-log observation; same custody as prod.codex_local_429s_2026_08_15"
+    },
+    {
+      "id": "prod.codex_top2_share_2026_08_15",
+      "reason": "dated 2026-08-15 production-log observation; same custody as prod.codex_local_429s_2026_08_15"
+    },
+    {
+      "id": "prod.session_single_account_share_2026_08_15",
+      "reason": "dated 2026-08-15 production-log observation; same custody as prod.codex_local_429s_2026_08_15"
+    }
+  ],
+  "gaps": [
+    {
+      "id": "G1",
+      "title": "Event-to-decision latency p99 under frozen Phase-7 shapes (omitted)",
+      "owner": "DL4"
+    },
+    {
+      "id": "G2",
+      "title": "Account spread under load (omitted)",
+      "owner": "DL4 (harness) / 0.3.1 R-006 (operator-gated)"
+    },
+    {
+      "id": "G3",
+      "title": "Shadow-none performance delta \u2014 CLOSED by the B4 judged gate + this run's receipts; acceptance axis red (DEF-608)",
+      "owner": "post-0.3.6 serve-path optimization / SM2"
+    },
+    {
+      "id": "G4",
+      "title": "CPU harness (serve/tick split) \u2014 CLOSED by this artifact (tests/support/cpu_meter.rs)",
+      "owner": "0.3.6 (this lane)"
+    },
+    {
+      "id": "G5",
+      "title": "Restart catch-up duration \u2014 harness landed (0.3.5 G5 probe); numeric bound open",
+      "owner": "DL4 (R-036)"
+    },
+    {
+      "id": "G6",
+      "title": "Routing decision O(eligible) instruction/step bound (wall-time only)",
+      "owner": "DL4"
+    },
+    {
+      "id": "G7",
+      "title": "Baseline artifact schema \u2014 closed at ad9656ca; this pair validates under it",
+      "owner": "0.2-C"
+    }
+  ],
+  "provenance": {
+    "base_sha": "8933b20b9ee6a0df081559f7236eee17d3f269f5",
+    "exact_main_anchor": "ea87aa4238d45b87e3e0567f108bdc6e9af72e0c (src byte-identical; delta = 4 test files)",
+    "pr_lineage": [
+      "this PR \u2014 0.3.6 envelope + exit (G4 harness, register promotion 46d5359c; merges main's #194 (DEF-601 second instance), this pair)",
+      "#191 \u2014 DEF-608 serve-side Arc repair",
+      "#192 \u2014 DEF-609 status-path cache",
+      "#190 \u2014 0.3.4-B4 judged A/B gate",
+      "#189 \u2014 B2e seam repairs (DEF-604-607)",
+      "#188 \u2014 0.3.4-B3 DEF-553 closure"
+    ],
+    "battery_runs": {
+      "nightly_run_id": "32043887664",
+      "shadow_battery_run_id": "32043889782",
+      "note": "both on exact main ea87aa42; nightly red isolated to the DEF-601 second instance (repaired by #194, merged into this PR); post-merge same-SHA fan-in pair is the standing closure authority"
+    },
+    "quiet_host_receipts": "quiet-receipts.txt + in-log receipts of judged-acceptance.log (session log dir)",
+    "log_manifest_sha256": "6b5fd0f1212e40684acea249548a625d3717e37f72093d61b2278dd9a49a0e71",
+    "log_dir": "session scratchpad 036/baseline/8933b20b (MANIFEST.sha256 carries per-log digests)"
+  }
+}

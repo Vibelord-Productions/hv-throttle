@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "zai",
+    "fidelity": "shaped",
+    "capture": "SHAPED Z.ai 429 body on the Anthropic wire: business code 1302 'Rate limit reached for requests' in error.type. Transient request-rate pacing — the subscription still has quota, so the account gets only the short burst cooldown. No raw bytes in-repo (operator capture).",
+    "derivation": "docs.z.ai/api-reference/api-code (business-code table, HTTP status per code, and the documented error-body example {\"error\":{\"code\":\"1001\",\"message\":...}}); zai-org/ZCode apps/zcode-cli/packages/adapters/src/model/failure-provider-business-codes.ts (retryable vs terminal mapping per business code) and provider-finish-business-error.ts (bracketed [13xx] message fallback, readBigModelBracketedBusinessCode) (1302 retryable rate limit); Anthropic Messages error shape {error:{type,message}} with the business code as type (the Anthropic-wire form of the documented error body)",
+    "needs_operator_capture": true
+  },
+  "kind": "body",
+  "body_file": "429-1302-rate-limit-anthropic.body.json"
+}

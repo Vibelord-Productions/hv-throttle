@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "kimi",
+    "fidelity": "reconstructed",
+    "capture": "Identity negative control: a /usages 200 window body whose user object carries no id (meters without identity authority).",
+    "derivation": "Derived from tests/fixtures/provider/kimi/usages-2026-07-29.body.json (real-bytes): the `userId` value replaced by \"\" — the serde-default an omitted userId produces through #[serde(default)] KimiUser — every other byte unchanged.",
+    "needs_operator_capture": true
+  },
+  "kind": "body",
+  "body_file": "kimi-usages-user-id-empty.body.json"
+}

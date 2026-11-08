@@ -1,0 +1,26 @@
+{
+  "incident": "2026-07-16-cooldown-wake",
+  "accounts": 6,
+  "roots": 1,
+  "request_deadline_ms": 200,
+  "park_budget_ms": 10000,
+  "upstream_script": [
+    {
+      "match": "all",
+      "status": 429,
+      "retry_after_s": 1,
+      "body": "json_error"
+    },
+    {
+      "match": "all",
+      "after_ms": 1500,
+      "status": 200,
+      "body": "json_ok"
+    }
+  ],
+  "expected_shape": {
+    "client_error_status": 200,
+    "min_total_attempts": 7,
+    "note": "the wait_or_soonest tried-clear re-sweep re-attempts every account across the burst window, so total upstream attempts exceed the account count before the fleet wakes"
+  }
+}

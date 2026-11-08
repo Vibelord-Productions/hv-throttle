@@ -1,0 +1,6 @@
+string => "plain string"
+blocks => "a[Tool: tn({\"k\":\"v\"})]rb"
+tool_result_structured => "[{\"text\":\"structured\",\"type\":\"text\"}]"
+tool_use_noname => "[Tool: tool({})]"
+number => ""
+object => ""

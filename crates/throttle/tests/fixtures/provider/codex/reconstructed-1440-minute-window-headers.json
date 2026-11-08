@@ -1,0 +1,30 @@
+{
+  "provenance": {
+    "provider": "codex",
+    "fidelity": "reconstructed",
+    "capture": "SEC-01 Q01 nonstandard-duration shape: a single declared 1440-minute (daily) primary window, neither 5h nor 7d, with a raw reset-at beyond that window. The declared minutes and the unclamped reset must survive capture before two-slot bucketing and the now + window clamp; the normalized record must bucket it into the long slot and clamp exactly as before.",
+    "derivation": "Header names from upstream openai/codex (codex-rs/codex-api/src/api_bridge.rs); the daily bucket from tui/src/chatwidget/rate_limits.rs get_limits_duration (5h/daily/weekly/monthly/yearly) as cited in src/provider/ratelimit.rs codex_slot_is_long. Values self-consistent synthetic; no raw Codex response bytes exist in-repo.",
+    "needs_operator_capture": true
+  },
+  "kind": "headers",
+  "gate": {
+    "now_ms": 1755000000000
+  },
+  "headers": [
+    {
+      "name": "x-codex-primary-used-percent",
+      "value": "37.5",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-primary-window-minutes",
+      "value": "1440",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-primary-reset-at",
+      "value": "1755500000",
+      "role": "parsed"
+    }
+  ]
+}

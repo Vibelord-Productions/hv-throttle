@@ -1,0 +1,6 @@
+event: response.output_text.done
+data: {"type":"response.output_text.done","usage":{"input_tokens":7,"output_tokens":3}}
+
+event: response.failed
+data: {"type":"response.failed","response":{"status":"failed","error":{"code":"server_is_overloaded","message":"must-not-be-retained"}}}
+

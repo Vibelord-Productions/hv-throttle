@@ -1,0 +1,1083 @@
+{
+  "results": [
+    {
+      "result_id": "00000000-0000-4000-8000-000000000001",
+      "subject": {
+        "account_ref": "account-fedcba987654"
+      },
+      "provider": "anthropic",
+      "window": "five_hour",
+      "class": "input",
+      "unit": "meter_units_per_mtok",
+      "bounds": {
+        "lower": {
+          "value": "0.40",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.42",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        }
+      },
+      "estimate": {
+        "value": "0.41",
+        "unit": "meter_units_per_mtok",
+        "state": "observed_positive"
+      },
+      "overhead": {
+        "lower": {
+          "value": "0.002",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.003",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        }
+      },
+      "publication_state": "calibrated",
+      "precision": {
+        "kind": "relative",
+        "target": "0.05",
+        "achieved": "0.024390"
+      },
+      "estimator_version": "throttle.economics.interval-estimator.v1",
+      "evidence": {
+        "accepted_count": 48,
+        "accepted_digest": "3b04ad50ff94c56b672a5521f9683f43b32ad790334d04cb849d68a6c74c18de",
+        "excluded_count": 0,
+        "exclusions": []
+      },
+      "holdout": {
+        "state": "passed",
+        "rows": 12,
+        "violations": 0
+      },
+      "regime_id": "00000000-0000-4000-8000-0000000000b1",
+      "computed_at": "2026-10-26T08:00:00.750000Z",
+      "provenance": {
+        "window": {
+          "from": "2026-10-20",
+          "to": "2026-10-26"
+        },
+        "coverage": {
+          "ratio": {
+            "value": "1.000000",
+            "unit": "share",
+            "state": "observed_positive"
+          }
+        },
+        "fold": {
+          "unit": "calibrate",
+          "applied_at": "2026-10-27T09:00:00Z"
+        },
+        "evidence": {
+          "status": "observed"
+        },
+        "attribution": {
+          "unattributed_share": {
+            "value": "0.000000",
+            "unit": "share",
+            "state": "observed_zero"
+          }
+        },
+        "price_basis": {
+          "kind": "not_applicable"
+        }
+      }
+    },
+    {
+      "result_id": "00000000-0000-4000-8000-000000000002",
+      "subject": {
+        "account_ref": "account-fedcba987654"
+      },
+      "provider": "anthropic",
+      "window": "five_hour",
+      "class": "cache_read",
+      "unit": "meter_units_per_mtok",
+      "bounds": {
+        "lower": {
+          "value": "0.03",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.05",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        }
+      },
+      "overhead": {
+        "lower": {
+          "value": "0.002",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.003",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        }
+      },
+      "publication_state": "bounded",
+      "precision": {
+        "kind": "relative",
+        "target": "0.05",
+        "achieved": "0.250000"
+      },
+      "estimator_version": "throttle.economics.interval-estimator.v1",
+      "evidence": {
+        "accepted_count": 48,
+        "accepted_digest": "fed733c605c182e41015e8c2037ee94da3ae36ba2f07c5753fee9bc07e881cda",
+        "excluded_count": 0,
+        "exclusions": []
+      },
+      "holdout": {
+        "state": "passed",
+        "rows": 12,
+        "violations": 0
+      },
+      "regime_id": "00000000-0000-4000-8000-0000000000b1",
+      "computed_at": "2026-10-26T08:00:00.750000Z",
+      "provenance": {
+        "window": {
+          "from": "2026-10-20",
+          "to": "2026-10-26"
+        },
+        "coverage": {
+          "ratio": {
+            "value": "1.000000",
+            "unit": "share",
+            "state": "observed_positive"
+          }
+        },
+        "fold": {
+          "unit": "calibrate",
+          "applied_at": "2026-10-27T09:00:00Z"
+        },
+        "evidence": {
+          "status": "observed"
+        },
+        "attribution": {
+          "unattributed_share": {
+            "value": "0.000000",
+            "unit": "share",
+            "state": "observed_zero"
+          }
+        },
+        "price_basis": {
+          "kind": "not_applicable"
+        }
+      }
+    },
+    {
+      "result_id": "00000000-0000-4000-8000-000000000003",
+      "subject": {
+        "account_ref": "account-fedcba987654"
+      },
+      "provider": "anthropic",
+      "window": "five_hour",
+      "class": "cache_write",
+      "unit": "meter_units_per_mtok",
+      "bounds": {
+        "lower": {
+          "value": "0.55",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.57",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        }
+      },
+      "estimate": {
+        "value": "0.56",
+        "unit": "meter_units_per_mtok",
+        "state": "observed_positive"
+      },
+      "overhead": {
+        "lower": {
+          "value": "0.002",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.003",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        }
+      },
+      "publication_state": "calibrated",
+      "precision": {
+        "kind": "relative",
+        "target": "0.05",
+        "achieved": "0.017857"
+      },
+      "estimator_version": "throttle.economics.interval-estimator.v1",
+      "evidence": {
+        "accepted_count": 48,
+        "accepted_digest": "686b891d50906ecf572cfef82e568b5f90bb221e4568b0104018b5c87d832935",
+        "excluded_count": 0,
+        "exclusions": []
+      },
+      "holdout": {
+        "state": "passed",
+        "rows": 12,
+        "violations": 0
+      },
+      "regime_id": "00000000-0000-4000-8000-0000000000b1",
+      "computed_at": "2026-10-26T08:00:00.750000Z",
+      "provenance": {
+        "window": {
+          "from": "2026-10-20",
+          "to": "2026-10-26"
+        },
+        "coverage": {
+          "ratio": {
+            "value": "1.000000",
+            "unit": "share",
+            "state": "observed_positive"
+          }
+        },
+        "fold": {
+          "unit": "calibrate",
+          "applied_at": "2026-10-27T09:00:00Z"
+        },
+        "evidence": {
+          "status": "observed"
+        },
+        "attribution": {
+          "unattributed_share": {
+            "value": "0.000000",
+            "unit": "share",
+            "state": "observed_zero"
+          }
+        },
+        "price_basis": {
+          "kind": "not_applicable"
+        }
+      }
+    },
+    {
+      "result_id": "00000000-0000-4000-8000-000000000004",
+      "subject": {
+        "account_ref": "account-fedcba987654"
+      },
+      "provider": "anthropic",
+      "window": "five_hour",
+      "class": "output",
+      "unit": "meter_units_per_mtok",
+      "bounds": {
+        "lower": {
+          "value": "1.90",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "1.98",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        }
+      },
+      "estimate": {
+        "value": "1.94",
+        "unit": "meter_units_per_mtok",
+        "state": "observed_positive"
+      },
+      "overhead": {
+        "lower": {
+          "value": "0.002",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.003",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        }
+      },
+      "publication_state": "calibrated",
+      "precision": {
+        "kind": "relative",
+        "target": "0.05",
+        "achieved": "0.020619"
+      },
+      "estimator_version": "throttle.economics.interval-estimator.v1",
+      "evidence": {
+        "accepted_count": 48,
+        "accepted_digest": "6b932e5c48b8680a6eaf1183aa26e3de697c18c0baed18d91ca05d28bd38f30a",
+        "excluded_count": 0,
+        "exclusions": []
+      },
+      "holdout": {
+        "state": "passed",
+        "rows": 12,
+        "violations": 0
+      },
+      "regime_id": "00000000-0000-4000-8000-0000000000b1",
+      "computed_at": "2026-10-26T08:00:00.750000Z",
+      "provenance": {
+        "window": {
+          "from": "2026-10-20",
+          "to": "2026-10-26"
+        },
+        "coverage": {
+          "ratio": {
+            "value": "1.000000",
+            "unit": "share",
+            "state": "observed_positive"
+          }
+        },
+        "fold": {
+          "unit": "calibrate",
+          "applied_at": "2026-10-27T09:00:00Z"
+        },
+        "evidence": {
+          "status": "observed"
+        },
+        "attribution": {
+          "unattributed_share": {
+            "value": "0.000000",
+            "unit": "share",
+            "state": "observed_zero"
+          }
+        },
+        "price_basis": {
+          "kind": "not_applicable"
+        }
+      }
+    },
+    {
+      "result_id": "00000000-0000-4000-8000-000000000005",
+      "subject": {
+        "account_ref": "account-0123456789ab"
+      },
+      "provider": "anthropic",
+      "window": "five_hour",
+      "class": "input",
+      "unit": "meter_units_per_mtok",
+      "bounds": {
+        "lower": {
+          "value": "0.32",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.35",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        }
+      },
+      "estimate": {
+        "value": "0.335",
+        "unit": "meter_units_per_mtok",
+        "state": "observed_positive"
+      },
+      "overhead": {
+        "lower": {
+          "value": "0.0015",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.0025",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        }
+      },
+      "publication_state": "calibrated",
+      "precision": {
+        "kind": "relative",
+        "target": "0.05",
+        "achieved": "0.044776"
+      },
+      "estimator_version": "throttle.economics.interval-estimator.v1",
+      "evidence": {
+        "accepted_count": 48,
+        "accepted_digest": "d8af9525ab23b7eeb18b8e5f4898dde1ffdb3550647d782ff543a6b08c9e9d61",
+        "excluded_count": 0,
+        "exclusions": []
+      },
+      "holdout": {
+        "state": "passed",
+        "rows": 12,
+        "violations": 0
+      },
+      "computed_at": "2026-10-26T09:00:00.250000Z",
+      "provenance": {
+        "window": {
+          "from": "2026-10-20",
+          "to": "2026-10-26"
+        },
+        "coverage": {
+          "ratio": {
+            "value": "1.000000",
+            "unit": "share",
+            "state": "observed_positive"
+          }
+        },
+        "fold": {
+          "unit": "calibrate",
+          "applied_at": "2026-10-27T09:00:00Z"
+        },
+        "evidence": {
+          "status": "observed"
+        },
+        "attribution": {
+          "unattributed_share": {
+            "value": "0.000000",
+            "unit": "share",
+            "state": "observed_zero"
+          }
+        },
+        "price_basis": {
+          "kind": "not_applicable"
+        }
+      }
+    },
+    {
+      "result_id": "00000000-0000-4000-8000-000000000006",
+      "subject": {
+        "account_ref": "account-0123456789ab"
+      },
+      "provider": "anthropic",
+      "window": "five_hour",
+      "class": "cache_read",
+      "unit": "meter_units_per_mtok",
+      "bounds": {
+        "lower": {
+          "value": "0.02",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.03",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        }
+      },
+      "overhead": {
+        "lower": {
+          "value": "0.0015",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.0025",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        }
+      },
+      "publication_state": "bounded",
+      "precision": {
+        "kind": "relative",
+        "target": "0.05",
+        "achieved": "0.200000"
+      },
+      "estimator_version": "throttle.economics.interval-estimator.v1",
+      "evidence": {
+        "accepted_count": 48,
+        "accepted_digest": "91b3131818ca703ac1fcdead6426c3490dd2e8f1d988bbbf59ba9863628f0da4",
+        "excluded_count": 0,
+        "exclusions": []
+      },
+      "holdout": {
+        "state": "passed",
+        "rows": 12,
+        "violations": 0
+      },
+      "computed_at": "2026-10-26T09:00:00.250000Z",
+      "provenance": {
+        "window": {
+          "from": "2026-10-20",
+          "to": "2026-10-26"
+        },
+        "coverage": {
+          "ratio": {
+            "value": "1.000000",
+            "unit": "share",
+            "state": "observed_positive"
+          }
+        },
+        "fold": {
+          "unit": "calibrate",
+          "applied_at": "2026-10-27T09:00:00Z"
+        },
+        "evidence": {
+          "status": "observed"
+        },
+        "attribution": {
+          "unattributed_share": {
+            "value": "0.000000",
+            "unit": "share",
+            "state": "observed_zero"
+          }
+        },
+        "price_basis": {
+          "kind": "not_applicable"
+        }
+      }
+    },
+    {
+      "result_id": "00000000-0000-4000-8000-000000000007",
+      "subject": {
+        "account_ref": "account-0123456789ab"
+      },
+      "provider": "anthropic",
+      "window": "five_hour",
+      "class": "cache_write",
+      "unit": "meter_units_per_mtok",
+      "bounds": {
+        "lower": {
+          "value": "0.46",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.50",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        }
+      },
+      "estimate": {
+        "value": "0.48",
+        "unit": "meter_units_per_mtok",
+        "state": "observed_positive"
+      },
+      "overhead": {
+        "lower": {
+          "value": "0.0015",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.0025",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        }
+      },
+      "publication_state": "calibrated",
+      "precision": {
+        "kind": "relative",
+        "target": "0.05",
+        "achieved": "0.041667"
+      },
+      "estimator_version": "throttle.economics.interval-estimator.v1",
+      "evidence": {
+        "accepted_count": 48,
+        "accepted_digest": "30109910994b6714a111eea038263854b62fd93b5682dc98b2ca54c565644864",
+        "excluded_count": 0,
+        "exclusions": []
+      },
+      "holdout": {
+        "state": "passed",
+        "rows": 12,
+        "violations": 0
+      },
+      "computed_at": "2026-10-26T09:00:00.250000Z",
+      "provenance": {
+        "window": {
+          "from": "2026-10-20",
+          "to": "2026-10-26"
+        },
+        "coverage": {
+          "ratio": {
+            "value": "1.000000",
+            "unit": "share",
+            "state": "observed_positive"
+          }
+        },
+        "fold": {
+          "unit": "calibrate",
+          "applied_at": "2026-10-27T09:00:00Z"
+        },
+        "evidence": {
+          "status": "observed"
+        },
+        "attribution": {
+          "unattributed_share": {
+            "value": "0.000000",
+            "unit": "share",
+            "state": "observed_zero"
+          }
+        },
+        "price_basis": {
+          "kind": "not_applicable"
+        }
+      }
+    },
+    {
+      "result_id": "00000000-0000-4000-8000-000000000008",
+      "subject": {
+        "account_ref": "account-0123456789ab"
+      },
+      "provider": "anthropic",
+      "window": "five_hour",
+      "class": "output",
+      "unit": "meter_units_per_mtok",
+      "bounds": {
+        "lower": {
+          "value": "1.52",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "1.68",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        }
+      },
+      "estimate": {
+        "value": "1.60",
+        "unit": "meter_units_per_mtok",
+        "state": "observed_positive"
+      },
+      "overhead": {
+        "lower": {
+          "value": "0.0015",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.0025",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        }
+      },
+      "publication_state": "calibrated",
+      "precision": {
+        "kind": "relative",
+        "target": "0.05",
+        "achieved": "0.050000"
+      },
+      "estimator_version": "throttle.economics.interval-estimator.v1",
+      "evidence": {
+        "accepted_count": 48,
+        "accepted_digest": "939956a6801589484bc8f73a71361f4c86cfa1bb595be91dec99aa91e250d144",
+        "excluded_count": 0,
+        "exclusions": []
+      },
+      "holdout": {
+        "state": "passed",
+        "rows": 12,
+        "violations": 0
+      },
+      "computed_at": "2026-10-26T09:00:00.250000Z",
+      "provenance": {
+        "window": {
+          "from": "2026-10-20",
+          "to": "2026-10-26"
+        },
+        "coverage": {
+          "ratio": {
+            "value": "1.000000",
+            "unit": "share",
+            "state": "observed_positive"
+          }
+        },
+        "fold": {
+          "unit": "calibrate",
+          "applied_at": "2026-10-27T09:00:00Z"
+        },
+        "evidence": {
+          "status": "observed"
+        },
+        "attribution": {
+          "unattributed_share": {
+            "value": "0.000000",
+            "unit": "share",
+            "state": "observed_zero"
+          }
+        },
+        "price_basis": {
+          "kind": "not_applicable"
+        }
+      }
+    },
+    {
+      "result_id": "00000000-0000-4000-8000-000000000009",
+      "subject": {
+        "account_ref": "account-0123456789ab"
+      },
+      "provider": "anthropic",
+      "window": "seven_day",
+      "class": "input",
+      "unit": "meter_units_per_mtok",
+      "bounds": {
+        "lower": {
+          "value": "0.042",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.044",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        }
+      },
+      "estimate": {
+        "value": "0.043",
+        "unit": "meter_units_per_mtok",
+        "state": "observed_positive"
+      },
+      "overhead": {
+        "lower": {
+          "value": "0.00006",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.0001",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        }
+      },
+      "publication_state": "calibrated",
+      "precision": {
+        "kind": "relative",
+        "target": "0.05",
+        "achieved": "0.023256"
+      },
+      "estimator_version": "throttle.economics.interval-estimator.v1",
+      "evidence": {
+        "accepted_count": 48,
+        "accepted_digest": "0d81b6e0af93b62a1e4a6e868eaecb6dc12ecf82db2b010e463a5bdb9a6cb572",
+        "excluded_count": 0,
+        "exclusions": []
+      },
+      "holdout": {
+        "state": "passed",
+        "rows": 12,
+        "violations": 0
+      },
+      "computed_at": "2026-10-26T09:30:00.500000Z",
+      "provenance": {
+        "window": {
+          "from": "2026-10-20",
+          "to": "2026-10-26"
+        },
+        "coverage": {
+          "ratio": {
+            "value": "1.000000",
+            "unit": "share",
+            "state": "observed_positive"
+          }
+        },
+        "fold": {
+          "unit": "calibrate",
+          "applied_at": "2026-10-27T09:00:00Z"
+        },
+        "evidence": {
+          "status": "observed"
+        },
+        "attribution": {
+          "unattributed_share": {
+            "value": "0.000000",
+            "unit": "share",
+            "state": "observed_zero"
+          }
+        },
+        "price_basis": {
+          "kind": "not_applicable"
+        }
+      }
+    },
+    {
+      "result_id": "00000000-0000-4000-8000-000000000010",
+      "subject": {
+        "account_ref": "account-0123456789ab"
+      },
+      "provider": "anthropic",
+      "window": "seven_day",
+      "class": "cache_read",
+      "unit": "meter_units_per_mtok",
+      "bounds": {
+        "lower": {
+          "value": "0.0026",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.0040",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        }
+      },
+      "overhead": {
+        "lower": {
+          "value": "0.00006",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.0001",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        }
+      },
+      "publication_state": "bounded",
+      "precision": {
+        "kind": "relative",
+        "target": "0.05",
+        "achieved": "0.212121"
+      },
+      "estimator_version": "throttle.economics.interval-estimator.v1",
+      "evidence": {
+        "accepted_count": 48,
+        "accepted_digest": "fe29a37ee761c0cfa20edd8305ab7bfb80c91c0dcf0fc4f07f834596cc79329a",
+        "excluded_count": 0,
+        "exclusions": []
+      },
+      "holdout": {
+        "state": "passed",
+        "rows": 12,
+        "violations": 0
+      },
+      "computed_at": "2026-10-26T09:30:00.500000Z",
+      "provenance": {
+        "window": {
+          "from": "2026-10-20",
+          "to": "2026-10-26"
+        },
+        "coverage": {
+          "ratio": {
+            "value": "1.000000",
+            "unit": "share",
+            "state": "observed_positive"
+          }
+        },
+        "fold": {
+          "unit": "calibrate",
+          "applied_at": "2026-10-27T09:00:00Z"
+        },
+        "evidence": {
+          "status": "observed"
+        },
+        "attribution": {
+          "unattributed_share": {
+            "value": "0.000000",
+            "unit": "share",
+            "state": "observed_zero"
+          }
+        },
+        "price_basis": {
+          "kind": "not_applicable"
+        }
+      }
+    },
+    {
+      "result_id": "00000000-0000-4000-8000-000000000011",
+      "subject": {
+        "account_ref": "account-0123456789ab"
+      },
+      "provider": "anthropic",
+      "window": "seven_day",
+      "class": "cache_write",
+      "unit": "meter_units_per_mtok",
+      "bounds": {
+        "lower": {
+          "value": "0.060",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.063",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        }
+      },
+      "estimate": {
+        "value": "0.0615",
+        "unit": "meter_units_per_mtok",
+        "state": "observed_positive"
+      },
+      "overhead": {
+        "lower": {
+          "value": "0.00006",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.0001",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        }
+      },
+      "publication_state": "calibrated",
+      "precision": {
+        "kind": "relative",
+        "target": "0.05",
+        "achieved": "0.024390"
+      },
+      "estimator_version": "throttle.economics.interval-estimator.v1",
+      "evidence": {
+        "accepted_count": 48,
+        "accepted_digest": "9b3454e62d0c1bf38cb54c7bd3afd74a8d2eb0155b9e3890160e8bf400b873fa",
+        "excluded_count": 0,
+        "exclusions": []
+      },
+      "holdout": {
+        "state": "passed",
+        "rows": 12,
+        "violations": 0
+      },
+      "computed_at": "2026-10-26T09:30:00.500000Z",
+      "provenance": {
+        "window": {
+          "from": "2026-10-20",
+          "to": "2026-10-26"
+        },
+        "coverage": {
+          "ratio": {
+            "value": "1.000000",
+            "unit": "share",
+            "state": "observed_positive"
+          }
+        },
+        "fold": {
+          "unit": "calibrate",
+          "applied_at": "2026-10-27T09:00:00Z"
+        },
+        "evidence": {
+          "status": "observed"
+        },
+        "attribution": {
+          "unattributed_share": {
+            "value": "0.000000",
+            "unit": "share",
+            "state": "observed_zero"
+          }
+        },
+        "price_basis": {
+          "kind": "not_applicable"
+        }
+      }
+    },
+    {
+      "result_id": "00000000-0000-4000-8000-000000000012",
+      "subject": {
+        "account_ref": "account-0123456789ab"
+      },
+      "provider": "anthropic",
+      "window": "seven_day",
+      "class": "output",
+      "unit": "meter_units_per_mtok",
+      "bounds": {
+        "lower": {
+          "value": "0.20",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.21",
+          "unit": "meter_units_per_mtok",
+          "state": "observed_positive"
+        }
+      },
+      "estimate": {
+        "value": "0.205",
+        "unit": "meter_units_per_mtok",
+        "state": "observed_positive"
+      },
+      "overhead": {
+        "lower": {
+          "value": "0.00006",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        },
+        "upper": {
+          "value": "0.0001",
+          "unit": "meter_units_per_request",
+          "state": "observed_positive"
+        }
+      },
+      "publication_state": "calibrated",
+      "precision": {
+        "kind": "relative",
+        "target": "0.05",
+        "achieved": "0.024390"
+      },
+      "estimator_version": "throttle.economics.interval-estimator.v1",
+      "evidence": {
+        "accepted_count": 48,
+        "accepted_digest": "6f5618b190ef0fb08ac667125ab0d7a2a495879b1b74fd2fdd5be5d4ae811f2c",
+        "excluded_count": 0,
+        "exclusions": []
+      },
+      "holdout": {
+        "state": "passed",
+        "rows": 12,
+        "violations": 0
+      },
+      "computed_at": "2026-10-26T09:30:00.500000Z",
+      "provenance": {
+        "window": {
+          "from": "2026-10-20",
+          "to": "2026-10-26"
+        },
+        "coverage": {
+          "ratio": {
+            "value": "1.000000",
+            "unit": "share",
+            "state": "observed_positive"
+          }
+        },
+        "fold": {
+          "unit": "calibrate",
+          "applied_at": "2026-10-27T09:00:00Z"
+        },
+        "evidence": {
+          "status": "observed"
+        },
+        "attribution": {
+          "unattributed_share": {
+            "value": "0.000000",
+            "unit": "share",
+            "state": "observed_zero"
+          }
+        },
+        "price_basis": {
+          "kind": "not_applicable"
+        }
+      }
+    }
+  ],
+  "results_saturated": false,
+  "experiments": [],
+  "experiments_saturated": false,
+  "drift": [
+    {
+      "window_kind_native": "five_hour",
+      "class": "output",
+      "detected_at": "2026-10-26T08:00:00Z",
+      "kind": "unexplained",
+      "regime_id": "00000000-0000-4000-8000-0000000000b1"
+    },
+    {
+      "window_kind_native": "five_hour",
+      "class": "cache_write",
+      "detected_at": "2026-10-26T08:00:00Z",
+      "kind": "unexplained",
+      "regime_id": "00000000-0000-4000-8000-0000000000b1"
+    },
+    {
+      "window_kind_native": "five_hour",
+      "class": "cache_read",
+      "detected_at": "2026-10-26T08:00:00Z",
+      "kind": "unexplained",
+      "regime_id": "00000000-0000-4000-8000-0000000000b1"
+    },
+    {
+      "window_kind_native": "five_hour",
+      "class": "input",
+      "detected_at": "2026-10-26T08:00:00Z",
+      "kind": "unexplained",
+      "regime_id": "00000000-0000-4000-8000-0000000000b1"
+    }
+  ],
+  "drift_saturated": false
+}

@@ -1,0 +1,33 @@
+{
+  "provenance": {
+    "provider": "deepseek",
+    "fidelity": "shaped",
+    "capture": "SHAPED 200 header inventory — no raw DeepSeek response bytes exist in-repo; real upstream capture requires a funded DeepSeek key — operator ask O-DS (docs/plans/deepseek-integration.md). The load-bearing claim is an OMISSION: DeepSeek documents NO rate-limit headers (concurrency-limited provider, api-docs.deepseek.com/quick_start/rate_limit as pinned in docs/plans/deepseek-integration.md §2 'No documented rate-limit headers'), so a 200 carries no x-ratelimit-* and no anthropic-ratelimit-* name and the production parse (ratelimit::parse_openai via Provider::DeepSeek) must be None — never exhausted, never synthesized. content-type is text/event-stream because the dsh wire is streaming-only with accept text/event-stream (packages/llm/llm-deepseek/src/adapter.ts). Values self-consistent synthetic.",
+    "derivation": "docs/plans/deepseek-integration.md §2 provider-limit semantics (no documented rate-limit headers) + vendors/deepseek-harness@dsh-v0.1.0-rc.8 packages/llm/llm-deepseek/src/adapter.ts (accept: text/event-stream; requestId) + tests/fixtures/rc/deepseek/pinned-cli-facts.json auth.accept",
+    "needs_operator_capture": true
+  },
+  "kind": "headers",
+  "gate": {
+    "now_ms": 1755640000000
+  },
+  "headers": [
+    {
+      "name": "content-type",
+      "value": "text/event-stream",
+      "role": "transport",
+      "note": "transport framing only (streaming-only wire); nothing in src/provider reads it"
+    },
+    {
+      "name": "x-request-id",
+      "value": "shaped-not-captured",
+      "role": "transport",
+      "note": "retained by the dsh failure surface only on non-2xx (adapter.ts requestId); nothing reads it on a 200"
+    },
+    {
+      "name": "date",
+      "value": "Wed, 19 Aug 2026 21:46:40 GMT",
+      "role": "transport",
+      "note": "transport framing only; nothing in src/provider reads it"
+    }
+  ]
+}

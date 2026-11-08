@@ -1,0 +1,6 @@
+{
+  "error": {
+    "type": "1302",
+    "message": "Rate limit reached for requests"
+  }
+}

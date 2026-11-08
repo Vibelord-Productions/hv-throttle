@@ -1,0 +1,2255 @@
+{
+  "schema": "throttle.tools.catalog",
+  "version": 2,
+  "generated_from": [
+    {
+      "repository": "git@github.com:Autoswarm-Inc/auto-swarm.git",
+      "commit": "211528a79832a6f33eff40e5343af382b5b074ce",
+      "path": "internal/buildledger/mcp.go"
+    },
+    {
+      "repository": "git@github.com:bwllaming/code.git",
+      "commit": "aa45d51a2dce45842cab2a8142702d9c8eb54e00",
+      "path": "src/ts/packages/mcp-server"
+    },
+    {
+      "repository": "https://github.com/bwllaming/agentic-procurement-framework.git",
+      "commit": "c4bd6bffb134767d8df0b0b1153b4d509caaae26",
+      "path": "docs/architecture/groundworks-system-elements-ledger.csv"
+    },
+    {
+      "repository": "https://github.com/bwllaming/bw-tools.git",
+      "commit": "d9becb579cb3c387eceffbc65aa566d7f8201d9c",
+      "path": "npm/authord/src/interfaces/mcp"
+    },
+    {
+      "repository": "https://github.com/bwllaming/design-systems",
+      "commit": "9f8874f284969953491fb0edcaf38001273aa07f",
+      "path": "services/design-systems/lib/mcp.mjs"
+    },
+    {
+      "repository": "https://github.com/bwllaming/React-OOXML-Office.git",
+      "commit": "e5b3c273677e1d8053083e846485c6ed7a283c77",
+      "path": ".mcp.json"
+    },
+    {
+      "repository": "https://github.com/bwllaming/sakio",
+      "commit": "4c21c891ae71144892669de84b0eeed9265ea4d1",
+      "path": "tooling/sakio/registry/operations.json"
+    },
+    {
+      "repository": "https://github.com/bwllaming/worlds",
+      "commit": "60f9384da6b2b008b8944dcd9d28a0c17bd4cafb",
+      "path": "gateway/"
+    },
+    {
+      "repository": "https://github.com/chllming/seta.git",
+      "commit": "ba0db0544aa3db8af506b28da1168415b7b0b58d",
+      "path": "plugins/seta/mcp"
+    }
+  ],
+  "packages": [
+    {
+      "id": "authord",
+      "family": "authord",
+      "description": "Reviewed authord workspace MCP server 'authord' from its production tools/list descriptor.",
+      "version": "d9becb579cb3",
+      "state": "callable",
+      "source": {
+        "repository": "https://github.com/bwllaming/bw-tools.git",
+        "commit": "d9becb579cb3c387eceffbc65aa566d7f8201d9c",
+        "path": "npm/authord/src/interfaces/mcp"
+      },
+      "source_descriptor_sha256": "9f746c8c261eb4442764a228689d9c086faf9ef91004c87c885c4d488511631a",
+      "transport": "stdio",
+      "command": "authord-mcp",
+      "args": [],
+      "cwd": "{workspace_root}",
+      "default_effect": "write",
+      "allow_exec": true,
+      "aliases": [],
+      "tools": [
+        {
+          "name": "authord__check_mergeability",
+          "description": "Read platform operation CheckMergeability. Dispatched as platform.checkWorkblockBranchMergeability.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "025356d9b9d5d7fd656462b8ce18ce507b2cad436b3d73991f7733520031b5cf",
+          "description_sha256": "35dc0c12bce14878596af119a36ebedc465199f10a607c1a8eb1dae039720dee"
+        },
+        {
+          "name": "authord__create_workblock",
+          "description": "Write platform operation CreateWorkblock. Dispatched as platform.createWorkblock.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "261f6fdb1d4062688f49babcbe3c9a3d6ca986ce6f04dbdbc45b16563a3e90db",
+          "description_sha256": "8557f1cf16e54645fb06a4bbbff27900d35592d55a201181853f19d3726632a3"
+        },
+        {
+          "name": "authord__create_workblock_version",
+          "description": "Write platform operation CreateWorkblockVersion. Dispatched as platform.createWorkblockVersion.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "58f58a7efb09c8e2ad180f3c558fd03b339261a9ce3eaf7bc20b6696d1da0959",
+          "description_sha256": "c0b805a4c3393221e70f5fec8ee1a780f4c552bc5dc8c2e60e0744cdcf2ced84"
+        },
+        {
+          "name": "authord__deploy_workblock_version",
+          "description": "Execute platform operation DeployWorkblockVersion. Requires operator authority. Returns an op handle; poll or tail it. Dispatched as platform.deployWorkblockVersion.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "c237b81f49bd8c181abd0d3abbfdf5264b22805984affaba3de2cc681047c637",
+          "description_sha256": "4f465c8e604ba935f11989dabb589dd2b60bec548f14386f38781d9b821b6427"
+        },
+        {
+          "name": "authord__get_installed_workblock",
+          "description": "Read platform operation GetInstalledWorkblock. Dispatched as platform.getInstalledWorkblock.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "5235a0ed896f195c1c6a83bd720552fbc8f81270d388482680f754d66f4a1a42",
+          "description_sha256": "5ba3520aa7e1a51cd0ad380c52a6b5c4dbe7449d06ff01cc0751974c5eb18b30"
+        },
+        {
+          "name": "authord__get_replay_test_run_state",
+          "description": "Read platform operation GetReplayTestRunState. Dispatched as platform.getReplayTestRunState.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "d982dd4741d14881b2ff1415f4b0baabba8b937957d62f438d96886946026e91",
+          "description_sha256": "87e2a5444c7a144deedf25d16254223a2aed9f587d98158e757888468593ba91"
+        },
+        {
+          "name": "authord__get_workblock_branch_info",
+          "description": "Read platform operation GetWorkblockBranchInfo. Dispatched as platform.getWorkblockBranchInfo.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "ff21fb0082305791ce0171b14cfd600aaadf410680e9c0a3c77d814ebfce0091",
+          "description_sha256": "8d782be4980fba93ab68c24fac560f4e399ba09da7a8a95def0f75a891497c87"
+        },
+        {
+          "name": "authord__get_workblock_commit_log",
+          "description": "Read platform operation GetWorkblockCommitLog. Dispatched as platform.getWorkblockCommitLog.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "943e3b5ba59fc6e748aadc6fa10f62ffd08abf27b0e038735ed5451eb849db4b",
+          "description_sha256": "e0bbe77a73d45a6d4770c042e3dc60990699469073f9dfc9f56feb9530dfeb0e"
+        },
+        {
+          "name": "authord__get_workblock_file_content",
+          "description": "Read platform operation GetWorkblockFileContent. Dispatched as platform.getWorkblockFileContent.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "df09ff27e65af8d11ba5583bdaa002d8f9f2f81e9310dba3800eb7d869367402",
+          "description_sha256": "374f76b5267b0a1e0efb74837b53cd0a1ebab64f4d36fe6c680e25a06dd0a86d"
+        },
+        {
+          "name": "authord__get_workblock_run_result",
+          "description": "Read platform operation GetWorkblockRunResult. Dispatched as platform.getWorkblockRunResult.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "70c531d91c2b738ab9e8aff0ea1cff0c174645bc81e15cd1e4d8f54a25671fbd",
+          "description_sha256": "b6e39e9bd837e2128e457b314f03f87994c00d43216fdd9ac69689e0f892fa98"
+        },
+        {
+          "name": "authord__registry_install",
+          "description": "Write platform operation RegistryInstall. Dispatched as platform.installWorkblock.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "9f8335578b8486a3afa74a87005290f9faeb216bc72d9baa236828227a295afd",
+          "description_sha256": "c54d1d252cbfbc6531cf2efd3a1f2fabe269647ba8f9a734deb21df305009d1d"
+        },
+        {
+          "name": "authord__list_workblock_branches",
+          "description": "Read platform operation ListWorkblockBranches. Dispatched as platform.listWorkblockBranches.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "bdf32f6ebd3c9df6c0e93523f7000f58038bcbb3708a6886707994a4cf847a9d",
+          "description_sha256": "a6b4ec28513be1efaeebd3febf072222b34f2f0911793f95e7b1a1419ca5ba87"
+        },
+        {
+          "name": "authord__list_workblock_versions",
+          "description": "Read platform operation ListWorkblockVersions. Dispatched as platform.listWorkblockVersions.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "998e990c3c0b63f38882d631869a6466f7d939fee83be7c0660337d19e82ae4c",
+          "description_sha256": "a576c47f25ee3b631877c0f30cb3dc9815d5723ef2e3ea55d9fb6e5d6bbb09e3"
+        },
+        {
+          "name": "authord__merge_workblock_branch",
+          "description": "Write platform operation MergeWorkblockBranch. Dispatched as platform.mergeWorkblockBranch.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "ce61c66fd1593031b805423a4124ad4f6dd85e83056d8905e3d2f99473bd38e8",
+          "description_sha256": "f4cc87cf84441d5056b1b686ad79141898be040f0b00b1b8d8666503a2651ac8"
+        },
+        {
+          "name": "authord__query_workblock_run_data",
+          "description": "Read platform operation QueryWorkblockRunData. Dispatched as platform.queryWorkblockRunData.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "493d91b509b2802de23ca985ab1f2b37793307aa56d346c145767c7deb7544ac",
+          "description_sha256": "79d54b2faac288f8f6780c8f1f59e2fc84352f7e23760d2d284dded27cd2a640"
+        },
+        {
+          "name": "authord__registry_search",
+          "description": "Read platform operation RegistrySearch. Dispatched as platform.registrySearch.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "136cfb6769df781057c514ab9efd50f90661a13f5fd77514ca1a2c096065ad6a",
+          "description_sha256": "e9e8bd223ec4c65ef1bcf44330fe8fc9e80de249d98dda38dc631d999b61cc90"
+        },
+        {
+          "name": "authord__run_task",
+          "description": "Execute platform operation RunTask. Returns an op handle; poll or tail it. Dispatched as platform.runTask.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "6ddc45ef1af31effc1f84b1d79172c003de975bef1ba7bbfd84dc2ae1f9cb635",
+          "description_sha256": "1441d9ba922b2df82871632d84d1acda451c56f231c58cf47df8efdd22c43323"
+        },
+        {
+          "name": "authord__run_workblock_replay_tests",
+          "description": "Execute platform operation RunWorkblockReplayTests. Returns an op handle; poll or tail it. Dispatched as platform.runWorkblockReplayTests.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "1f6447b599e2f0a47ed83175a50d09a2b2464f2acd337672f9e9f71bb69fa9b5",
+          "description_sha256": "06ea9bf006cf95fcaeae8efbb8009d4f752c654bb0a8fc6a6d7f95c8e06361f0"
+        },
+        {
+          "name": "authord__run_test",
+          "description": "Execute platform operation RunTest. Returns an op handle; poll or tail it. Dispatched as platform.wbRunTest.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "975e903bded94dba712178aada58a6d2be6fbb6baed5214f13dd96b2fe201c0a",
+          "description_sha256": "c003a5d31a38be3d7996a623544f84741174a6350788b8e75f3d8fd0a261cd75"
+        },
+        {
+          "name": "authord__push",
+          "description": "Push the workblock checkout this server runs in — the directory bound by .authord/workblock.json — to its bound branch, exactly as `author push` does: the marker’s base commit is the compare-and-swap fence (a conflict refuses and changes nothing), an oversized document is refused before any mutation, main is never written, and the marker is rebound to the new commit on success. Dispatched as sync.push. Prefer this over authord__set_workblock whenever the cwd is a checkout.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "532aa411b2407080638b3e9473872ab2836c25822e91dfe1392bf15173d37582",
+          "description_sha256": "9b3c5546a043c4960f0a2af9ef8e97afa2aa0fc90c452338efcbe32a380cc8d4"
+        },
+        {
+          "name": "authord__author_sandbox_doctor",
+          "description": "Inspect the Author-owned isolated sandbox through control@3. Results retain explicit blocked, inconclusive, and not-checked states; runtime identities and host paths remain private. Advertised by default.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "9864334491f500de7a98dc8ab6beb4a7321d383cd0d8c10850e13a6b23280f7b",
+          "description_sha256": "b5574d4c542718322ffd0d602e3f88c49634e59dd1adf66d674ede747d18a5c1"
+        },
+        {
+          "name": "authord__author_sandbox_sessions",
+          "description": "Inspect the Author-owned isolated sandbox through control@3. Results retain explicit blocked, inconclusive, and not-checked states; runtime identities and host paths remain private. Advertised by default.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "5ad5e1522ac8ffeea0103e7ba9250df30fa80872b20db31443aa0a81e55cc2d1",
+          "description_sha256": "b5574d4c542718322ffd0d602e3f88c49634e59dd1adf66d674ede747d18a5c1"
+        },
+        {
+          "name": "authord__search",
+          "description": "Search every platform operation this daemon exposes, named and discoverable alike, by name or description. Returns canonical names ranked by match, bounded to 50 results. Start here when no advertised tool fits.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "7d1660a1673b2cb3f9acedc4a93e6a0d159acf3963b140da8a81abb5cfffe749",
+          "description_sha256": "c8c8bc2defda21a89003354aa6d087431a14648ee58f1a6dd310102b9f4736f8"
+        },
+        {
+          "name": "authord__describe",
+          "description": "Return the complete definition — effect class, authority, whether it is long-running, and the fully inlined JSON Schema for its arguments — of up to 20 canonical tool names from authord__search.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "850d3d6b12134bca93a6a1bdc7bd00342117c21d261b799ba5b64e0e12f58046",
+          "description_sha256": "a6de0456bd7cc5fbe3bd6ec45a8ad2ab3d696b554f98bca64524b99f7c4be30c"
+        },
+        {
+          "name": "authord__invoke",
+          "description": "Invoke one canonical platform operation by name, through the same policy, limit and op-handle path a named tool uses. Long-running operations return an opId immediately; tail or wait on it rather than blocking.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "69c809324239c8e15bf7acaafdd7b9fe50120d6650ba08bc8bad9a5ede6a6440",
+          "description_sha256": "1cb885267de7cc7f1768b466b5087b0b6c12d0893852bdb862c0c3b4953d1601"
+        }
+      ]
+    },
+    {
+      "id": "auto-swarm-build-ledger",
+      "family": "auto-swarm",
+      "description": "Reviewed auto-swarm workspace MCP server 'autoswarm-build-ledger' from its production tools/list descriptor.",
+      "version": "211528a79832",
+      "state": "callable",
+      "source": {
+        "repository": "git@github.com:Autoswarm-Inc/auto-swarm.git",
+        "commit": "211528a79832a6f33eff40e5343af382b5b074ce",
+        "path": "internal/buildledger/mcp.go"
+      },
+      "source_descriptor_sha256": "11fe3dd97d201a9c15cc16f77811001fd215e26daf6fb1644d0e5af67c054e55",
+      "transport": "stdio",
+      "command": "autoswarm",
+      "args": [
+        "build-ledger",
+        "--root",
+        "{workspace_root}",
+        "mcp"
+      ],
+      "cwd": "{workspace_root}",
+      "default_effect": "write",
+      "allow_exec": false,
+      "aliases": [
+        "build-ledger"
+      ],
+      "tools": [
+        {
+          "name": "ledger_read_manifest",
+          "description": "Read the build ledger manifest.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "caa1215d2278f303733e5fcb008a09853e2bc0e4d5545416a1f40eb4e3ba29fe",
+          "description_sha256": "89bfc0c99fba48e2a58d78b7da545942c7059705f676917f61bea9a3634e9020"
+        },
+        {
+          "name": "ledger_list_capabilities",
+          "description": "List current build capabilities.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "caa1215d2278f303733e5fcb008a09853e2bc0e4d5545416a1f40eb4e3ba29fe",
+          "description_sha256": "7bf2a433fdd965176165a9c87bf881822d7d84eb9c367cab7ac12d963338590d"
+        },
+        {
+          "name": "ledger_show_capability",
+          "description": "Show one build capability.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "248a9f55f42b1664035e0a1bba9f9fa2ec329bf5a97949deaff2ba0e3609599d",
+          "description_sha256": "0486865ad806d0b97f207b091f63ce464367e1df34845fbfd1c1d286c1db391c"
+        },
+        {
+          "name": "ledger_list_eval_baselines",
+          "description": "List eval baselines, optionally for a capability.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "00a663b5beb06286753f177a748365736b88abd51b3093486f488792f6cbec90",
+          "description_sha256": "2f74216e3fd188c0bb4c6c09727a26e5929b4e6d9796d41cbd1385534d70b3b4"
+        },
+        {
+          "name": "ledger_show_eval_baseline",
+          "description": "Show one eval baseline.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "248a9f55f42b1664035e0a1bba9f9fa2ec329bf5a97949deaff2ba0e3609599d",
+          "description_sha256": "5e4f66ef17efae3d366e4d82a468f7a38c1a6509ee08293d5243071e88e43569"
+        },
+        {
+          "name": "ledger_list_data_model",
+          "description": "List data model elements, optionally by category.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "916a8a98077a9d5a82635312f7d6993fcc392f587fdb6461b36b39ea06f8a9ad",
+          "description_sha256": "d3e624142c6dc6ad3608a59c535c36f943cb33f1eb20d1832730ab1c01a31c43"
+        },
+        {
+          "name": "ledger_show_data_model_element",
+          "description": "Show one data model element and consumers.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "248a9f55f42b1664035e0a1bba9f9fa2ec329bf5a97949deaff2ba0e3609599d",
+          "description_sha256": "e202cac7e45b625c7b4db44c7749e63ed8a5d362625cf1517e93fa875bf3659c"
+        },
+        {
+          "name": "ledger_list_stale",
+          "description": "List stale ledger entries.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "caa1215d2278f303733e5fcb008a09853e2bc0e4d5545416a1f40eb4e3ba29fe",
+          "description_sha256": "57e4a8e41e6feea578006d7fb9a458b019fec19a11c2257ded9d61d43b6bb94a"
+        },
+        {
+          "name": "ledger_list_disputed",
+          "description": "List disputed ledger entries.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "caa1215d2278f303733e5fcb008a09853e2bc0e4d5545416a1f40eb4e3ba29fe",
+          "description_sha256": "7824ea7d4aa653d9cf4e8c109e3244b16a22b099c7ca8c05887de586bdef0bab"
+        },
+        {
+          "name": "ledger_list_superseded",
+          "description": "List superseded ledger entries.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "caa1215d2278f303733e5fcb008a09853e2bc0e4d5545416a1f40eb4e3ba29fe",
+          "description_sha256": "49adb93e5ea2e4a4a7f55334193aa11268f0937b68852e08ad0978854f5f2bb5"
+        },
+        {
+          "name": "ledger_record_progress",
+          "description": "Record research/design/code/test/eval/evidence progress.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "4fc32b32609d9186ddd5d399184870ca393ba7fed2bb7edea7a59231eaca765a",
+          "description_sha256": "5ade60faf1552019e15b2891b9df4d9902ff68b3bcf555a6e1bb12e44a147dbb"
+        },
+        {
+          "name": "ledger_update_capability",
+          "description": "Update capability lifecycle, gaps, disputes, or versioned goal fields.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "76dfd8590c748c386d7efc950d0736b504fb4809eebc5b7c17c1c796085a2620",
+          "description_sha256": "74c2c3e9c100be78100cbc768e3b8e7b776c2798ca94bd6c08ce01a097e5c4d4"
+        },
+        {
+          "name": "ledger_update_eval_baseline",
+          "description": "Update eval baseline lifecycle or versioned definition fields.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "335d7a306f16ea95bfebd3f718679a44dfef86e8183d0de234531fe2fb6deb31",
+          "description_sha256": "1a183c5f29d2e5964c47c6f087990054ce70e3d462a9ead4ad11857e7d93e2d9"
+        },
+        {
+          "name": "ledger_update_data_model_element",
+          "description": "Update data model lifecycle, drift, questions, or versioned classification fields.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "0c7f257c7589d7de90838603022a4316f3d91fcfff67f352e233e584c55763c8",
+          "description_sha256": "297c8921694f105eae6d9e6e02e085d646f2e854bccf18d9814914c35ed697ad"
+        },
+        {
+          "name": "ledger_bump_version",
+          "description": "Bump a ledger element version.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "54ebf2c8328c135f5f75cb6389feed3006b01e03c25b11fd02fb1ee3a72a8651",
+          "description_sha256": "6dbe7e1f7959880b5883a5266d7e9dbde87f0b9e542f183fe6ec2ccedebcb527"
+        },
+        {
+          "name": "ledger_register_consumer",
+          "description": "Register a component or service as a data model consumer.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "65e51544ecb3ed65fa16e98e106e37a0fd7ce82177b4d7636da3897eb06a7402",
+          "description_sha256": "ab93dff4be6ab495593d897de12a2b25e589cf0fe2dd0435cfc5c6450007719f"
+        },
+        {
+          "name": "ledger_validate",
+          "description": "Validate build ledger entries and authority boundaries.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "caa1215d2278f303733e5fcb008a09853e2bc0e4d5545416a1f40eb4e3ba29fe",
+          "description_sha256": "840397bd223c1a59c259ec6752dd4e04c23599bd610dea99812613dc5fc93a57"
+        },
+        {
+          "name": "ledger_sync_worktree",
+          "description": "Record this worktree's current ledger revision and regenerate overview.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "caa1215d2278f303733e5fcb008a09853e2bc0e4d5545416a1f40eb4e3ba29fe",
+          "description_sha256": "f16f46494795b515c0537cdced18f1b04ea6266bc1669ca4436868986e75bc01"
+        },
+        {
+          "name": "ledger_generate_overview",
+          "description": "Regenerate docs/ledger.html and JSON exports.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "caa1215d2278f303733e5fcb008a09853e2bc0e4d5545416a1f40eb4e3ba29fe",
+          "description_sha256": "5d8dac56906037be5923dd660ba720372c0cfd4cc1d85cdfb73d611f2f99c5ca"
+        }
+      ]
+    },
+    {
+      "id": "beyondwork-workblock",
+      "family": "code",
+      "description": "Reviewed code workspace MCP server 'bworker-mcp-server' from its production tools/list descriptor.",
+      "version": "aa45d51a2dce",
+      "state": "callable",
+      "source": {
+        "repository": "git@github.com:bwllaming/code.git",
+        "commit": "aa45d51a2dce45842cab2a8142702d9c8eb54e00",
+        "path": "src/ts/packages/mcp-server"
+      },
+      "source_descriptor_sha256": "ad6e6262ebed851643fb9bba554203bbbcc6b83ebe2485eec1b49c72e2d7c9ca",
+      "transport": "stdio",
+      "command": "bw-mcp",
+      "args": [
+        "start"
+      ],
+      "cwd": "{workspace_root}",
+      "default_effect": "write",
+      "allow_exec": true,
+      "aliases": [
+        "beyondwork"
+      ],
+      "tools": [
+        {
+          "name": "upload_workblock_files",
+          "description": "Upload a workblock to Beyond Work after making local changes. Use this when:\n- You've edited workblock files locally (manifest.yaml, task code, assets, etc.)\n- You want to deploy changes to a Beyond Work workspace\n- You need to update a workblock after testing locally\n- An agent has generated or modified workblock code that needs to be saved\n\nThe tool will assemble all files from the local directory, validate the workblock structure, and upload it to the specified stream. The workblock ID must be mapped to a local directory in .stream_ids file (use bind_stream first if not mapped).",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "9d84b3ce1c9efdd094d0c31b65080ed7e63710437449ef726cb75dc29c36ed4a",
+          "description_sha256": "741648e55792bd14e4b2cf52a850520b97e9c23da7fbc6733168787147684d4d"
+        },
+        {
+          "name": "get_workblock_files",
+          "description": "Download a workblock from Beyond Work to edit locally. Use this when:\n- You need to examine or modify an existing workblock\n- You want to create a local copy for development/testing\n- You're starting work on a workblock that exists in a workspace\n- You need to debug or analyze workblock code\n- You want to version control workblock files\n\nThe tool downloads all workblock files (manifest, code, assets, etc.) preserving the correct directory structure. If a local path is already mapped, files will be saved there, otherwise specify a path.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "82369ecf1c35bdf9045df78092c1cb9fe092b77dcae437d9864e1066ae0db1d8",
+          "description_sha256": "8c6ffb95e42c9c37b6a02582bf8c735ed08d1189bf31eaa0c5e07b794a219ab8"
+        },
+        {
+          "name": "list_streams",
+          "description": "List all Beyond Work workspaces (streams) that you can work with. Use this when:\n- You need to find a specific workspace/stream ID\n- You want to see what workblocks are currently being edited\n- You're looking for workspaces to download or upload workblocks\n- You need to check which streams are mapped to local directories\n- You want to verify you're connected to the right Beyond Work tenant\n\nOnly shows workspaces that have an open editor. Each stream represents a workspace where workblocks can be edited.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "a5efb35d9916cf81f7ab120a17bf16dc693315ad14ddedb507081f033ea5a0fd",
+          "description_sha256": "6e68a05d3c397369208131df086fe094a4df1a4d87244de255c8494f1eb66468"
+        },
+        {
+          "name": "bind_stream",
+          "description": "Connect a Beyond Work workspace to a local directory for editing. Use this when:\n- You want to start working on a workblock locally\n- You need to set up a workspace for the first time\n- You're organizing workblocks into local project folders\n- Before using upload_workblock_files or get_workblock_files for a new stream\n\nThis creates a persistent mapping between a stream ID and local directory in .stream_ids file. Once bound, you can upload/download without specifying the path each time.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "3e3df79e379bf42ab4bedbf9f2321903d6594e3c659334f7ffedc564ed70776b",
+          "description_sha256": "7e5af0e0e21b4461c4aa46b4fb8bd5f7209583d9df961b39dc6393e9e26428b8"
+        },
+        {
+          "name": "validate_workblock",
+          "description": "Check if a workblock is valid before uploading. Use this when:\n- You've made changes and want to verify they're correct\n- You're debugging validation errors from a failed upload\n- You want to ensure manifest.yaml is properly formatted\n- You need to check task code for syntax errors\n- Before uploading to avoid errors in the workspace\n\nPerforms both local checks (file structure, manifest format) and optionally server-side validation (Python syntax, imports, etc.) if a workblock ID is provided.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "c29e142e1b5ba4861df329c2f8ae3ed7b9546534b6b3b966abbb7a4e9aae80d1",
+          "description_sha256": "64370c5a07693ce9e2f4b92e9790e98d6e9f7fe04a936648588521b58ee2d09f"
+        },
+        {
+          "name": "search_workblock_registry",
+          "description": "Search for existing workblocks, tasks, and code in the Beyond Work registry. Use this when:\n- You need to find reusable components for a new workblock\n- You're looking for examples of how to implement specific functionality\n- You want to avoid duplicating existing work\n- You need to find tasks that handle specific data types or operations\n- You're researching how other workblocks solve similar problems\n\nThe registry contains published workblocks from your organization. Results include source code and are ranked by relevance.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "7fe91dba76576a397ab66460db1992de42051dbea311a270d6eabca58301b1df",
+          "description_sha256": "3b9d5e3b813cd43a0030c5ee7908172c863eddf42f1c1cefeea1dd941b349d18"
+        },
+        {
+          "name": "get_docs",
+          "description": "Find relevant Beyond Work platform documentation. Use this when:\n- You need to understand how to use Beyond Work APIs or features\n- You're learning about workblock structure or task development\n- You want to know about available functions (messaging, AI tools, data storage)\n- You need syntax or usage examples for platform features\n- You're troubleshooting platform-specific issues\n\nAsk natural language questions like \"How do I send messages between tasks?\" or \"What AI models are available?\"",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "3e3b339342ed566655eb891b25d99e7cc1e4e2dd4a817fecdd90d412aacf375a",
+          "description_sha256": "59d0c3c6c8350d84aee853b55b29f89c7931d835d1e0764f3dd1c44f6f166f5b"
+        },
+        {
+          "name": "grep_docs",
+          "description": "Search Beyond Work documentation using exact patterns or regex. Use this when:\n- You need to find specific function signatures or API calls\n- You're looking for exact code examples in the docs\n- You want to find all mentions of a specific feature or term\n- You need precise pattern matching (unlike get_docs which is semantic)\n- You're searching for configuration options or parameter names\n\nBetter than get_docs when you know exactly what text to search for. Supports regex for complex patterns.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "f656af6e63e61da47c142a2210c7002ea7cecb1c96b97aa22b8386d56ef79e8a",
+          "description_sha256": "80cc05243377edc7dd01172a5fc0982455008f9523c549da939e469ae2ba841b"
+        }
+      ]
+    },
+    {
+      "id": "cadence-world",
+      "family": "cadence-world",
+      "description": "Reviewed cadence-world workspace MCP server 'cadence-world' from its production tools/list descriptor.",
+      "version": "60f9384da6b2",
+      "state": "callable",
+      "source": {
+        "repository": "https://github.com/bwllaming/worlds",
+        "commit": "60f9384da6b2b008b8944dcd9d28a0c17bd4cafb",
+        "path": "gateway/"
+      },
+      "source_descriptor_sha256": "22b2580048b7b52afa58eb9362f5cfa6bb4539f1a91a1f280e91fc1bb01e1613",
+      "transport": "http",
+      "url": "https://worlds-production-7ea1.up.railway.app/mcp",
+      "secret_headers": {
+        "Authorization": "env:CADENCE_WORLD_BEARER"
+      },
+      "default_effect": "write",
+      "allow_exec": false,
+      "aliases": [],
+      "tools": [
+        {
+          "name": "world_binding_coverage",
+          "description": "The world's latest binding-coverage record: what carries meaning and what carries nothing.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "07caeed046c1464633c472d9c8e471592202aeba40c621578bf2e629008c87c6",
+          "description_sha256": "f75f43a3e33e12bb0547bb2ce51852a4652fa8e5ac37039a823f4c8e3e8cd559"
+        },
+        {
+          "name": "world_census",
+          "description": "The world's latest estate census record.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "07caeed046c1464633c472d9c8e471592202aeba40c621578bf2e629008c87c6",
+          "description_sha256": "c9c0d18dc8a2090a8415dd05b2c7bf7f9e20168e692f7bb683e4a8ef8acfe895"
+        },
+        {
+          "name": "world_closure_check",
+          "description": "Latest closure-check reports for a world: findings by class from the pinned kernel run.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "4f6c911d061a5357b7149af59835ccedb2c3e418d75f18e3400ffa8ed8061761",
+          "description_sha256": "03f9022fa21e5f4dac31826e967ab8ef84d0c78efb7a6d455112699a2f8937d2"
+        },
+        {
+          "name": "world_composition_inspect",
+          "description": "Inspect one declared composition: its pins, algebra fields and standing (pinned or pins-expired). As-of view, never current.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "af9ea95e041b16b2bbd4a6e2ce3f276655a1edc69b9e738c1ba8b978e226c925",
+          "description_sha256": "5c650f98e74ee6f54e1e6f3729d71e182303e35f11b691da707260a16aa7769a"
+        },
+        {
+          "name": "world_composition_pin",
+          "description": "Declare a client composition: the exact records a construct depends on, with content digests and the four required algebra fields (precedence, conflict posture, merge rights, reversion policy). Requires read rights on every pinned record's world.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "40f4d8356f2997f5bc70b519ce6fe73ed15c82022fffe45c1f7b59d1d68a6c5c",
+          "description_sha256": "7ce4a9c4f91f067f24b67705e4dc13f211af2ffc3cd41d941ffb623d2b0e4a29"
+        },
+        {
+          "name": "world_immutable_release_get",
+          "description": "Fetch one immutable v2 release by its wr_ identity: the full manifest with exact source closure and entity pins. Absence and denial are indistinguishable.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "b4d24c22d9397756f114b69014f80df13c640dbf5b76eca1c8d1389cf3ffff08",
+          "description_sha256": "cd24dddbe4e35a1a27f723afffc2476cc2a2ace7a7ac72d513aa6a8e7c2224f2"
+        },
+        {
+          "name": "world_immutable_release_list",
+          "description": "List a world's immutable v2 releases: wr_ identity, standing, membership and source-closure digests, predecessors. Candidates and abandoned releases are absent outside admin.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "56cabcd0e39880aac91a4e37da69fa319a27b46d9e1a0d49ff179d6963e9ca2b",
+          "description_sha256": "e82d8fa1caf9ce741f4dc221f398445f4f3df1b8ede41406a4ae0c829418633e"
+        },
+        {
+          "name": "world_immutable_release_member_get",
+          "description": "Fetch one exact release member with its owner, revision, digest and disposition. Current read rights and session confinement apply; tombstones stay explicit.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "b07e3fae86946f1e89cc55c262448851487e7ddb5ce1814cc6bf7f1173824d26",
+          "description_sha256": "34c3f31fcc4b4a5a0eed77b29e23f1d3874a56a6b286b2c0aa58e5fd18bb7307"
+        },
+        {
+          "name": "world_immutable_release_member_list",
+          "description": "List immutable member pins in one exact release. The cursor is confined to that release; no mutable head is followed.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "794acb0415d4e1905f74ec99d6422143f8c036631aa58d4d2babdae7d1392745",
+          "description_sha256": "67ba08923eea64af384a43fcfb4c4c6b4faf8ad36d4036418a3b8cd5a6c0a5b5"
+        },
+        {
+          "name": "world_index",
+          "description": "List the worlds inside your authorized closure. A world outside your grants is absent, not hidden or counted.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "455c3d0763af2ab0454ffe16155957cf69523436afd956ed884908440f936212",
+          "description_sha256": "f521d515851e957bace22deda95e607b8efec25705db18b4a8cde13a392b661e"
+        },
+        {
+          "name": "world_inspect",
+          "description": "Inspect one world's record: identity, shape, standing, source pin and head.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "985884dd10c6f8e16ce52ce9a582debb4a289b1cf2fcf072c2145fec798b6e05",
+          "description_sha256": "5a51a2d1220a49c3b7e977197c9f37a859fd8361e865f7848d26a2c8109e8142"
+        },
+        {
+          "name": "world_ledger",
+          "description": "Generated ledger records for a world, optionally filtered by kind.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "504fb69d3618043d4ce87e832c433e6fcdbee62c80d25bfad57335918db46bb9",
+          "description_sha256": "cfdd34fd5bd20e843790e942949648343387c907e88bdbb73696e027e67e1a12"
+        },
+        {
+          "name": "world_proposal_status",
+          "description": "Inspect one proposal's standing: open, decided with its ruling reference, or expired.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "57cc5aed6480daf4339ce82ebb57d03eff3160ccf0155838d9d9647699c4212f",
+          "description_sha256": "9232c794af6b60794229f8998f40568e8c75f745a913815a612ede47536cca2d"
+        },
+        {
+          "name": "world_propose",
+          "description": "Submit a proposal. In v2 only an exact candidate-bound release.cut proposal is supported; generic proposals are frozen. A proposal waits for a separately signed Human ruling, and no tool admits anything.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "9f118b422d2dff74bd8fbf655da1b68cccb9b73d2468f4539240e037f829f1fb",
+          "description_sha256": "b0ff7acb7b2eaee542eb89c636312ccf8aeaf1c4105da4dcf649719b57e6708d"
+        },
+        {
+          "name": "world_receipt_inspect",
+          "description": "Inspect one operation receipt: pins, kernel version and result or typed refusal.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "825b0a899ae3f0ae2331dd2c2ad53195b0c45f0aefd4928779b991851d11f7b3",
+          "description_sha256": "b12bcb4b7a8e7e5f1a440400892edb71358101d27524babdbc3d75550bddedfe"
+        },
+        {
+          "name": "world_release_inspect",
+          "description": "Release records for a world, newest first, each with its digest and admitting ruling reference.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "4f6c911d061a5357b7149af59835ccedb2c3e418d75f18e3400ffa8ed8061761",
+          "description_sha256": "dfb141a54a12c901df851f5c7941a7faeeb3eb44bcf40290bfd3149b2ee810b8"
+        },
+        {
+          "name": "world_skill_fetch",
+          "description": "Fetch one skill's record and content. Content is inlined base64 up to 256KiB; larger payloads return the artifact digest for the artifacts surface. A skill is an artifact, not an authority.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "0e0e0d9305e49c2ecccda852374fa0b683c525a54aa20ab4a3ed6e41c5a26297",
+          "description_sha256": "0fd2606d01851ac73335847f35f5e508263efe3d2661f9ce2a593105dd12fb6d"
+        },
+        {
+          "name": "world_skill_list",
+          "description": "List a world's governed skills: versioned, content-addressed instruction artifacts owned by the World Service.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "6f24562feb5b1844ede4857dfcb76139c98119cf13eab4ad7bef20141c688096",
+          "description_sha256": "90f6817568174655d762d39f3d7a5242b59e31cff010dac854f8eaba80ddfa30"
+        },
+        {
+          "name": "world_snapshot_request",
+          "description": "Request a bounded snapshot of a world for a declared purpose. Returns the receipt for the enqueued build.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "06fcdf06fea2582322feea098b9fdacba3aceb4ead3af36c2a97b3921b866e30",
+          "description_sha256": "66d31b93c00d82c803a4d18fe3a1dfc41c1cde5e29653312c0670707a3906ab2"
+        },
+        {
+          "name": "world_source_register",
+          "description": "Register an exact source basis (repo, commit, root). A moved basis creates a superseding registration, never a silent rebase.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "07d46f240da29b62c98ed4c38c8d936d3c1fb11ef7eac6cf31ef04ac76892ff1",
+          "description_sha256": "c61f9e210516e671d7ebc421366598255b8eaa37019353973d8f412bd05de351"
+        }
+      ]
+    },
+    {
+      "id": "design-systems",
+      "family": "design-systems",
+      "description": "Reviewed design-systems workspace MCP server 'design-systems' from its production tools/list descriptor.",
+      "version": "9f8874f28496",
+      "state": "callable",
+      "source": {
+        "repository": "https://github.com/bwllaming/design-systems",
+        "commit": "9f8874f284969953491fb0edcaf38001273aa07f",
+        "path": "services/design-systems/lib/mcp.mjs"
+      },
+      "source_descriptor_sha256": "52e9f751c42cf4720a9d8c42f43ef7ac3f56541bb183400cf4a7cbdd16b034ac",
+      "transport": "http",
+      "url": "https://design-systems.up.railway.app/mcp",
+      "secret_headers": {
+        "Authorization": "env:MAT_BEARER_TOKEN"
+      },
+      "default_effect": "write",
+      "allow_exec": true,
+      "aliases": [],
+      "tools": [
+        {
+          "name": "get_started",
+          "description": "The working-context handshake: repo model, systems table, doctrine law, tool cheat-sheet. With a system id, appends that system’s full context block.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "f11440ef1c25f5a1d0d23b7b5567c89f5a40e69dd3f0d4f81a78aa4b066e6120",
+          "description_sha256": "f04baaf82b21a1ad08392c3fdc5e0b42546b57b2e985a3f058c75d94c863f07c"
+        },
+        {
+          "name": "list_systems",
+          "description": "Every design system in the ledger: id, tier, status, version, path, dependsOn.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "caa1215d2278f303733e5fcb008a09853e2bc0e4d5545416a1f40eb4e3ba29fe",
+          "description_sha256": "2b30cde0d33c264bea4b3b3a57364b33a867b6fbda5d5cfe96a774f205647b8f"
+        },
+        {
+          "name": "get_system",
+          "description": "One system in full: docs, cards (with design intent), indexed public components, showcases.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "6223e4a869456a786aab0a1539e1a2c2ac6a5bbf43b07c1940d900806b1597ef",
+          "description_sha256": "c887141f5ea49e2fec34f913a5c4fa8526a3a29884ebf0a39eba6a8ec630ea42"
+        },
+        {
+          "name": "get_doctrine",
+          "description": "The two documents to read BEFORE generating UI in a system’s language: its SKILL.md and its design doctrine, full contents inline.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "6223e4a869456a786aab0a1539e1a2c2ac6a5bbf43b07c1940d900806b1597ef",
+          "description_sha256": "0f76f3662f0a9dbef742673e98ba35f0631a9a2302c391fd7148eab13d2c3299"
+        },
+        {
+          "name": "get_component",
+          "description": "One public component: source JSX, .d.ts contract, .prompt.md usage guidance, token dependencies, owning specimen, Mat route.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "83a0f186067878cb4a55cee3078f4608f683dc204538f3abdb76437630b363a8",
+          "description_sha256": "168bb925f661b3a32a8b6df1506c4621a0614c5e1e4e6a98826c170b7536bf00"
+        },
+        {
+          "name": "use_component",
+          "description": "The \"let’s use this component here\" gesture: the get_component payload wrapped in placement guidance.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "281d09c8e39f69ada3beca32f0bb14cbc7be10fe14885b39a2dab52a72138e77",
+          "description_sha256": "ce850ea39efb1430e015985aa746dbd9c37dad82acec86b139daf7f7e5a79f23"
+        },
+        {
+          "name": "get_tokens",
+          "description": "Design tokens: fleet primitives ledger when called bare, or one system’s live-parsed CSS custom properties.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "f11440ef1c25f5a1d0d23b7b5567c89f5a40e69dd3f0d4f81a78aa4b066e6120",
+          "description_sha256": "51ea8d79a279aab477ed0f241da7d77067fbed29f2f7ecfe184050044f94b407"
+        },
+        {
+          "name": "get_model",
+          "description": "The semantic role model: the 16-category role contract resolved into a per-system token matrix, plus each role’s binding classes and rendering components (the fleet Rosetta stone that /model renders).",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "caa1215d2278f303733e5fcb008a09853e2bc0e4d5545416a1f40eb4e3ba29fe",
+          "description_sha256": "2b8a32dc4228f695d6c9bf97df7ec714df84618223c0bad2693d469f37b8bedd"
+        },
+        {
+          "name": "get_glyphs",
+          "description": "The canonical glyph registry (foundations/glyphs) + consumer sync state.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "caa1215d2278f303733e5fcb008a09853e2bc0e4d5545416a1f40eb4e3ba29fe",
+          "description_sha256": "dacee0605b68af14e36a5b9f33f70de283e6f66a86bbf6c24aa9390333b5394a"
+        },
+        {
+          "name": "get_field_marks",
+          "description": "The canonical field mark registry (foundations/field-marks) + consumer sync state. Second-nature owns the grammar; foundations owns the bytes. Distinct from blockwork glyphs by ruling: the two registries share no names.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "caa1215d2278f303733e5fcb008a09853e2bc0e4d5545416a1f40eb4e3ba29fe",
+          "description_sha256": "763554f90e02826582b7d15ecfce79b81838c357f088b7d03b155446b0a15b47"
+        },
+        {
+          "name": "search_design_systems",
+          "description": "Search systems, prototypes, cards, components, knowledge docs, the grammar standards, and every skill by name/path.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "f8f52eba9df49ae6d8a40c1c18c28401418d0a3f3ad69202f7bf89bc3261e4e6",
+          "description_sha256": "e494bca979a1d4767b3eba6974b8b8e50e7408cbbbf3560fa7b6815bdf14fee6"
+        },
+        {
+          "name": "get_knowledge",
+          "description": "The design-knowledge index; pass a doc id or path to get that doc’s markdown. Also reads two neighbours of knowledge/ by exact repo path: standards/*.md (the class and token grammar) and skills/design-knowledge/**/SKILL.md (the portable design task skills).",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "5dbce0933196fa427dc1b41ffeef1a3844170ca6d12f516aadc4f52aa78b62f2",
+          "description_sha256": "1d599fc45542391408ead36ccb655c31234250d85413f157d9984a01766064df"
+        },
+        {
+          "name": "list_guide_flows",
+          "description": "List guide workflow records from the generated routing ledgers. Filter by family, flow type, or guide status.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "f4202b61994fdf337d52629303965b88e58fff87892308a137f70d9935cf9f21",
+          "description_sha256": "464311afbfae3a5ac736f92666cb049e0b0c1d9d0136a47795cb151a10ea8ae5",
+          "retired_for": [
+            "sakio-work"
+          ]
+        },
+        {
+          "name": "get_guide_flow",
+          "description": "Get one complete guide workflow record, including source hashes, skills, phases, critics, gates, validation, and open gaps.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "6100eb471f6bdbd7db62a843916e83eac127c29ed0f9e81a99a97dbe03ff911b",
+          "description_sha256": "cf8f9644bbe3933470989dfa84d6b6d2d6eeadf87211682d90631218c2abf720",
+          "retired_for": [
+            "sakio-work"
+          ]
+        },
+        {
+          "name": "compose_design_profile",
+          "description": "Compose a deterministic, read-only workflow profile from explicit guides or task signals. This method never edits files, runs commands, controls Git, or launches agents.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "b13c6d3a6f318c5ee58121b4b9b97d286757c3efdd63276b62190cd0869b004b",
+          "description_sha256": "367a0be42caa0dc7b1d5504e59b75ee2271a769e24d03ccf312a863494de5542",
+          "retired_for": [
+            "sakio-work"
+          ]
+        },
+        {
+          "name": "writing_contract",
+          "description": "The writing agent’s voice contract for one register, as a single markdown payload: the copy core (knowledge/copywriting/copy.md), the register specification (application → bw-app-copy.md, commercial → bw-web-copy.md), and the voice chart. With a system id, appends that system’s copy addendum or marketing guide when one exists (second-nature has systems/second-nature/copy.md). Read it before any word choice.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "ef4c741666fe515f38538857e5272b12711b31daf92a66418ee1e097851b0e2d",
+          "description_sha256": "e3c78cb4c81ec99773efa1a4d537607b7f7b27abb4501da506c85e4ca1f1e655"
+        },
+        {
+          "name": "writing_patterns",
+          "description": "Interface text patterns (knowledge/guides/content/interface-text-patterns.md): the whole guide, or the single pattern section whose heading matches a component name — titles, buttons, descriptions, empty states, labels, controls, text inputs, transitional text, confirmations, status, notifications, errors.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "5d9afdda1e13c8c310079a2c2e83745ca4b557d97b8fc042f94289b4987042d6",
+          "description_sha256": "5e19c6c5c70026f09b838cf0ae0244965e515bcc7178d0954dd88905324fc4bf"
+        },
+        {
+          "name": "writing_check",
+          "description": "The deterministic copy gate (tooling/copy/verify-copy.mjs) run over a draft: em dash, emoji, exclamation mark, banned intensifiers, all-caps, placeholder text, CTA periods, pipe metadata, ambient reassurance. Compute-only, so it keeps this server’s read-only philosophy honest: the draft goes to a throwaway tree under the OS tmpdir, the gate runs there, and the tree is always deleted; nothing in the repo is written or changed. strict additionally fails the run (exitCode 1) on any failing check or zero scannable text.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "c662f3ae97549da55eabaf8f4d4c0fea0d38c0075604f12252ca7f5a869e593f",
+          "description_sha256": "d21534165b73a7060978edf5b9250cba23a5788d56610debd9aff4c1e1a86c3b"
+        },
+        {
+          "name": "howto_list",
+          "description": "The how-to guides Mat publishes at /howto: id, title, and what each one builds. Pass an id to howto_prompt for the full prompt.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "caa1215d2278f303733e5fcb008a09853e2bc0e4d5545416a1f40eb4e3ba29fe",
+          "description_sha256": "543345cd95578a9d85dce84fd889ffc500a79dc3f2347285f4ae89c7b90fb25c"
+        },
+        {
+          "name": "howto_prompt",
+          "description": "One how-to guide's full agent prompt, the same text Mat renders at /howto/<guide>: jtbd (Run a jobs to be done analysis), site (Create a campaign site in Second Nature), deck (Create a Second Nature deck), workblock (Design a workblock in Blockwork), new-design (Design a new workblock language). Each prompt runs six passes: ground in the contracts, agree a brief, make, write, review, deliver residuals. With a goal, the goal replaces the first slot line; without one, the bracketed slots come through for the reader to fill.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "d68b3335c23af8254ed8f1cfb3f2f0d75eb6aab44b2dc4c72363feda7aa5282b",
+          "description_sha256": "0d2db6c719e5c3b6d82574083b66dc6d7601eef5b06d7b7478d629a371afdb09"
+        },
+        {
+          "name": "deck_targets",
+          "description": "Every design system's deck-export capability from its manifests: native, candidate, exhibit-only, or unsupported, with templates and the explicit blocker where one exists. Mirrors `ds deck systems`.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "caa1215d2278f303733e5fcb008a09853e2bc0e4d5545416a1f40eb4e3ba29fe",
+          "description_sha256": "f26b2e146c6851b07adaf8d357ebc43787c2a2742f978d856493d79f8578be4a"
+        },
+        {
+          "name": "deck_inspect",
+          "description": "One system's deck contract in full: owning skill, doctrine, export profile, templates, canvas, fonts, rights posture, notes contract, and blockers. Mirrors `ds deck inspect`.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "6223e4a869456a786aab0a1539e1a2c2ac6a5bbf43b07c1940d900806b1597ef",
+          "description_sha256": "7afb30346c966cfb9d404d9d0bfc11d346dfcded3089aeae4a9a9ad7dd5dff4e"
+        },
+        {
+          "name": "deck_export",
+          "description": "Submit a deck-export job: the named template renders to editable PPTX through the shared engine, then the deterministic gate runs over the artifact. Only native and candidate systems export. Returns a job id for deck_status. The bounded source bundle comes from the system's own directory, never an arbitrary path.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "03bdbfb71c2d95fdd2986c0a561390628e236ecc3b92f09a17ee72f5b23bd709",
+          "description_sha256": "9aa825a96a9303a732dbef63827a168cd146d00646d0d8823831337ec31536ea"
+        },
+        {
+          "name": "deck_status",
+          "description": "A deck-export job's state, gate result, report summary, and artifact names. A red gate carries structured { where, problem, fix } findings plus repairPrompt, a ready-to-follow repair instruction (the MCP mirror of `ds deck check -prompt`). Artifacts download over /api/deck/jobs/<id>/artifact/<name> with the same Mat authorization. Mirrors `ds deck status`.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "4c6c23c896380549fb287743a4369152bec1149fa2c38981bd956672ba6ed00b",
+          "description_sha256": "4c1c8654de724a71ab810d5bf44fd5f83c912955a87376ee0b0abdc70dc13a82"
+        },
+        {
+          "name": "deck_publish",
+          "description": "Request Google Drive publication of a finished, gate-green deck job: the PPTX converts to native Google Slides in the connected account's Drive, and the answer carries the Slides URL plus conversion residuals (slide and note counts read back, thumbnail drift). Fails closed when the deployment has no Google OAuth client, no encrypted token storage, no named principal, or no connected account. Delegated tokens never appear in any response.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "f8272ba85b911cfe69d68d6b3ad801174eee9d92dbe1434fc25484c37e631f96",
+          "description_sha256": "e214e66bd32fba205c4dde597eade8df9b620f69eaceffe1cd4e7c3eb1206cc2"
+        },
+        {
+          "name": "glyph_capability",
+          "description": "The glyph-registry handshake a request must satisfy: the grammar summary, current keys, collision cohorts, the research contract, the review routing, and the registry ceiling. Read-only.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "95d999d112b92c391a066ca22b5e562a6b4a27592568ef11b47a83482e55bfb4",
+          "description_sha256": "fba6f0100df0768b058af132823d8600fec74429ee4e3bf820e6068401260fb0"
+        },
+        {
+          "name": "glyph_search",
+          "description": "Search the existing glyph keys and collision cohorts by substring. Read-only; drives referent and collision-set choices during research.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "c5f357b2735b13137869f4b1b2b4f15249981f35e3315830d28f4566b597fd2e",
+          "description_sha256": "5a572f9a0549b240a2e22f057de40bd5c37a96215a7a1df2b92db78a0943495c"
+        },
+        {
+          "name": "glyph_status",
+          "description": "The lifecycle state of one request: its ADR-004 status, the open gates (missing research fields, missing or stale reviews, open findings), and the next action. Read-only.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "0c8ca52ecc49e7ac0b19493d1e2788f46378d6d949290e789280b23e88dbbf96",
+          "description_sha256": "dff71619459920c6ba7aaffd90ad1c203ef9a497fa6576f1cc3a6c1459240cd1"
+        },
+        {
+          "name": "glyph_specimen",
+          "description": "Point at the specimen evidence for a request or a shipped registry. Read-only. Per-request live specimen hosting (render-baseline/render-eval served over HTTP) is the deferred specimen-host plumbing; today this returns the review-status snapshot plus the committed specimen source location.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "7d1a1f6a98aed715e9ba6b1eb9a1195f25845a76dcc50a4e24748e05f1069c5d",
+          "description_sha256": "5fb4cb898d8bb614f0ce6f5fded64bc823801a57b3a2c39523b6d64786b6f908"
+        },
+        {
+          "name": "glyph_request",
+          "description": "Open a glyph request against an owning system. Requires a named owning surface (registry law R12: a glyph without one is decoration and is rejected) and a one-sentence need. Seeds the research contract and returns the fields still missing. Pro or maintainer.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "80fa76f833d634faf1790706201863ab2d93d3fc909e84d9250b38b938735444",
+          "description_sha256": "c36d2bcaffb98f800249ed2008d217f040dae6430559865f2d4e5c93ed11a19a"
+        },
+        {
+          "name": "glyph_research",
+          "description": "Fill or refine the research contract for a request, validate it against research.schema.json, and resolve the collision set against the cohorts. When a meaning reviewer verdict is supplied (reviewer), also records the concept approval and advances to concept-approved. The meaning judgment itself is a separate reviewer agent pass, never the requester. Pro or maintainer.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "b351572fa5dd39bead35b2aca816863f8a41d2ff4faadcabb456bf997e9eef1a",
+          "description_sha256": "e8382eef1d3e6169a4ec2ff96274ee5905fcd08691d1d1c01460f66a123dd114"
+        },
+        {
+          "name": "glyph_draft",
+          "description": "Construct a glyph from an authored primitive graph: write the icon source, then run validate-source, compile --check, compile --out (scratch only), validate-geometry, and the cohort collision report. Advances to constructed on a clean pass, or returns the exact failing stage and findings to loop on. Geometry is grammar-constrained primitive assembly, never image or prose-to-SVG. Pro or maintainer.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "393a411e8890f4e83bfc4f3cfa8542165cefe8c98f2807ed5e4896341f31413c",
+          "description_sha256": "ea9b474dd46b2b7a12e0643d4bc4e402482bbfc7d3e343e8a0d04bb1f68a695c"
+        },
+        {
+          "name": "glyph_review",
+          "description": "File one reviewer verdict (a finding or a hash-bound approval) against a constructed glyph, then return the routed review-status snapshot (which roles are present, missing, or stale, and the open blockers). Reviewers are independent readers; this records their verdict and never converts a rejection into an approval. Pro or maintainer.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "608416b3bfe861c56d39225186921f64d6438f048651cf777ab408bcae9cf5a8",
+          "description_sha256": "ea3872700d8e2bfc44e00ba85fec92f7e341c7f8c9f22e5f0561f5335c40c7d5"
+        },
+        {
+          "name": "glyph_propose",
+          "description": "Package the evidence (research record, icon source, closed reviews, specimen reference) into a proposal and advance to reviewed. Refuses if any routed review is missing or stale or any finding is open. No canonical bytes change; a maintainer merges and CI cuts the release. Pro or maintainer.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "d23f97dcd00d573fdf84fab2beeca6d5d60ccde84efcccd9c42d6d7dc90af235",
+          "description_sha256": "16d3750b1c54cb09f011c375863f9712e07e709d6f504aa74fbd99de279061d4"
+        }
+      ]
+    },
+    {
+      "id": "docx-eigenpal-firefox-profiler",
+      "family": "docx",
+      "description": "Reviewed docx workspace MCP server 'eigenpal-firefox-profiler' from its production tools/list descriptor.",
+      "version": "e5b3c273677e",
+      "state": "callable",
+      "source": {
+        "repository": "https://github.com/bwllaming/React-OOXML-Office.git",
+        "commit": "e5b3c273677e1d8053083e846485c6ed7a283c77",
+        "path": "scripts/eigenpal-firefox-profiler-mcp.mjs"
+      },
+      "source_descriptor_sha256": "c28b50fb7ae8cbaf3fe8e35728e6cb0ec99839e3344c9c9f746aeef6a272f700",
+      "transport": "stdio",
+      "command": "bash",
+      "args": [
+        "{workspace_root}/scripts/tool-runner-mcp.sh",
+        "eigenpal-firefox-profiler"
+      ],
+      "cwd": "{workspace_root}",
+      "env": {
+        "DOCX_TOOL_RUNNER_TARGET": "dev/tools",
+        "DOCX_TOOL_RUNNER_REPO_ROOT": "{workspace_root}",
+        "DOCX_TOOL_RUNNER_SSH_HOSTS": "docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5",
+        "DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT": "4"
+      },
+      "default_effect": "write",
+      "allow_exec": true,
+      "aliases": [
+        "word-react-component-eigenpal-firefox-profiler"
+      ],
+      "tools": [
+        {
+          "name": "eigenpal_firefox_profiler_health",
+          "description": "Check Firefox/geckodriver and Eigenpal Vite profiler readiness on the selected VM shard. Does not start the editor.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "44a8a7302c4889202d7ca3b42c497f17666a06d8dab30f11de1358e5c34bed34",
+          "description_sha256": "5bdf6f043bf6f5de059c625307a9bc208731f5a765bb01d356445bb0210e672f"
+        },
+        {
+          "name": "eigenpal_firefox_profiler_list_docs",
+          "description": "List DOCX files available under docs/ccep-contract-templates/legacy for Eigenpal Firefox profile runs.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "4b2f714916fd6c1ad89575a5c5f67ef413b555695681bd999ea088f44116dbd6",
+          "description_sha256": "137a965b5dc215db7de75010a6e4a9a000d4f0de283424082ed2f154a7852399"
+        },
+        {
+          "name": "eigenpal_firefox_profiler_run",
+          "description": "Capture Gecko profiler JSON for Eigenpal mounted DOCX editing. Runs through the protected VM shard harness.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "495c5f36bdcb35ca4c4aff717b4ec21f56eb1202a937c0d416852ade2be7b24d",
+          "description_sha256": "6b162d2fff888762d365a2abe44f911977b2e332ba14e90e143833f550a7c65e"
+        },
+        {
+          "name": "eigenpal_firefox_profiler_list_runs",
+          "description": "List Eigenpal Firefox profiler runs under test/firefox-profiler/eigenpal-runs.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "a7ea5d094b07d14ec96e73f002b673a2001a85bf9f286a8db1b0bd9d02c7eb39",
+          "description_sha256": "5c5c277e9764cb6edb7736721c6ecd4b2aa63836e4d61247cabafc45217387f0"
+        },
+        {
+          "name": "eigenpal_firefox_profiler_run_manifest",
+          "description": "Read an Eigenpal profiler run manifest by run id.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "dd5c0fad2f59d1e9dbfbd5c278c3f3d238b98ea70986060bc8bac310c41d8408",
+          "description_sha256": "616908a75a3ec23c19a8b6deb42434f3a57871327936dc62eacbf22c47af6b06"
+        },
+        {
+          "name": "eigenpal_firefox_profiler_analyse_run",
+          "description": "Analyse an Eigenpal Firefox profiler run manifest into a B13 cost-bucket attribution report and write b13-attribution.json.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "f79415ed96509354b5a97a77fcab1bc6ea1452443e0b2c0531750c9c502674d0",
+          "description_sha256": "dfa58c19b80079459bd95fcc525b2112de205308162bb12eec64cb63e43502e5"
+        },
+        {
+          "name": "eigenpal_firefox_profiler_attribution_report",
+          "description": "Read a B13 attribution report by Eigenpal profiler run id or report path.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "2e688015199f8e16bd79bf2e764c40a0ebda62cd90ed8cec889a20e72f814db5",
+          "description_sha256": "1049409fef1b087b2d8599b57f45757490c6f10ebbea98d08cb88f7a33930186"
+        },
+        {
+          "name": "eigenpal_firefox_profiler_compare_reports",
+          "description": "Compare two B13 attribution reports and return per-bucket before/after deltas.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "1c4fe92c59f56b33b2b61886996c235c9816cc8c4d0642fce851ab4091c62c6f",
+          "description_sha256": "02cca01d757caac144c6ce8303fdccc61f7e7901e95abd3ddbd4b976488c5a69"
+        }
+      ]
+    },
+    {
+      "id": "docx-firefox-profiler",
+      "family": "docx",
+      "description": "Reviewed docx workspace MCP server 'firefox-profiler' from its production tools/list descriptor.",
+      "version": "e5b3c273677e",
+      "state": "callable",
+      "source": {
+        "repository": "https://github.com/bwllaming/React-OOXML-Office.git",
+        "commit": "e5b3c273677e1d8053083e846485c6ed7a283c77",
+        "path": "scripts/firefox-profiler-mcp.mjs"
+      },
+      "source_descriptor_sha256": "dd3cca5dafb8abbb97fc4fbf51a70237768b9b181a01329d3a59d7acd87c8b08",
+      "transport": "stdio",
+      "command": "bash",
+      "args": [
+        "{workspace_root}/scripts/tool-runner-mcp.sh",
+        "firefox-profiler"
+      ],
+      "cwd": "{workspace_root}",
+      "env": {
+        "DOCX_TOOL_RUNNER_TARGET": "dev/tools",
+        "DOCX_TOOL_RUNNER_REPO_ROOT": "{workspace_root}",
+        "DOCX_TOOL_RUNNER_SSH_HOSTS": "docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5",
+        "DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT": "4"
+      },
+      "default_effect": "write",
+      "allow_exec": true,
+      "aliases": [
+        "word-react-component-firefox-profiler"
+      ],
+      "tools": [
+        {
+          "name": "firefox_profiler_health",
+          "description": "Check Firefox/geckodriver profiler toolchain readiness on the selected VM shard. Does not start the editor harness.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "95d9cd0d789907025411bb60ff74b8b2cd02a7a47e962d365a51c2559a0f6abe",
+          "description_sha256": "aa27e7b78263bfedf9fb4e5453eb874f93133f29a84e7ec44a9d88adff99e9f9"
+        },
+        {
+          "name": "firefox_profiler_list_docs",
+          "description": "List DOCX files available under docs/ccep-contract-templates/legacy for Firefox profile runs.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "4b2f714916fd6c1ad89575a5c5f67ef413b555695681bd999ea088f44116dbd6",
+          "description_sha256": "bde3ad7859eb58d695863e360c0354ccbc95d76ecca1f7b6120940da5edbed0a"
+        },
+        {
+          "name": "firefox_profiler_run",
+          "description": "Capture Gecko profiler JSON for a single DOCX or the legacy CCEP corpus. Runs through the protected VM shard harness.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "4a537aff4846f98276664384b2e9afb02ac8f575b2348f97303970f800d0ba8d",
+          "description_sha256": "e502dd997617001bbb55388166bd6608f627959285cd30e6535c1c233e59076c"
+        },
+        {
+          "name": "firefox_profiler_list_runs",
+          "description": "List Firefox profiler runs under test/firefox-profiler/runs.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "a7ea5d094b07d14ec96e73f002b673a2001a85bf9f286a8db1b0bd9d02c7eb39",
+          "description_sha256": "141e30a5357350cf35ba4306a43ef1d2c41ab98068b2ac1f6703541ee0b6a60c"
+        },
+        {
+          "name": "firefox_profiler_run_manifest",
+          "description": "Read a profiler run manifest by run id.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "40b22f038dba3cc777e4a295111596cd3c23eb0b68c622b1eebafea66b203b3e",
+          "description_sha256": "881df73f188fe4a61d9c35b1da166d06c74ea6437b8937719fecbce0704a3a32"
+        },
+        {
+          "name": "firefox_profiler_analyse_run",
+          "description": "Analyse a Firefox profiler run manifest into a B13 cost-bucket attribution report and write b13-attribution.json.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "865a7326f5f7a4b8cb8d5040986fd2a8cf1c20aa25bb112f42635ffcc579fb34",
+          "description_sha256": "cd3e03e204f7a6e03cd244aa37b8465f1f10b3f21457ccf4d147b38756898c91"
+        },
+        {
+          "name": "firefox_profiler_attribution_report",
+          "description": "Read a B13 attribution report by profiler run id or report path.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "9f7837619a2260ac308f2bdfea7f667193174b13d1229f2e174180be178ad7e0",
+          "description_sha256": "7a88f017d1ce57300cfa05d810a3b1ce8341869d77c7c3d62f301a6d8bb62a11"
+        },
+        {
+          "name": "firefox_profiler_compare_reports",
+          "description": "Compare two B13 attribution reports and return per-bucket before/after deltas.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "26cee296bb6dac3983e931c9fe6abf141a6751d0a48a016aa71f152cf879464c",
+          "description_sha256": "02cca01d757caac144c6ce8303fdccc61f7e7901e95abd3ddbd4b976488c5a69"
+        }
+      ]
+    },
+    {
+      "id": "docx-knowledge",
+      "family": "docx",
+      "description": "Reviewed docx workspace MCP server 'knowledge' from its production tools/list descriptor.",
+      "version": "e5b3c273677e",
+      "state": "callable",
+      "source": {
+        "repository": "https://github.com/bwllaming/React-OOXML-Office.git",
+        "commit": "e5b3c273677e1d8053083e846485c6ed7a283c77",
+        "path": "scripts/knowledge-mcp.mjs"
+      },
+      "source_descriptor_sha256": "5d521c1dc8ecb61af9611b54adc5916058305957ac936a4d7ef9a654ef5ebb48",
+      "transport": "stdio",
+      "command": "bash",
+      "args": [
+        "{workspace_root}/scripts/tool-runner-mcp.sh",
+        "knowledge"
+      ],
+      "cwd": "{workspace_root}",
+      "env": {
+        "DOCX_TOOL_RUNNER_TARGET": "dev/tools",
+        "DOCX_TOOL_RUNNER_REPO_ROOT": "{workspace_root}",
+        "DOCX_TOOL_RUNNER_SSH_HOSTS": "docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5",
+        "DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT": "4"
+      },
+      "default_effect": "write",
+      "allow_exec": false,
+      "aliases": [
+        "word-react-component-knowledge"
+      ],
+      "tools": [
+        {
+          "name": "knowledge_overview",
+          "description": "Compact overview of all wiki topics and capability ledger entries across every tenant. One line per entry. Use at session start for orientation (~2500 tokens).",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "45ae8fe289bf532b2ce9aa07fd7ce9e26094414226d86999fce94ff8de1458a3",
+          "description_sha256": "d600f2679b080e7ad13f7f331abe346bddbf6669e09eb003d3f765f9af661261"
+        },
+        {
+          "name": "knowledge_topic",
+          "description": "Look up a wiki topic by ID. Tenant inferred from topicId prefix ('bw-*' = beyondwork, 'conductor-*' = conductor, 'clm-*' = use-case-domains, otherwise composer), falling back to a scan of every tenant. Returns domain, decision state, token budget, implementation authorities, proof artifacts, and reference docs (~500 tokens).",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "6116b56c415a04760c31d95ae845f858cb5092f3e79754fb4279d9697b836712",
+          "description_sha256": "8c8ecb3386b5d4d7a56ee13e09d7aa2f9c54e3a426ee8045310f3ea45d0501d6"
+        },
+        {
+          "name": "knowledge_topic_content",
+          "description": "Read the full wiki page content for a topic. Tenant inferred from topicId prefix, with a cross-tenant fallback. Use when you need the educational narrative, gotchas, and key files for a feature area (~3000-5000 tokens).",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "4faea81ef4a56903183e71e6535a2d380745268ea08f12fb1822f77a33c999d1",
+          "description_sha256": "f331ed43765f2f25b248298e9c6f2f343211e65092ddff3381a59f0fed7f254d"
+        },
+        {
+          "name": "knowledge_capability",
+          "description": "Look up a fidelity capability from the React-tenant ledger by ID. Returns title, owning lane, layer posture, proof status, implementation authorities, and standards sources (~800 tokens). React tenant only.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "d3402ac5f44c6d2dbada7f1435aa76a7c880df7c7924c3af7e1787fe6672732e",
+          "description_sha256": "48a7d1b45a7c9a7d1fae5accae3d6bd1f6b001f7cb1f0b722a3825d1699e6185"
+        },
+        {
+          "name": "knowledge_files",
+          "description": "List implementation authority file paths for a topic or capability. Tenant inferred from topicId prefix, with a cross-tenant fallback. Returns paths with token size estimates; directory authorities are summed over the tree, and unresolvable entries print MISSING rather than a number (~100-300 tokens).",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "3905672b8bf0d81604aac0a1fd206da0a87134d7ad4270d1710fddf981cd96ab",
+          "description_sha256": "65f7349ccf4b5b2df2b90ead8e016ae8cef8fccab623cec698bf468e4a7f15b4"
+        },
+        {
+          "name": "knowledge_domain_prompt",
+          "description": "Get the domain-specific research prompt for a curation domain. Specify tenant ('composer'/'react' reads docs/wiki/prompts/<domain>.md; 'beyondwork' reads docs/wiki/prompts/beyondwork/<domain>.md; 'use-case-domains' reads docs/wiki/use-case-domains/prompts/<domain>.md). Returns the full prompt content (~500 tokens).",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "b98c57931a59059dcf6e013569e73404dd4ccc4ea31e0223f550f5e8983b6335",
+          "description_sha256": "1d225c3cff5b0afe23f4824dcb634e8b11e569d1f33d3be9ecd116975322e153"
+        },
+        {
+          "name": "knowledge_search",
+          "description": "Search across topics, capabilities, and domains by keyword. Scope with `tenant`. Returns matching IDs with one-line summaries, capped at 10 results (~300 tokens).",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "50cdd40924a0fe19cc825c38f949020584c1bcacde3a2d6eb33adb3feafa9ee2",
+          "description_sha256": "49589be5ab0fb23dfb9720a96e490546d117f770287a2ebed60f59c63b9be7de"
+        }
+      ]
+    },
+    {
+      "id": "docx-ooxml-validator",
+      "family": "docx",
+      "description": "Reviewed docx workspace MCP server 'ooxml-validator' from its production tools/list descriptor.",
+      "version": "e5b3c273677e",
+      "state": "callable",
+      "source": {
+        "repository": "https://github.com/bwllaming/React-OOXML-Office.git",
+        "commit": "e5b3c273677e1d8053083e846485c6ed7a283c77",
+        "path": "scripts/ooxml-validator-mcp.mjs"
+      },
+      "source_descriptor_sha256": "207e6c55b574ab7af8167ea1ec97f3352cd7bf55a693346648c6ee6cdd40452f",
+      "transport": "stdio",
+      "command": "bash",
+      "args": [
+        "{workspace_root}/scripts/tool-runner-mcp.sh",
+        "ooxml-validator"
+      ],
+      "cwd": "{workspace_root}",
+      "env": {
+        "DOCX_TOOL_RUNNER_TARGET": "dev/tools",
+        "DOCX_TOOL_RUNNER_REPO_ROOT": "{workspace_root}",
+        "OPENXML_VALIDATOR_BASE_URL": "https://openxml-validator-production.up.railway.app",
+        "DOCX_TOOL_RUNNER_SSH_HOSTS": "docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5",
+        "DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT": "4"
+      },
+      "default_effect": "write",
+      "allow_exec": true,
+      "aliases": [
+        "word-react-component-ooxml-validator"
+      ],
+      "tools": [
+        {
+          "name": "validator_health",
+          "description": "Check the configured OpenXML validator service health and auth posture.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "9864334491f500de7a98dc8ab6beb4a7321d383cd0d8c10850e13a6b23280f7b",
+          "description_sha256": "5cb08e03f4ee7297a918251e1a15bf6e1c3a9fcb056913a99caa30cfa286917f"
+        },
+        {
+          "name": "validate_docx_path",
+          "description": "Validate a local DOCX file path through the configured validator service. profile=base (default) validates the source file only. profile=full runs it through the in-process harness (import → snapshot → export) and returns before/after reports plus delta.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "d82fda2d028c3143284b17a8f1976c00fc8e0fa405753918a9decf303eeb9224",
+          "description_sha256": "1930c4e1f7c56a760a5f3fc46158a3df71e3520310bc0f829d966ebecba1fbdf"
+        },
+        {
+          "name": "validate_harness_source",
+          "description": "Validate a stored harness source and include any recorded source-baseline delta.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "ddb39db113fd98b23fcfa2069a437d0a9135434a7299ddd6d3483b3527fe247e",
+          "description_sha256": "d016ab33dfebe93bd805e1cd55a84759fafd2402f8dc4b663e45bdfd9030031a"
+        },
+        {
+          "name": "validate_harness_export",
+          "description": "Validate a stored harness export by export ID.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "8259287c7c689ebc8b0e538577e26e1fc31889dc4fe821abe2d8ebd18fa589f7",
+          "description_sha256": "3541100331c4c1f20b9090a844cf8a4a905752b0130d2cb21158579a177e38b1"
+        },
+        {
+          "name": "validate_latest_harness_export",
+          "description": "Validate the latest stored export for a harness session ID.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "e7a50a2d96fe5ac3272fb761ee35ce2edae8a9b398b83f93a4d9dbe05caf9e9f",
+          "description_sha256": "fa86b417197f56daf7227d841162a221f5b37e7e2bb848876fe06245fb885b54"
+        },
+        {
+          "name": "validate_scenario",
+          "description": "Validate a scenario artifact by scenario ID and include source-baseline delta.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "8f40b8fe6c291db1a2c25ec005807ec3e501557b72f40f6dba84931375db5afe",
+          "description_sha256": "4a2016571fa1e1d931467822387b4e3f91a2add82d8e7f65e357d43e87b888c8"
+        },
+        {
+          "name": "analyse_corpus_coverage",
+          "description": "Enumerate every OOXML element + package part in a DOCX corpus and cross-reference against canonical parsers, serializers, the render bridge, preservation feature-keys, and lane plans. Emits docs/reference/corpus-coverage-matrix.{json,md} and returns the top UNOWNED elements — the scope gap not currently named in any lane plan. Defaults to docs/ccep-contract-templates/legacy; pass includeFixtures: true to also walk test/fixtures/docx.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "44b186ddd0e3a7330e889e55a42d4ea7e992dab30b77244901efdd23b8929323",
+          "description_sha256": "d96c081d38d52622114f04f7e6b634c4aa2c06d8934e929a254002eba798735e"
+        }
+      ]
+    },
+    {
+      "id": "docx-pagination-audit",
+      "family": "docx",
+      "description": "Reviewed docx workspace MCP server 'pagination-audit' from its production tools/list descriptor.",
+      "version": "e5b3c273677e",
+      "state": "callable",
+      "source": {
+        "repository": "https://github.com/bwllaming/React-OOXML-Office.git",
+        "commit": "e5b3c273677e1d8053083e846485c6ed7a283c77",
+        "path": "scripts/pagination-audit-mcp.mjs"
+      },
+      "source_descriptor_sha256": "1336bef866ba883a6495990d6335e481173f939d17fd522a47942c73d9a042c1",
+      "transport": "stdio",
+      "command": "bash",
+      "args": [
+        "{workspace_root}/scripts/tool-runner-mcp.sh",
+        "pagination-audit"
+      ],
+      "cwd": "{workspace_root}",
+      "env": {
+        "DOCX_TOOL_RUNNER_TARGET": "dev/tools",
+        "DOCX_TOOL_RUNNER_REPO_ROOT": "{workspace_root}",
+        "DOCX_TOOL_RUNNER_SSH_HOSTS": "docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5",
+        "DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT": "4"
+      },
+      "default_effect": "write",
+      "allow_exec": true,
+      "aliases": [
+        "word-react-component-pagination-audit"
+      ],
+      "tools": [
+        {
+          "name": "pagination_audit_list_docs",
+          "description": "List repo-local DOCX and baseline-only documents available for pagination audits.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "ac76fb09efc1661d5555b45edf4e661ba1d142e23b6ec8a1f5474b16892baf66",
+          "description_sha256": "ba8fe7dd4aef9e73f5cd577601cbdff78bd6bf57be77504205137460c8f720d3"
+        },
+        {
+          "name": "pagination_audit_run",
+          "description": "Run pagination audit over source, runtime, visual, or full-ui mode. Reports join source DOCX facts, L04/L05 runtime facts, Word/Graph baselines, exact-DPI visual evidence, and owner-routed issues.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "5ae41a1d1e7e6f4a90e552c57535dd58f63e2ee2c9c65960084a8245c7a0702c",
+          "description_sha256": "79d08339eb7cd5596d3c71da49b2322a4ff126d30bb9a9a37e7d0d647735a806"
+        },
+        {
+          "name": "pagination_audit_list_runs",
+          "description": "List prior pagination audit runs under test/pagination-audit/runs, newest first.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "c81f86d8110f9357296a82b72183037e0c9d2d515cbddfac20127ddd7bbc7276",
+          "description_sha256": "7b48914a707ef74464f290310e508b7f2ce08c34c2d483f3017ee36df61f75be"
+        },
+        {
+          "name": "pagination_audit_open_report",
+          "description": "Open a prior pagination audit JSON or Markdown report by run id.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "080a3d2c58ffb1f00f14a5bccf5de99ee032648b343db6179748c97a580a152d",
+          "description_sha256": "70a5c27461b5110a3ce556137cc27c84ddb180c0cb01c5fdb518358c006f7291"
+        }
+      ]
+    },
+    {
+      "id": "docx-position-audit",
+      "family": "docx",
+      "description": "Reviewed docx workspace MCP server 'position-audit' from its production tools/list descriptor.",
+      "version": "e5b3c273677e",
+      "state": "callable",
+      "source": {
+        "repository": "https://github.com/bwllaming/React-OOXML-Office.git",
+        "commit": "e5b3c273677e1d8053083e846485c6ed7a283c77",
+        "path": "scripts/position-audit-mcp.mjs"
+      },
+      "source_descriptor_sha256": "40a059012cbbc04d8b9b36f14e7f6b8409e03fe2fd6f2ea0d513f2ed61209532",
+      "transport": "stdio",
+      "command": "bash",
+      "args": [
+        "{workspace_root}/scripts/tool-runner-mcp.sh",
+        "position-audit"
+      ],
+      "cwd": "{workspace_root}",
+      "env": {
+        "DOCX_TOOL_RUNNER_TARGET": "dev/tools",
+        "DOCX_TOOL_RUNNER_REPO_ROOT": "{workspace_root}",
+        "DOCX_TOOL_RUNNER_SSH_HOSTS": "docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5",
+        "DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT": "4"
+      },
+      "default_effect": "write",
+      "allow_exec": true,
+      "aliases": [
+        "word-react-component-position-audit"
+      ],
+      "tools": [
+        {
+          "name": "position_audit_list_docs",
+          "description": "List repo-local DOCX documents suitable for position intent audits. Use this to pick a stable docPath.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "0aeb34f5c1f50bc0237d29e9583b99ce9cdfa3a0cbee1878e4c018c6c53c3865",
+          "description_sha256": "6713d5713c938980c0c22686c8392e7eeaf779b6db585484277cc568cccf5028"
+        },
+        {
+          "name": "position_audit_run",
+          "description": "Run position-intent checks for a DOCX. `executionMode:'headless-ui-api'` is fast and validates L10 UI editable-target readbacks, L11 position-map target routing, exact text delta, sibling drift, and caret position. `executionMode:'full-ui'` launches the slim harness under Playwright on the protected tools workspace and drives real keyboard/delete/paste events in a mounted editor; it also records rendered DOM source classes before and after the edit for WYSIWYG drift triage.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "acffbd611c3e1917ab824e38074a96567946c824c9bbc948c255529e092dee9f",
+          "description_sha256": "2bb37efd0c9aff7a9d7749ebd4bc23dfeb21f0bb5a775e90ddda542cdba6edee"
+        },
+        {
+          "name": "position_audit_list_runs",
+          "description": "List prior position audit runs stored under test/position-audit/runs, newest first.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "c81f86d8110f9357296a82b72183037e0c9d2d515cbddfac20127ddd7bbc7276",
+          "description_sha256": "05cf9ad69272af0d9fa8a90623334b3823cb588c0144a5afc34b7ee1d5ea2be6"
+        }
+      ]
+    },
+    {
+      "id": "docx-scope-calibration",
+      "family": "docx",
+      "description": "Reviewed docx workspace MCP server 'scope-calibration' from its production tools/list descriptor.",
+      "version": "e5b3c273677e",
+      "state": "callable",
+      "source": {
+        "repository": "https://github.com/bwllaming/React-OOXML-Office.git",
+        "commit": "e5b3c273677e1d8053083e846485c6ed7a283c77",
+        "path": "scripts/scope-calibration-mcp.mjs"
+      },
+      "source_descriptor_sha256": "15e1a1248df8f9c38b9bb23663b6f32325610342f101939f39a8826ce0c8bc1a",
+      "transport": "stdio",
+      "command": "bash",
+      "args": [
+        "{workspace_root}/scripts/tool-runner-mcp.sh",
+        "scope-calibration"
+      ],
+      "cwd": "{workspace_root}",
+      "env": {
+        "DOCX_TOOL_RUNNER_TARGET": "dev/tools",
+        "DOCX_TOOL_RUNNER_REPO_ROOT": "{workspace_root}",
+        "DOCX_TOOL_RUNNER_SSH_HOSTS": "docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5",
+        "DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT": "4"
+      },
+      "default_effect": "write",
+      "allow_exec": true,
+      "aliases": [
+        "word-react-component-scope-calibration"
+      ],
+      "tools": [
+        {
+          "name": "scope_calibration_list_docs",
+          "description": "List local DOCX corpus documents that the scope calibration runner can open headlessly. Use this first to pick a stable `lane` + `docId`. CCEP entries are screenshot-compatible via the visual smoke harness; contracts and fixtures are telemetry-only unless a visual route is added later.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "26d89bcac4078f539d784717ad32882c939a7136f6eaa4babd19485e7f0d0207",
+          "description_sha256": "a46a7754008c110d3aea7991672ad16fbcfedd16b994cfa4871f81ddeaf1c946"
+        },
+        {
+          "name": "scope_calibration_run",
+          "description": "Run a scope-calibration recipe against one or more DOCX corpus documents and emit a structured telemetry bundle agents can use to decide whether to adjust a host script, scope compiler behavior, parsing, runtime transactions, or export/import persistence.\n\nRecipes:\n- `search-create-resolve` (default): derive or use a query, search, create an invisible guardPolicy:none marker-backed scope, resolve it, and inspect the compiled scope.\n- `replace-same-text`: same as above, then apply a same-text replacement with `formatting:{mode:'match-replaced-range'}` to catch formatting/marker regressions without changing text semantics.\n- `clear-highlight`: create/resolve the scope, then clear only `w:highlight` with `expandToFullHighlight:true` to verify layered styling survives.\n- `replace-clear-highlight`: compatibility recipe that does a same-text replacement first, then the clear-highlight action.\n- `export-reopen-resolve`: create the scope, export the DOCX, reopen it, and verify the scope id still resolves.\n\nSet `includeScreenshot:true` to capture a page screenshot for CCEP docs through the existing Playwright visual-smoke route. Screenshots are off by default because they are much slower than telemetry and require the harness/browser stack.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "64bb1af2afa014acb3ccf2c6c202663e72f5891164dce99ea5605c161a5f1bc5",
+          "description_sha256": "1064d09dfd9716eebfcd83c253dfd43523177bd0bfb691e3ef16021b1d4c7600"
+        },
+        {
+          "name": "scope_calibration_list_runs",
+          "description": "List prior scope calibration runs stored under test/scope-calibration/runs, newest first. Use this to recover telemetry bundles or screenshot artifact paths.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "4b074011aac8beca4f3ed799e43aebda62d02246835ff69810581190e7724c2e",
+          "description_sha256": "43acabbfd9b5e0bcf3affbac8c4061ac0c29e7ffe6a17157d1675b816276421e"
+        },
+        {
+          "name": "scope_calibration_open_screenshot",
+          "description": "Return a screenshot artifact from a calibration run as inline PNG image content. Pass `runId` and the `relativePath` reported by scope_calibration_run or scope_calibration_list_runs.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "92ec75d31e550000372d76ee9c99928d90180d111c4eff8c3595726899b4eb8e",
+          "description_sha256": "af3b22bb21133374ca1737b1dd8e5c3ad08c5b12d86dc04102446402a2aa3692"
+        }
+      ]
+    },
+    {
+      "id": "docx-truth",
+      "family": "docx",
+      "description": "Reviewed docx workspace MCP server 'truth' from its production tools/list descriptor.",
+      "version": "e5b3c273677e",
+      "state": "callable",
+      "source": {
+        "repository": "https://github.com/bwllaming/React-OOXML-Office.git",
+        "commit": "e5b3c273677e1d8053083e846485c6ed7a283c77",
+        "path": "scripts/truth-mcp.mjs"
+      },
+      "source_descriptor_sha256": "f9344f3fcfa78a6f085dc45adb1bc18c6c14d222ea028b071d9a4fc3c5659be7",
+      "transport": "stdio",
+      "command": "bash",
+      "args": [
+        "{workspace_root}/scripts/tool-runner-mcp.sh",
+        "truth"
+      ],
+      "cwd": "{workspace_root}",
+      "env": {
+        "DOCX_TOOL_RUNNER_TARGET": "dev/tools",
+        "DOCX_TOOL_RUNNER_REPO_ROOT": "{workspace_root}",
+        "DOCX_TOOL_RUNNER_SSH_HOSTS": "docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5",
+        "DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT": "4"
+      },
+      "default_effect": "write",
+      "allow_exec": true,
+      "aliases": [
+        "word-react-component-truth"
+      ],
+      "tools": [
+        {
+          "name": "truth_browse",
+          "description": "List canonical-truth coverage across the corpus. Returns one entry per doc with lane, docId, whether the canonical-truth bundle exists yet, and a short trust summary when it does. Use this first to orient — it combines the corpus manifest + truth-store availability in one call so you don't have to query them separately.\n\nStart with no arguments for a mixed overview. Narrow with `lane` (fixtures | contracts | ccep | polluted) when working on one corpus slice. Pass `onlyWithTruth: true` when looking for docs you can compare against right now.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "3d030b8d5dc11ecf1646cb166453cb01d1ceaeaabd0e76c93b037cdd41349207",
+          "description_sha256": "0540726394538e95088d349bae23302cd74c42737a952470d5c0f07b0f80f83f"
+        },
+        {
+          "name": "truth_inspect",
+          "description": "Deep-inspect one doc: returns the latest bundle pointer, a human-readable trust summary, and the known-divergences register entries in a single call. Use this before running a comparison or when triaging why a comparison went sideways.\n\n`lane` is optional — if you omit it, the wrapper probes all four lanes and picks the unique match. If the docId exists in multiple lanes you'll get a clear `ambiguous-doc-id` status with the list of candidates.\n\nSet `verbose: true` to include the full trust report + raw bundle pointer fields (extractor SHA, extraction timestamp, pass SHAs). Default output strips internal IDs for token economy.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "595a4b2de00c13314e7afcfa87468df11180dea8da1b53ace7dd54126b2a7b97",
+          "description_sha256": "36cb81f18da65186d30bbb0e0354845d1baaa3a50baa0eb7067c26eabe0aaf4b"
+        },
+        {
+          "name": "truth_compare",
+          "description": "Join runtime output against canonical truth for one doc. Requires an active debug session that has already loaded the doc — call the session API first.\n\nReturns a structured verdict (`match` | `within-tolerance` | `divergent` | `blocked`) plus structural diff, geometric diff summary, and the list of known-divergences that were applied. Text is redacted by default; pass `includeText: true` only if you have authorization for the lane (polluted corpus text must stay scoped to authorized flows).\n\nRequires `DEBUG_SERVICE_BASE_URL` set in the MCP environment (e.g. http://localhost:3001). If unset, returns `debug-service-not-configured` with instructions. For canonical-only checks without a running session, use `truth_inspect`.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "8962724c395f8cde2364d7ab4e051e5babb94ee56d8d6ac9e1e422d59ca4603c",
+          "description_sha256": "4ec1553e19cee20639353610717f7e36ccfd0e01f8241575b63bc965454bc421"
+        },
+        {
+          "name": "truth_fetch_raw",
+          "description": "Return a short-lived pre-signed URL for a raw oracle pass JSON (10–50MB for large contracts). Use when you need the full layout-dump + PDF geometry for offline analysis and cannot rely on the summary fields from `truth_inspect`.\n\nThe URL is valid for 5 minutes by default; override with `ttlSeconds` (60–3600). The bytes stream directly from S3 — the wrapper never proxies them, which keeps tool responses well under the 25k-token ceiling. Use `pass: 1` unless comparing against pass 2 for a determinism check (both passes should have identical SHAs when the extractor succeeded).",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "a8ec0ae8e1e886d171f9f06570e4e380938216c938a068d7f3eae99612bcf8b0",
+          "description_sha256": "3639436ab87e5ceec90fcfe257ff1d1006e67ce3d3dceb04eaa3b73bd52be7ba"
+        },
+        {
+          "name": "truth_fetch_word_geometry",
+          "description": "Return a short-lived pre-signed URL for a Word desktop COM + UIA `word-layout-v2-geometry` JSON baseline. This is separate from `truth_fetch_raw`, which returns LibreOffice-style oracle pass JSON. Use this when you need the enhanced CCEP or CCEP redline Word geometry payload captured from desktop Word.\n\nSupported corpora are `ccep` and `ccep-redline`. The bytes stream directly from S3 as brotli-compressed JSON; the wrapper returns a pointer, not the payload.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "1b8cb4419174a32c76295cb202e47d40c45f1d72c6cfc2603d277981adbdce62",
+          "description_sha256": "8e71887f6378e27f2d28a900aa9bc37e9c27b169f0c8bff9c7278e16a0ec3d7f"
+        },
+        {
+          "name": "truth_divergences",
+          "description": "Read the known-divergences register for a doc. These are spec-defensible differences between LibreOffice and Word — entries cite an ECMA-376 section or a LibreOffice source pointer and explain why the divergence is allowed rather than a bug.\n\nReturns an empty array when no divergences are registered (the common case for simple fixtures). Use this to understand why `truth_compare` softened a verdict from 'divergent' to 'within-tolerance' for a specific doc.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "2a4ad85a445fff9618151fb4a96ea5fc0fa4d9ccb3113eec350bb6857725df02",
+          "description_sha256": "97dd317e73f7dfba86bf080d7da4bff9ab9c146ce2c07035050cbe0a01846092"
+        },
+        {
+          "name": "truth_graph_oracle",
+          "description": "Lookup Microsoft Graph / Word Online PDF oracle evidence for CCEP, docs/contracts, and any static dataset lanes generated by `pnpm graph-oracle -- build-static --datasetDir=... --datasetLane=...`. Static mode reads the committed graph-oracle-static dataset and never calls Graph; use it for calibration and routine agent work. Live mode is opt-in (`mode: \"live\"`, `allowLive: true`) and runs the Graph backend for one doc, using `.env.local` Graph credentials and the SHA cache.\n\nCall with no `docId` for a summary or small listing. Call with `docId` + optional `lane` for one record. Returned static records include source SHA, cache key, and cached page/paragraph/PDF metrics when available.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "b2c0e0b5e3c5c1ff2960e97ffbc55eb7fbfce02f254113f7dae23745e05c821d",
+          "description_sha256": "77232a13fd553fb8fe0d55b4c0868d9260ce618ca4b7b5c6c28a1b39959d48da"
+        },
+        {
+          "name": "truth_word_oracle",
+          "description": "Lookup desktop Word COM telemetry for CCEP, docs/contracts, and any static dataset lanes generated by `pnpm word-oracle -- build-static --datasetDir=... --datasetLane=...`. Static mode reads the local word-oracle-static dataset and never calls the Windows VM; use it for calibration and routine agent work. Live mode is opt-in (`mode: \"live\"`, `allowLive: true`) and requires WORD_COM_ORACLE_RUNNER to point at a batch VM wrapper executable.\n\nCall with no `docId` for a summary/listing. Call with `docId` + optional `lane` for one record. Returned static records include source SHA, cache key, Word host identity when available, structural counts, field counts, custom XML counts, and table-frame counts.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "f26eb68e9556c884ceefb8ada170941e7816541c8157c616858a263d09fd2aa8",
+          "description_sha256": "2cfba3e8858c7565f5146d1020df4ded3a2849862d398628349125a8f2ce1a6a"
+        }
+      ]
+    },
+    {
+      "id": "docx-visual-compat",
+      "family": "docx",
+      "description": "Reviewed docx workspace MCP server 'visual-compat' from its production tools/list descriptor.",
+      "version": "e5b3c273677e",
+      "state": "callable",
+      "source": {
+        "repository": "https://github.com/bwllaming/React-OOXML-Office.git",
+        "commit": "e5b3c273677e1d8053083e846485c6ed7a283c77",
+        "path": "scripts/visual-compat-mcp.mjs"
+      },
+      "source_descriptor_sha256": "744042b566ac348ec5994af99d351ea2fc5b9bb8009dd887819c6f871ba9d0c5",
+      "transport": "stdio",
+      "command": "bash",
+      "args": [
+        "{workspace_root}/scripts/tool-runner-mcp.sh",
+        "visual-compat"
+      ],
+      "cwd": "{workspace_root}",
+      "env": {
+        "DOCX_TOOL_RUNNER_TARGET": "dev/tools",
+        "DOCX_TOOL_RUNNER_REPO_ROOT": "{workspace_root}",
+        "DOCX_TOOL_RUNNER_SSH_HOSTS": "docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5",
+        "DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT": "4"
+      },
+      "default_effect": "write",
+      "allow_exec": true,
+      "aliases": [
+        "word-react-component-visual-compat"
+      ],
+      "tools": [
+        {
+          "name": "visual_compat_list_docs",
+          "description": "List DOCX files available to the visual-compat runner. Defaults to recursive docs/ccep-contract-templates discovery.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "f5ce3cec42cd0c2fed08bd8f2e75d93580c12baeb7fac72d132f93a93b60f10b",
+          "description_sha256": "285269fed45bcc04cc4d07b209da2fd7b50ecaedfef594c637b80f91fca5a818"
+        },
+        {
+          "name": "visual_compat_run",
+          "description": "Run Eigenpal, Composer, and Word baseline visual compatibility capture through the protected tool workspace. Artifacts land under test/visual-compat/runs/<runId>/.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "05409da28ac364bc6597cd5dfbba3aafacf1b7eb143fb138422ac4a935f66cc3",
+          "description_sha256": "d0108527d0a9efc95b7f5c14e3df9de5c1b6cbb3704295b222dbfdab68302274"
+        },
+        {
+          "name": "visual_compat_list_runs",
+          "description": "List prior visual-compat runs, newest first.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "4b074011aac8beca4f3ed799e43aebda62d02246835ff69810581190e7724c2e",
+          "description_sha256": "f0665166bb1526c287d284b07dc909c6fa1ef3c7a9ab9ce3283b6a5e3cc2d17c"
+        },
+        {
+          "name": "visual_compat_summary",
+          "description": "Read the manifest summary for a visual-compat run.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "dd5c0fad2f59d1e9dbfbd5c278c3f3d238b98ea70986060bc8bac310c41d8408",
+          "description_sha256": "41cd3166a92a0c0b4cac348dd41a615c4b292e206bd9845e7ab088aef5a87da1"
+        },
+        {
+          "name": "visual_compat_list_images",
+          "description": "List PNG files in a visual-compat run.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "dd5c0fad2f59d1e9dbfbd5c278c3f3d238b98ea70986060bc8bac310c41d8408",
+          "description_sha256": "cb8f87024d0d435ed17a3fe18e42b01e56c054cccdbbd55cd53c8aa448206e9e"
+        },
+        {
+          "name": "visual_compat_open_image",
+          "description": "Return one PNG from a visual-compat run as inline image content.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "76e5f3b72a95f0936f2881cd014433c6cee7d28c621b56403973a95538abb585",
+          "description_sha256": "d79b8b23e38f19d9d0108f66c1751ac1e3cdf5277ecf402426843b627de4a2a3"
+        }
+      ]
+    },
+    {
+      "id": "docx-visual-inspect",
+      "family": "docx",
+      "description": "Reviewed docx workspace MCP server 'visual-inspect' from its production tools/list descriptor.",
+      "version": "e5b3c273677e",
+      "state": "callable",
+      "source": {
+        "repository": "https://github.com/bwllaming/React-OOXML-Office.git",
+        "commit": "e5b3c273677e1d8053083e846485c6ed7a283c77",
+        "path": "scripts/visual-inspect-mcp.mjs"
+      },
+      "source_descriptor_sha256": "6b7f7218e8608a4a13631ed91f51be2abba506f7efde0a9f2d297f80158c7379",
+      "transport": "stdio",
+      "command": "node",
+      "args": [
+        "{workspace_root}/scripts/visual-inspect-mcp.mjs"
+      ],
+      "cwd": "{workspace_root}",
+      "env": {
+        "VISUAL_INSPECT_REPO_ROOT": "{workspace_root}"
+      },
+      "default_effect": "write",
+      "allow_exec": false,
+      "aliases": [
+        "word-react-component-visual-inspect"
+      ],
+      "tools": [
+        {
+          "name": "visual_inspect_list_doc_assets",
+          "description": "List local visual assets for one doc or all docs. Read-only local triage; not closure evidence.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "cb30468bcccdf4db5d98d106bb8bdbe2462354880e190527799ce3ff1fabf799",
+          "description_sha256": "55e58126ef1af765434e09ec5f72ffeae45773de020f9ee607f9a31328c3de08"
+        },
+        {
+          "name": "visual_inspect_lookup_page",
+          "description": "Resolve a single page PNG path from render-word/render-libre/runtime assets. Returns metadata only.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "002e09562ded73627529ac27959635c1412d8c188142e3c5d747457a964620f7",
+          "description_sha256": "4adc4f6f62acf21d3abb4083d5b7a5b7044ef862641ea99d1723412f979b5979"
+        },
+        {
+          "name": "visual_inspect_open_page",
+          "description": "Return one local page PNG as inline image content. Diagnostic only; VM visual-smoke remains the gate.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "002e09562ded73627529ac27959635c1412d8c188142e3c5d747457a964620f7",
+          "description_sha256": "306c0c5a97a8a0647f55def67d8d915600d77d9ece1b6c558f9b0e3048958bac"
+        },
+        {
+          "name": "visual_inspect_list_run_images",
+          "description": "List PNGs in an existing test/visual-fidelity run. Read-only local triage.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "dd5c0fad2f59d1e9dbfbd5c278c3f3d238b98ea70986060bc8bac310c41d8408",
+          "description_sha256": "dc7f7b7dc6e35c4e71751ff089bc468e9f297554b7388c4e27f5e120084e1870"
+        },
+        {
+          "name": "visual_inspect_open_run_image",
+          "description": "Open a PNG inside an existing test/visual-fidelity run by relative path.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "76e5f3b72a95f0936f2881cd014433c6cee7d28c621b56403973a95538abb585",
+          "description_sha256": "695ffa5620f46400b4ab805d2f35f8c7f930daf6c962588df0a32a419d4a7655"
+        }
+      ]
+    },
+    {
+      "id": "docx-visual-smoke",
+      "family": "docx",
+      "description": "Reviewed docx workspace MCP server 'visual-smoke' from its production tools/list descriptor.",
+      "version": "e5b3c273677e",
+      "state": "callable",
+      "source": {
+        "repository": "https://github.com/bwllaming/React-OOXML-Office.git",
+        "commit": "e5b3c273677e1d8053083e846485c6ed7a283c77",
+        "path": "scripts/visual-smoke-mcp.mjs"
+      },
+      "source_descriptor_sha256": "eef65a1c28b237c8956d58456f26918e32de9032b6a8ff33b405e7581d1ce7dc",
+      "transport": "stdio",
+      "command": "bash",
+      "args": [
+        "{workspace_root}/scripts/tool-runner-mcp.sh",
+        "visual-smoke"
+      ],
+      "cwd": "{workspace_root}",
+      "env": {
+        "DOCX_TOOL_RUNNER_TARGET": "dev/tools",
+        "DOCX_TOOL_RUNNER_REPO_ROOT": "{workspace_root}",
+        "DOCX_TOOL_RUNNER_SSH_HOSTS": "docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5",
+        "DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT": "4"
+      },
+      "default_effect": "write",
+      "allow_exec": true,
+      "aliases": [
+        "word-react-component-visual-smoke"
+      ],
+      "tools": [
+        {
+          "name": "visual_smoke_list_docs",
+          "description": "List documents available for visual-fidelity runs. `corpus=ccep` scans docs/ccep-contract-templates/ plus legacy/redlines; `corpus=contracts` scans docs/contracts/.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "4b9bbb828a2184863a704efe9a9d3ae180cf44ed703ebdcf45d29665d3efbb88",
+          "description_sha256": "c081ae9c4437adf26ebfbb716dc737169e6a308772a16bf48a70d382d66f7aa1"
+        },
+        {
+          "name": "visual_smoke_list_runs",
+          "description": "List prior visual-fidelity runs stored under test/visual-fidelity/runs/, newest first. Use the returned `runId` with the other tools.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "78cf1c5d2b4c416659614b8ba3d42764306fa69f74800e776a19512687796502",
+          "description_sha256": "f284279dc3f69f5134182f43a2a3194ed428ef68265e54904c01ace367a0369c"
+        },
+        {
+          "name": "visual_smoke_run",
+          "description": "Execute the Playwright visual-fidelity suite. Returns the new run id.\n\nWhen render diffing is enabled, the suite compares clean bare page captures against docs/smoke/corpora/<corpus>/<slug>/render-word/ first, then falls back to render-libre/. Legacy CCEP docs/smoke/<slug>/ baselines remain readable. render-word is Word Online / Microsoft Graph PDF truth; render-libre is the LibreOffice baseline.\n\nThree orthogonal axes control what gets captured:\n\n• `profile` — how much chrome to paint:\n    - `bare` (default): chrome=none, document surface only (fast).\n    - `review`: chrome=review with one requested markupDisplay mode (good for narrow compositor guards).\n    - `chrome-cycle`: iterates all 5 chrome presets (selection / simple / advanced / review / workflow), 5x slower.\n    - `redline-cycle`: chrome=review; iterates markupDisplay modes (clean / all-markup / no-markup / original) — designed for the redlined fixtures under `docs/ccep-contract-templates/redlines/`.\n\n• `coverage` — which pages per (doc × mode × chrome × markup) combination:\n    - `base` (default): page 1 + a seeded 25% random sample of remaining pages.\n    - `select`: explicit page-range spec via `pages` (e.g. '1,3,7-9'); page 1 only included if listed.\n    - `full`: every page up to `maxPages` (default 12). Set `maxPages` higher for docs with many pages.\n\n• `markup` — which revision display mode (ignored when profile=redline-cycle, which iterates the supported markup modes). Defaults to `clean` (tracked changes hidden, matches pre-Lane-7b behavior).\n\nDocument filtering via `docs` is independent — omit for every document in the selected corpus, or pass a comma-separated slug list.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "2d27053077f9c9b16ca3cefc31dbdd636f394b62b493ec4aa78988c933b79115",
+          "description_sha256": "b443e7a20ad1f37c78985b7ec96df619bbe642a836c3ee005706c0843d60a1b0"
+        },
+        {
+          "name": "visual_smoke_list_images",
+          "description": "List screenshot files in a specific run. Pass `runId` from visual_smoke_list_runs. Returns relative paths + byte size grouped by doc/mode/chrome.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "d2dd0c8d5059b2715617b18db316e1aa546fafa78db27e81ffc89a2f68941617",
+          "description_sha256": "baf80cb499e5272d234119877aa24b707052c16ea0b015991725dd43746bdd57"
+        },
+        {
+          "name": "visual_smoke_open_image",
+          "description": "Return a single screenshot as inline image content. `relativePath` is the path inside the run directory (as reported by visual_smoke_list_images).",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "76e5f3b72a95f0936f2881cd014433c6cee7d28c621b56403973a95538abb585",
+          "description_sha256": "6d88e4b3e378fc19d42cedf4b57c2a409e4d6e7a3e8e2602dde004f0a9c0bb73"
+        }
+      ]
+    },
+    {
+      "id": "docx-xlsx-component",
+      "family": "docx",
+      "description": "Reviewed docx workspace MCP server 'xlsx-component' from its production tools/list descriptor.",
+      "version": "e5b3c273677e",
+      "state": "callable",
+      "source": {
+        "repository": "https://github.com/bwllaming/React-OOXML-Office.git",
+        "commit": "e5b3c273677e1d8053083e846485c6ed7a283c77",
+        "path": "scripts/xlsx-component-mcp.mjs"
+      },
+      "source_descriptor_sha256": "fd42d2105abe011942b50b789bfcf5a19ecbc2271f4100059454399f6b8a5b8e",
+      "transport": "stdio",
+      "command": "bash",
+      "args": [
+        "{workspace_root}/scripts/tool-runner-mcp.sh",
+        "xlsx-component"
+      ],
+      "cwd": "{workspace_root}",
+      "env": {
+        "DOCX_TOOL_RUNNER_TARGET": "dev/tools",
+        "DOCX_TOOL_RUNNER_REPO_ROOT": "{workspace_root}",
+        "DOCX_TOOL_RUNNER_SSH_HOSTS": "docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5",
+        "DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT": "4"
+      },
+      "default_effect": "write",
+      "allow_exec": true,
+      "aliases": [
+        "xlsx-component"
+      ],
+      "tools": [
+        {
+          "name": "xlsx_component_health",
+          "description": "Report XLSX component runner readiness. By default this is a dry, local config/readiness check. With allowLive=true it also runs the Word/Office VM status command.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "8d1cd2a3c9181838199fc76ce315b6e40418706d2ef7562eab2ab958996fb8b3",
+          "description_sha256": "89461c97be2be330b94d09c1656a957442e948981cb0deed375ab685195e7db0"
+        },
+        {
+          "name": "xlsx_component_excel_smoke",
+          "description": "Opt-in live Excel COM smoke over the synthetic values workbook. Without allowLive=true, returns the exact dry-run command and does not start Excel.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "6f00ab758ff3926f873337c4ca75e77a20fba10e51c462e1a9f9ff200fa289ef",
+          "description_sha256": "171b8521805e19f7a4ff4718d0f0287f82890becdd486b28188646353494c440"
+        },
+        {
+          "name": "xlsx_component_phase3d_identity",
+          "description": "Run or prepare Milestone 3D Excel host identity evidence for synthetic-values.xlsx. Live execution requires allowLive=true.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "2ce99db19fcd0e02b80a6f90ede8a600bc1f31d505859308ac8a43b3a38a2822",
+          "description_sha256": "46438f3a55c9fa75a10cc80f9bc13cb074d13be56fd793a87bf3a0913568afbc"
+        },
+        {
+          "name": "xlsx_component_artifact_schema",
+          "description": "Return the accepted metadata-only Excel host artifact schema for Phase 3D identity evidence.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "9864334491f500de7a98dc8ab6beb4a7321d383cd0d8c10850e13a6b23280f7b",
+          "description_sha256": "883ee02e7bc602b41c74a109297b9b6a0dc4464be4564f3caa2e4aef1edcc410"
+        },
+        {
+          "name": "xlsx_component_excel_verify_workbook",
+          "description": "Excel-COM verification lane for an arbitrary repo-relative workbook (e.g. a golden-workbook audit export from test/xlsx-workflow-audit/exports). Without allowLive=true, returns the exact runner command and does not start Excel. Live runs need a credentialed seat (see xlsx_component_health).",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "fa88b0aa8fdbddc33103bf5bb4eab0b08a503d4539beb07ae3ada456951de42a",
+          "description_sha256": "1d267e74656516277fcac55b7764d97d5af3d24ae530d550696d8cea50e905b2"
+        },
+        {
+          "name": "xlsx_component_workflow_audit_runs",
+          "description": "List golden-workbook workflow audit runs (X1-CL-001) with per-run totals. Local runs come from test/xlsx-workflow-audit/runs; source=store or both also lists run ids in the S3 evidence store (xlsx-workflow-runs area) when credentials are available.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "64ad803f76a8ce66d5fc9331f0314b6f93491ea425b26e51d08098ae4314b924",
+          "description_sha256": "1a76b6f71d6c6c8639b3b35078a1590b2afbd16abd8abf9310bae1ea3f5c40ba"
+        },
+        {
+          "name": "xlsx_component_workflow_audit_summary",
+          "description": "Read one golden-workbook workflow audit run summary (metadata-only: totals, step statuses, blocker codes) from test/xlsx-workflow-audit/runs/<runId>. For store-only runs, pull first with scripts/evidence-s3-sync.mjs.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "da2bde918bcc3211ffbbb2d2dfd9b86bf3549095b7226938024cba454f64f9a2",
+          "description_sha256": "e02643d0c77b39f05dbf32b3833b2e9013dc942a3dee64edd1e0cda050893d84"
+        }
+      ]
+    },
+    {
+      "id": "sakio",
+      "family": "sakio",
+      "description": "Sakio Work MCP entry: the work.* and material.* operations of the built sakio CLI over stdio, derived offline from the pinned operation registry and the stdio entry's descriptor rules.",
+      "version": "4c21c891ae71",
+      "state": "planned",
+      "source": {
+        "repository": "https://github.com/bwllaming/sakio",
+        "commit": "4c21c891ae71144892669de84b0eeed9265ea4d1",
+        "path": "tooling/sakio-mcp/work-stdio.mjs"
+      },
+      "source_descriptor_sha256": "513a521ee91dcc2c4d88c67cf9f8d31d63dcb78393aff9cf1e3d5429bb5e51e2",
+      "transport": "stdio",
+      "command": "node",
+      "args": [
+        "{workspace_root}/tooling/sakio-mcp/work-stdio.mjs"
+      ],
+      "cwd": "{workspace_root}",
+      "env": {
+        "SAKIO_CLI_BINARY": "{workspace_root}/.sakio/bin/sakio"
+      },
+      "default_effect": "write",
+      "allow_exec": true,
+      "aliases": [
+        "sakio-work"
+      ],
+      "tools": [
+        {
+          "name": "work_prepare",
+          "description": "Interpret a typed commission against pinned recipes and material into a frozen plan. Effects: read. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "09d0a1da08b018284d4f19df89b49421b52a0568cf4b050d4a30b84610d0748e",
+          "annotation_sha256": "b85f31ecc2581a2ad1d163e54abebb69d31e072969ae6e45f69bb72686c69ecc",
+          "description_sha256": "860f5bac426efc1c4e3bc8a4366c61e60e1b5661ca895b17e58fa5a7d2ebaf99"
+        },
+        {
+          "name": "work_start",
+          "description": "Re-derive a prepared plan from its pinned recipe, persist a run and accept it. Effects: read, local-write. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "deb96d1615465a7cee1f1483513dd6c72892b8297c718d72d781bf3f6ab7161e",
+          "annotation_sha256": "546f7b4c30c42b1656990f9f54028d4f7f1661973170e7c608d7bec74ce92a82",
+          "description_sha256": "e08275d26536136a7816e2b97d40d752794cb82bc995ee0ad333e6da0ee9b23c"
+        },
+        {
+          "name": "work_next",
+          "description": "Claim the next ready assignment for a driver generation. Effects: local-write. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "3382061e42938b020621a3845e573ac7af7e28aa2e822e4c51e92a94a85a3a72",
+          "annotation_sha256": "546f7b4c30c42b1656990f9f54028d4f7f1661973170e7c608d7bec74ce92a82",
+          "description_sha256": "0c734796de0e42b24eb91ec9e3461fa586bb7eb14d702f826d282ff3f8469353"
+        },
+        {
+          "name": "work_submit",
+          "description": "Idempotently record an attempt submission, verify declared artifacts and advance the run. Effects: read, local-write. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "dbc79a0ae93ae940e994c3069d8528b5118eb97909dd91f4b14952922e6c68fe",
+          "annotation_sha256": "546f7b4c30c42b1656990f9f54028d4f7f1661973170e7c608d7bec74ce92a82",
+          "description_sha256": "8ea888294eceae974e8eb606646ead010c98830aa7195e6370dcac1b7dfd9dd6"
+        },
+        {
+          "name": "work_status",
+          "description": "Read a run snapshot with its journal recovery report. Effects: read. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "ee249704d4a4c1c25efa60b1e9876a40de3ddc9767741dc2a32daa1b9c7435d8",
+          "annotation_sha256": "b85f31ecc2581a2ad1d163e54abebb69d31e072969ae6e45f69bb72686c69ecc",
+          "description_sha256": "8e8a63ae091a79eb8399792a037f0c69b6e9bdbe509f28c400331c59417c0e1a"
+        },
+        {
+          "name": "work_control",
+          "description": "Apply a typed pause, resume, cancel, amend, refresh, renew or release action at an expected revision. Effects: local-write. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "d2726e3e7f684e08f053f17aaeab4ea544de7d1441d5efeef9e307479fddebc1",
+          "annotation_sha256": "546f7b4c30c42b1656990f9f54028d4f7f1661973170e7c608d7bec74ce92a82",
+          "description_sha256": "7c763de91012535c9b958cc180f3256d33cc632d1c62af11fd9c3a7504e42a25"
+        },
+        {
+          "name": "work_job",
+          "description": "Cancel or fetch a managed build job the run itself submitted; the controller supplies the owned job ids and the attempt evidence directory. Effects: read, execution, local-write. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "f6c775d2a371078b816fa908fef6b6e2ee28da936ba20782d8a02a1b098bf74a",
+          "annotation_sha256": "546f7b4c30c42b1656990f9f54028d4f7f1661973170e7c608d7bec74ce92a82",
+          "description_sha256": "7ccc38db9b3e8826945efaa9b261f222223aafadc872af58006108768fdf4742"
+        },
+        {
+          "name": "work_check",
+          "description": "Report Sakio Work readiness: binary, state home, executors, router and MCP install state, recipe and material inputs, schemas; optionally probe one real harness child. Effects: read, local-write, execution. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+          "effect": "exec",
+          "state": "callable",
+          "schema_sha256": "2ce6403bcf0c2cd151ed9f9e24c9816cf20d2e4dc1b90d2bb070aa2d76c0d37f",
+          "annotation_sha256": "546f7b4c30c42b1656990f9f54028d4f7f1661973170e7c608d7bec74ce92a82",
+          "description_sha256": "58e010ce86ec62412948223f933ffd216c0231d285a5fa23f3cc2a86fdec42f5"
+        },
+        {
+          "name": "material_resolve",
+          "description": "Search pinned material by intent, World, Craft or explicit reference without starting a run. Effects: read. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "ef8f1b0a69dc800417d925bc3892f8a60041bd0e16d3d43050d20beaa114b443",
+          "annotation_sha256": "b85f31ecc2581a2ad1d163e54abebb69d31e072969ae6e45f69bb72686c69ecc",
+          "description_sha256": "9e6523cdcfff746115f17105d4be8c5f99176bfc0e722f83b539aaf2a429e8af"
+        },
+        {
+          "name": "material_read",
+          "description": "Read exact pinned material, verifying its digest, with provenance. Effects: read. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "9b69d8ebb19ffb6010799b454b8c08189f144550cae8eceaffe458f472cea872",
+          "annotation_sha256": "b85f31ecc2581a2ad1d163e54abebb69d31e072969ae6e45f69bb72686c69ecc",
+          "description_sha256": "9e34c9c596f834961dd384d5df1a7d267e373ec2e769876b12a741df24861332"
+        }
+      ]
+    },
+    {
+      "id": "seta-lifecycle",
+      "family": "seta",
+      "description": "Reviewed seta workspace MCP server 'seta' from its production tools/list descriptor.",
+      "version": "ba0db0544aa3",
+      "state": "callable",
+      "source": {
+        "repository": "https://github.com/chllming/seta.git",
+        "commit": "ba0db0544aa3db8af506b28da1168415b7b0b58d",
+        "path": "plugins/seta/mcp"
+      },
+      "source_descriptor_sha256": "a0925514df4269ed60ac860ad69ac91f9f2b1e7b2d314871b22c2c6cd407226a",
+      "transport": "stdio",
+      "command": "seta",
+      "args": [
+        "mcp"
+      ],
+      "cwd": "{workspace_root}",
+      "default_effect": "write",
+      "allow_exec": false,
+      "aliases": [
+        "seta"
+      ],
+      "tools": [
+        {
+          "name": "seta_capabilities",
+          "description": "Read admitted Seta execution modes and MCP route availability through the authenticated owner API. Every unavailable target tool family is explicit; this tool creates no authority.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "9864334491f500de7a98dc8ab6beb4a7321d383cd0d8c10850e13a6b23280f7b",
+          "annotation_sha256": "9de0bcb0298978bc663b9af4217d2fd9be9316306ea51e1186ee64eb8eec8f44",
+          "description_sha256": "c35d1f4db90ab2a8734d514bb83b58c31ab0fc7b3c316411223fde0160ffe7e0"
+        },
+        {
+          "name": "seta_preview",
+          "description": "Create or replay an expiring launch preview through POST /v1/research/previews. The preview is intent, not execution authority, and may be non-evidence-bearing.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "fffc462c771b6462a4d791bb3f04b9e29f52a99cf8b38adcc3319bb22d13575a",
+          "annotation_sha256": "2b03cbb91f05f8c316d071fda2e8b9fc6a482308fc043caaeeea6bbe5ac88bae",
+          "description_sha256": "a97b729f7efcc5791cacf1767d91867a8d4e3ff3eeba078377e5c39ca620f935"
+        },
+        {
+          "name": "seta_submit",
+          "description": "Consume one exact preview through POST /v1/research/runs. Requires a distinct idempotency key, the server-issued token and digest, and explicit confirmed=true; it may authorize spend or external effects.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "3e78b64a627b88b31a6a892d0dbc2984a3fd27f650f8e271bd9851ec8a4d9b3c",
+          "annotation_sha256": "2b7c1666d9a1dbfd1c4d47119561fafc8568ca146d6b28931e870e9ba94453ab",
+          "description_sha256": "2f9659252d50388f32ad7f0b98dc73d3a6c7400620ac21ca8291a8c8ccd6af77"
+        },
+        {
+          "name": "seta_status",
+          "description": "Read the current durable run projection. Status is not evidence or a report, and deterministic test completion does not mean research completed.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "d7e67bd9fb22478230307e92be4486b6798ec6e40ebf232e1fa9ee04300f1ce0",
+          "annotation_sha256": "d13e4c5ddb2b1e6a08e10bd2ec2972d6bf2c969ff6335020bf5c79f72f927062",
+          "description_sha256": "ed947d0353a585432f0a0dbfc09036e34a4a54c3241afe4b681084c3c35f91bb"
+        },
+        {
+          "name": "seta_reports",
+          "description": "Read a bounded report-discovery page for one run. Report state, citation coverage, latest verification, and acceptance remain separate durable facts.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "1efa350dc3ed216cd31ced525ec8453969b23d117dc8b493dcca401b52b5551f",
+          "annotation_sha256": "6ba4d8f29e5de2747de4e2e7bbc206fe70cd61db9f9692f114fd39e3b07c0586",
+          "description_sha256": "fff0ee8bd8b0664f91101cc5a3ef346c95259467eb7b01d8bcc32f3fd2d74571"
+        },
+        {
+          "name": "seta_report",
+          "description": "Read a bounded exact report citation-chain page. Returned source locators are untrusted data, artifact metadata is not retrieval authority, and this projection does not accept evidence or a report.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "f75356ce67741f6eeafd2e159a41d4149a654d511d9ec25253a9a23e42d30330",
+          "annotation_sha256": "076bd601427cb9763e6982b91b6ad47fae06de05d99e08c54f24c2fa95fdef54",
+          "description_sha256": "5f1133e7b5090ead53b5c524900de331c706a69a9bbb7771e73e63e65a600eab"
+        },
+        {
+          "name": "seta_events",
+          "description": "Read one bounded, cursor-ordered event page. Events are committed consequences, not lifecycle authority.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "6aeee0c8047ec6fc7aef3865482e075fde11eff409a2a46769216f9ee4a4d5c9",
+          "annotation_sha256": "8ed20de1ed640279a75af345b044d347e06f01593cbdfb06d9a2f1db5c7038ca",
+          "description_sha256": "a07377ad781b3eabe131854f3ab7523ed52b1e8508262649880aa8c5415a47e3"
+        },
+        {
+          "name": "seta_wait",
+          "description": "Perform one bounded 1-30 second cursor wait, then return events and current status. A timed_out outcome is not a run failure.",
+          "effect": "read",
+          "state": "callable",
+          "schema_sha256": "a18880a827864c48c222df4c9da22e68d8843613df14423569c3785e5ddbb7b1",
+          "annotation_sha256": "c418e760c8e964ba476198e26a629cfd273a2b822d56af0ba490fda2edaeb017",
+          "description_sha256": "8901046b42f3f2270c83a457b7161e4e94c7cb0c928ab3d01684f10e1d7e2c2c"
+        },
+        {
+          "name": "seta_pause",
+          "description": "Submit an authenticated, idempotent, generation- and resource-version-fenced pause command. The HTTP service remains lifecycle authority.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "85c4bc3d176325a7ec686a22939f0dbb84e7fb6b895a7763a9a41b323485cdb6",
+          "annotation_sha256": "a680ac1c5d7e7350c6734eaf069caef1043b6feec608b4f30244ae6b562fc9f2",
+          "description_sha256": "b53ae909abec08db197ce90fdc3952d118b93e62e6928c23b04de145d4db643a"
+        },
+        {
+          "name": "seta_resume",
+          "description": "Submit an authenticated, idempotent, generation- and resource-version-fenced resume command. The HTTP service remains lifecycle authority.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "85c4bc3d176325a7ec686a22939f0dbb84e7fb6b895a7763a9a41b323485cdb6",
+          "annotation_sha256": "56d26f7bb2ced623324812c132c2bb3133d1c116aa76b22c56961e0b81a42029",
+          "description_sha256": "5acacf0589edcb3ddf92aa06fd5984e80b6a7d84869ed547e6a1faf41ad4b89d"
+        },
+        {
+          "name": "seta_steer",
+          "description": "Submit a generation- and resource-version-fenced steering command. A material accepted directive creates a new durable generation; the MCP client never decides that transition.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "e1c5fddddbfcdb3daebf6d7bd0d1160d7b3e87221b38986969690fa6f704dce5",
+          "annotation_sha256": "0bcd12250bed949d3fad0f1cd15400a463d4a091f74c7f480be79ac6aae1a98b",
+          "description_sha256": "6bd86e1578a51b8fcfdf27daaae25562c2483b9eff4c485ed8b195e1aee6c41a"
+        },
+        {
+          "name": "seta_cancel",
+          "description": "Submit an authenticated, idempotent, generation- and resource-version-fenced cancel command. The HTTP service remains lifecycle authority.",
+          "effect": "write",
+          "state": "callable",
+          "schema_sha256": "85c4bc3d176325a7ec686a22939f0dbb84e7fb6b895a7763a9a41b323485cdb6",
+          "annotation_sha256": "41c26b1977bc2ebfec734e3b7fdd99a95704c9448a5033f957dad23c1f80563d",
+          "description_sha256": "93a0acbbde2cd3c68bbf3f507aa9063b045f950d7672d5981caac0b2a4476c56"
+        }
+      ]
+    }
+  ]
+}

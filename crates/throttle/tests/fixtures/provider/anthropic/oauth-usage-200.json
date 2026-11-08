@@ -1,0 +1,10 @@
+{
+  "provenance": {
+    "provider": "anthropic",
+    "fidelity": "real-values",
+    "capture": "One read-only GET https://api.anthropic.com/api/oauth/usage (Authorization: Bearer <subscription OAuth access token>, anthropic-beta: oauth-2025-04-20) for a Claude Max account on the operator install, 2026-10-22. The body carries no account identifier. The Fable weekly limit is the limits[] entry with kind weekly_scoped and scope.model.display_name Fable; Claude Code labels the matching rate-limit type seven_day_overage_included as \"Fable limit\".",
+    "captured_at": "2026-10-22T13:58Z"
+  },
+  "kind": "body",
+  "body_file": "oauth-usage-200.body.json"
+}

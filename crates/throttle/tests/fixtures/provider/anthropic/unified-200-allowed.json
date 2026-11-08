@@ -1,0 +1,59 @@
+{
+  "provenance": {
+    "provider": "anthropic",
+    "fidelity": "real-values",
+    "capture": "Header NAMES parser-pinned and VALUES real readings captured 2026-07-26 from the operator's live daemon per-account state (32 accounts; claude/codinglots head reading util 0.32/0.11). Raw response bytes were not retained (proxy.log strips response headers). Source of record: tests/v2_calibration_real_headers.rs real_anthropic_headers()/REAL_* consts.",
+    "captured_at": "2026-07-26"
+  },
+  "kind": "headers",
+  "gate": {
+    "now_ms": 1785055200000
+  },
+  "headers": [
+    {
+      "name": "anthropic-ratelimit-unified-5h-utilization",
+      "value": "0.32",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-5h-reset",
+      "value": "1785058800",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-5h-status",
+      "value": "allowed",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-7d-utilization",
+      "value": "0.11",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-7d-reset",
+      "value": "1785484800",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-7d-status",
+      "value": "allowed",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-overage-status",
+      "value": "rejected",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-overage-disabled-reason",
+      "value": "org_level_disabled",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-representative-claim",
+      "value": "five_hour",
+      "role": "parsed"
+    }
+  ]
+}

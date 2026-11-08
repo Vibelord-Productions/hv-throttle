@@ -1,0 +1,666 @@
+{
+  "initialize": {
+    "capabilities": {
+      "tools": {
+        "listChanged": false
+      }
+    },
+    "instructions": "Seta MCP is an authenticated thin client over the versioned owner HTTP API. Call seta_capabilities first. Preview never authorizes submit; submit requires explicit confirmation bound to the returned preview. Deterministic test completion is not evidence-bearing research. Use bounded report and citation-chain tools before making evidence claims. Standalone source and evidence tools remain unavailable until matching HTTP routes exist.",
+    "protocolVersion": "2024-11-05",
+    "serverInfo": {
+      "name": "seta",
+      "version": "0.1.0-dev"
+    }
+  },
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Read Seta capabilities"
+      },
+      "description": "Read admitted Seta execution modes and MCP route availability through the authenticated owner API. Every unavailable target tool family is explicit; this tool creates no authority.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "seta_capabilities"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Preview research"
+      },
+      "description": "Create or replay an expiring launch preview through POST /v1/research/previews. The preview is intent, not execution authority, and may be non-evidence-bearing.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "brief": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "type": "string"
+          },
+          "budget_limit": {
+            "additionalProperties": false,
+            "properties": {
+              "amount": {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
+                "type": "string"
+              },
+              "currency": {
+                "maxLength": 16,
+                "minLength": 3,
+                "type": "string"
+              }
+            },
+            "required": [
+              "currency",
+              "amount"
+            ],
+            "type": "object"
+          },
+          "deadline": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decision_context": {
+            "maxLength": 32768,
+            "minLength": 0,
+            "type": "string"
+          },
+          "execution_mode": {
+            "default": "deterministic_fake",
+            "enum": [
+              "deterministic_fake",
+              "evidence_fixture"
+            ],
+            "type": "string"
+          },
+          "idempotency_key": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "profile": {
+            "additionalProperties": false,
+            "description": "Independent profile axes; omitted axes use the documented standard/balanced defaults.",
+            "properties": {
+              "batching": {
+                "enum": [
+                  "off",
+                  "prefer",
+                  "require"
+                ],
+                "type": "string"
+              },
+              "economy": {
+                "enum": [
+                  "fast",
+                  "balanced",
+                  "economical"
+                ],
+                "type": "string"
+              },
+              "horizon": {
+                "enum": [
+                  "interactive",
+                  "standard",
+                  "long",
+                  "very-long",
+                  "standing"
+                ],
+                "type": "string"
+              },
+              "interactivity": {
+                "enum": [
+                  "interactive",
+                  "non-interactive"
+                ],
+                "type": "string"
+              },
+              "output_format": {
+                "enum": [
+                  "markdown",
+                  "html",
+                  "json"
+                ],
+                "type": "string"
+              },
+              "quality": {
+                "enum": [
+                  "economical",
+                  "balanced",
+                  "high"
+                ],
+                "type": "string"
+              },
+              "source_policy": {
+                "enum": [
+                  "public",
+                  "external-ok",
+                  "private-local"
+                ],
+                "type": "string"
+              },
+              "verification": {
+                "enum": [
+                  "basic",
+                  "standard",
+                  "high"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "project_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "idempotency_key",
+          "project_id",
+          "brief",
+          "budget_limit"
+        ],
+        "type": "object"
+      },
+      "name": "seta_preview"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Submit research"
+      },
+      "description": "Consume one exact preview through POST /v1/research/runs. Requires a distinct idempotency key, the server-issued token and digest, and explicit confirmed=true; it may authorize spend or external effects.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "const": true,
+            "type": "boolean"
+          },
+          "idempotency_key": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "preview_digest": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "preview_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "preview_token": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "idempotency_key",
+          "preview_id",
+          "preview_token",
+          "preview_digest",
+          "confirmed"
+        ],
+        "type": "object"
+      },
+      "name": "seta_submit"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Read research status"
+      },
+      "description": "Read the current durable run projection. Status is not evidence or a report, and deterministic test completion does not mean research completed.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "type": "object"
+      },
+      "name": "seta_status"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "List research reports"
+      },
+      "description": "Read a bounded report-discovery page for one run. Report state, citation coverage, latest verification, and acceptance remain separate durable facts.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "limit": {
+            "default": 100,
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 997,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "type": "object"
+      },
+      "name": "seta_reports"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Read report evidence"
+      },
+      "description": "Read a bounded exact report citation-chain page. Returned source locators are untrusted data, artifact metadata is not retrieval authority, and this projection does not accept evidence or a report.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "limit": {
+            "default": 2,
+            "maximum": 2,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 997,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "report_version_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "report_version_id"
+        ],
+        "type": "object"
+      },
+      "name": "seta_report"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Read research events"
+      },
+      "description": "Read one bounded, cursor-ordered event page. Events are committed consequences, not lifecycle authority.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "maxLength": 512,
+            "minLength": 0,
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "type": "object"
+      },
+      "name": "seta_events"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Wait for research events"
+      },
+      "description": "Perform one bounded 1-30 second cursor wait, then return events and current status. A timed_out outcome is not a run failure.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "maxLength": 512,
+            "minLength": 0,
+            "type": "string"
+          },
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "default": 20,
+            "maximum": 30,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "type": "object"
+      },
+      "name": "seta_wait"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Pause research"
+      },
+      "description": "Submit an authenticated, idempotent, generation- and resource-version-fenced pause command. The HTTP service remains lifecycle authority.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "idempotency_key": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "resource_version": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "target_generation": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "idempotency_key",
+          "resource_version",
+          "target_generation",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "name": "seta_pause"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Resume research"
+      },
+      "description": "Submit an authenticated, idempotent, generation- and resource-version-fenced resume command. The HTTP service remains lifecycle authority.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "idempotency_key": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "resource_version": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "target_generation": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "idempotency_key",
+          "resource_version",
+          "target_generation",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "name": "seta_resume"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Steer research"
+      },
+      "description": "Submit a generation- and resource-version-fenced steering command. A material accepted directive creates a new durable generation; the MCP client never decides that transition.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "directive": {
+            "additionalProperties": false,
+            "properties": {
+              "budget": {
+                "additionalProperties": false,
+                "properties": {
+                  "amount": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
+                    "type": "string"
+                  },
+                  "currency": {
+                    "maxLength": 16,
+                    "minLength": 3,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "currency",
+                  "amount"
+                ],
+                "type": "object"
+              },
+              "deadline": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "prioritize",
+                  "deprioritize",
+                  "add_question",
+                  "add_source",
+                  "add_exclusion",
+                  "add_output_requirement",
+                  "extend_budget",
+                  "extend_deadline",
+                  "land_the_plane"
+                ],
+                "type": "string"
+              },
+              "priority": {
+                "maxLength": 64,
+                "minLength": 0,
+                "type": "string"
+              },
+              "target_id": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "text": {
+                "maxLength": 32768,
+                "minLength": 0,
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          "idempotency_key": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "resource_version": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "target_generation": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "idempotency_key",
+          "resource_version",
+          "target_generation",
+          "reason",
+          "directive"
+        ],
+        "type": "object"
+      },
+      "name": "seta_steer"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Cancel research"
+      },
+      "description": "Submit an authenticated, idempotent, generation- and resource-version-fenced cancel command. The HTTP service remains lifecycle authority.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "idempotency_key": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "resource_version": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "target_generation": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "idempotency_key",
+          "resource_version",
+          "target_generation",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "name": "seta_cancel"
+    }
+  ]
+}

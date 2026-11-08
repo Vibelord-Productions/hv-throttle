@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "zai",
+    "fidelity": "shaped",
+    "capture": "SHAPED Z.ai 429 body with NO typed code field: the business code exists only as the bracketed [1310][...][request_id] prefix of error.message, the form Z.ai uses in SSE error chunks. 1310 = weekly/monthly limit exhausted (durable). Request id and reset time synthetic. No raw bytes in-repo (operator capture).",
+    "derivation": "docs.z.ai/api-reference/api-code (business-code table, HTTP status per code, and the documented error-body example {\"error\":{\"code\":\"1001\",\"message\":...}}); zai-org/ZCode apps/zcode-cli/packages/adapters/src/model/failure-provider-business-codes.ts (retryable vs terminal mapping per business code) and provider-finish-business-error.ts (bracketed [13xx] message fallback, readBigModelBracketedBusinessCode) (1310 non-retryable; the bracketed form is pinned by ZCode adapters tests runner-provider-business-network.test.ts / failure-classifier.test.ts, e.g. [1302][Rate limit reached for requests][<request_id>])",
+    "needs_operator_capture": true
+  },
+  "kind": "body",
+  "body_file": "429-1310-bracketed-message.body.json"
+}

@@ -1,0 +1,95 @@
+{
+  "schema": "throttle.ingress-manifest",
+  "version": 1,
+  "profile": "dev",
+  "status": "dev-profile planning numbers; NOT measured, NOT reference-machine qualified; until measured the body cap (100 MiB, the former flat constant) and the per-principal byte share (the whole budget) keep classic serving behaviour",
+  "owner": "Throttle edge (classic and RC share edge_runtime::serve); Lanes 2.0 plan lane D4, TI INT-09, BEY-6988",
+  "source": "src/ingress_manifest.rs IngressManifest::dev_profile (the [server.ingress] defaults)",
+  "config_table": "[server.ingress]",
+  "enforcement": {
+    "max_connections": "per provider listener, raised to the pool's max_in_flight + queue_capacity plus essential_reserve_streams (IngressManifest::connection_bound); request_lifecycle::serve holds one slot per connection, closes a connection with no complete request head within 60 s (silent before its first byte, slow headers, idle keep-alive), and answers a socket accepted at the bound 503 ingress_connections_saturated before closing it (at most 64 at once; past that the kernel backlog holds further sockets)",
+    "request_streams": "per process (one governor per proxy::Runtime); held from admission until the response body completes or is dropped; max_request_streams and max_streams_per_principal are raised to the served pools' own outstanding bounds (per pool max_in_flight + queue_capacity, registered at app build: general = max(configured, sum), per principal = max(configured, sum + essential_reserve_streams), because one credential such as the remote key can feed every pool) so ingress never refuses what a pool would park",
+    "bytes": "declared Content-Length reserved before reading; chunked/unknown lengths charged per received frame before retention; multi-frame join overlap reserved before allocation; parse tree reserved at its structural bound (parse_tree_bound: array slots x3 Values, one map node per non-empty object, a per-entry node share, string bytes plus 3x the longest string or token for the parser's doubling scratch buffer), floored at parse_expansion_factor x body, before parsing; a bound that can never fit the byte budget is refused 413 ingress_parse_too_large",
+    "release": "stream and body charges on response-body completion or drop, refusal, disconnect, timeout; the tree reservation when the serve loop drops the parsed tree; a timed-out parse keeps its worker permit, the body bytes it reads and its tree reservation until the blocking parse ends",
+    "order": "every bound is judged before provider admission, account selection and upstream contact; provider fairness and wait semantics remain a separate admission layer"
+  },
+  "values": {
+    "max_connections": 1024,
+    "max_request_streams": 512,
+    "max_streams_per_principal": 256,
+    "max_inflight_bodies": 128,
+    "max_body_bytes": 104857600,
+    "max_retained_bytes": 1073741824,
+    "max_retained_bytes_per_principal": 1073741824,
+    "parse_expansion_factor": 1,
+    "inline_parse_max_bytes": 262144,
+    "parse_workers": 4,
+    "parse_queue": 64,
+    "body_read_timeout_ms": 120000,
+    "parse_timeout_ms": 10000,
+    "essential_reserve_streams": 16,
+    "essential_reserve_bytes": 16777216,
+    "retry_after_secs": 2
+  },
+  "principal": "sha256:<hex> of the credential the listener's authentication ACCEPTED (never a separate header parse; on a local_open listener only the pool's managed token is recognized); requests without one share the principal \"anonymous\"",
+  "essential_requests": "GET requests and */count_tokens may use the essential reserve",
+  "refusals": [
+    {
+      "status": 503,
+      "code": "ingress_streams_saturated",
+      "retryable": true
+    },
+    {
+      "status": 503,
+      "code": "ingress_principal_share",
+      "retryable": true
+    },
+    {
+      "status": 503,
+      "code": "ingress_bodies_saturated",
+      "retryable": true
+    },
+    {
+      "status": 503,
+      "code": "ingress_bytes_saturated",
+      "retryable": true
+    },
+    {
+      "status": 413,
+      "code": "ingress_body_too_large",
+      "retryable": false
+    },
+    {
+      "status": 408,
+      "code": "ingress_body_timeout",
+      "retryable": true
+    },
+    {
+      "status": 503,
+      "code": "ingress_parse_saturated",
+      "retryable": true
+    },
+    {
+      "status": 503,
+      "code": "ingress_parse_timeout",
+      "retryable": true
+    },
+    {
+      "status": 413,
+      "code": "ingress_parse_too_large",
+      "retryable": false
+    },
+    {
+      "status": 503,
+      "code": "ingress_connections_saturated",
+      "retryable": true
+    }
+  ],
+  "not_covered": [
+    "result/stream buffers on the response side (owned by the forwarder's existing bounds, e.g. RESERVED_RESPONSE_BODY_LIMIT, MAX_REQUEST_BODY for 400/403 classification reads)",
+    "the control listener and Shannon gateway connection counts (not provider ingress)",
+    "a separately qualified Lanes host ingress manifest (RT section 10/14.2, lane G2)"
+  ],
+  "qualification": "fixture proofs only: tests/proxy_ingress_manifest.rs (QI-08) and ingress_manifest unit tests; the 32/128/512-lane measured plateau is a later M0/G2 receipt",
+  "compatibility": "/v1/chat/completions parses through the governor, reserves its translated tree, charges its serialized bytes per capacity step, and its in-process re-entry adopts the outer charge (one stream per client request)"
+}

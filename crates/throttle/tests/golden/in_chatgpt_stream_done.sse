@@ -1,0 +1,5 @@
+data: {"message":{"content":{"parts":["Hi"]}}}
+
+data: {"message":{"content":{"parts":["Hi there"]}}}
+
+data: [DONE]

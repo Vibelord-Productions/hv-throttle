@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "codex",
+    "fidelity": "reconstructed",
+    "capture": "Terminal with usage OMITTED entirely: completeness must be Absent, never a numeric zero (\u00a73.1.13).",
+    "derivation": "src/quota.rs streaming_usage_is_definitive_only_after_provider_terminal absent-arm literal",
+    "needs_operator_capture": true
+  },
+  "kind": "sse",
+  "sse_file": "sse-usage-omitted.sse"
+}

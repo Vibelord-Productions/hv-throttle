@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "zai",
+    "fidelity": "shaped",
+    "capture": "SHAPED HTTP-200 body of GET https://api.z.ai/api/monitor/usage/quota/limit for a personal GLM Coding Plan key: envelope {code:200,msg,success:true,data:{level,limits[]}} with a TOKENS_LIMIT 5-hour entry (unit 3, number 5, percentage 42), a TOKENS_LIMIT weekly entry (unit 6, percentage 17) and a TIME_LIMIT monthly MCP-tool entry (unit 5) that must be ignored. nextResetTime values are epoch MILLISECONDS (2026-10-16T21:41:12Z, 2026-10-20T00:00:00Z, 2026-11-01T00:00:00Z). No raw bytes in-repo; a real capture needs the operator's key.",
+    "derivation": "zai-org/ZCode packages/services/src/usage-stats/providers/bigmodelUsageQuotaProvider.ts (GET /api/monitor/usage/quota/limit, raw-key authorization header, isSuccessfulBigModelEnvelope) + bigmodelUsageQuotaMapper.ts (BigModelUsageQuotaEnvelope / limit field names) + packages/ui/src/lib/codingPlanQuotaPresentation.ts (TOKENS_LIMIT|CREDIT_LIMIT, unit 3 number 5 = 5h, unit 6 = weekly) + packages/ui/test/modelProviderCodingPlan.test.ts (TOKENS_LIMIT / TIME_LIMIT entry shapes)",
+    "needs_operator_capture": true
+  },
+  "kind": "body",
+  "body_file": "quota-limit-success.body.json"
+}

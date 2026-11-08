@@ -1,0 +1,437 @@
+{
+  "accounts": [
+    {
+      "coolNote": null,
+      "glyph": "Ok",
+      "inFlight": 2,
+      "name": "claude-a",
+      "paidLane": false,
+      "quarantineNote": null,
+      "rpm": 6.0,
+      "spendDisplay": null,
+      "subscription": true
+    },
+    {
+      "coolNote": "quota reset 1d11h",
+      "glyph": "Cooling",
+      "inFlight": 0,
+      "name": "claude-cool",
+      "paidLane": false,
+      "quarantineNote": null,
+      "rpm": null,
+      "spendDisplay": null,
+      "subscription": true
+    },
+    {
+      "coolNote": "burst→ 3s",
+      "glyph": "Cooling",
+      "inFlight": 0,
+      "name": "claude-burst",
+      "paidLane": false,
+      "quarantineNote": null,
+      "rpm": null,
+      "spendDisplay": null,
+      "subscription": true
+    },
+    {
+      "coolNote": null,
+      "glyph": "Failed",
+      "inFlight": 0,
+      "name": "claude-quarantined",
+      "paidLane": false,
+      "quarantineNote": "invalid_grant · quarantined 10m",
+      "rpm": null,
+      "spendDisplay": null,
+      "subscription": true
+    },
+    {
+      "coolNote": null,
+      "glyph": "Paid",
+      "inFlight": 4,
+      "name": "claude-api",
+      "paidLane": true,
+      "quarantineNote": null,
+      "rpm": 9.0,
+      "spendDisplay": "$3.10 today · $496 left",
+      "subscription": false
+    }
+  ],
+  "events": [
+    {
+      "level": "warn",
+      "msg": "cooldown · subscription · claude-cool cooling",
+      "scope": "claude",
+      "tsMs": 1789999990000
+    },
+    {
+      "level": "error",
+      "msg": "budget · paid · 50% committed",
+      "scope": "fleet",
+      "tsMs": 1789999995000
+    },
+    {
+      "level": "info",
+      "msg": "phase · subscription · steady",
+      "scope": "codex",
+      "tsMs": 1789999980000
+    }
+  ],
+  "sessions": [
+    {
+      "agent": "explore-a3f",
+      "display": "wt/s1",
+      "key": "k-fast",
+      "model": "fable-5",
+      "pool": "claude",
+      "reqCount": 12,
+      "state": "Ok",
+      "tokPerMin": 9000.0,
+      "usdPerHour": 0.0
+    },
+    {
+      "agent": "",
+      "display": "(untraced)",
+      "key": "k-codex",
+      "model": "gpt-5-codex",
+      "pool": "codex",
+      "reqCount": 2,
+      "state": "Ok",
+      "tokPerMin": 700.0,
+      "usdPerHour": 0.0
+    },
+    {
+      "agent": "",
+      "display": "01234567",
+      "key": "k-down",
+      "model": "opus-4-8",
+      "pool": "claude",
+      "reqCount": 4,
+      "state": "Down",
+      "tokPerMin": 500.0,
+      "usdPerHour": 1.5
+    },
+    {
+      "agent": "main",
+      "display": "wt/s2",
+      "key": "k-slow",
+      "model": "fable-5",
+      "pool": "claude",
+      "reqCount": 3,
+      "state": "Clf",
+      "tokPerMin": 50.0,
+      "usdPerHour": 0.0
+    }
+  ],
+  "snapshot": {
+    "event_cursor": "e:14",
+    "events": [
+      {
+        "at_ms": 1789999990000,
+        "cursor": 13,
+        "kind": "cooldown",
+        "lane": "subscription",
+        "level": "warn",
+        "message": "claude-cool cooling",
+        "pool": "claude"
+      },
+      {
+        "at_ms": 1789999995000,
+        "cursor": 14,
+        "kind": "budget",
+        "lane": "paid",
+        "level": "error",
+        "message": "50% committed",
+        "pool": ""
+      },
+      {
+        "at_ms": 1789999980000,
+        "cursor": 12,
+        "kind": "phase",
+        "lane": "subscription",
+        "level": "notice",
+        "message": "steady",
+        "pool": "codex"
+      }
+    ],
+    "generated_ms": 1790000000000,
+    "history_window": "1h",
+    "pools": {
+      "claude": {
+        "pool": "claude",
+        "sessions": {
+          "now_ms": 1790000000000,
+          "pool": "claude",
+          "sessions": [
+            {
+              "account": "claude-a",
+              "agent_id": "",
+              "classifier_count": 3,
+              "downgraded_5m": 0,
+              "key": "k-slow",
+              "last_ts_ms": 1790000000000,
+              "model": "claude-fable-5",
+              "paid_count": 0,
+              "req_count": 3,
+              "session_id": "s2",
+              "tok_per_min": 50.0,
+              "trace": "host/wt/s2/main",
+              "usd_per_hour": 0.0
+            },
+            {
+              "account": "claude-a",
+              "agent_id": "explore-a3f",
+              "classifier_count": 0,
+              "downgraded_5m": 0,
+              "key": "k-fast",
+              "last_ts_ms": 1790000000000,
+              "model": "claude-fable-5",
+              "paid_count": 0,
+              "req_count": 12,
+              "session_id": "s1",
+              "tok_per_min": 9000.0,
+              "trace": "host/wt/s1/main",
+              "usd_per_hour": 0.0
+            },
+            {
+              "account": "claude-api",
+              "agent_id": "",
+              "classifier_count": 0,
+              "downgraded_5m": 1,
+              "key": "k-down",
+              "last_ts_ms": 1790000000000,
+              "model": "claude-opus-4-8-20250915",
+              "paid_count": 4,
+              "req_count": 4,
+              "session_id": "0123456789abcdef",
+              "tok_per_min": 500.0,
+              "trace": "",
+              "usd_per_hour": 1.5
+            }
+          ]
+        },
+        "status": {
+          "accounts": [
+            {
+              "admission": {
+                "in_flight": 2,
+                "limit": 4.0,
+                "recent_429": 0.0,
+                "rpm": 6.0
+              },
+              "available": true,
+              "name": "claude-a",
+              "provider": "anthropic",
+              "rate_limit": {
+                "reset_5h": 1790003600,
+                "reset_7d": 1790400000,
+                "updated_ms": 1789999900000,
+                "utilization_5h": 0.42,
+                "utilization_7d": 0.61
+              },
+              "status": "available"
+            },
+            {
+              "available": false,
+              "cooldown_until_ms": 1790000003000,
+              "exhaustion_reset": 1790126000,
+              "name": "claude-cool",
+              "provider": "anthropic",
+              "quota_exhausted": true,
+              "status": "exhausted"
+            },
+            {
+              "available": false,
+              "cooldown_until_ms": 1790000003000,
+              "name": "claude-burst",
+              "provider": "anthropic",
+              "status": "cooling"
+            },
+            {
+              "auth_failed": true,
+              "available": false,
+              "name": "claude-quarantined",
+              "provider": "anthropic",
+              "quarantine_until_ms": 1790000600000,
+              "status": "reauth_required"
+            },
+            {
+              "admission": {
+                "in_flight": 4,
+                "limit": 4.0,
+                "recent_429": 0.0,
+                "rpm": 9.0
+              },
+              "available": true,
+              "name": "claude-api",
+              "provider": "anthropic-api",
+              "status": "available"
+            }
+          ],
+          "apparent_free": 2,
+          "effective_free": 2,
+          "overflow": {
+            "account": "claude-api",
+            "budget_alert_level_pct": 50,
+            "daily_budget_usd": 500.0,
+            "enabled": true,
+            "reserved_today_usd": 0.85,
+            "spend_today_usd": 3.1
+          },
+          "pool": "claude",
+          "pressure": {
+            "in_flight": 1,
+            "max_in_flight": 8,
+            "overflow_in_flight": 0,
+            "overflow_max_in_flight": 2,
+            "phase": "steady",
+            "pressure": 0.2,
+            "queue_depth": 0,
+            "spill_fraction": 0.0
+          },
+          "recent_requests": [],
+          "savings": {
+            "today_cost_usd": 100.0,
+            "today_paid_usd": 10.0,
+            "week_paid_usd": 50.0
+          },
+          "started_ms": 1789900000000,
+          "version": "0.6.48"
+        },
+        "throughput_1h": {
+          "bucket_secs": 60,
+          "buckets": [
+            {
+              "attempts": 10,
+              "n429": 1,
+              "sub_cache_in": 1500,
+              "sub_in": 1000,
+              "sub_out": 500,
+              "ts": 1789999860
+            },
+            {
+              "paid_cache_in": 500,
+              "paid_in": 400,
+              "paid_out": 100,
+              "sub_cache_in": 3000,
+              "sub_in": 2000,
+              "sub_out": 1000,
+              "ts": 1789999920
+            }
+          ],
+          "now_ms": 1790000000000,
+          "pool": "claude",
+          "totals": {
+            "attempts": 10,
+            "n429": 1,
+            "paid_cache_in": 500,
+            "paid_in": 400,
+            "paid_out": 100,
+            "paid_usd": 0.25,
+            "sub_cache_in": 4500,
+            "sub_in": 3000,
+            "sub_out": 1500,
+            "ts": 0
+          },
+          "window_secs": 3600
+        }
+      },
+      "codex": {
+        "pool": "codex",
+        "sessions": {
+          "now_ms": 1790000000000,
+          "pool": "codex",
+          "sessions": [
+            {
+              "account": "codex-a",
+              "agent_id": "",
+              "classifier_count": 0,
+              "downgraded_5m": 0,
+              "key": "k-codex",
+              "last_ts_ms": 1790000000000,
+              "model": "gpt-5-codex",
+              "paid_count": 0,
+              "req_count": 2,
+              "session_id": "",
+              "tok_per_min": 700.0,
+              "trace": "",
+              "usd_per_hour": 0.0
+            }
+          ]
+        },
+        "status": {
+          "accounts": [
+            {
+              "available": true,
+              "name": "codex-a",
+              "provider": "openai",
+              "status": "available"
+            }
+          ],
+          "apparent_free": 1,
+          "effective_free": 1,
+          "pool": "codex",
+          "pressure": {
+            "in_flight": 1,
+            "max_in_flight": 8,
+            "overflow_in_flight": 0,
+            "overflow_max_in_flight": 2,
+            "phase": "steady",
+            "pressure": 0.2,
+            "queue_depth": 0,
+            "spill_fraction": 0.0
+          },
+          "recent_requests": [],
+          "savings": {
+            "today_cost_usd": 100.0,
+            "today_paid_usd": 10.0,
+            "week_paid_usd": 50.0
+          },
+          "started_ms": 1789900000000,
+          "version": "0.6.48"
+        },
+        "throughput_1h": {
+          "bucket_secs": 60,
+          "buckets": [],
+          "now_ms": 1790000000000,
+          "pool": "codex",
+          "totals": {
+            "attempts": 30,
+            "paid_reqs": 0,
+            "reqs": 30,
+            "ts": 0
+          },
+          "window_secs": 3600
+        }
+      }
+    },
+    "schema": "throttle.fleet.v1",
+    "snapshot_id": "parity-tabs-mixed",
+    "version": 1
+  },
+  "traffic_1h": {
+    "buckets": [
+      {
+        "paidTok": 0,
+        "r429Rate": 0.1,
+        "subTok": 3000,
+        "ts": 1789999860
+      },
+      {
+        "paidTok": 1000,
+        "r429Rate": 0.0,
+        "subTok": 6000,
+        "ts": 1789999920
+      }
+    ],
+    "peakAtMs": 1789999920000,
+    "peakTokMin": 7000.0,
+    "totals": {
+      "paidTok": 1000,
+      "paidUsd": 0.25,
+      "r429Rate": 0.1,
+      "subTok": 9000,
+      "tok": 10000
+    },
+    "window": "1h"
+  }
+}

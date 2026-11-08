@@ -1,0 +1,47 @@
+{
+  "source": "https://github.com/modelcontextprotocol/modelcontextprotocol",
+  "source_commit": "b25c0874bf0ba699a58e21ef06f659d839659de3",
+  "recorded_at": "2026-08-11",
+  "revisions": [
+    {
+      "revision": "2026-07-28",
+      "schema_path": "schema/2026-07-28/schema.json",
+      "git_blob_sha1": "213c58f6d9a1c2ce6ad055afe90bbdb095a29ee8",
+      "schema_sha256": "ef70b61f99b6d2e5e3b46863822eab08dff6a45bedc7a08914e0e5b133f40203",
+      "schema_bytes": 181474,
+      "lifecycle": "server/discover",
+      "cacheable_results": true,
+      "input_required_results": true
+    },
+    {
+      "revision": "2025-11-25",
+      "schema_path": "schema/2025-11-25/schema.json",
+      "git_blob_sha1": "c722dd45ba83610bec2b3f576a7658d5d6dc1553",
+      "schema_sha256": "268a5f82ba70fd7e4b6dc4aa1e64f116f74b4d0edcb69dc046829c79dd4e97e7",
+      "schema_bytes": 174323,
+      "lifecycle": "initialize",
+      "cacheable_results": false,
+      "input_required_results": false
+    },
+    {
+      "revision": "2025-06-18",
+      "schema_path": "schema/2025-06-18/schema.json",
+      "git_blob_sha1": "15c5d5127a247189918a7d4da6c3dec929b75130",
+      "schema_sha256": "af845e7e5b9d27107d1690f0936022546177a1403e63ffb11470135b296a2e01",
+      "schema_bytes": 108234,
+      "lifecycle": "initialize",
+      "cacheable_results": false,
+      "input_required_results": false
+    },
+    {
+      "revision": "2024-11-05",
+      "schema_path": "schema/2024-11-05/schema.json",
+      "git_blob_sha1": "97a92f0cc292ed4c602f4ee121732cc8ad3be973",
+      "schema_sha256": "61cea2392d4f284092d09bc84b9ac488c0d5618ac2b38a56942fc5b99fd960ce",
+      "schema_bytes": 87877,
+      "lifecycle": "initialize",
+      "cacheable_results": false,
+      "input_required_results": false
+    }
+  ]
+}

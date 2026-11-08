@@ -1,0 +1,56 @@
+{
+  "_meta": {
+    "harness": "opencode",
+    "clientVersion": "1.2.27",
+    "capturedAt": "2026-08-14",
+    "method": "curl -N against the running 'opencode serve' (127.0.0.1:4517) on BOTH SSE endpoints before POSTing /session: GET /event?directory=<work> (instance-scoped) and GET /global/event (global). Frames recorded verbatim from the text/event-stream 'data:' lines. Both endpoints exist at 1.2.27; both open with a server.connected frame and heartbeat every 10s.",
+    "redactions": [
+      "absolute scratch paths rewritten to /tmp/throttle-sr0-spike/* (capture-host worktree path embedded the retired pre-fork project identity; structure preserved)"
+    ]
+  },
+  "hookEnv": {
+    "TMUX": true,
+    "TMUX_PANE": true
+  },
+  "event": {
+    "type": "session.created",
+    "properties": {
+      "info": {
+        "id": "ses_ffeaa737cffeEfu7I1zYvLhy2P",
+        "slug": "jolly-cactus",
+        "version": "1.2.27",
+        "projectID": "global",
+        "directory": "/tmp/throttle-sr0-spike/opencode/work",
+        "title": "throttle-sr0-spike",
+        "time": {
+          "created": 1786728778883,
+          "updated": 1786728778883
+        }
+      }
+    }
+  },
+  "globalEvent": {
+    "directory": "/tmp/throttle-sr0-spike/opencode/work",
+    "payload": {
+      "type": "session.created",
+      "properties": {
+        "info": {
+          "id": "ses_ffeaa737cffeEfu7I1zYvLhy2P",
+          "slug": "jolly-cactus",
+          "version": "1.2.27",
+          "projectID": "global",
+          "directory": "/tmp/throttle-sr0-spike/opencode/work",
+          "title": "throttle-sr0-spike",
+          "time": {
+            "created": 1786728778883,
+            "updated": 1786728778883
+          }
+        }
+      }
+    }
+  },
+  "sseEndpoints": {
+    "/event": "EXISTS at 1.2.27; instance-scoped (directory from ?directory= or x-opencode-directory header, else serve cwd); frames are bare {type, properties}",
+    "/global/event": "EXISTS at 1.2.27; frames are enveloped {directory, payload: {type, properties}}"
+  }
+}

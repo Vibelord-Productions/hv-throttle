@@ -1,0 +1,45 @@
+{
+  "provenance": {
+    "provider": "codex",
+    "fidelity": "reconstructed",
+    "capture": "Both declared-duration windows on one response: the D4 window-omission merge detector's seed record (a later single-window transport must not erase the other window's meter).",
+    "derivation": "Header names from upstream openai/codex (codex-rs/codex-api/src/api_bridge.rs; tui/src/chatwidget/rate_limits.rs) as documented in src/provider/ratelimit.rs doc comments; values self-consistent synthetic. No raw Codex response bytes exist in-repo.",
+    "needs_operator_capture": true
+  },
+  "kind": "headers",
+  "gate": {
+    "now_ms": 1755000000000
+  },
+  "headers": [
+    {
+      "name": "x-codex-primary-used-percent",
+      "value": "40",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-primary-window-minutes",
+      "value": "240",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-primary-reset-at",
+      "value": "1755016000",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-secondary-used-percent",
+      "value": "80",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-secondary-window-minutes",
+      "value": "4320",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-secondary-reset-at",
+      "value": "1755300000",
+      "role": "parsed"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "codex",
+    "fidelity": "reconstructed",
+    "capture": "ChatGPT Pro single-window stream shape measured 2026-08-12: a codex.rate_limits event carrying only the primary window with secondary: null. The D4 detector input: ingesting it must not erase the stored secondary meter.",
+    "derivation": "Framing identical to the sibling captures; the weekly-primary/secondary:null shape from the 2026-08-12 six-account incident record (src/provider/ratelimit.rs doc comments)",
+    "needs_operator_capture": true
+  },
+  "kind": "sse",
+  "sse_file": "sse-rate-limits-primary-only.sse"
+}

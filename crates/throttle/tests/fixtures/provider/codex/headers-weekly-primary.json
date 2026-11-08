@@ -1,0 +1,30 @@
+{
+  "provenance": {
+    "provider": "codex",
+    "fidelity": "reconstructed",
+    "capture": "ChatGPT Pro shape measured 2026-08-12: a WEEKLY window in the primary position with no secondary and no reached-type; the declared duration must slot it long (DEF-528) and the 100% meter alone must never bench (DEF-527).",
+    "derivation": "Header names from upstream openai/codex (codex-rs/codex-api/src/api_bridge.rs 429 branch; tui/src/chatwidget/rate_limits.rs window buckets) as documented in src/provider/ratelimit.rs doc comments; values self-consistent synthetic. No raw Codex response bytes exist in-repo.",
+    "needs_operator_capture": true
+  },
+  "kind": "headers",
+  "gate": {
+    "now_ms": 1755000000000
+  },
+  "headers": [
+    {
+      "name": "x-codex-primary-used-percent",
+      "value": "100",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-primary-window-minutes",
+      "value": "10080",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-primary-reset-at",
+      "value": "1755600000",
+      "role": "parsed"
+    }
+  ]
+}

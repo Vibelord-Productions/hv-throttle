@@ -1,0 +1,22 @@
+{
+  "incident": "2026-07-16-storm",
+  "accounts": 13,
+  "roots": 2,
+  "request_deadline_ms": 200,
+  "park_budget_ms": 4000,
+  "upstream_script": [
+    {
+      "match": "all",
+      "status": 429,
+      "retry_after_s": 1,
+      "body": "json_error",
+      "headers": { "anthropic-ratelimit-unified-status": "allowed" }
+    }
+  ],
+  "expected_shape": {
+    "client_error_status": 429,
+    "min_total_attempts": 20,
+    "completions": 0,
+    "note": "2 roots each sweep all 13 lanes per wake (~26-27 upstream attempts observed) for 2 client intents; the floor sits below the observed single-wake amplification for headroom and well above the Phase 1 target bound of 16 (roots * max_upstream_attempts). The real storm reached ~500 attempts / 499 429s / 0 completions"
+  }
+}

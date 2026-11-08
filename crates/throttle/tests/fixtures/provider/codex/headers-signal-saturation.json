@@ -1,0 +1,35 @@
+{
+  "provenance": {
+    "provider": "codex",
+    "fidelity": "reconstructed",
+    "capture": "Typed limit signal + saturated window conjunction (DEF-527): a recognized x-codex-rate-limit-reached-type with a 100% meter benches exactly that window.",
+    "derivation": "Header names from upstream openai/codex (codex-rs/codex-api/src/api_bridge.rs 429 branch; tui/src/chatwidget/rate_limits.rs window buckets) as documented in src/provider/ratelimit.rs doc comments; values self-consistent synthetic. No raw Codex response bytes exist in-repo.",
+    "needs_operator_capture": true
+  },
+  "kind": "headers",
+  "gate": {
+    "now_ms": 1755000000000
+  },
+  "headers": [
+    {
+      "name": "x-codex-primary-used-percent",
+      "value": "100",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-primary-window-minutes",
+      "value": "480",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-primary-reset-at",
+      "value": "1755010000",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-rate-limit-reached-type",
+      "value": "workspace_owner_usage_limit_reached",
+      "role": "parsed"
+    }
+  ]
+}

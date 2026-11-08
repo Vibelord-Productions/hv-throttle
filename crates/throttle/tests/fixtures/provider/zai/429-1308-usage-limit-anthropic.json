@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "zai",
+    "fidelity": "shaped",
+    "capture": "SHAPED Z.ai 429 body on the Anthropic wire (api.z.ai/api/anthropic): business code 1308 'Usage limit reached' (5-hour window spent) carried as the Anthropic error.type, as the Throttle zai listener's upstream sends it. No raw Z.ai bytes exist in-repo; a real capture needs an exhausted GLM Coding Plan key (operator). Message wording from the documented 1308 row with the {number}/{unit}/{next_flush_time} placeholders filled synthetically. Durable: the account is benched until the polled reset.",
+    "derivation": "docs.z.ai/api-reference/api-code (business-code table, HTTP status per code, and the documented error-body example {\"error\":{\"code\":\"1001\",\"message\":...}}); zai-org/ZCode apps/zcode-cli/packages/adapters/src/model/failure-provider-business-codes.ts (retryable vs terminal mapping per business code) and provider-finish-business-error.ts (bracketed [13xx] message fallback, readBigModelBracketedBusinessCode) (1308 non-retryable rate limit); Anthropic Messages error shape {error:{type,message}} with the business code as type (the Anthropic-wire form of the documented error body)",
+    "needs_operator_capture": true
+  },
+  "kind": "body",
+  "body_file": "429-1308-usage-limit-anthropic.body.json"
+}

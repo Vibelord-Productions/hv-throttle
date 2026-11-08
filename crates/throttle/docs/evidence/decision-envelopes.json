@@ -1,0 +1,491 @@
+{
+  "d3_queue_first_token": {
+    "load_client_timeout_ms": {
+      "basis": "configured tests/support/loadgen.rs request timeout; a client setting, not a measured failure boundary",
+      "mock_closed_loop": 150000
+    },
+    "measured_steady_latency_ms": {
+      "client_errors": 0,
+      "derived_upstream_ttfb_ms": 5,
+      "max_ok_latency": 56948,
+      "ok": 130,
+      "other_errors": 0,
+      "p50": 12873,
+      "p95": 38350,
+      "p99": 55153,
+      "sent": 130,
+      "ttfb_p95": 38317
+    },
+    "per_tier_targets_ms": {
+      "autoswarm": {
+        "basis": "[OPERATOR-GATED] mock cohort has no tier separation; inherits the measured best_effort value only as a conservative bound",
+        "first_token_p95": 38317,
+        "measured": false,
+        "queue_p95": 38312
+      },
+      "best_effort": {
+        "basis": "measured: shaped-loopback mock/debug first-token p95; derived queue p95 subtracts the configured 5 ms upstream TTFB",
+        "first_token_p95": 38317,
+        "measured": true,
+        "queue_p95": 38312
+      },
+      "priority_sessions": {
+        "basis": "[OPERATOR-GATED] mock cohort has no tier separation; inherits the measured best_effort value only as a conservative bound",
+        "first_token_p95": 38317,
+        "measured": false,
+        "queue_p95": 38312
+      }
+    },
+    "queue_hold_max_basis": "default configured queue_wait_ms",
+    "queue_hold_max_ms": 90000
+  },
+  "d3_retry_after": {
+    "client_honors_retry_after": {
+      "claude_cli": "unknown [OPERATOR-GATED]",
+      "codex_cli": "unknown [OPERATOR-GATED]",
+      "mock_closed_loop": "by-construction — NOT evidence; the upstream timestamps above are the oracle"
+    },
+    "deviation_note": "MEASURED legacy-actuator deviation: independently parked requests can attempt after the mock begins emitting an earlier 429 body but inside that response's Retry-After; recorded rather than hidden by tolerance.",
+    "full_drain_conservation": {
+      "basis": "distinct later incident/full-drain conservation window; includes the independent tail attempt/terminal and every cohort client terminal plus causal upstream attempt",
+      "client_429": 13,
+      "client_futures_active_at_close": 0,
+      "client_terminals": 13,
+      "cohort_first_requests_active_at_close": 0,
+      "measured_attempts": 31,
+      "measured_window_ms": 91185,
+      "response_429_body_emissions": 31,
+      "tail_terminal": {
+        "retry_after_ms": 5000,
+        "status": 429
+      },
+      "window_closed_ms": 163608,
+      "window_started_ms": 72423
+    },
+    "honest_429_always_carries_retry_after": true,
+    "honest_429_basis": "measured: 13 client-facing 429s across the cohort plus independent tail terminal, all 13 carried Retry-After",
+    "measured_client_429": {
+      "total": 13,
+      "values_ms": [
+        5000,
+        5000,
+        5000,
+        5000,
+        5000,
+        5000,
+        5000,
+        5000,
+        5000,
+        5000,
+        5000,
+        5000,
+        5000
+      ],
+      "with_retry_after": 13
+    },
+    "measured_client_incident": {
+      "client_errors": 13,
+      "ok": 0,
+      "other_errors": 0,
+      "sent": 13
+    },
+    "measured_client_retry_after_ms": 5000,
+    "measured_min_post_429_emission_gap_ms": 0,
+    "measured_upstream_quiet_after_429_ms": 3001,
+    "measured_upstream_retry_after_ms": 3000,
+    "post_429_emission_oracle": {
+      "ordering": "same-bearer upstream attempt and first-429-body-emission causal sequence",
+      "post_emission_attempts": 30,
+      "post_emission_events": [
+        {
+          "gap_ms": 13,
+          "later_attempt_causal_seq": 134,
+          "later_attempt_ms": 73697,
+          "prior_429_response_causal_seq": 133,
+          "prior_429_response_emitted_ms": 73684,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 1,
+          "later_attempt_causal_seq": 136,
+          "later_attempt_ms": 73698,
+          "prior_429_response_causal_seq": 135,
+          "prior_429_response_emitted_ms": 73697,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 0,
+          "later_attempt_causal_seq": 138,
+          "later_attempt_ms": 73698,
+          "prior_429_response_causal_seq": 137,
+          "prior_429_response_emitted_ms": 73698,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 0,
+          "later_attempt_causal_seq": 140,
+          "later_attempt_ms": 73698,
+          "prior_429_response_causal_seq": 139,
+          "prior_429_response_emitted_ms": 73698,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 0,
+          "later_attempt_causal_seq": 142,
+          "later_attempt_ms": 73699,
+          "prior_429_response_causal_seq": 141,
+          "prior_429_response_emitted_ms": 73699,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 4935,
+          "later_attempt_causal_seq": 144,
+          "later_attempt_ms": 78635,
+          "prior_429_response_causal_seq": 143,
+          "prior_429_response_emitted_ms": 73700,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 0,
+          "later_attempt_causal_seq": 146,
+          "later_attempt_ms": 78636,
+          "prior_429_response_causal_seq": 145,
+          "prior_429_response_emitted_ms": 78636,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 281,
+          "later_attempt_causal_seq": 148,
+          "later_attempt_ms": 78917,
+          "prior_429_response_causal_seq": 147,
+          "prior_429_response_emitted_ms": 78636,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 0,
+          "later_attempt_causal_seq": 150,
+          "later_attempt_ms": 78917,
+          "prior_429_response_causal_seq": 149,
+          "prior_429_response_emitted_ms": 78917,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 1,
+          "later_attempt_causal_seq": 152,
+          "later_attempt_ms": 78918,
+          "prior_429_response_causal_seq": 151,
+          "prior_429_response_emitted_ms": 78917,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 712,
+          "later_attempt_causal_seq": 154,
+          "later_attempt_ms": 79630,
+          "prior_429_response_causal_seq": 153,
+          "prior_429_response_emitted_ms": 78918,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 712,
+          "later_attempt_causal_seq": 155,
+          "later_attempt_ms": 79630,
+          "prior_429_response_causal_seq": 153,
+          "prior_429_response_emitted_ms": 78918,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 2936,
+          "later_attempt_causal_seq": 158,
+          "later_attempt_ms": 82567,
+          "prior_429_response_causal_seq": 157,
+          "prior_429_response_emitted_ms": 79631,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 864,
+          "later_attempt_causal_seq": 160,
+          "later_attempt_ms": 83431,
+          "prior_429_response_causal_seq": 159,
+          "prior_429_response_emitted_ms": 82567,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 798,
+          "later_attempt_causal_seq": 162,
+          "later_attempt_ms": 84229,
+          "prior_429_response_causal_seq": 161,
+          "prior_429_response_emitted_ms": 83431,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 4466,
+          "later_attempt_causal_seq": 164,
+          "later_attempt_ms": 88696,
+          "prior_429_response_causal_seq": 163,
+          "prior_429_response_emitted_ms": 84230,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 1665,
+          "later_attempt_causal_seq": 166,
+          "later_attempt_ms": 90361,
+          "prior_429_response_causal_seq": 165,
+          "prior_429_response_emitted_ms": 88696,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 1385,
+          "later_attempt_causal_seq": 168,
+          "later_attempt_ms": 91746,
+          "prior_429_response_causal_seq": 167,
+          "prior_429_response_emitted_ms": 90361,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 7339,
+          "later_attempt_causal_seq": 170,
+          "later_attempt_ms": 99085,
+          "prior_429_response_causal_seq": 169,
+          "prior_429_response_emitted_ms": 91746,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 1608,
+          "later_attempt_causal_seq": 172,
+          "later_attempt_ms": 100693,
+          "prior_429_response_causal_seq": 171,
+          "prior_429_response_emitted_ms": 99085,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 867,
+          "later_attempt_causal_seq": 174,
+          "later_attempt_ms": 101560,
+          "prior_429_response_causal_seq": 173,
+          "prior_429_response_emitted_ms": 100693,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 11301,
+          "later_attempt_causal_seq": 176,
+          "later_attempt_ms": 112861,
+          "prior_429_response_causal_seq": 175,
+          "prior_429_response_emitted_ms": 101560,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 1762,
+          "later_attempt_causal_seq": 178,
+          "later_attempt_ms": 114623,
+          "prior_429_response_causal_seq": 177,
+          "prior_429_response_emitted_ms": 112861,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 294,
+          "later_attempt_causal_seq": 180,
+          "later_attempt_ms": 114917,
+          "prior_429_response_causal_seq": 179,
+          "prior_429_response_emitted_ms": 114623,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 15246,
+          "later_attempt_causal_seq": 182,
+          "later_attempt_ms": 130163,
+          "prior_429_response_causal_seq": 181,
+          "prior_429_response_emitted_ms": 114917,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 1348,
+          "later_attempt_causal_seq": 184,
+          "later_attempt_ms": 131511,
+          "prior_429_response_causal_seq": 183,
+          "prior_429_response_emitted_ms": 130163,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 184,
+          "later_attempt_causal_seq": 186,
+          "later_attempt_ms": 131695,
+          "prior_429_response_causal_seq": 185,
+          "prior_429_response_emitted_ms": 131511,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 18664,
+          "later_attempt_causal_seq": 188,
+          "later_attempt_ms": 150359,
+          "prior_429_response_causal_seq": 187,
+          "prior_429_response_emitted_ms": 131695,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 966,
+          "later_attempt_causal_seq": 190,
+          "later_attempt_ms": 151326,
+          "prior_429_response_causal_seq": 189,
+          "prior_429_response_emitted_ms": 150360,
+          "retry_after_ms": 3000
+        },
+        {
+          "gap_ms": 334,
+          "later_attempt_causal_seq": 192,
+          "later_attempt_ms": 151661,
+          "prior_429_response_causal_seq": 191,
+          "prior_429_response_emitted_ms": 151327,
+          "retry_after_ms": 3000
+        }
+      ],
+      "post_emission_subcooldown_attempts": 24,
+      "transport_acknowledgement_claimed": false
+    },
+    "upstream_attempt_never_precedes_retry_after_elapse": false,
+    "upstream_attempt_rate_within_retry_after_budget": {
+      "attempt_window_closed_ms": 134696,
+      "attempt_window_started_ms": 73696,
+      "basis": "measured aggregate attempt rate over the minimum-duration, latest-attempt/429-emission-aligned continuous-demand window bounded by the configured 90000 ms witness hold; exact post-release and rate-close receipts retain 13 same initial client futures (not daemon receipt or transport acknowledgement), with 27 upstream attempts <= derived ceiling 35; no-cooldown comparator 260 is an arithmetic reference schedule, not measured counterfactual behavior",
+      "client_futures_active_at_rate_close": 13,
+      "client_futures_active_at_receipt": 13,
+      "cohort_first_requests_active_at_rate_close": 12,
+      "cohort_first_requests_active_at_receipt": 12,
+      "cohort_sessions_ready_before_release": 12,
+      "continuous_tail_demand": {
+        "last_429_response_causal_seq": 187,
+        "last_429_response_emitted_ms": 131695,
+        "last_upstream_attempt_causal_seq": 186,
+        "last_upstream_attempt_ms": 131695,
+        "window_closed_ms": 134696,
+        "window_started_ms": 73696,
+        "witness_observed_through_ms": 134696,
+        "witness_started_ms": 72423,
+        "witness_was_one_shot_and_unfinished_at_close": true
+      },
+      "demand_slots": 13,
+      "holds": true,
+      "honoring_ceiling": 35,
+      "measured_attempts": 27,
+      "measured_window_ms": 61000,
+      "no_cooldown_comparator": 260,
+      "release_burst_allowance": 13,
+      "tail_witness_active_at_rate_close": true,
+      "tail_witness_active_at_receipt": true
+    }
+  },
+  "d4_budget_day": {
+    "resolved_by": "A2 implementation (Phase 6)",
+    "value": "UTC"
+  },
+  "measurement_shape": {
+    "account_topology": "one fixture Claude account",
+    "burst_pacing": "disabled through the test-only operator override",
+    "daemon_build": "Cargo CARGO_BIN_EXE_throttle integration-test debug binary; opt-level 0; debug assertions true; context cargo-test-cargo-bin-exe-v1",
+    "incident_cohort": "12 closed-loop sessions post-release first-polled and continuously active through one minimum-duration, latest-attempt/429-emission-aligned rate-window close (interactive=4, swarm=2, depth=4) plus one independently outstanding tail-demand witness; rate counts use that bounded 13-future window, while client terminals and causal attempts use a distinct later full-drain boundary",
+    "prefetch": "all upstream-attempt figures are post-await_prefetch_quiescence deltas",
+    "release_binary": "not measured; exact same-source compilation profiles attested by throttle-v2/release-profile-attestation@1",
+    "runtime_environment": "env-i-parent+env-clear-daemon-v1",
+    "steady_cohort": "interactive=6, swarm=4, depth=6",
+    "transport": "loopback shaped mock through the spawned daemon pool port",
+    "upstream": "Healthy{ttfb_ms=5,deltas=4..=20,pacing_ms=2}, then BurstRateLimited{AllAccounts,retry_after_s=3,reset_in_s=6,status_5h=rejected,utilization_5h=0.999}"
+  },
+  "outstanding": [
+    {
+      "id": "D3-retry-after-strict",
+      "owner": "C2 retry/reset authority; D actual canary",
+      "status": "recorded-deviation",
+      "summary": "strict post-emission per-attempt Retry-After is false; aggregate rate and quiet-tail evidence hold"
+    },
+    {
+      "id": "D3-per-tier-separation",
+      "owner": "authenticated release smoke",
+      "status": "[OPERATOR-GATED]",
+      "summary": "mock fixture does not measure tier separation"
+    },
+    {
+      "id": "D3-real-cli-retry-after",
+      "owner": "authenticated release smoke",
+      "status": "[OPERATOR-GATED]",
+      "summary": "real Claude/Codex CLI behavior is not measured here"
+    },
+    {
+      "id": "D3-release-binary-parity",
+      "owner": "authenticated release smoke",
+      "status": "attested-unmeasured",
+      "summary": "three package release compilation profiles are schema-attested; release execution and non-loopback topology remain unmeasured"
+    }
+  ],
+  "provenance": {
+    "build_profile": {
+      "build_context": "cargo-test-cargo-bin-exe-v1",
+      "cargo": "cargo 1.97.1 (c980f4866 2026-06-30)",
+      "cargo_features": [
+        "default",
+        "full",
+        "monitor",
+        "sqlite",
+        "swarm"
+      ],
+      "cargo_profile": "debug",
+      "debug_assertions": true,
+      "opt_level": "0",
+      "profile_rev": "e25e849f27ec707305c9b4193e964ba4fa2b248a",
+      "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+      "target": "x86_64-unknown-linux-gnu"
+    },
+    "commit": "f97200e4424ba30ff8c3c99fe6ce973bc0b146be",
+    "harness_files_rev": "95e3ff2bf0b1d11fed003f45b79f27bb0cc1dac4",
+    "load_harness_secs": 120,
+    "measurement": {
+      "assertions_passed": true,
+      "commit_end": "f97200e4424ba30ff8c3c99fe6ce973bc0b146be",
+      "commit_start": "f97200e4424ba30ff8c3c99fe6ce973bc0b146be",
+      "completed_at": "2026-08-24T07:40:54Z",
+      "executable_sha256_end": "476a60713004d29ee75006d3d7fc1c3a47272e23abc453db6f4b0cda36be9f5f",
+      "executable_sha256_start": "476a60713004d29ee75006d3d7fc1c3a47272e23abc453db6f4b0cda36be9f5f",
+      "harness_rev_end": "95e3ff2bf0b1d11fed003f45b79f27bb0cc1dac4",
+      "harness_rev_start": "95e3ff2bf0b1d11fed003f45b79f27bb0cc1dac4",
+      "observed_elapsed_ms": 162324,
+      "runner": "scripts/measure-decision-envelopes.sh",
+      "started_at": "2026-08-24T07:38:12Z",
+      "subject_rev_end": "ea86c4e5c83422ff6107bb6d909e470c673347f5",
+      "subject_rev_start": "ea86c4e5c83422ff6107bb6d909e470c673347f5"
+    },
+    "measurement_subject_rev": "ea86c4e5c83422ff6107bb6d909e470c673347f5",
+    "note": "Fresh shaped-loopback mock/debug measurement on the finalized schema-v4 subject; the monotonic clock observed 162324 ms. Re-measure, never restamp, after any subject or measured/attested compiled-profile change.",
+    "recorded_by": "gate_envelopes_measure_and_report (tests/v2_p7_gc_envelopes.rs)",
+    "release_profile_attestation": {
+      "basis": "Operator-authorized same-source release compilation profile. The release binary is not measured: admission requires the exact schema-v4 source/harness relation, measured compiler and Cargo versions, feature set, optimized release settings, one listed package target, and the pinned GitHub release build context.",
+      "build_context": "github-release-v1",
+      "cargo": "cargo 1.97.1 (c980f4866 2026-06-30)",
+      "cargo_features": [
+        "default",
+        "full",
+        "monitor",
+        "sqlite",
+        "swarm"
+      ],
+      "cargo_profile": "release",
+      "debug_assertions": false,
+      "measurement_profile_rev": "e25e849f27ec707305c9b4193e964ba4fa2b248a",
+      "opt_level": "3",
+      "release_binary_measured": false,
+      "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+      "schema": "throttle-v2/release-profile-attestation@1",
+      "targets": [
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu"
+      ]
+    }
+  },
+  "recorded_at": "2026-08-24T07:41:01Z",
+  "schema": "throttle-v2/envelopes@5",
+  "status": {
+    "evidence_scope": "historical-measurement-retained-producer-retired",
+    "mock_measured": false,
+    "note": "STALE: the historical shaped-loopback measurement is retained for custody, but its canonical producer was retired with the reconciler proving cohort. No current source tree can refresh or qualify these values.",
+    "real_cli_measured": false,
+    "release_binary_measured": false
+  }
+}

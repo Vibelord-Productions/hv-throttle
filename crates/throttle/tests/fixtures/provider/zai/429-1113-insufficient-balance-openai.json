@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "zai",
+    "fidelity": "shaped",
+    "capture": "SHAPED Z.ai 429 body on the OpenAI wire (api.z.ai/api/coding/paas/v4): business code 1113 'Insufficient balance or no resource package' in error.code (string form, as in the documented 1001 example). Durable: a key without a resource package cannot serve until the operator acts. No raw bytes in-repo (operator capture).",
+    "derivation": "docs.z.ai/api-reference/api-code (business-code table, HTTP status per code, and the documented error-body example {\"error\":{\"code\":\"1001\",\"message\":...}}); zai-org/ZCode apps/zcode-cli/packages/adapters/src/model/failure-provider-business-codes.ts (retryable vs terminal mapping per business code) and provider-finish-business-error.ts (bracketed [13xx] message fallback, readBigModelBracketedBusinessCode) (1113 terminal)",
+    "needs_operator_capture": true
+  },
+  "kind": "body",
+  "body_file": "429-1113-insufficient-balance-openai.body.json"
+}

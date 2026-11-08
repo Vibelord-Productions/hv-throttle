@@ -1,0 +1,3 @@
+event: codex.rate_limits
+data: {"type":"codex.rate_limits","rate_limits":{"primary":{"used_percent":25.0,"reset_after_seconds":300},"secondary":{"used_percent":50.0,"reset_after_seconds":604800}}}
+

@@ -1,0 +1,49 @@
+{
+  "action": "next",
+  "history_and_training_disabled": true,
+  "messages": [
+    {
+      "author": {
+        "role": "user"
+      },
+      "content": {
+        "content_type": "text",
+        "parts": [
+          "hi"
+        ]
+      },
+      "id": "UUID",
+      "metadata": {}
+    },
+    {
+      "author": {
+        "role": "assistant"
+      },
+      "content": {
+        "content_type": "text",
+        "parts": [
+          "ok [Tool: calc({\"n\":2})]"
+        ]
+      },
+      "id": "UUID",
+      "metadata": {}
+    },
+    {
+      "author": {
+        "role": "user"
+      },
+      "content": {
+        "content_type": "text",
+        "parts": [
+          "42"
+        ]
+      },
+      "id": "UUID",
+      "metadata": {}
+    }
+  ],
+  "model": "gpt-4o",
+  "parent_message_id": "UUID",
+  "supports_modapi": false,
+  "system_prompt": "sys prompt"
+}

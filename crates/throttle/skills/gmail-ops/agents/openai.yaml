@@ -1,0 +1,4 @@
+interface:
+  display_name: "Gmail Operations"
+  short_description: "Search, read, draft and send the connected human's mail through governed tools"
+  default_prompt: "Use $gmail-ops to find, read, draft or send mail through the throttle google__gmail_* tools, starting with google__status and always drafting before sending."

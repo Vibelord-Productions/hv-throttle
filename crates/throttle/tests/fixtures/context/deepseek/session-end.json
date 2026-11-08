@@ -1,0 +1,21 @@
+{
+  "_meta": {
+    "harness": "deepseek",
+    "clientVersion": "0.1.0-rc.8",
+    "fidelity": "shaped",
+    "shapedAt": "2026-08-21",
+    "expected": "discard:unknown-event",
+    "source": [
+      "tests/fixtures/rc/deepseek/pinned-cli-facts.json (measured 2026-08-20 against the real @deepseek-ai/dsh@0.1.0-rc.8 binary): `hooks.events` = SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SubagentStart, SubagentStop — NO SessionEnd",
+      "vendored hook-protocol source vendors/deepseek-harness@141eb6fef83422698aef7a981029e843e8161534 (tag dsh-v0.1.0-rc.8): payload dialect mirrored from the Claude/Kimi SessionEnd captures (hook_event_name/session_id/cwd/reason)"
+    ],
+    "method": "NEGATIVE fixture pinning a measured ABSENCE, not a capture: the dsh bridge's measured event surface has no SessionEnd (pinned-cli-facts hooks.events), so a SessionEnd payload arriving in the bridge's Claude-Code stdin dialect must DISCARD as unknown-event at the observer, never commit — session-lifecycle end evidence for deepseek has nothing measured behind it at rc.8. The payload bytes are shaped in the Claude dialect (mirroring the real kimi/claude session-end captures) with the measured deepseek id mint shape; the fixture exists so the discard verdict stays pinned by frozen bytes instead of an inline test literal. If a future dsh generation grows a SessionEnd bridge event, re-measure, replace this fixture, and widen the observer in the same change.",
+    "redactions": []
+  },
+  "event": {
+    "hook_event_name": "SessionEnd",
+    "session_id": "session-9c1e5f3a-7b2d-4c8e-9a41-6f0d8b2c5e17",
+    "cwd": "/tmp/throttle-ds1a-shaped/deepseek/work",
+    "reason": "exit"
+  }
+}

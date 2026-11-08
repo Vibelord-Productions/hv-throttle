@@ -1,0 +1,24 @@
+{
+  "_meta": {
+    "harness": "kimi",
+    "clientVersion": "0.36.0",
+    "capturedAt": "2026-08-14",
+    "method": "kimi 0.36.0 TUI launched in detached tmux (socket throttle-sr0-kimi) with isolated KIMI_CODE_HOME whose config.toml carries [[hooks]] entries (event/command, snake_case, HookDefSchema is strict: event, matcher?, command, timeout? only); capture.sh appended stdin JSON + TMUX env presence; session creation is lazy ('No session yet - one will be created on your first message') and was forced with the local shell-mode command '!echo hookspike' - no prompt typed, zero model requests (session wire.jsonl shows only context.append_message/metadata/permission.set_mode/profile.bind); CHOKIDAR_USEPOLLING=true was required because host inotify capacity was exhausted (kimi otherwise dies at startup with ENOSPC on fs.watch)",
+    "redactions": [
+      "absolute scratch paths rewritten to /tmp/throttle-sr0-spike/* (capture-host worktree path embedded the retired pre-fork project identity; structure preserved)"
+    ]
+  },
+  "event": {
+    "hook_event_name": "SessionStart",
+    "session_id": "session_81986afc-9d98-4e78-9d6b-70425ebf1615",
+    "cwd": "/tmp/throttle-sr0-spike/kimi/work",
+    "client_type": "kimi_code_cli",
+    "source": "startup",
+    "model": "kimi-code/k3",
+    "profile": "agent"
+  },
+  "hookEnv": {
+    "TMUX": true,
+    "TMUX_PANE": true
+  }
+}

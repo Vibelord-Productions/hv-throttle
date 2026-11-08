@@ -1,0 +1,17 @@
+# Inputs that formerly selected the decision-envelope measurement subject.
+# The producer was retired with the reconciler cohort. build.rs still derives
+# the broad subject key for diagnostics, while the independent harness key is
+# deliberately unavailable so readiness fails closed.
+Cargo.lock
+Cargo.toml
+.cargo
+apps
+build.rs
+build_support
+src
+crates
+examples
+rust-toolchain
+rust-toolchain.toml
+scripts/measure-decision-envelopes.sh
+tests/support
