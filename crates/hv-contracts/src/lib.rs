@@ -35,7 +35,11 @@
 //!   the owner migration contract (`hypervibe.migration/1`, installer
 //!   gate 3) in [`installation::migration`];
 //! * [`ports`], the small transport-neutral ports the Rocket! engine drives
-//!   (work, inference and policy), feature-free and synchronous;
+//!   (work, inference and policy), feature-free and synchronous; the
+//!   inference port carries message parts with inline attachments, opaque
+//!   reasoning by reference, request controls with their receipt and typed
+//!   inference refusals, and its catalogue read port serves the catalogue
+//!   document with each model's controls;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
