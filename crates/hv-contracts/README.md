@@ -8,9 +8,11 @@ observation types (`usage`) and the physical-account keys they name
 (`account_identity`), bounded wire values (`ident`),
 model references and contract enums (`model`), the transport-neutral ports
 the Rocket! engine drives (`ports`: work, inference and policy; the
-inference port carries message parts, opaque reasoning by reference, request
-controls with their receipt, typed inference refusals and the catalogue's
-model controls), and the Rocket! conversation body protocol `rocket.app/1`
+inference port carries message parts with inline attachments, opaque
+reasoning by reference, request controls with their receipt and typed
+inference refusals, and its catalogue read port serves the catalogue document
+with each model's controls), and the Rocket! conversation body protocol
+`rocket.app/1`
 (`conversation::rocket_app`).
 
 ## The `conv-rocket-app` feature
@@ -50,11 +52,14 @@ crate. `tests/exec.rs` holds the table as data.
 `ports::inference` holds the documents the Throttle adapter and the engine
 exchange. A message of one text part is spelled `{role, text}` and only that
 way, so every message has one encoding; reasoning crosses by reference and
-stays in Throttle's custody. `tests/ports_inference.rs` round-trips the
-fixtures under `tests/fixtures/ports/inference/`, decodes the refused ones
-under `refused/`, pins every new wire enum's spellings and encodes the
-largest legal message, request controls, receipt and catalogue controls
-against their bounds. The fixtures are hand-written, not generated.
+stays in Throttle's custody; an attachment crosses inline as canonical
+base64 checked against its digest. `CatalogReadPort` is the one catalogue
+read path. `tests/ports_inference.rs` round-trips the fixtures under
+`tests/fixtures/ports/inference/`, decodes the refused ones under
+`refused/`, pins every new wire enum's spellings and encodes the largest
+legal message, request controls, receipt, start error and catalogue
+document against their bounds. The fixtures are hand-written, not
+generated.
 
 ## The conformance kit
 

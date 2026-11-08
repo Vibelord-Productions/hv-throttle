@@ -15,8 +15,11 @@
 //!
 //! A [`PromptMessage`] is a role and one to [`PROMPT_PARTS_MAX`] [`Part`]s:
 //! text, an opaque reasoning block by reference, a tool use, a tool result
-//! or an attachment by reference. Every value in a part is a bounded wire
-//! value ([`crate::ident`]).
+//! or an inline attachment. Every value in a part is a bounded wire value
+//! ([`crate::ident`]). An attachment travels inline ([`InlineBlob`]) because
+//! the daemon cannot read the engine's store: its bytes are canonical padded
+//! base64 on the wire, bounded before and after decoding, and checked
+//! against its digest. An attachment never carries a credential.
 //!
 //! Request digests depend on bytes, so every message has exactly one
 //! encoding. A message whose parts are exactly one text part is spelled
@@ -36,9 +39,11 @@
 //! copies references. A later request presents the block as a
 //! [`Part::Reasoning`] with that reference. Throttle replays the bytes only
 //! when the served model, the engine kind, the scope and the principal and
-//! session attribution that produced the block all match the request.
-//! Anything else, including a reference presented from another session or
-//! principal, is refused with
+//! custody session ([`InferenceRequest::session`]) that produced the block
+//! all match the request. A request with no custody session gets no
+//! reference and has every reasoning part refused, so the default fails
+//! closed. Anything else, including a reference presented from another
+//! session or principal, is refused with
 //! [`InferenceRefusal::ReasoningBlockUnavailable`], which never says whether
 //! the block exists. A fork within one session tree keeps the session
 //! attribution, so a fork replays.
@@ -53,40 +58,48 @@
 //! receipt does not name reads as unknown, never as forwarded, and an
 //! outcome without a receipt reads as all unknown.
 //!
-//! # Catalogue controls
+//! # The catalogue
 //!
-//! [`ModelControls`] is the `controls` member of a model's entry in the
-//! qualified catalogue that `hv-inference` serves through the catalogue read
-//! port, read with that document's revision ([`CatalogRevision`]). It is not
-//! an [`InferencePort`] method: there is one source and no second read path.
-//! The engine validates a request's controls against the revision it read,
-//! and the request names that revision.
+//! [`CatalogReadPort`] is the only catalogue read path: one method returns
+//! the [`CatalogDocument`], Throttle's qualified catalogue at its
+//! [`CatalogRevision`], with each model's [`ModelControls`]. It is not an
+//! [`InferencePort`] method, and nothing else reads the catalogue. The engine
+//! validates a request's controls against the document it read, and the
+//! request names that document's revision.
 //!
 //! # Refusals
 //!
-//! [`InferenceRefusal`] is this port's closed refusal set, carried typed in
-//! [`InferenceError::Refused`], in a receipt and in a reasoning disposition.
-//! It is not the attempt taxonomy of [`crate::refusal`]. Each row is
-//! registered in Throttle's refusal-site registry when the daemon emits it.
+//! A call that cannot start is an [`InferenceError`]. No capacity is
+//! [`InferenceError::Capacity`] (`rocket exec` reports `pool_refused`). A
+//! request Throttle will not serve as asked is [`InferenceError::Refused`]
+//! with a row of [`InferenceRefusal`], this port's closed refusal set, and
+//! the control or part that caused it (`rocket exec` reports
+//! `inference_refused`, the row in its detail). The same rows appear in a
+//! receipt and in a reasoning disposition. They are not the attempt taxonomy
+//! of [`crate::refusal`]; each row is registered in Throttle's refusal-site
+//! registry when the daemon emits it.
 //!
 //! # Size
 //!
 //! A message is bounded by its parts: at most [`PROMPT_MESSAGE_MAX_BYTES`]
-//! encoded. The other new documents ([`RequestControls`],
-//! [`ControlsReceipt`], [`ModelControls`]) are bounded member by member, and
+//! encoded, the largest part being an attachment. The other new documents
+//! ([`RequestControls`], [`ControlsReceipt`], [`ModelControls`],
+//! [`CatalogDocument`]) are bounded member by member, and
 //! `tests/ports_inference.rs` encodes the largest legal one of each. The
 //! request's message and tool lists are the conversation itself; the
 //! transport bounds a request as a whole.
 
 use std::fmt;
 
+use sha2::{Digest as _, Sha256};
+
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
 use crate::ident::{
-    BoundError, BoundedVec, CONTENT_MAX_BYTES, Content, Id, LIST_MAX, Name, Opaque, OperationId,
-    ShortText,
+    BoundError, BoundedVec, CONTENT_MAX_BYTES, Content, Digest, Id, LIST_MAX, Name, Opaque,
+    OperationId, PAGE_MAX_ITEMS, ShortText,
 };
 use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, wire_enum};
 
@@ -95,12 +108,24 @@ use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, wire_enum};
 /// message's reasoning blocks, text and parallel tool calls, or a user
 /// message's tool results and attachments.
 pub const PROMPT_PARTS_MAX: usize = LIST_MAX;
-/// Largest encoded [`Part`], in bytes: one content chunk with every byte
-/// escaped (two bytes each), plus 1,024 bytes for its tag, ids and names.
-pub const PROMPT_PART_MAX_BYTES: usize = 2 * CONTENT_MAX_BYTES + 1024;
+/// Largest attachment, in decoded bytes: 5 MiB, the structural ceiling of an
+/// [`InlineBlob`]. The Rocket! key `throttle.client.attachment_max_bytes`
+/// sets the enforced value, at or below it; a larger file needs a reference
+/// the daemon can read, which wave 1 does not have.
+pub const ATTACHMENT_MAX_BYTES: usize = 5 * 1024 * 1024;
+/// Largest attachment on the wire: its canonical padded base64 text,
+/// `4 * ceil(ATTACHMENT_MAX_BYTES / 3)` = 6,990,508 bytes. A longer text is
+/// refused before it is decoded.
+pub const ATTACHMENT_MAX_ENCODED_BYTES: usize = 4 * ATTACHMENT_MAX_BYTES.div_ceil(3);
+/// Largest encoded [`Part`], in bytes: an attachment at
+/// [`ATTACHMENT_MAX_ENCODED_BYTES`] plus 1,024 bytes for its tag, media type
+/// and digest. Every other part is smaller: a content chunk with every byte
+/// escaped is at most twice [`CONTENT_MAX_BYTES`] plus its tag, ids and
+/// names.
+pub const PROMPT_PART_MAX_BYTES: usize = ATTACHMENT_MAX_ENCODED_BYTES + 1024;
 /// Largest encoded [`PromptMessage`], in bytes: [`PROMPT_PARTS_MAX`] parts of
 /// [`PROMPT_PART_MAX_BYTES`] plus 1,024 bytes for the role and framing,
-/// 21,038,080 bytes. One message can exceed a conversation body, so the
+/// 447,459,072 bytes. One message can exceed a conversation body, so the
 /// transport frames a request on a bound of its own.
 pub const PROMPT_MESSAGE_MAX_BYTES: usize = PROMPT_PARTS_MAX * PROMPT_PART_MAX_BYTES + 1024;
 /// Largest number of stop sequences in [`RequestControls::stop`].
@@ -118,6 +143,9 @@ pub const CONTROLS_MAX: usize = 32;
 pub const REASONING_DISPOSITIONS_MAX: usize = LIST_MAX;
 /// Largest number of reasoning forms or effort levels in a [`ModelControls`].
 pub const CATALOG_LEVELS_MAX: usize = 8;
+/// Largest number of models in a [`CatalogDocument`]: [`PAGE_MAX_ITEMS`], the
+/// lanes2 page bound.
+pub const CATALOG_MODELS_MAX: usize = PAGE_MAX_ITEMS;
 
 /// One model call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +173,14 @@ pub struct InferenceRequest {
     /// the catalogue and validates again. A request that sets no control is
     /// not refused for its revision.
     pub catalog_revision: CatalogRevision,
+    /// The custody session of the call's opaque reasoning: hv-agent sets the
+    /// native session id, and a thread forked inside the session keeps it.
+    /// Throttle issues a `block_ref` and replays a [`Part::Reasoning`] only
+    /// for the session that produced the block. `None` fails closed: Throttle
+    /// issues no `block_ref` and refuses every reasoning part with
+    /// [`InferenceRefusal::ReasoningBlockUnavailable`].
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub session: Option<Id>,
 }
 
 /// One message of a model call's conversation: a role and one to
@@ -355,15 +391,256 @@ pub enum Part {
         /// The result.
         content: Content,
     },
-    /// An attachment, by reference; its bytes never cross the port.
-    Attachment {
-        /// What it is, such as a media type token.
-        kind: Name,
-        /// The attachment's reference in its store.
-        reference: Id,
-        /// Its size, in bytes.
-        bytes: u64,
-    },
+    /// An attachment, carried inline.
+    Attachment(InlineBlob),
+}
+
+/// An attachment carried inline: its media type, its digest and its bytes.
+///
+/// On the wire `data` is canonical padded base64 (RFC 4648 section 4, the
+/// standard alphabet), the one encoding: at most
+/// [`ATTACHMENT_MAX_ENCODED_BYTES`] of text, refused before decoding when
+/// longer, decoding to one to [`ATTACHMENT_MAX_BYTES`] bytes. Decoding
+/// refuses any other spelling of the same bytes, and refuses a `digest` that
+/// is not the SHA-256 of the decoded bytes. An attachment is an ordinary
+/// payload and never carries a credential: a secret reaches a process only
+/// by grant (A33).
+///
+/// ```
+/// use hv_contracts::ident::Name;
+/// use hv_contracts::ports::inference::{InlineBlob, InlineBytes};
+///
+/// let data = InlineBytes::new(b"png".to_vec()).unwrap();
+/// let blob = InlineBlob::new(Name::new("image/png").unwrap(), data);
+/// let json = serde_json::to_string(&blob).unwrap();
+/// assert!(json.ends_with(r#""data":"cG5n"}"#));
+/// assert_eq!(serde_json::from_str::<InlineBlob>(&json).unwrap(), blob);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "InlineBlobWire")]
+pub struct InlineBlob {
+    media_type: Name,
+    digest: Digest,
+    data: InlineBytes,
+}
+
+impl InlineBlob {
+    /// An attachment of `data`, with the digest of `data`.
+    pub fn new(media_type: Name, data: InlineBytes) -> Self {
+        let digest = digest_of(data.as_slice());
+        Self {
+            media_type,
+            digest,
+            data,
+        }
+    }
+
+    /// The media type, such as `image/png`.
+    pub fn media_type(&self) -> &Name {
+        &self.media_type
+    }
+
+    /// The SHA-256 of [`InlineBlob::data`].
+    pub fn digest(&self) -> &Digest {
+        &self.digest
+    }
+
+    /// The bytes.
+    pub fn data(&self) -> &InlineBytes {
+        &self.data
+    }
+}
+
+/// The wire form of an [`InlineBlob`], checked into one on decode.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InlineBlobWire {
+    media_type: Name,
+    digest: Digest,
+    data: InlineBytes,
+}
+
+impl TryFrom<InlineBlobWire> for InlineBlob {
+    type Error = String;
+
+    fn try_from(wire: InlineBlobWire) -> Result<Self, String> {
+        let actual = digest_of(wire.data.as_slice());
+        if actual != wire.digest {
+            return Err(format!(
+                "the attachment's digest {} is not its data's {actual}",
+                wire.digest
+            ));
+        }
+        Ok(Self {
+            media_type: wire.media_type,
+            digest: wire.digest,
+            data: wire.data,
+        })
+    }
+}
+
+/// The SHA-256 of `bytes` as a payload digest.
+fn digest_of(bytes: &[u8]) -> Digest {
+    let text = format!("sha256:{}", hex::encode(Sha256::digest(bytes)));
+    match Digest::new(&text) {
+        Ok(digest) => digest,
+        Err(error) => unreachable!("a SHA-256 in lowercase hex is a payload digest: {error}"),
+    }
+}
+
+/// The bytes of an attachment: one to [`ATTACHMENT_MAX_BYTES`], canonical
+/// padded base64 on the wire (see [`InlineBlob`]).
+#[derive(Clone, PartialEq, Eq)]
+pub struct InlineBytes(Vec<u8>);
+
+impl InlineBytes {
+    /// Validate and wrap `bytes`: refuses none and more than
+    /// [`ATTACHMENT_MAX_BYTES`].
+    pub fn new(bytes: Vec<u8>) -> Result<Self, BoundError> {
+        if bytes.is_empty() {
+            return Err(BoundError::Empty);
+        }
+        if bytes.len() > ATTACHMENT_MAX_BYTES {
+            return Err(BoundError::TooLong {
+                max: ATTACHMENT_MAX_BYTES,
+                len: bytes.len(),
+            });
+        }
+        Ok(Self(bytes))
+    }
+
+    /// The bytes.
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The bytes, unwrapped.
+    pub fn into_vec(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+impl fmt::Debug for InlineBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "InlineBytes({} bytes)", self.0.len())
+    }
+}
+
+impl Serialize for InlineBytes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&base64_encode(&self.0))
+    }
+}
+
+struct InlineBytesVisitor;
+
+impl Visitor<'_> for InlineBytesVisitor {
+    type Value = InlineBytes;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "canonical padded base64 of at most {ATTACHMENT_MAX_ENCODED_BYTES} bytes"
+        )
+    }
+
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<InlineBytes, E> {
+        if text.len() > ATTACHMENT_MAX_ENCODED_BYTES {
+            return Err(E::custom(BoundError::TooLong {
+                max: ATTACHMENT_MAX_ENCODED_BYTES,
+                len: text.len(),
+            }));
+        }
+        let bytes = base64_decode(text).map_err(|why| {
+            E::custom(format_args!(
+                "attachment data is not canonical padded base64: {why}"
+            ))
+        })?;
+        InlineBytes::new(bytes).map_err(E::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for InlineBytes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_str(InlineBytesVisitor)
+    }
+}
+
+/// The standard base64 alphabet (RFC 4648 section 4).
+const BASE64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// `bytes` as padded base64.
+fn base64_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let at = |index: usize| u32::from(chunk.get(index).copied().unwrap_or(0));
+        let group = (at(0) << 16) | (at(1) << 8) | at(2);
+        for symbol in 0..4 {
+            if symbol <= chunk.len() {
+                let value = (group >> (18 - 6 * symbol)) & 63;
+                out.push(char::from(BASE64_ALPHABET[value as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The value of one base64 symbol of the standard alphabet.
+fn base64_value(symbol: u8) -> Option<u32> {
+    match symbol {
+        b'A'..=b'Z' => Some(u32::from(symbol - b'A')),
+        b'a'..=b'z' => Some(u32::from(symbol - b'a') + 26),
+        b'0'..=b'9' => Some(u32::from(symbol - b'0') + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+/// Decode canonical padded base64: a multiple of four symbols, padding only
+/// at the end of the last group and zero bits after the data, so a byte
+/// string has exactly one spelling.
+fn base64_decode(text: &str) -> Result<Vec<u8>, &'static str> {
+    let symbols = text.as_bytes();
+    if symbols.len() % 4 != 0 {
+        return Err("its length is not a multiple of four");
+    }
+    let groups = symbols.len() / 4;
+    let mut out = Vec::with_capacity(groups * 3);
+    for (index, group) in symbols.chunks(4).enumerate() {
+        let padding = if index + 1 == groups {
+            group
+                .iter()
+                .rev()
+                .take_while(|symbol| **symbol == b'=')
+                .count()
+        } else {
+            0
+        };
+        if padding > 2 {
+            return Err("it has more than two padding symbols");
+        }
+        let mut bits = 0u32;
+        for (position, symbol) in group.iter().enumerate() {
+            let value = if position >= 4 - padding {
+                0
+            } else {
+                base64_value(*symbol).ok_or("a symbol is outside the standard alphabet")?
+            };
+            bits = (bits << 6) | value;
+        }
+        let [_, first, second, third] = bits.to_be_bytes();
+        match padding {
+            0 => out.extend_from_slice(&[first, second, third]),
+            1 if third == 0 => out.extend_from_slice(&[first, second]),
+            2 if second == 0 && third == 0 => out.push(first),
+            _ => return Err("the bits after the data are not zero"),
+        }
+    }
+    Ok(out)
 }
 
 /// Which model and engine produced an opaque reasoning block. Throttle
@@ -558,11 +835,15 @@ pub enum ToolChoice {
 pub enum ResponseFormat {
     /// Text.
     Text,
-    /// JSON that meets a schema.
+    /// JSON that meets a schema, carried inline.
     JsonSchema {
+        /// The schema's name.
+        name: Name,
         /// The schema, as JSON text. The port never decodes it into a
         /// generic value.
         schema: Content,
+        /// Whether the provider must keep to the schema exactly.
+        strict: bool,
     },
 }
 
@@ -710,8 +991,8 @@ pub struct ControlsReceipt {
     /// The controls Throttle sent to the provider.
     pub forwarded: BoundedVec<Control, CONTROLS_MAX>,
     /// The controls Throttle refused. A call Throttle refuses to start ends
-    /// in [`InferenceError::Refused`] instead, and its receipt stays on
-    /// Throttle's request record.
+    /// in [`InferenceError::Refused`] instead, naming the control or part;
+    /// a receipt rides only on a completed call.
     pub refused: BoundedVec<RefusedControl, CONTROLS_MAX>,
     /// The controls Throttle withheld from the provider, each with the
     /// policy that withheld it.
@@ -812,9 +1093,6 @@ wire_enum! {
         ControlUnsupportedByRoute = "control_unsupported_by_route",
         /// A family option is repeated, undeclared or out of range.
         FamilyOptionsInvalid = "family_options_invalid",
-        /// The pool refused the call: the meaning `Refused` had before these
-        /// rows, which `rocket exec` reports as `pool_refused`.
-        PoolRefused = "pool_refused",
     }
 }
 
@@ -845,20 +1123,36 @@ pub struct Usage {
 
 /// Why a call could not start (PRD section 5B.17). Each maps to a reason of
 /// the contract value `exec.exit_reasons`: `throttle_unreachable`,
-/// `pool_refused` and `client_not_admitted`.
+/// `pool_refused`, `inference_refused` and `client_not_admitted`.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum InferenceError {
     /// Throttle cannot be reached. There is no fallback route.
     #[error("throttle unreachable")]
     Unreachable,
-    /// Throttle refused the call, with a typed reason.
-    #[error("refused: {reason}")]
+    /// The pool has no capacity for the call now (`pool_refused`).
+    #[error("pool refused: {detail}")]
+    Capacity {
+        /// When to retry, in milliseconds, when Throttle says.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        retry_after_ms: Option<u64>,
+        /// Why, for a person.
+        detail: ShortText,
+    },
+    /// Throttle will not serve the request as asked (`inference_refused`,
+    /// with the row in the exit detail). The same request gets the same
+    /// answer.
+    #[error("inference refused: {refusal}")]
     Refused {
         /// Why: a row of this port's closed refusal set.
-        reason: InferenceRefusal,
-        /// When to retry, in milliseconds, when Throttle says.
-        retry_after_ms: Option<u64>,
+        refusal: InferenceRefusal,
+        /// The control that caused it, when one did.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        control: Option<Control>,
+        /// The part that caused it, when one did: its index among every part
+        /// of every message of the request, in order from 0.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        part_index: Option<u32>,
     },
     /// Throttle does not admit this client for the call's class (T9).
     #[error("client not admitted: {reason}")]
@@ -889,19 +1183,51 @@ pub trait InferencePort {
     ) -> Result<Box<dyn InferenceStream>, InferenceError>;
 }
 
-/// The revision of the catalogue document `hv-inference` serves through the
-/// catalogue read port: its T2 capability epoch. A request names the
-/// revision its controls were validated against.
+/// The catalogue read port: Throttle's qualified catalogue with its
+/// revision. It is the only catalogue read path, so it has one method. The
+/// engine validates a request's controls through it before sending, and the
+/// client implements it with Throttle's model list (`GET /v1/models`).
+pub trait CatalogReadPort {
+    /// The catalogue document. [`InferenceError::Unreachable`] when Throttle
+    /// cannot be reached, [`InferenceError::NotAdmitted`] when it does not
+    /// admit the client.
+    fn catalog(&self) -> Result<CatalogDocument, InferenceError>;
+}
+
+/// Throttle's qualified catalogue at one revision: every model it serves,
+/// with the controls each takes. The data is Throttle's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogDocument {
+    /// The catalogue's revision, which a request names as
+    /// [`InferenceRequest::catalog_revision`].
+    pub revision: CatalogRevision,
+    /// The models.
+    pub models: BoundedVec<CatalogModel, CATALOG_MODELS_MAX>,
+}
+
+/// One model of the [`CatalogDocument`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogModel {
+    /// The model, with no effort.
+    pub model: ModelRef,
+    /// The controls it takes.
+    pub controls: ModelControls,
+}
+
+/// The revision of the [`CatalogDocument`]: its T2 capability epoch. A
+/// request names the revision its controls were validated against.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 #[serde(transparent)]
 pub struct CatalogRevision(pub u64);
 
-/// What a model takes, as its catalogue entry declares: the entry's
-/// `controls` member, read with the catalogue's [`CatalogRevision`]. The data
-/// is Throttle's, sourced from discovery and the provider corpora and never
-/// guessed. A control the entry does not list is stripped as
+/// What a model takes, as its catalogue entry declares
+/// ([`CatalogModel::controls`]), read with the catalogue's
+/// [`CatalogRevision`]. The data is Throttle's, sourced from discovery and
+/// the provider corpora and never guessed. A control the entry does not list is stripped as
 /// [`StripReason::CatalogueUnknown`], never defaulted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

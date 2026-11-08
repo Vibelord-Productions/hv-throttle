@@ -1,7 +1,8 @@
 //! The inference port's wire documents (BEY-7522, wave 1 PR 1): the
-//! one-text shortcut and its refusals, message parts, request controls with
-//! the catalogue revision, the controls receipt, typed refusals and the
-//! catalogue's model controls, each as a round-trip fixture under
+//! one-text shortcut and its refusals, message parts with inline
+//! attachments, request controls with the catalogue revision and the custody
+//! session, the controls receipt, the start errors with typed refusals, and
+//! the catalogue document, each as a round-trip fixture under
 //! `tests/fixtures/ports/inference/`; the frozen tables of the new wire
 //! enums; and the largest legal document of each new shape against its
 //! bound.
@@ -13,11 +14,12 @@
 use std::collections::BTreeSet;
 use std::fmt::{Debug, Display};
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 
 use hv_contracts::ident::{
     BoundError, BoundedVec, CONTENT_MAX_BYTES, Content, ID_MAX_BYTES, Name, OPAQUE_MAX_BYTES,
-    OperationId, TEXT_MAX_BYTES, Text, Token,
+    OperationId, ShortText, TEXT_MAX_BYTES, Text, Token,
 };
 use hv_contracts::model::{Engine, ModelRef, ReasoningForm, RequestClass, WireEnum};
 use hv_contracts::ports::inference::*;
@@ -200,10 +202,21 @@ fn multi_part_messages_round_trip() {
         user.parts(),
         [
             Part::ToolResult { .. },
-            Part::Attachment { .. },
+            Part::Attachment(_),
             Part::Text { .. }
         ]
     ));
+    match &user.parts()[1] {
+        Part::Attachment(blob) => {
+            assert_eq!(blob.media_type().as_str(), "image/png");
+            assert_eq!(blob.data().as_slice(), b"\x89PNG\r\n\x1a\n");
+            assert_eq!(
+                blob.digest().as_str(),
+                "sha256:4c4b6a3be1314ab86138bef4314dde022e600960d8689a2c8f8631802d20dab6"
+            );
+        }
+        other => panic!("unexpected part {other:?}"),
+    }
     // One part that is not text keeps the `parts` spelling.
     let one: PromptMessage = round_trip("message.one_tool_result.json");
     assert_eq!(one.parts().len(), 1);
@@ -251,9 +264,16 @@ fn requests_carry_controls_and_the_catalogue_revision() {
         ]
     );
 
+    assert_eq!(
+        request.session.as_ref().map(|session| session.as_str()),
+        Some("sess-01")
+    );
+
     let unset: InferenceRequest = round_trip("request.unset_controls.json");
     assert_eq!(unset.controls, RequestControls::default());
     assert_eq!(unset.catalog_revision, CatalogRevision(0));
+    // No custody session: the request fails closed for reasoning.
+    assert_eq!(unset.session, None);
 }
 
 #[test]
@@ -267,6 +287,16 @@ fn an_unset_control_is_null_and_never_left_out() {
     let error = serde_json::from_str::<InferenceRequest>(&json).expect_err("missing");
     assert!(
         error.to_string().contains("missing field `effort`"),
+        "{error}"
+    );
+    let json = mutate(
+        &fixture("request.unset_controls.json"),
+        r#","session":null"#,
+        "",
+    );
+    let error = serde_json::from_str::<InferenceRequest>(&json).expect_err("missing");
+    assert!(
+        error.to_string().contains("missing field `session`"),
         "{error}"
     );
     let json = mutate(
@@ -394,17 +424,140 @@ fn a_refusal_is_a_typed_row() {
     assert_eq!(
         error,
         InferenceError::Refused {
-            reason: InferenceRefusal::ControlUnsupportedByModel,
-            retry_after_ms: None,
+            refusal: InferenceRefusal::ControlUnsupportedByModel,
+            control: Some(Control::TemperatureMilli),
+            part_index: None,
         }
     );
-    assert_eq!(error.to_string(), "refused: control_unsupported_by_model");
-    // The free-text reason the port carried before is no longer a refusal.
-    let free_text = refused::<InferenceError>("error.free_text_reason.json");
-    assert!(
-        free_text.contains("unknown variant `5h window full`"),
-        "{free_text}"
+    assert_eq!(
+        error.to_string(),
+        "inference refused: control_unsupported_by_model"
     );
+    // A reasoning part's refusal names the part, counted across messages.
+    let part = InferenceError::Refused {
+        refusal: InferenceRefusal::ReasoningBlockUnavailable,
+        control: None,
+        part_index: Some(4),
+    };
+    let json = serde_json::to_string(&part).expect("encode");
+    assert_eq!(
+        json,
+        r#"{"refused":{"refusal":"reasoning_block_unavailable","control":null,"part_index":4}}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<InferenceError>(&json).expect("decode"),
+        part
+    );
+    // The free-text form the port carried before no longer decodes.
+    let free_text = refused::<InferenceError>("error.free_text_reason.json");
+    assert!(free_text.contains("unknown field `reason`"), "{free_text}");
+}
+
+#[test]
+fn no_capacity_is_its_own_error() {
+    let error: InferenceError = round_trip("error.capacity.json");
+    assert_eq!(
+        error,
+        InferenceError::Capacity {
+            retry_after_ms: Some(60_000),
+            detail: ShortText::new("5h window full until 16:00 UTC").expect("text"),
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "pool refused: 5h window full until 16:00 UTC"
+    );
+}
+
+#[test]
+fn attachments_are_canonical_base64_checked_against_their_digest() {
+    // RFC 4648 section 10 test vectors.
+    let vectors: [(&[u8], &str); 6] = [
+        (b"f", "Zg=="),
+        (b"fo", "Zm8="),
+        (b"foo", "Zm9v"),
+        (b"foob", "Zm9vYg=="),
+        (b"fooba", "Zm9vYmE="),
+        (b"foobar", "Zm9vYmFy"),
+    ];
+    for (bytes, encoded) in vectors {
+        let data = InlineBytes::new(bytes.to_vec()).expect("bytes");
+        assert_eq!(
+            serde_json::to_string(&data).expect("encode"),
+            format!("\"{encoded}\"")
+        );
+        let back: InlineBytes = serde_json::from_str(&format!("\"{encoded}\"")).expect("decode");
+        assert_eq!(back, data);
+    }
+    let error = refused::<PromptMessage>("message.attachment_digest_mismatch.json");
+    assert!(error.contains("is not its data's"), "{error}");
+    let error = refused::<PromptMessage>("message.attachment_noncanonical.json");
+    assert!(
+        error.contains("bits after the data are not zero"),
+        "{error}"
+    );
+    let error = refused::<PromptMessage>("message.attachment_unpadded.json");
+    assert!(error.contains("not a multiple of four"), "{error}");
+    for (text, why) in [
+        ("\"\"", "bound: empty value"),
+        ("\"Zm9v\\nYm9\"", "outside the standard alphabet"),
+        ("\"Zm9-\"", "outside the standard alphabet"),
+        ("\"Zg=a\"", "outside the standard alphabet"),
+        ("\"Z===\"", "more than two padding symbols"),
+        ("\"Zg==Zg==\"", "outside the standard alphabet"),
+    ] {
+        let error = serde_json::from_str::<InlineBytes>(text).expect_err(text);
+        assert!(error.to_string().contains(why), "{text}: {error}");
+    }
+    // The encoded bound is checked before decoding; the decoded bound after.
+    let over = format!("\"{}\"", "A".repeat(ATTACHMENT_MAX_ENCODED_BYTES + 4));
+    let error = serde_json::from_str::<InlineBytes>(&over).expect_err("too long");
+    assert!(
+        error
+            .to_string()
+            .contains("6990512 bytes exceed the 6990508-byte bound"),
+        "{error}"
+    );
+    let at_encoded_bound = format!("\"{}\"", "A".repeat(ATTACHMENT_MAX_ENCODED_BYTES));
+    let error = serde_json::from_str::<InlineBytes>(&at_encoded_bound).expect_err("too many bytes");
+    assert!(
+        error
+            .to_string()
+            .contains("5242881 bytes exceed the 5242880-byte bound"),
+        "{error}"
+    );
+    assert_eq!(
+        InlineBytes::new(vec![0; ATTACHMENT_MAX_BYTES + 1]),
+        Err(BoundError::TooLong {
+            max: ATTACHMENT_MAX_BYTES,
+            len: ATTACHMENT_MAX_BYTES + 1
+        })
+    );
+    assert_eq!(InlineBytes::new(Vec::new()), Err(BoundError::Empty));
+    assert_eq!(ATTACHMENT_MAX_ENCODED_BYTES, 6_990_508);
+}
+
+/// A catalogue read port that serves one fixed document.
+struct FixedCatalog(CatalogDocument);
+
+impl CatalogReadPort for FixedCatalog {
+    fn catalog(&self) -> Result<CatalogDocument, InferenceError> {
+        Ok(self.0.clone())
+    }
+}
+
+#[test]
+fn the_catalogue_document_is_read_through_its_port() {
+    let document: CatalogDocument = round_trip("catalog.json");
+    let controls: ModelControls = round_trip("model_controls.json");
+    assert_eq!(document.models[0].controls, controls);
+    let port: &dyn CatalogReadPort = &FixedCatalog(document.clone());
+    let read = port.catalog().expect("the catalogue");
+    assert_eq!(read, document);
+    // A request names the revision of the document its controls were
+    // validated against.
+    let request: InferenceRequest = round_trip("request.controls.json");
+    assert_eq!(request.catalog_revision, read.revision);
 }
 
 #[test]
@@ -514,7 +667,6 @@ fn every_new_wire_enum_has_its_frozen_table() {
             "control_unsupported_by_model",
             "control_unsupported_by_route",
             "family_options_invalid",
-            "pool_refused",
         ]
     );
     agrees::<OptionKind>();
@@ -550,9 +702,11 @@ fn the_data_enums_keep_their_spellings() {
         (ResponseFormat::Text, r#""text""#),
         (
             ResponseFormat::JsonSchema {
+                name: name("answer"),
                 schema: content(r#"{"type":"object"}"#),
+                strict: true,
             },
-            r#"{"json_schema":{"schema":"{\"type\":\"object\"}"}}"#,
+            r#"{"json_schema":{"name":"answer","schema":"{\"type\":\"object\"}","strict":true}}"#,
         ),
     ];
     for (format, json) in formats {
@@ -689,8 +843,25 @@ fn full<T, const N: usize>(make: impl Fn(usize) -> T) -> BoundedVec<T, N> {
     BoundedVec::new((0..N).map(make).collect()).expect("a full list")
 }
 
+/// Counts the bytes written to it.
+struct Count(usize);
+
+impl io::Write for Count {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The encoded size of `document`, counted without keeping the bytes.
 fn size<T: Serialize>(document: &T) -> usize {
-    serde_json::to_vec(document).expect("encode").len()
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, document).expect("encode");
+    count.0
 }
 
 fn full_model() -> ModelRef {
@@ -701,18 +872,25 @@ fn full_model() -> ModelRef {
     }
 }
 
-/// The largest legal message: a tool role and [`PROMPT_PARTS_MAX`] tool uses,
-/// the largest part, each at its worst escaping.
+/// The largest attachment: [`ATTACHMENT_MAX_BYTES`] bytes, whose base64 is
+/// [`ATTACHMENT_MAX_ENCODED_BYTES`] long whatever the bytes are.
+fn largest_attachment() -> Part {
+    let data = InlineBytes::new(vec![0xff; ATTACHMENT_MAX_BYTES]).expect("the largest data");
+    Part::Attachment(InlineBlob::new(token(0), data))
+}
+
+/// The largest legal message: a tool role and [`PROMPT_PARTS_MAX`]
+/// attachments, the largest part, each at its largest encoding.
 fn largest_message() -> PromptMessage {
-    let parts = full(|n| Part::ToolUse {
-        call_id: token(n),
-        tool: token(n),
-        arguments: text::<CONTENT_MAX_BYTES>(),
-    });
-    let role = PromptRole::Tool {
+    let attachment = largest_attachment();
+    let parts = full(|_| attachment.clone());
+    PromptMessage::new(tool_role(), parts).expect("a message")
+}
+
+fn tool_role() -> PromptRole {
+    PromptRole::Tool {
         call_id: token::<ID_MAX_BYTES>(0),
-    };
-    PromptMessage::new(role, parts).expect("a message")
+    }
 }
 
 /// The largest part of each kind.
@@ -742,11 +920,7 @@ fn largest_parts() -> Vec<Part> {
             call_id: token(0),
             content: text::<CONTENT_MAX_BYTES>(),
         },
-        Part::Attachment {
-            kind: token(0),
-            reference: token(0),
-            bytes: u64::MAX,
-        },
+        largest_attachment(),
     ]
 }
 
@@ -766,7 +940,9 @@ fn largest_controls() -> RequestControls {
         tool_choice: Some(ToolChoice::Named { tool: token(0) }),
         parallel_tool_calls: Some(false),
         response_format: Some(ResponseFormat::JsonSchema {
+            name: token(0),
             schema: text::<CONTENT_MAX_BYTES>(),
+            strict: false,
         }),
         service_tier: Some(ServiceTier::Priority),
         betas: full(token),
@@ -844,30 +1020,47 @@ fn decodes_back<T: Serialize + DeserializeOwned + PartialEq + Debug>(document: &
 
 #[test]
 fn every_new_document_fits_its_bound_at_its_worst() {
-    // A part, each kind at its worst.
-    for part in largest_parts() {
-        let bytes = size(&part);
+    // A part, each kind at its worst; an attachment is the largest.
+    let parts = largest_parts();
+    for part in &parts {
+        let bytes = size(part);
         assert!(
             bytes <= PROMPT_PART_MAX_BYTES,
             "{bytes} bytes exceed {PROMPT_PART_MAX_BYTES}: {part:?}"
         );
-        decodes_back(&part);
     }
-    let largest_part = largest_parts().iter().map(size).max().expect("parts");
-    assert_eq!(largest_part, 327_924, "the largest part is a tool use");
+    let sizes: Vec<usize> = parts.iter().map(size).collect();
+    assert_eq!(sizes, [327_700, 1_161, 327_924, 327_851, 6_990_697]);
+    decodes_back(&largest_attachment());
 
-    // A message is bounded by its parts.
+    // A message is bounded by its parts. The largest legal message holds the
+    // worst-case encoded attachment in every part.
     let message = largest_message();
-    decodes_back(&message);
-    assert_eq!(size(&message), 20_987_370);
+    assert_eq!(size(&message), 447_404_842);
     assert!(size(&message) <= PROMPT_MESSAGE_MAX_BYTES);
-    assert_eq!(PROMPT_MESSAGE_MAX_BYTES, 21_038_080);
+    assert_eq!(PROMPT_MESSAGE_MAX_BYTES, 447_459_072);
+    // A message with one worst-case attachment among the largest text parts
+    // decodes back, digest checked.
+    let mixed_parts: Vec<Part> = std::iter::once(largest_attachment())
+        .chain((1..PROMPT_PARTS_MAX).map(|n| Part::ToolUse {
+            call_id: token(n),
+            tool: token(n),
+            arguments: text::<CONTENT_MAX_BYTES>(),
+        }))
+        .collect();
+    let mixed = PromptMessage::new(
+        tool_role(),
+        BoundedVec::new(mixed_parts).expect("a full message"),
+    )
+    .expect("a message");
+    decodes_back(&mixed);
+    assert_eq!(size(&mixed), 27_650_143);
 
     // A request's members other than its conversation fit one conversation
     // body; the conversation adds at most PROMPT_MESSAGE_MAX_BYTES a message.
     let controls = largest_controls();
     decodes_back(&controls);
-    assert_eq!(size(&controls), 397_102);
+    assert_eq!(size(&controls), 397_191);
     let request = InferenceRequest {
         operation_id: OperationId::new("018f6b1e-7c3a-7d4e-9f00-0123456789ab").expect("op"),
         request_class: RequestClass::SideQuestion,
@@ -876,15 +1069,16 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         tools: Vec::new(),
         controls,
         catalog_revision: CatalogRevision(u64::MAX),
+        session: Some(token(0)),
     };
     decodes_back(&request);
-    assert_eq!(size(&request), 397_501);
+    assert_eq!(size(&request), 397_731);
     assert!(size(&request) <= BODY_MAX);
     let with_message = InferenceRequest {
-        messages: vec![largest_message()],
+        messages: vec![mixed.clone()],
         ..request.clone()
     };
-    assert_eq!(size(&with_message), size(&request) + size(&message));
+    assert_eq!(size(&with_message), size(&request) + size(&mixed));
 
     // An outcome with the largest receipt.
     let outcome = InferenceOutcome {
@@ -903,9 +1097,33 @@ fn every_new_document_fits_its_bound_at_its_worst() {
     assert_eq!(size(&outcome), 25_619);
     assert!(size(&outcome) <= BODY_MAX);
 
-    // The catalogue entry's controls member.
-    let model_controls = largest_model_controls();
-    decodes_back(&model_controls);
-    assert_eq!(size(&model_controls), 21_391);
-    assert!(size(&model_controls) <= BODY_MAX);
+    // The start errors.
+    let refused = InferenceError::Refused {
+        refusal: InferenceRefusal::ControlUnsupportedByModel,
+        control: Some(Control::ParallelToolCalls),
+        part_index: Some(u32::MAX),
+    };
+    decodes_back(&refused);
+    let capacity = InferenceError::Capacity {
+        retry_after_ms: Some(u64::MAX),
+        detail: text::<TEXT_MAX_BYTES>(),
+    };
+    decodes_back(&capacity);
+    assert_eq!(size(&capacity), 8_256);
+
+    // A catalogue entry, and the catalogue document full of them.
+    let entry = CatalogModel {
+        model: full_model(),
+        controls: largest_model_controls(),
+    };
+    decodes_back(&entry);
+    assert_eq!(size(&entry.controls), 21_391);
+    assert_eq!(size(&entry), 21_639);
+    assert!(size(&entry) <= BODY_MAX);
+    let document = CatalogDocument {
+        revision: CatalogRevision(u64::MAX),
+        models: full(|_| entry.clone()),
+    };
+    decodes_back(&document);
+    assert_eq!(size(&document), 10_820_044);
 }
