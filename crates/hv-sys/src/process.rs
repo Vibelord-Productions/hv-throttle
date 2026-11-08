@@ -271,11 +271,17 @@ mod tests {
         assert_ne!(session, pid, "control: a plain child leads no session");
     }
 
-    /// The child's open descriptors, as the paths they resolve to.
+    /// The child's open descriptors, as the paths they resolve to. The shell
+    /// lists its own table (`$$`, not `self`, which would be `readlink`'s);
+    /// the directory handle the glob itself opened is closed by the time
+    /// `readlink` runs, so a vanished entry is skipped rather than failing.
     #[cfg(target_os = "linux")]
     fn descriptor_targets_of_a_shell_child(command: &mut std::process::Command) -> Vec<String> {
         let output = command
-            .args(["-c", "for fd in /proc/$$/fd/*; do readlink \"$fd\"; done"])
+            .args([
+                "-c",
+                "for fd in /proc/$$/fd/*; do readlink \"$fd\" || :; done",
+            ])
             .output()
             .expect("sh lists its descriptors");
         assert!(output.status.success(), "{output:?}");

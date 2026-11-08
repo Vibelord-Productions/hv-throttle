@@ -2489,7 +2489,8 @@ mod tests {
     /// The Tokio constructor's `inherit_liveness_lock` reaches the `hv-sys`
     /// primitive through `as_std_mut`: the lock descriptor survives `exec`
     /// into the child, while a plain Tokio child (the control) cannot see the
-    /// close-on-exec original.
+    /// close-on-exec original. The shell skips the vanished directory handle
+    /// its own glob opened.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_ordinary_tokio_child_inherits_the_liveness_lock() {
@@ -2510,7 +2511,10 @@ mod tests {
         let descriptor_targets = |inherit: bool| -> Vec<String> {
             runtime.block_on(async {
                 let mut command = ordinary_tokio_child_command("sh");
-                command.args(["-c", "for fd in /proc/$$/fd/*; do readlink \"$fd\"; done"]);
+                command.args([
+                    "-c",
+                    "for fd in /proc/$$/fd/*; do readlink \"$fd\" || :; done",
+                ]);
                 if inherit {
                     command
                         .inherit_liveness_lock(&lock)
