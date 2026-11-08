@@ -487,9 +487,12 @@ fn every_result_document_refuses_an_unknown_field_and_a_wrong_schema() {
     }
 }
 
+/// A nested variant: what it is, a valid example, and whether a value parses.
+type VariantCase = (&'static str, Value, fn(Value) -> bool);
+
 #[test]
 fn nested_variants_refuse_unknown_fields_and_kinds() {
-    let cases: Vec<(&str, Value, fn(Value) -> bool)> = vec![
+    let cases: Vec<VariantCase> = vec![
         (
             "step outcome",
             json!({"kind": "applied", "writer_schema": 5}),
