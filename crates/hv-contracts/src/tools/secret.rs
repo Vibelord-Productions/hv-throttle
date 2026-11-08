@@ -62,7 +62,7 @@ pub enum SecretNameError {
         max_bytes: usize,
     },
     /// The name is not lowercase words of letters and digits joined by
-    /// `.`, `-` or `_`, starting with a letter.
+    /// single `.`, `-` or `_`, starting with a letter.
     #[error("a secret name is lowercase words of letters and digits joined by `.`, `-` or `_`")]
     NotAName,
     /// A word of the name is longer than [`SECRET_WORD_MAX_BYTES`].
@@ -74,7 +74,7 @@ pub enum SecretNameError {
 }
 
 /// The name of a secret record: lowercase ASCII words of letters and
-/// digits joined by `.`, `-` or `_`, starting with a letter, at most
+/// digits joined by single `.`, `-` or `_`, starting with a letter, at most
 /// [`SECRET_NAME_MAX_BYTES`] bytes with no word longer than
 /// [`SECRET_WORD_MAX_BYTES`]. It names a record and cannot hold a value:
 /// no uppercase letter, no `=`, `/`, `+` or `:`, and no long unbroken run,
@@ -106,17 +106,16 @@ fn check_name(name: &str) -> Result<(), SecretNameError> {
     }
     let separator = |byte: u8| matches!(byte, b'.' | b'-' | b'_');
     let bytes = name.as_bytes();
+    let words = || name.split(['.', '-', '_']);
     if !bytes[0].is_ascii_lowercase()
         || !bytes
             .iter()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || separator(*byte))
+        || words().any(str::is_empty)
     {
         return Err(SecretNameError::NotAName);
     }
-    if name
-        .split(['.', '-', '_'])
-        .any(|word| word.len() > SECRET_WORD_MAX_BYTES)
-    {
+    if words().any(|word| word.len() > SECRET_WORD_MAX_BYTES) {
         return Err(SecretNameError::WordTooLong {
             max_bytes: SECRET_WORD_MAX_BYTES,
         });

@@ -132,6 +132,14 @@ fn a_value_does_not_fit_in_a_name_and_a_refusal_never_repeats_it() {
         })
     );
     assert_eq!(SecretName::new("9lives"), Err(SecretNameError::NotAName));
+    // Words are never empty.
+    for name in ["a..b", "a.", "deploy-_key"] {
+        assert_eq!(
+            SecretName::new(name),
+            Err(SecretNameError::NotAName),
+            "{name}"
+        );
+    }
     assert_eq!(SecretName::new("PATH"), Err(SecretNameError::NotAName));
 }
 
