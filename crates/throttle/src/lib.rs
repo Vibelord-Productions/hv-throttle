@@ -99,7 +99,9 @@ pub mod logging;
 /// source of truth the override injector, the final body sanitizer, the
 /// classifier side-call builder, and the beta-header gating consult so the
 /// proxy never emits an illegal `(model, thinking, effort, speed)` combination.
-pub mod model_caps;
+/// Moved to `hv_inference::catalog::anthropic_caps` (BEY-7522); re-exported
+/// here so every `crate::model_caps::` reader keeps its path.
+pub use hv_inference::catalog::anthropic_caps as model_caps;
 /// Explicit, credential-backed local model discovery; pricing is a read-only
 /// membership input, never routing or money authority; independent of
 /// upstream entitlements, account health, and the request actuator.
