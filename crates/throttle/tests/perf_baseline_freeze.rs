@@ -34,7 +34,7 @@ const QUALIFIER_DEFECTS: [&str; 3] = ["DEF-265", "DEF-266", "DEF-273"];
 const LABELS: [&str; 3] = ["measured", "inferred", "omitted"];
 
 fn assessments_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/v1/assessments")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/donor/docs/v1/assessments")
 }
 
 fn is_lower_hex(s: &str) -> bool {

@@ -30375,10 +30375,10 @@ mod tests {
                 })
         }
 
-        let providers = include_str!("../docs/design/providers-pools-and-routing.md");
-        let routing = include_str!("../docs/architecture/throttle-request-and-routing.md");
-        let teams = include_str!("../docs/design/teams-authority-and-identity.md");
-        let capabilities = include_str!("../docs/capability-ledger.md");
+        let providers = include_str!("../tests/fixtures/donor/docs/design/providers-pools-and-routing.md");
+        let routing = include_str!("../tests/fixtures/donor/docs/architecture/throttle-request-and-routing.md");
+        let teams = include_str!("../tests/fixtures/donor/docs/design/teams-authority-and-identity.md");
+        let capabilities = include_str!("../tests/fixtures/donor/docs/capability-ledger.md");
         assert!(
             contract(providers, routing, teams, capabilities),
             "legacy routing docs must not claim the future CAP-J01/T3 tenant firewall"

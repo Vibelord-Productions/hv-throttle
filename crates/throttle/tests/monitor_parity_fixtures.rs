@@ -26,7 +26,7 @@ fn fixture_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("apps/throttle-ios/Tests/Fixtures/monitor/parity")
+                .join("tests/fixtures/donor/apps/throttle-ios/Tests/Fixtures/monitor/parity")
         })
 }
 

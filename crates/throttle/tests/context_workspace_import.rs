@@ -983,7 +983,7 @@ fn python3() -> Option<PathBuf> {
 
 fn run_annotator(python: &Path, ws: &Path, args: &[&str]) -> Output {
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("scripts")
+        .join("tests/fixtures/donor/scripts")
         .join("propose-terminal-annotations.py");
     Command::new(python)
         .arg(script)

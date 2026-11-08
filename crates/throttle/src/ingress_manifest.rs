@@ -1599,7 +1599,7 @@ mod tests {
     #[test]
     fn the_published_dev_record_matches_the_code() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("docs/contracts/lanes2/manifests/ingress.throttle.dev.json");
+            .join("tests/fixtures/donor/docs/contracts/lanes2/manifests/ingress.throttle.dev.json");
         let record: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let mut values = serde_json::to_value(IngressManifest::dev_profile()).unwrap();

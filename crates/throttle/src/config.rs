@@ -10501,7 +10501,7 @@ daily_budget_usd = 500.0
         let mut sources = Vec::new();
         collect_rust_sources(&source_root, &mut sources);
         let npm_installer_path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("npm/throttle/bin/throttle.mjs");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/donor/npm/throttle/bin/throttle.mjs");
         let npm_installer = std::fs::read_to_string(&npm_installer_path).unwrap_or_else(|error| {
             panic!(
                 "read npm installer source {}: {error}",

@@ -457,7 +457,7 @@ fn without_a_trust_anchor_no_projection_is_accepted() {
 fn a_platform_signed_golden_token_applies_through_the_daemon() {
     use throttle::lane_bus::roles as daemon;
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../docs/contracts/lanes2/fixtures/lane-roles.v1.golden.json"
+        "fixtures/donor/docs/contracts/lanes2/fixtures/lane-roles.v1.golden.json"
     ))
     .expect("the golden fixture parses");
     let text = |key: &str| {

@@ -1404,7 +1404,7 @@ mod tests {
     /// (I1 pairing, made where Day 0 and D1 compose in the D+E train; the
     /// former vendored copy is deleted).
     const FROZEN_RUNTIME_BINDING_SCHEMA: &str =
-        include_str!("../../docs/contracts/lanes2/schema/runtime_binding.schema.json");
+        include_str!("../../tests/fixtures/donor/docs/contracts/lanes2/schema/runtime_binding.schema.json");
 
     /// Day-0's accepted `runtime_binding/classic.json` fixture.
     const DAY0_CLASSIC_FIXTURE: &str = r#"{"v":1,"product":"throttle_classic","product_version":"0.6.57","install_id":"inst-ceobox-classic","edge":{"endpoint_id":"edge-ceobox","authenticated_identity":"install-ceobox"},"machine_id":"mach-ceobox","host_id":"host-ceobox","boot_id":"boot-0b2c","session_id":"sess-1","credential_source":{"kind":"install_token","reference":"tok-ref-ceobox"},"schema_epoch":1,"capability_epoch":1,"negotiated_operations":[]}"#;

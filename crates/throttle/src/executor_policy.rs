@@ -875,7 +875,7 @@ mod tests {
     #[test]
     fn classic_and_rc_build_their_runtimes_from_the_explicit_policies() {
         let classic = include_str!("main.rs");
-        let rc = include_str!("../apps/throttle-rc/src/main.rs");
+        let rc = include_str!("../tests/fixtures/donor/apps/throttle-rc/src/main.rs");
         assert!(
             classic_contract(classic),
             "classic builds the shared edge runtime"

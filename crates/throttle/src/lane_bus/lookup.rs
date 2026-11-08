@@ -1065,7 +1065,7 @@ mod tests {
     #[test]
     fn the_exported_contract_fixture_matches_the_code() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("docs/contracts/lanes2/lane-message-create.v1.json");
+            .join("tests/fixtures/donor/docs/contracts/lanes2/lane-message-create.v1.json");
         let fixture: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(fixture["contract"], LANE_MESSAGE_CREATE);
@@ -1200,7 +1200,7 @@ mod tests {
     #[test]
     fn receipt_json_matches_the_exported_golden() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("docs/contracts/lanes2/fixtures/owner-operation-receipt.v1.golden.json");
+            .join("tests/fixtures/donor/docs/contracts/lanes2/fixtures/owner-operation-receipt.v1.golden.json");
         let golden: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let inputs = &golden["inputs"];
