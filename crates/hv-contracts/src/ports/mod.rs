@@ -7,15 +7,21 @@
 //! authority behind it, so it builds no queue, policy store or inference
 //! stack of its own (negative gate N15):
 //!
-//! * [`work`] submits, controls and reads one attempt (decision A21: one Work
-//!   port joins Reactor and node execution, registered in `hv-contracts`);
+//! * [`work`] submits, controls and reads one attempt, whose payload is the
+//!   call's typed arguments (decision A21: one Work port joins Reactor and
+//!   node execution, registered in `hv-contracts`);
 //! * [`inference`] starts one model call through Throttle and reads its
 //!   events, and reads the qualified model catalog (PRD RKT-TH-0: inference
 //!   goes through Throttle only);
-//! * [`policy`] admits one tool request over a supplied policy snapshot
-//!   (PRD RKT-SF-1; decision A11: the effect owner rechecks before dispatch);
-//! * [`capability`] carries the versioned tool descriptors and runs bounded
-//!   pure reads (PRD RKT-TL-1); every call with an effect still goes to Work;
+//! * [`policy`] admits one tool request over a supplied policy snapshot and
+//!   names the source of each decision (PRD RKT-SF-1; decision A11: the
+//!   effect owner rechecks before dispatch);
+//! * [`capability`] carries the versioned tool descriptors, the pack
+//!   generations and states, and runs bounded pure reads that may ask for
+//!   input (PRD RKT-TL-1, RKT-TL-2); every call with an effect still goes to
+//!   Work;
+//! * [`hooks`] runs one hook command node-side and reads its outcome (PRD
+//!   RKT-SF-1, RKT-PL-7);
 //! * [`messaging`] is the generic inbox of harness model HC-4 item 2, which
 //!   the engine implements and the host side calls (PRD RKT-LN-3);
 //! * [`identity`] registers a session with the one registry that mints
@@ -29,9 +35,10 @@
 //!
 //! The ports are feature-free and synchronous: a node or control build can
 //! name them without the `conv-rocket-app` body protocol, and they need no
-//! async runtime. They reuse the feature-free [`crate::ident`] and
-//! [`crate::model`] values. Their own strings are plain `String`s; the
-//! engine bounds and validates whatever it puts on the `rocket.app/1` wire.
+//! async runtime. They reuse the feature-free [`crate::ident`],
+//! [`crate::model`] and [`crate::tools`] values. Their own strings are plain
+//! `String`s; the engine bounds and validates whatever it puts on the
+//! `rocket.app/1` wire.
 //! The exceptions are identities with a registered grammar (a lane address
 //! and the session identities), which are newtypes that refuse a wrong
 //! spelling when they are parsed or decoded.
@@ -43,6 +50,7 @@
 
 pub mod capability;
 pub mod context;
+pub mod hooks;
 pub mod identity;
 pub mod inference;
 pub mod instructions;
