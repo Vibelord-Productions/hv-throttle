@@ -26,9 +26,11 @@
 //!   shares (the lanes2 bounds and alphabets);
 //! * [`model`], model references, engine kinds, request classes and the other
 //!   contract enums the ports and protocols name;
-//! * [`ports`], the small transport-neutral work, inference and policy ports
-//!   the Rocket! engine drives, each a trait plus the plain values that cross
-//!   it (A21, Rocket! plan section 4);
+//! * [`installation`], the installation contracts (HV-INST-01): release set,
+//!   trust policy, installation policy, local installation, bootstrap
+//!   bindings, activation receipt, `doctor/1` and the setup outcome;
+//! * [`ports`], the small transport-neutral ports the Rocket! engine drives
+//!   (work, inference and policy), feature-free and synchronous;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
@@ -43,6 +45,7 @@ pub mod attempt;
 pub mod command;
 pub mod conversation;
 pub mod ident;
+pub mod installation;
 pub mod model;
 pub mod money;
 pub mod ports;

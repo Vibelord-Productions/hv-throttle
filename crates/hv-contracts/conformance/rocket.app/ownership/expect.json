@@ -1,0 +1,35 @@
+{
+  "claims": [
+    "C9"
+  ],
+  "final_turn_state": "completed",
+  "gaps": [],
+  "hidden_text": [],
+  "items": [
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.edit",
+        "item.restore",
+        "item.fork_here",
+        "item.label",
+        "context.omit",
+        "context.replace",
+        "context.pin",
+        "context.restore"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-1",
+      "kind": "message",
+      "must_hide": [],
+      "must_show": [
+        "Then update the monitor golden"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    }
+  ],
+  "stream": "ownership"
+}

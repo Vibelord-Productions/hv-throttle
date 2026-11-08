@@ -37,6 +37,34 @@ pub struct Thread {
     /// The turn running now, if any.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub active_turn: Option<TurnId>,
+    /// When `thread/archive` archived it, milliseconds since the Unix epoch;
+    /// `None` while it is not archived (PRD RKT-RT-7, sessions).
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub archived_at_unix_ms: Option<u64>,
+    /// Its custom name, unique per principal (PRD section 5B.19, "Custom
+    /// names"); a duplicate is refused `session_name_taken` before anything
+    /// is written.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub custom_name: Option<Label>,
+    /// Where it was forked from; `Some` only on a forked thread (PRD section
+    /// 5B.19, "Forks").
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub lineage: Option<Lineage>,
+}
+
+/// Where a forked thread came from (PRD section 5B.19, "Forks"). The fork
+/// shares the parent's items up to `fork_item` by reference, with their
+/// original ids.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lineage {
+    /// The thread forked from.
+    pub parent: ThreadId,
+    /// The committed boundary the fork snapped to.
+    pub fork_item: ItemId,
+    /// The parent's writer epoch at the fork (PRD section 5B.19, "Writer
+    /// epoch").
+    pub parent_writer_epoch: u64,
 }
 
 wire_enum! {

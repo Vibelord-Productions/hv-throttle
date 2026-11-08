@@ -2,23 +2,45 @@
 //! 5B.12; Rocket! plan section 5, "Protocol `rocket.app/1`").
 //!
 //! [`Params`] and [`ResultBody`] are adjacently tagged by `method` and
-//! `body`, so a parameter object can never be read as another method's. The
-//! ten client methods, the five server requests and the `event`
-//! notification are the [`MethodName`]s of this cut. The plan's other
-//! methods (`thread/fork`, `thread/list`, `review/start`, `agent/*`,
-//! `workflow/*`, `model/*` and the rest) are not defined yet.
+//! `body`, so a parameter object can never be read as another method's.
+//!
+//! The protocol grows by addition only (one major, `rocket.app/1`). The ten
+//! client methods of the first cut are the base set. Every method added
+//! after it needs a capability word ([`MethodName::capability`]): a client
+//! that did not ask for it, or was not granted it at `initialize`, gets
+//! `METHOD_NOT_FOUND` for it.
 
 use serde::{Deserialize, Serialize};
 
-use super::ids::{Cursor, ItemId, ThreadId, TurnId};
-use super::item::Item;
-use super::request::{Answer, AnswerResult, ServerRequest, Withdrawal};
-use super::thread::{Thread, Turn};
-use crate::ident::{
-    BoundedVec, CONTENT_MAX_BYTES, Content, Generation, LIST_MAX, Label, Limit, Name, OperationId,
-    PAGE_MAX_ITEMS, Revision,
+use super::agent::{AgentCard, ConsequenceClass, Isolation};
+use super::catalog::{ModelCapabilities, ModelEntry};
+use super::extensions::{HookEntry, McpServerStatus, SkillEntry};
+use super::ids::{AgentId, ConnectionId, Cursor, ItemId, RunId, ThreadId, TurnId};
+use super::input::{
+    BackgroundOwnerState, CancelReason, CloseMode, InboxDisposition, InputOwnership,
+    OwnershipTransition,
 };
-use crate::model::{ModelRef, wire_enum};
+use super::item::{Item, PagePart};
+use super::request::{Answer, AnswerResult, ServerRequest, Withdrawal};
+use super::telemetry::{UsageReport, UsageView};
+use super::thread::{Thread, Turn};
+use super::workflow::{WorkflowRunView, WorkflowSource};
+use crate::ident::{
+    BoundedVec, CONTENT_MAX_BYTES, Content, Digest, Generation, Id, LIST_MAX, Label, Limit, Name,
+    OperationId, PAGE_MAX_ITEMS, Revision, ShortText,
+};
+use crate::model::{Engine, ModelRef, WireEnum, wire_enum};
+
+/// The capability word that grants every `agent/*` method (Rocket!
+/// interface spec, part A, section 1.7).
+pub const CAPABILITY_AGENTS: &str = "agent/*";
+/// The capability word that grants every `workflow/*` method.
+pub const CAPABILITY_WORKFLOWS: &str = "workflow/*";
+/// The capability word that grants every `model/*` method.
+pub const CAPABILITY_MODELS: &str = "model/*";
+/// The capability word that grants `skills/list`, `mcp/status` and
+/// `hooks/list`.
+pub const CAPABILITY_EXTENSIONS: &str = "extensions/*";
 
 /// The `limit` of `thread/read`: 1 to [`PAGE_MAX_ITEMS`] items.
 pub type PageLimit = Limit<PAGE_MAX_ITEMS>;
@@ -49,6 +71,74 @@ wire_enum! {
         RequestAnswer = "request/answer",
         /// Subscribe to a thread's events, replaying from a cursor (client).
         EventsSubscribe = "events/subscribe",
+        /// Fork a thread at a committed boundary (client; capability
+        /// `thread/fork`).
+        ThreadFork = "thread/fork",
+        /// List this engine's threads (client; capability `thread/list`).
+        ThreadList = "thread/list",
+        /// Archive or unarchive a thread (client; capability
+        /// `thread/archive`).
+        ThreadArchive = "thread/archive",
+        /// Read a page of items from any item (client; capability
+        /// `thread/page_from`).
+        ThreadPageFrom = "thread/page_from",
+        /// Set the next turn's model, effort, title or custom name (client;
+        /// capability `thread/update`).
+        ThreadUpdate = "thread/update",
+        /// Queue a follow-up after the active turn (client; capability
+        /// `turn/queue`).
+        TurnQueue = "turn/queue",
+        /// Take input ownership of a thread (client; capability
+        /// `input/acquire`).
+        InputAcquire = "input/acquire",
+        /// Give input ownership back (client; capability `input/release`).
+        InputRelease = "input/release",
+        /// Hand input ownership to another connection (client; capability
+        /// `input/transfer`).
+        InputTransfer = "input/transfer",
+        /// Read an input-bearing call's disposition by operation id
+        /// (client; capability `input/status`).
+        InputStatus = "input/status",
+        /// End this connection, optionally draining its queued inputs
+        /// (client; capability `connection/close`).
+        ConnectionClose = "connection/close",
+        /// Start a review turn (client; capability `review/start`).
+        ReviewStart = "review/start",
+        /// Spawn a delegated agent (client; capability `agent/*`).
+        AgentSpawn = "agent/spawn",
+        /// Send a delegated agent a message (client; capability `agent/*`).
+        AgentSend = "agent/send",
+        /// Wait, within a bound, for a delegated agent to settle (client;
+        /// capability `agent/*`).
+        AgentWait = "agent/wait",
+        /// Interrupt a delegated agent (client; capability `agent/*`).
+        AgentInterrupt = "agent/interrupt",
+        /// List a thread's delegated agents (client; capability `agent/*`).
+        AgentList = "agent/list",
+        /// Submit a workflow run to Work (client; capability `workflow/*`).
+        WorkflowStart = "workflow/start",
+        /// Read a run's view (client; capability `workflow/*`).
+        WorkflowStatus = "workflow/status",
+        /// Submit a run's resume to Work (client; capability `workflow/*`).
+        WorkflowResume = "workflow/resume",
+        /// Submit a run's cancel to Work (client; capability `workflow/*`).
+        WorkflowCancel = "workflow/cancel",
+        /// List runs (client; capability `workflow/*`).
+        WorkflowList = "workflow/list",
+        /// Save a run's script (client; capability `workflow/*`).
+        WorkflowSave = "workflow/save",
+        /// List the qualified catalog (client; capability `model/*`).
+        ModelList = "model/list",
+        /// Read one model's capabilities (client; capability `model/*`).
+        ModelCapabilities = "model/capabilities",
+        /// Read run usage (client; capability `usage/read`).
+        UsageRead = "usage/read",
+        /// List skills (client; capability `extensions/*`).
+        SkillsList = "skills/list",
+        /// Read MCP server states (client; capability `extensions/*`).
+        McpStatus = "mcp/status",
+        /// List hooks (client; capability `extensions/*`).
+        HooksList = "hooks/list",
         /// Ask to approve a command (server request).
         ApprovalCommand = "approval/command",
         /// Ask to approve a file change (server request).
@@ -65,20 +155,90 @@ wire_enum! {
 }
 
 impl MethodName {
-    /// Whether a client sends this method to the engine.
+    /// Whether a client sends this method to the engine: every method but
+    /// the five server requests and the `event` notification.
     pub fn is_client_method(self) -> bool {
+        !self.is_server_request() && self != MethodName::Event
+    }
+
+    /// The capability word that grants this method, or `None` for the base
+    /// set (the ten client methods of the first cut, the server requests and
+    /// the notification), which needs none. A method's word is its own name,
+    /// except that one word grants a whole family: `agent/*`, `workflow/*`,
+    /// `model/*`, and `extensions/*` for skills, MCP status and hooks.
+    pub fn capability(self) -> Option<&'static str> {
+        match self {
+            MethodName::Initialize
+            | MethodName::ThreadStart
+            | MethodName::ThreadResume
+            | MethodName::ThreadRead
+            | MethodName::ItemPage
+            | MethodName::TurnStart
+            | MethodName::TurnSteer
+            | MethodName::TurnInterrupt
+            | MethodName::RequestAnswer
+            | MethodName::EventsSubscribe
+            | MethodName::ApprovalCommand
+            | MethodName::ApprovalFileChange
+            | MethodName::ApprovalPermissions
+            | MethodName::InputRequest
+            | MethodName::McpElicitation
+            | MethodName::Event => None,
+            MethodName::ThreadFork
+            | MethodName::ThreadList
+            | MethodName::ThreadArchive
+            | MethodName::ThreadPageFrom
+            | MethodName::ThreadUpdate
+            | MethodName::TurnQueue
+            | MethodName::InputAcquire
+            | MethodName::InputRelease
+            | MethodName::InputTransfer
+            | MethodName::InputStatus
+            | MethodName::ConnectionClose
+            | MethodName::ReviewStart
+            | MethodName::UsageRead => Some(self.wire()),
+            MethodName::AgentSpawn
+            | MethodName::AgentSend
+            | MethodName::AgentWait
+            | MethodName::AgentInterrupt
+            | MethodName::AgentList => Some(CAPABILITY_AGENTS),
+            MethodName::WorkflowStart
+            | MethodName::WorkflowStatus
+            | MethodName::WorkflowResume
+            | MethodName::WorkflowCancel
+            | MethodName::WorkflowList
+            | MethodName::WorkflowSave => Some(CAPABILITY_WORKFLOWS),
+            MethodName::ModelList | MethodName::ModelCapabilities => Some(CAPABILITY_MODELS),
+            MethodName::SkillsList | MethodName::McpStatus | MethodName::HooksList => {
+                Some(CAPABILITY_EXTENSIONS)
+            }
+        }
+    }
+
+    /// Whether a call of this method carries input, so a `read_only`
+    /// connection is refused `not_input_owner` before any effect and the
+    /// call ends with exactly one terminal disposition (PRD RKT-RT-2;
+    /// section 5B.22 rule 3). Every method that carries an operation id and
+    /// changes a thread, an agent or a run is input-bearing.
+    pub fn is_input_bearing(self) -> bool {
         matches!(
             self,
-            MethodName::Initialize
-                | MethodName::ThreadStart
-                | MethodName::ThreadResume
-                | MethodName::ThreadRead
-                | MethodName::ItemPage
-                | MethodName::TurnStart
+            MethodName::TurnStart
+                | MethodName::TurnQueue
                 | MethodName::TurnSteer
                 | MethodName::TurnInterrupt
                 | MethodName::RequestAnswer
-                | MethodName::EventsSubscribe
+                | MethodName::ThreadFork
+                | MethodName::ThreadArchive
+                | MethodName::ThreadUpdate
+                | MethodName::ReviewStart
+                | MethodName::AgentSpawn
+                | MethodName::AgentSend
+                | MethodName::AgentInterrupt
+                | MethodName::WorkflowStart
+                | MethodName::WorkflowResume
+                | MethodName::WorkflowCancel
+                | MethodName::WorkflowSave
         )
     }
 
@@ -131,6 +291,93 @@ pub enum Params {
     /// `events/subscribe`.
     #[serde(rename = "events/subscribe")]
     EventsSubscribe(SubscribeParams),
+    /// `thread/fork`.
+    #[serde(rename = "thread/fork")]
+    ThreadFork(ThreadForkParams),
+    /// `thread/list`.
+    #[serde(rename = "thread/list")]
+    ThreadList(ThreadListParams),
+    /// `thread/archive`.
+    #[serde(rename = "thread/archive")]
+    ThreadArchive(ThreadArchiveParams),
+    /// `thread/page_from`.
+    #[serde(rename = "thread/page_from")]
+    ThreadPageFrom(ThreadPageFromParams),
+    /// `thread/update`.
+    #[serde(rename = "thread/update")]
+    ThreadUpdate(ThreadUpdateParams),
+    /// `turn/queue`.
+    #[serde(rename = "turn/queue")]
+    TurnQueue(TurnQueueParams),
+    /// `input/acquire`.
+    #[serde(rename = "input/acquire")]
+    InputAcquire(InputAcquireParams),
+    /// `input/release`.
+    #[serde(rename = "input/release")]
+    InputRelease(InputReleaseParams),
+    /// `input/transfer`.
+    #[serde(rename = "input/transfer")]
+    InputTransfer(InputTransferParams),
+    /// `input/status`.
+    #[serde(rename = "input/status")]
+    InputStatus(InputStatusParams),
+    /// `connection/close`.
+    #[serde(rename = "connection/close")]
+    ConnectionClose(ConnectionCloseParams),
+    /// `review/start`.
+    #[serde(rename = "review/start")]
+    ReviewStart(ReviewStartParams),
+    /// `agent/spawn`.
+    #[serde(rename = "agent/spawn")]
+    AgentSpawn(AgentSpawnParams),
+    /// `agent/send`.
+    #[serde(rename = "agent/send")]
+    AgentSend(AgentSendParams),
+    /// `agent/wait`.
+    #[serde(rename = "agent/wait")]
+    AgentWait(AgentWaitParams),
+    /// `agent/interrupt`.
+    #[serde(rename = "agent/interrupt")]
+    AgentInterrupt(AgentInterruptParams),
+    /// `agent/list`.
+    #[serde(rename = "agent/list")]
+    AgentList(AgentListParams),
+    /// `workflow/start`.
+    #[serde(rename = "workflow/start")]
+    WorkflowStart(WorkflowStartParams),
+    /// `workflow/status`.
+    #[serde(rename = "workflow/status")]
+    WorkflowStatus(WorkflowStatusParams),
+    /// `workflow/resume`.
+    #[serde(rename = "workflow/resume")]
+    WorkflowResume(WorkflowResumeParams),
+    /// `workflow/cancel`.
+    #[serde(rename = "workflow/cancel")]
+    WorkflowCancel(WorkflowCancelParams),
+    /// `workflow/list`.
+    #[serde(rename = "workflow/list")]
+    WorkflowList(WorkflowListParams),
+    /// `workflow/save`.
+    #[serde(rename = "workflow/save")]
+    WorkflowSave(WorkflowSaveParams),
+    /// `model/list`.
+    #[serde(rename = "model/list")]
+    ModelList(ModelListParams),
+    /// `model/capabilities`.
+    #[serde(rename = "model/capabilities")]
+    ModelCapabilities(ModelCapabilitiesParams),
+    /// `usage/read`.
+    #[serde(rename = "usage/read")]
+    UsageRead(UsageReadParams),
+    /// `skills/list`.
+    #[serde(rename = "skills/list")]
+    SkillsList(ThreadScopeParams),
+    /// `mcp/status`.
+    #[serde(rename = "mcp/status")]
+    McpStatus(ThreadScopeParams),
+    /// `hooks/list`.
+    #[serde(rename = "hooks/list")]
+    HooksList(ThreadScopeParams),
     /// `approval/command`, sent by the engine.
     #[serde(rename = "approval/command")]
     ApprovalCommand(ServerRequest),
@@ -162,6 +409,35 @@ impl Params {
             Params::TurnInterrupt(_) => MethodName::TurnInterrupt,
             Params::RequestAnswer(_) => MethodName::RequestAnswer,
             Params::EventsSubscribe(_) => MethodName::EventsSubscribe,
+            Params::ThreadFork(_) => MethodName::ThreadFork,
+            Params::ThreadList(_) => MethodName::ThreadList,
+            Params::ThreadArchive(_) => MethodName::ThreadArchive,
+            Params::ThreadPageFrom(_) => MethodName::ThreadPageFrom,
+            Params::ThreadUpdate(_) => MethodName::ThreadUpdate,
+            Params::TurnQueue(_) => MethodName::TurnQueue,
+            Params::InputAcquire(_) => MethodName::InputAcquire,
+            Params::InputRelease(_) => MethodName::InputRelease,
+            Params::InputTransfer(_) => MethodName::InputTransfer,
+            Params::InputStatus(_) => MethodName::InputStatus,
+            Params::ConnectionClose(_) => MethodName::ConnectionClose,
+            Params::ReviewStart(_) => MethodName::ReviewStart,
+            Params::AgentSpawn(_) => MethodName::AgentSpawn,
+            Params::AgentSend(_) => MethodName::AgentSend,
+            Params::AgentWait(_) => MethodName::AgentWait,
+            Params::AgentInterrupt(_) => MethodName::AgentInterrupt,
+            Params::AgentList(_) => MethodName::AgentList,
+            Params::WorkflowStart(_) => MethodName::WorkflowStart,
+            Params::WorkflowStatus(_) => MethodName::WorkflowStatus,
+            Params::WorkflowResume(_) => MethodName::WorkflowResume,
+            Params::WorkflowCancel(_) => MethodName::WorkflowCancel,
+            Params::WorkflowList(_) => MethodName::WorkflowList,
+            Params::WorkflowSave(_) => MethodName::WorkflowSave,
+            Params::ModelList(_) => MethodName::ModelList,
+            Params::ModelCapabilities(_) => MethodName::ModelCapabilities,
+            Params::UsageRead(_) => MethodName::UsageRead,
+            Params::SkillsList(_) => MethodName::SkillsList,
+            Params::McpStatus(_) => MethodName::McpStatus,
+            Params::HooksList(_) => MethodName::HooksList,
             Params::ApprovalCommand(_) => MethodName::ApprovalCommand,
             Params::ApprovalFileChange(_) => MethodName::ApprovalFileChange,
             Params::ApprovalPermissions(_) => MethodName::ApprovalPermissions,
@@ -234,6 +510,93 @@ pub enum ResultBody {
     /// `events/subscribe`.
     #[serde(rename = "events/subscribe")]
     EventsSubscribe(SubscribeResult),
+    /// `thread/fork`.
+    #[serde(rename = "thread/fork")]
+    ThreadFork(ThreadForkResult),
+    /// `thread/list`.
+    #[serde(rename = "thread/list")]
+    ThreadList(ThreadListResult),
+    /// `thread/archive`: the thread with its new revision.
+    #[serde(rename = "thread/archive")]
+    ThreadArchive(ThreadResult),
+    /// `thread/page_from`.
+    #[serde(rename = "thread/page_from")]
+    ThreadPageFrom(ThreadReadResult),
+    /// `thread/update`: the thread with its new revision.
+    #[serde(rename = "thread/update")]
+    ThreadUpdate(ThreadResult),
+    /// `turn/queue`.
+    #[serde(rename = "turn/queue")]
+    TurnQueue(TurnQueueResult),
+    /// `input/acquire`.
+    #[serde(rename = "input/acquire")]
+    InputAcquire(InputOwnershipResult),
+    /// `input/release`.
+    #[serde(rename = "input/release")]
+    InputRelease(InputOwnershipResult),
+    /// `input/transfer`.
+    #[serde(rename = "input/transfer")]
+    InputTransfer(InputOwnershipResult),
+    /// `input/status`.
+    #[serde(rename = "input/status")]
+    InputStatus(InputDispositionView),
+    /// `connection/close`.
+    #[serde(rename = "connection/close")]
+    ConnectionClose(ConnectionCloseResult),
+    /// `review/start`: the review turn.
+    #[serde(rename = "review/start")]
+    ReviewStart(TurnResult),
+    /// `agent/spawn`: the new agent's card.
+    #[serde(rename = "agent/spawn")]
+    AgentSpawn(AgentResult),
+    /// `agent/send`.
+    #[serde(rename = "agent/send")]
+    AgentSend(AgentSendResult),
+    /// `agent/wait`.
+    #[serde(rename = "agent/wait")]
+    AgentWait(AgentWaitResult),
+    /// `agent/interrupt`: the agent's card.
+    #[serde(rename = "agent/interrupt")]
+    AgentInterrupt(AgentResult),
+    /// `agent/list`.
+    #[serde(rename = "agent/list")]
+    AgentList(AgentListResult),
+    /// `workflow/start`: the run as Work reports it.
+    #[serde(rename = "workflow/start")]
+    WorkflowStart(WorkflowResult),
+    /// `workflow/status`.
+    #[serde(rename = "workflow/status")]
+    WorkflowStatus(WorkflowResult),
+    /// `workflow/resume`.
+    #[serde(rename = "workflow/resume")]
+    WorkflowResume(WorkflowResult),
+    /// `workflow/cancel`.
+    #[serde(rename = "workflow/cancel")]
+    WorkflowCancel(WorkflowResult),
+    /// `workflow/list`.
+    #[serde(rename = "workflow/list")]
+    WorkflowList(WorkflowListResult),
+    /// `workflow/save`.
+    #[serde(rename = "workflow/save")]
+    WorkflowSave(WorkflowSaveResult),
+    /// `model/list`.
+    #[serde(rename = "model/list")]
+    ModelList(ModelListResult),
+    /// `model/capabilities`.
+    #[serde(rename = "model/capabilities")]
+    ModelCapabilities(ModelCapabilities),
+    /// `usage/read`.
+    #[serde(rename = "usage/read")]
+    UsageRead(UsageReport),
+    /// `skills/list`.
+    #[serde(rename = "skills/list")]
+    SkillsList(SkillsListResult),
+    /// `mcp/status`.
+    #[serde(rename = "mcp/status")]
+    McpStatus(McpStatusResult),
+    /// `hooks/list`.
+    #[serde(rename = "hooks/list")]
+    HooksList(HooksListResult),
     /// A client's answer to `approval/command`.
     #[serde(rename = "approval/command")]
     ApprovalCommand(Answer),
@@ -265,6 +628,35 @@ impl ResultBody {
             ResultBody::TurnInterrupt(_) => MethodName::TurnInterrupt,
             ResultBody::RequestAnswer(_) => MethodName::RequestAnswer,
             ResultBody::EventsSubscribe(_) => MethodName::EventsSubscribe,
+            ResultBody::ThreadFork(_) => MethodName::ThreadFork,
+            ResultBody::ThreadList(_) => MethodName::ThreadList,
+            ResultBody::ThreadArchive(_) => MethodName::ThreadArchive,
+            ResultBody::ThreadPageFrom(_) => MethodName::ThreadPageFrom,
+            ResultBody::ThreadUpdate(_) => MethodName::ThreadUpdate,
+            ResultBody::TurnQueue(_) => MethodName::TurnQueue,
+            ResultBody::InputAcquire(_) => MethodName::InputAcquire,
+            ResultBody::InputRelease(_) => MethodName::InputRelease,
+            ResultBody::InputTransfer(_) => MethodName::InputTransfer,
+            ResultBody::InputStatus(_) => MethodName::InputStatus,
+            ResultBody::ConnectionClose(_) => MethodName::ConnectionClose,
+            ResultBody::ReviewStart(_) => MethodName::ReviewStart,
+            ResultBody::AgentSpawn(_) => MethodName::AgentSpawn,
+            ResultBody::AgentSend(_) => MethodName::AgentSend,
+            ResultBody::AgentWait(_) => MethodName::AgentWait,
+            ResultBody::AgentInterrupt(_) => MethodName::AgentInterrupt,
+            ResultBody::AgentList(_) => MethodName::AgentList,
+            ResultBody::WorkflowStart(_) => MethodName::WorkflowStart,
+            ResultBody::WorkflowStatus(_) => MethodName::WorkflowStatus,
+            ResultBody::WorkflowResume(_) => MethodName::WorkflowResume,
+            ResultBody::WorkflowCancel(_) => MethodName::WorkflowCancel,
+            ResultBody::WorkflowList(_) => MethodName::WorkflowList,
+            ResultBody::WorkflowSave(_) => MethodName::WorkflowSave,
+            ResultBody::ModelList(_) => MethodName::ModelList,
+            ResultBody::ModelCapabilities(_) => MethodName::ModelCapabilities,
+            ResultBody::UsageRead(_) => MethodName::UsageRead,
+            ResultBody::SkillsList(_) => MethodName::SkillsList,
+            ResultBody::McpStatus(_) => MethodName::McpStatus,
+            ResultBody::HooksList(_) => MethodName::HooksList,
             ResultBody::ApprovalCommand(_) => MethodName::ApprovalCommand,
             ResultBody::ApprovalFileChange(_) => MethodName::ApprovalFileChange,
             ResultBody::ApprovalPermissions(_) => MethodName::ApprovalPermissions,
@@ -371,12 +763,19 @@ pub struct ThreadReadResult {
 }
 
 /// `item/page` parameters: a byte range of one item's content (harness model
-/// HC-3 item 4; the `build_log` precedent).
+/// HC-3 item 4; the `build_log` precedent). A `part` the item does not have
+/// is refused `page_part_missing`, an `offset` at or past the content's end
+/// `page_out_of_range`, and an item with no pageable content at all
+/// `item_not_pageable`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemPageParams {
     /// The item.
     pub item: ItemId,
+    /// Which content of the item; `None` is its primary content (PRD
+    /// section 5B.22 rule 4).
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub part: Option<PagePart>,
     /// The first byte.
     pub offset: u64,
     /// How many bytes, 1 to [`CONTENT_MAX_BYTES`].
@@ -557,6 +956,25 @@ pub enum EventPayload {
         /// The turn.
         turn: Turn,
     },
+    /// An input-bearing call's disposition changed. Durable; the terminal
+    /// one is the call's last (PRD RKT-RT-2).
+    InputDisposition {
+        /// The disposition.
+        view: InputDispositionView,
+    },
+    /// A connection's input ownership changed. Durable.
+    InputOwnership {
+        /// The connection.
+        connection: ConnectionId,
+        /// What it may do now.
+        ownership: InputOwnership,
+        /// How it changed.
+        transition: OwnershipTransition,
+        /// For `expire`, `revoke` and `close`, the reason its queued inputs
+        /// were cancelled with.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        cancel_reason: Option<CancelReason>,
+    },
     /// The client fell behind the durable log's horizon and must read the
     /// thread again (harness model HC-3 item 6). Reason `lagged` or
     /// `horizon`.
@@ -564,4 +982,699 @@ pub enum EventPayload {
         /// Why.
         reason: Name,
     },
+    /// A delegated agent's card changed: its owner state, served model or
+    /// completion. Durable; a client resuming by cursor rebuilds its agents
+    /// from these.
+    AgentUpdated {
+        /// The card now.
+        agent: AgentCard,
+    },
+    /// Work's journal advanced for a run. Durable.
+    WorkflowUpdated {
+        /// The run now.
+        run: WorkflowRunView,
+    },
+    /// The thread's cumulative usage after a completed call. Live-only: its
+    /// event has no cursor, it may be coalesced under pressure, and a
+    /// resuming client reads `usage/read` instead.
+    UsageUpdated {
+        /// The report.
+        report: UsageReport,
+    },
+}
+
+/// `thread/fork` parameters: a new thread from a committed boundary (PRD
+/// section 5B.19, "Forks"). The fork takes no writer lock on the parent and
+/// never copies a partial item, a pending request or a pending effect. It
+/// shares the parent's items up to the boundary by reference: `thread/read`
+/// on the fork returns them with their original ids and their parent's
+/// thread id. Refused `turn_active` when the parent's active turn holds
+/// `at`, and `item_not_found`, `revision_conflict` or `generation_stale`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadForkParams {
+    /// The call's operation id.
+    pub operation_id: OperationId,
+    /// The thread to fork.
+    pub thread: ThreadId,
+    /// The requested point. The engine snaps back to the latest coherent
+    /// boundary at or before it.
+    pub at: ItemId,
+    /// The parent revision the client saw.
+    pub expected_revision: Revision,
+    /// The engine generation the client expects.
+    pub expected_generation: Generation,
+    /// A title for the fork.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub title: Option<Label>,
+    /// A custom name for the fork; refused `session_name_taken` when taken.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub custom_name: Option<Label>,
+}
+
+/// `thread/fork` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadForkResult {
+    /// The new thread; its `lineage` is set.
+    pub thread: Thread,
+    /// `Some(at)` when the fork point moved, so the client shows the point
+    /// it snapped to (PRD section 5B.19).
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub snapped_from: Option<ItemId>,
+}
+
+/// `thread/list` parameters: a page of this engine's own threads, newest
+/// activity first. It never lists another engine's threads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadListParams {
+    /// The last thread of the previous page.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub after: Option<ThreadId>,
+    /// How many threads, 1 to [`PAGE_MAX_ITEMS`].
+    pub limit: PageLimit,
+    /// Whether archived threads are listed.
+    pub include_archived: bool,
+}
+
+/// One thread of a `thread/list` page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadSummary {
+    /// The thread.
+    pub thread: Thread,
+    /// How many items it holds.
+    pub item_count: u64,
+    /// Its last activity, milliseconds since the Unix epoch.
+    pub last_activity_unix_ms: u64,
+    /// Server requests awaiting an answer.
+    pub open_requests: u32,
+    /// For a thread served by a background owner, that owner's state (PRD
+    /// RKT-RT-14); `None` for the foreground thread.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub owner_state: Option<BackgroundOwnerState>,
+}
+
+/// `thread/list` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadListResult {
+    /// The page.
+    pub threads: BoundedVec<ThreadSummary, PAGE_MAX_ITEMS>,
+    /// The last thread of this page, when more remain.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub next: Option<ThreadId>,
+}
+
+/// `thread/archive` parameters: set or clear `archived_at_unix_ms`. Refused
+/// `turn_active` while a turn runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadArchiveParams {
+    /// The call's operation id.
+    pub operation_id: OperationId,
+    /// The thread.
+    pub thread: ThreadId,
+    /// The thread revision the client saw.
+    pub expected_revision: Revision,
+    /// `true` archives, `false` unarchives.
+    pub archive: bool,
+}
+
+wire_enum! {
+    /// Which way a page walks.
+    pub enum PageDirection {
+        /// Toward newer items.
+        Forward = "forward",
+        /// Toward older items.
+        Backward = "backward",
+    }
+}
+
+wire_enum! {
+    /// Which items a page walks.
+    pub enum BranchScope {
+        /// The active path: parent links from the head.
+        ActivePath = "active_path",
+        /// The whole log, in append order.
+        All = "all",
+    }
+}
+
+/// `thread/page_from` parameters: a page of items starting at any item (PRD
+/// RKT-RT-2: other front ends attach and page from any item). The result is
+/// a `thread/read` result whose `next` is the next item in `direction`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadPageFromParams {
+    /// The thread.
+    pub thread: ThreadId,
+    /// The first item of the page, included.
+    pub item: ItemId,
+    /// Which way to walk.
+    pub direction: PageDirection,
+    /// Which items to walk.
+    pub scope: BranchScope,
+    /// How many items, 1 to [`PAGE_MAX_ITEMS`].
+    pub limit: PageLimit,
+}
+
+/// `thread/update` parameters: the next turn's model or effort, the title or
+/// the custom name. The running turn is unchanged (hypervibe PR #50, "Model
+/// for next turn"). A model must be a qualified catalog entry
+/// (`model_unqualified` or `model_unknown` otherwise) and an effort one of
+/// that model's efforts (`effort_unknown`), checked before anything is
+/// written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadUpdateParams {
+    /// The call's operation id.
+    pub operation_id: OperationId,
+    /// The thread.
+    pub thread: ThreadId,
+    /// The thread revision the client saw.
+    pub expected_revision: Revision,
+    /// A new model; `None` leaves it as it is.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub model: Option<ModelRef>,
+    /// A new effort; `None` leaves it as it is.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub effort: Option<Name>,
+    /// A new title; `None` leaves it as it is.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub title: Option<Label>,
+    /// A new custom name; `None` leaves it as it is.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub custom_name: Option<Label>,
+    /// Clear the thread's model, since `None` means "leave as is".
+    pub clear_model: bool,
+    /// Clear the thread's effort.
+    pub clear_effort: bool,
+}
+
+/// `turn/queue` parameters: the same as `turn/start`. A follow-up accepted
+/// while a turn is active starts after it, in queue order; it is distinct
+/// from a steer. With no turn active it behaves as `turn/start`.
+pub type TurnQueueParams = TurnStartParams;
+
+/// `turn/queue` result: the follow-up's disposition, `queued` unless no turn
+/// was active. The `turn_started` event names its turn later.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurnQueueResult {
+    /// The disposition.
+    pub view: InputDispositionView,
+}
+
+/// `input/acquire` parameters: take input ownership of a thread. On the
+/// bridge, Lanes' `take_input` becomes this method.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputAcquireParams {
+    /// The call's operation id.
+    pub operation_id: OperationId,
+    /// The thread.
+    pub thread: ThreadId,
+    /// The engine generation the client expects.
+    pub expected_generation: Generation,
+}
+
+/// `input/release` parameters: give input ownership back. On the bridge,
+/// Lanes' `release_input` becomes this method.
+pub type InputReleaseParams = InputAcquireParams;
+
+/// `input/transfer` parameters: hand input ownership to another connection.
+/// The sender is downgraded to `read_only` in the same journaled step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputTransferParams {
+    /// The call's operation id.
+    pub operation_id: OperationId,
+    /// The thread.
+    pub thread: ThreadId,
+    /// The engine generation the client expects.
+    pub expected_generation: Generation,
+    /// The connection that takes input.
+    pub to: ConnectionId,
+}
+
+/// The result of `input/acquire`, `input/release` and `input/transfer`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputOwnershipResult {
+    /// The thread.
+    pub thread: ThreadId,
+    /// The caller's own connection, as the engine knows it.
+    pub connection: ConnectionId,
+    /// What the caller may do now.
+    pub ownership: InputOwnership,
+    /// How many connections hold input now. Several may; one approval
+    /// answer still wins.
+    pub holders: u32,
+}
+
+/// `input/status` parameters: the disposition of an earlier input-bearing
+/// call, by operation id (PRD RKT-RT-2: query, never resend). It has no
+/// effect. A resend of a known operation id to its original method returns
+/// the original result instead.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputStatusParams {
+    /// The call asked about.
+    pub operation_id: OperationId,
+}
+
+/// Where an input-bearing call is: the result of `input/status` and the body
+/// of the `input_disposition` event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputDispositionView {
+    /// The call.
+    pub operation_id: OperationId,
+    /// The input-bearing method it was.
+    pub method: MethodName,
+    /// Its disposition (contract value `inbox.disposition`).
+    pub disposition: InboxDisposition,
+    /// Why it was cancelled, when it was.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub cancel_reason: Option<CancelReason>,
+    /// The committed item, once absorbed or delivered.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub item: Option<ItemId>,
+    /// When it committed, milliseconds since the Unix epoch.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub committed_at_unix_ms: Option<u64>,
+}
+
+/// `connection/close` parameters: end this connection. `drain` delivers its
+/// queued inputs in order first and closes after the last terminal
+/// disposition; an input-bearing call on a draining connection is refused
+/// `input_draining`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionCloseParams {
+    /// The call's operation id.
+    pub operation_id: OperationId,
+    /// Close now or drain first.
+    pub mode: CloseMode,
+}
+
+/// `connection/close` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionCloseResult {
+    /// The closed connection.
+    pub connection: ConnectionId,
+    /// How it closes.
+    pub mode: CloseMode,
+    /// Inputs still queued at the time of the call.
+    pub queued: u32,
+}
+
+/// What a review looks at, adjacently tagged (`kind`, `body`). Variants
+/// without data carry an empty object as their body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "body",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum ReviewScope {
+    /// The working tree against `HEAD`.
+    Uncommitted {},
+    /// One commit.
+    Commit {
+        /// The commit.
+        sha: Id,
+    },
+    /// A range of commits.
+    Range {
+        /// The base, excluded.
+        base: Id,
+        /// The head, included.
+        head: Id,
+    },
+    /// Some paths.
+    Paths {
+        /// The paths.
+        paths: BoundedVec<Label, LIST_MAX>,
+    },
+}
+
+/// `review/start` parameters. A review is a turn: its findings are
+/// `message` items with markdown bodies and `file_change` items with diffs,
+/// and its result is a `turn/start` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewStartParams {
+    /// The call's operation id.
+    pub operation_id: OperationId,
+    /// The thread.
+    pub thread: ThreadId,
+    /// The thread revision the client saw.
+    pub expected_revision: Revision,
+    /// The engine generation the client expects.
+    pub expected_generation: Generation,
+    /// What to review.
+    pub scope: ReviewScope,
+    /// Extra instructions.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub instructions: Option<ShortText>,
+    /// A model for the review: a qualified catalog entry.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub model: Option<ModelRef>,
+    /// An effort for the review: one of the model's efforts.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub effort: Option<Name>,
+}
+
+/// `agent/spawn` parameters (PRD RKT-UC-9). Spawning commits an `agent`
+/// item on the parent thread whose body is the card. Refused
+/// `policy_refused` when the role or class is not admitted, and
+/// `not_admitted` when no pool admits the child's class (T9).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSpawnParams {
+    /// The call's operation id.
+    pub operation_id: OperationId,
+    /// The parent thread.
+    pub thread: ThreadId,
+    /// The engine generation the client expects.
+    pub expected_generation: Generation,
+    /// The child's role (contract value `roles`).
+    pub role: Name,
+    /// The task. For a D2 child it is the typed contract text, never the
+    /// parent's history (PRD RKT-UC-9).
+    pub task: Content,
+    /// The consequence class; `None` takes the role's default (PRD
+    /// RKT-UC-1).
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub consequence: Option<ConsequenceClass>,
+    /// The task class.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub task_class: Option<Name>,
+    /// A model: a qualified catalog entry.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub model: Option<ModelRef>,
+    /// An engine.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub engine: Option<Engine>,
+    /// An effort: one of the model's efforts.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub effort: Option<Name>,
+    /// Where the child works.
+    pub isolation: Isolation,
+    /// The child's token budget.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub budget_tokens: Option<u64>,
+}
+
+/// The result of `agent/spawn` and `agent/interrupt`: the agent's card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentResult {
+    /// The card.
+    pub agent: AgentCard,
+}
+
+/// `agent/send` parameters. Refused `agent_not_found` for an unknown agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSendParams {
+    /// The call's operation id.
+    pub operation_id: OperationId,
+    /// The agent.
+    pub agent: AgentId,
+    /// The engine generation the client expects.
+    pub expected_generation: Generation,
+    /// The message.
+    pub text: Content,
+}
+
+/// `agent/send` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSendResult {
+    /// The agent.
+    pub agent: AgentId,
+    /// The message's disposition (contract value `inbox.disposition`).
+    pub disposition: InboxDisposition,
+    /// The committed item on the child's thread, once delivered.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub item: Option<ItemId>,
+}
+
+/// `agent/wait` parameters. The engine answers when the agent reaches a
+/// settled owner state or when `bound_ms` passes, whichever is first; the
+/// wait never blocks another client or the engine's step loop. The bound
+/// is a parameter of the call, not a setting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentWaitParams {
+    /// The agent.
+    pub agent: AgentId,
+    /// The longest wait, in milliseconds.
+    pub bound_ms: u64,
+}
+
+/// `agent/wait` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentWaitResult {
+    /// The card now.
+    pub agent: AgentCard,
+    /// Whether the owner state is no longer `running`.
+    pub settled: bool,
+}
+
+/// `agent/interrupt` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentInterruptParams {
+    /// The call's operation id.
+    pub operation_id: OperationId,
+    /// The agent.
+    pub agent: AgentId,
+    /// The engine generation the client expects.
+    pub expected_generation: Generation,
+}
+
+/// `agent/list` parameters: the task-owned child agents of one thread.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentListParams {
+    /// The parent thread.
+    pub thread: ThreadId,
+    /// Whether settled agents are listed.
+    pub include_finished: bool,
+}
+
+/// `agent/list` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentListResult {
+    /// The cards.
+    pub agents: BoundedVec<AgentCard, PAGE_MAX_ITEMS>,
+}
+
+/// `workflow/start` parameters: a submission to Work, which owns every
+/// transition (decision A21). The engine forwards it and returns the view
+/// Work reports; it holds no run queue and computes no placement.
+/// Refused `work_refused` with Work's reason, and `work_unavailable` when
+/// the Work port is unreachable (no local fallback, N15).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowStartParams {
+    /// The call's operation id.
+    pub operation_id: OperationId,
+    /// The thread.
+    pub thread: ThreadId,
+    /// The engine generation the client expects.
+    pub expected_generation: Generation,
+    /// What starts the run.
+    pub source: WorkflowSource,
+    /// The script's arguments.
+    pub args: BoundedVec<Label, LIST_MAX>,
+    /// Stop at the plan card (a `plan` item) and do not run.
+    pub plan_only: bool,
+}
+
+/// The result of `workflow/start`, `workflow/status`, `workflow/resume` and
+/// `workflow/cancel`: the run as Work reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowResult {
+    /// The run.
+    pub run: WorkflowRunView,
+}
+
+/// `workflow/status` parameters. Refused `run_not_found` for an unknown run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowStatusParams {
+    /// The run.
+    pub run: RunId,
+}
+
+/// `workflow/resume` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowResumeParams {
+    /// The call's operation id.
+    pub operation_id: OperationId,
+    /// The run.
+    pub run: RunId,
+    /// The engine generation the client expects.
+    pub expected_generation: Generation,
+}
+
+/// `workflow/cancel` parameters: the same as `workflow/resume`. A cancel
+/// of a run already `cancelling` returns its view.
+pub type WorkflowCancelParams = WorkflowResumeParams;
+
+/// `workflow/list` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowListParams {
+    /// Only this thread's runs, when set.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub thread: Option<ThreadId>,
+    /// The last run of the previous page.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub after: Option<RunId>,
+    /// How many runs, 1 to [`PAGE_MAX_ITEMS`].
+    pub limit: PageLimit,
+    /// Whether ended runs are listed.
+    pub include_finished: bool,
+}
+
+/// `workflow/list` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowListResult {
+    /// The page.
+    pub runs: BoundedVec<WorkflowRunView, PAGE_MAX_ITEMS>,
+    /// The last run of this page, when more remain.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub next: Option<RunId>,
+}
+
+/// `workflow/save` parameters: save a run's script.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowSaveParams {
+    /// The call's operation id.
+    pub operation_id: OperationId,
+    /// The run.
+    pub run: RunId,
+    /// Where to save it, relative to `.rocket/workflows/`.
+    pub path: Label,
+}
+
+/// `workflow/save` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowSaveResult {
+    /// The run.
+    pub run: RunId,
+    /// Where it was saved.
+    pub path: Label,
+    /// The plan revision saved.
+    pub plan_revision: Revision,
+    /// The SHA-256 of the saved script.
+    pub digest: Digest,
+}
+
+/// `model/list` parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelListParams {
+    /// Only this Throttle pool's models, when set. A pool names a route
+    /// (PRD RKT-RT-6), never a capacity view.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub pool: Option<Name>,
+    /// Whether unqualified entries are listed, disabled.
+    pub include_unqualified: bool,
+}
+
+/// `model/list` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelListResult {
+    /// The catalog rows.
+    pub models: BoundedVec<ModelEntry, PAGE_MAX_ITEMS>,
+    /// When the catalog was read, milliseconds since the Unix epoch.
+    pub as_of_unix_ms: u64,
+    /// Where it came from, such as `throttle`.
+    pub source: Name,
+}
+
+/// `model/capabilities` parameters. Refused `model_unknown` for a model the
+/// catalog does not hold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelCapabilitiesParams {
+    /// The model.
+    pub model: ModelRef,
+}
+
+/// `usage/read` parameters. `turn` is required for the `turn` and `delta`
+/// views and refused `INVALID_PARAMS` otherwise. The read causes no
+/// inference, probe or warehouse scan (PRD RKT-CE-7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageReadParams {
+    /// The thread.
+    pub thread: ThreadId,
+    /// Which usage to sum.
+    pub view: UsageView,
+    /// The turn of a `turn` or `delta` view.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub turn: Option<TurnId>,
+}
+
+/// The parameters of `skills/list`, `mcp/status` and `hooks/list`: the
+/// thread whose view to read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadScopeParams {
+    /// The thread.
+    pub thread: ThreadId,
+}
+
+/// `skills/list` parameters.
+pub type SkillsListParams = ThreadScopeParams;
+/// `mcp/status` parameters.
+pub type McpStatusParams = ThreadScopeParams;
+/// `hooks/list` parameters.
+pub type HooksListParams = ThreadScopeParams;
+
+/// `skills/list` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsListResult {
+    /// The skills.
+    pub skills: BoundedVec<SkillEntry, PAGE_MAX_ITEMS>,
+}
+
+/// `mcp/status` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpStatusResult {
+    /// The servers.
+    pub servers: BoundedVec<McpServerStatus, LIST_MAX>,
+}
+
+/// `hooks/list` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HooksListResult {
+    /// The hooks.
+    pub hooks: BoundedVec<HookEntry, PAGE_MAX_ITEMS>,
+    /// The effective value of the setting `hooks.stop_limit`, read at run
+    /// time; `None` when unset.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub stop_limit: Option<u64>,
 }
