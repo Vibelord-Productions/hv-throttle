@@ -1,0 +1,16 @@
+{
+  "max_tokens": 8096,
+  "messages": [
+    {
+      "content": "Hi",
+      "role": "user"
+    }
+  ],
+  "model": "claude-opus-4-8",
+  "stop_sequences": [
+    "\n\n"
+  ],
+  "stream": true,
+  "system": "You are helpful.",
+  "temperature": 0.7
+}

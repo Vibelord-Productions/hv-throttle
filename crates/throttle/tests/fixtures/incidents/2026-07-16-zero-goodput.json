@@ -1,0 +1,16 @@
+{
+  "incident": "2026-07-16-zero-goodput",
+  "accounts": 1,
+  "roots": 0,
+  "upstream_script": [
+    {
+      "match": "all",
+      "status": 200,
+      "body": "sse_stall"
+    }
+  ],
+  "expected_shape": {
+    "client_error_status": 200,
+    "note": "provider streams message_start then stalls indefinitely; the client sees 200 and headers but zero delivered output tokens inside the idle-gap window — provider-consumed-but-undelivered is invisible"
+  }
+}

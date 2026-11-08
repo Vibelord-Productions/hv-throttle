@@ -1,0 +1,258 @@
+{
+  "provenance": {
+    "harness": "deepseek",
+    "fidelity": "real-values",
+    "capture": "Measured on 2026-08-20 against the REAL @deepseek-ai/dsh@0.1.0-rc.8 binary (npx-cached install, node v25.7.0, Linux) with an isolated DSH_HOME under a scratch directory and DEEPSEEK_API_KEY/ANTHROPIC_API_KEY/OPENAI_API_KEY all unset, plus the vendored source at vendors/deepseek-harness@141eb6fef83422698aef7a981029e843e8161534 (tag dsh-v0.1.0-rc.8, exactly the npm pin). Every value below was observed, not inferred: exit codes, stdout/stderr bytes, the $DSH_HOME layout and the MISSING_CREDENTIAL contract are the exact outputs of real runs; the encoder, precedence chains, header carrier and telemetry rows are quoted verbatim from the pinned tree. No real credential existed in the environment and no network traffic was captured -- every probe is --version/--help/--dump-default-config or a credential-less headless run that fails before any authenticated request. Legs that genuinely need a live wire capture carry needs_operator_capture:true with a reason.",
+    "captured_at": "2026-08-20",
+    "needs_operator_capture": false
+  },
+  "vendor": {
+    "submodule": "vendors/deepseek-harness",
+    "commit": "141eb6fef83422698aef7a981029e843e8161534",
+    "tag": "dsh-v0.1.0-rc.8",
+    "quotes": [
+      {
+        "file": "packages/llm/llm-deepseek/src/index.ts",
+        "line": 115,
+        "text": "const BASE_URL_ENV = 'DEEPSEEK_BASE_URL'"
+      },
+      {
+        "file": "packages/llm/llm-deepseek/src/index.ts",
+        "line": 112,
+        "text": "export const PUBLIC_BASE_URL = 'https://api.deepseek.com'"
+      },
+      {
+        "file": "packages/llm/llm-deepseek/src/index.ts",
+        "line": 210,
+        "text": "    baseURL: config.baseURL\n      ?? environment?.get(BASE_URL_ENV)?.value\n      ?? PUBLIC_BASE_URL,"
+      },
+      {
+        "file": "packages/llm/llm-deepseek/src/index.ts",
+        "line": 47,
+        "text": "const DEFAULT_API_KEY_ENV = 'DEEPSEEK_API_KEY'"
+      },
+      {
+        "file": "packages/llm/llm-deepseek/src/adapter.ts",
+        "line": 324,
+        "text": "      'authorization': `Bearer ${apiKey}`,"
+      },
+      {
+        "file": "packages/llm/llm-deepseek/src/index.ts",
+        "line": 270,
+        "text": "      'MISSING_CREDENTIAL',"
+      },
+      {
+        "file": "packages/session/session-persistence-jsonl/src/format.ts",
+        "line": 121,
+        "text": "export function encodeSegment(raw: string): string {"
+      },
+      {
+        "file": "packages/credentials/credentials-local/src/index.ts",
+        "line": 52,
+        "text": "export const CREDENTIALS_FILENAME = '.credentials.yaml'"
+      },
+      {
+        "file": "packages/util/home-paths/src/index.ts",
+        "line": 12,
+        "text": "export const DSH_HOME_DIR_NAME = '.dsh'"
+      },
+      {
+        "file": "packages/bundle/base/cordis.patch.yml",
+        "line": 151,
+        "text": "        mode: !!js process.env.DSH_TELEMETRY_MODE || 'DISABLED'"
+      }
+    ]
+  },
+  "binary": {
+    "version_line": "0.1.0-rc.8",
+    "version_stdout_bytes": 11,
+    "version_stdout_ends_with_newline": true,
+    "pin": "0.1.0-rc.8",
+    "npm_package": "@deepseek-ai/dsh",
+    "bin_entry": "lib/bin.js",
+    "dist_tags_at_capture": { "next": "0.1.0-rc.8", "latest": "0.1.0-rc.7" },
+    "cold_npx_note": "a cold `npx -y @deepseek-ai/dsh@0.1.0-rc.8 --version` exceeded 180 s once (exit 143 from the probe's own kill -- ~185-package install with native postinstalls, not a CLI property); the completed retry printed 0.1.0-rc.8 and exited 0"
+  },
+  "launcher": {
+    "usage": "Usage: dsh [options] [command] [args...]",
+    "flags": ["-V, --version", "--profile <name>", "--patch <path> (repeatable)", "--dump-config", "--dump-default-config"],
+    "commands": { "web": "alias of --profile web", "plugin": "forwards to pnpm in the profile dir" },
+    "passthrough": "the first token the parser does not recognize starts the inner arguments (apps/cli/src/args.ts); `dsh --profile tui --resume abc` boots the tui profile with `--resume abc`",
+    "no_profile_error": "error: --profile <name> is required",
+    "bare_help_word_is_not_a_subcommand": true,
+    "exit_codes": {
+      "--version": 0,
+      "-V": 0,
+      "--help": 0,
+      "help (bare word)": 1,
+      "(no args)": 1,
+      "--profile headless <task> (no credential)": 1,
+      "--profile headless (no task)": 1,
+      "--profile headless --help": 0,
+      "web --help": 0,
+      "--profile headless --dump-default-config": 0
+    }
+  },
+  "home": {
+    "env": "DSH_HOME",
+    "default": "~/.dsh",
+    "empty_or_whitespace_env_treated_as_unset": true,
+    "version_and_help_touch_nothing": true,
+    "layout": [
+      "profiles/<name>/package.json -- auto-initialized template; headless declares dsh.profile.bundles [\"@deepseek-ai/dsh-base\", \"@deepseek-ai/dsh-headless\"]",
+      "profiles/<name>/cordis.yml -- empty root composition []",
+      "profiles/<name>/cordis.patch.yml -- empty user patch layer []",
+      "profiles/<name>/pnpm-workspace.yaml",
+      "profiles/node_modules/ -- 185 symlinks into the dsh installation (maintained fallback resolution dir)",
+      "sessions/--<normalized-cwd-slug>--/<encoded-session-id>/session.jsonl.zstd -- dirs 0700; one durable record persisted even when the run failed with MISSING_CREDENTIAL",
+      "settings.yaml -- hot-reloaded user settings document (source-pinned path; NOT created by first boot)",
+      ".credentials.yaml -- provider-managed credential store, written by the web Models page (NOT created by first boot)"
+    ],
+    "not_created_by_failed_first_run": [".anonymous-user-id", ".credentials.yaml", ".env"]
+  },
+  "credentials": {
+    "file": ".credentials.yaml",
+    "mode": "0600",
+    "group_other_bits_rejected": true,
+    "layering": [
+      "inherited process environment (read-only, wins)",
+      "$DSH_HOME/.credentials.yaml (provider-managed, writable)",
+      "<invocation cwd>/.env (read-only fallback)",
+      "$DSH_HOME/.env (read-only fallback)"
+    ],
+    "process_env_beats_credentials_file": true,
+    "entry_shape": "strict flat `CredentialRef: value` mapping; keys are POSIX identifiers, values non-empty strings; e.g. `DEEPSEEK_API_KEY: sk-...`",
+    "dotenv_seeding": "loadLayeredEnv seeds .env values at boot only when process.env[name] === undefined -- inherited names are never replaced"
+  },
+  "settings": {
+    "file": "settings.yaml",
+    "path": "$DSH_HOME/settings.yaml",
+    "hot_reload": true,
+    "section": "llm-deepseek",
+    "deepseek_route_keys": {
+      "baseURL": "explicit config value; absent, falls back to $DEEPSEEK_BASE_URL from a trusted environment layer, then the public API",
+      "apiKeyEnv": "DEEPSEEK_API_KEY",
+      "base_url_env": "DEEPSEEK_BASE_URL",
+      "public_base_url": "https://api.deepseek.com"
+    },
+    "precedence": "settings.yaml `llm-deepseek:` section layers over the cordis.yml entry config (installSettingsSection); within the merged config baseURL > $DEEPSEEK_BASE_URL > PUBLIC_BASE_URL",
+    "api_key_is_a_reference_never_a_literal": true,
+    "takes_effect": "next request, no restart (README `Dynamic configuration`)"
+  },
+  "hooks": {
+    "bridge_plugin": "@deepseek-ai/dsh-hooks-claude-code",
+    "mounted_by_default": false,
+    "config_location": "per-plugin-row `configPath` in the cordis composition -- NOT a fixed $DSH_HOME file; example row config `configPath: ./hooks.json` (examples/acp-agent/cordis.yml)",
+    "config_format": "Claude Code hooks JSON: either a settings file's `hooks` key or a bare hooks.json event map; ${CLAUDE_PLUGIN_ROOT}/${CLAUDE_PROJECT_DIR} substituted at parse time",
+    "config_path_resolution": "read once at plugin load; a relative path resolves against the process launch cwd",
+    "load_failure": "warn `hooks-claude-code: could not load hook config ... -- no hooks registered`; no crash",
+    "command_hooks_only": true,
+    "non_command_hooks": "http/mcp_tool/prompt/agent hooks are parsed-and-skipped with a warning",
+    "events": ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SubagentStart", "SubagentStop"],
+    "event_mapping": {
+      "SessionStart": "agent/session-start (emit)",
+      "UserPromptSubmit": "agent/pre-step",
+      "PreToolUse": "tools/pre-execute (deny->deny, ask->ask)",
+      "PostToolUse": "tools/post-execute",
+      "Stop": "agent/turn-stopping (blocking reason via steer())",
+      "SubagentStart": "subagent/start",
+      "SubagentStop": "subagent/end"
+    },
+    "matcherless_events": ["UserPromptSubmit", "Stop"],
+    "updated_input_honored": false
+  },
+  "mcp": {
+    "config_location": "one `@deepseek-ai/dsh-mcp-client` plugin row per MCP server in the cordis composition -- not a settings.yaml key",
+    "mounted_by_default": false,
+    "transports": ["stdio", "streamable-http"],
+    "stdio_keys": ["serverName", "command", "args", "env", "cwd"],
+    "streamable_http_keys": ["serverName", "url", "headers"],
+    "server_name_pattern": "[A-Za-z0-9_-]{1,32}",
+    "server_name_unique_across_live_instances": true,
+    "tool_name_shape": "mcp__<serverName>__<rawName>"
+  },
+  "session": {
+    "id_encoding": {
+      "encoder": "packages/session/session-persistence-jsonl/src/format.ts encodeSegment(raw)",
+      "literal_alphabet": "[A-Za-z0-9._-] except `~`",
+      "escape": "every other UTF-16 code unit (including `~`) becomes ~XXXX -- 4 uppercase hex digits of the code unit; injective over ALL JS strings including lone surrogates",
+      "dot_special_cases": { ".": "~002E", "..": "~002E~002E" },
+      "empty_string": "throws",
+      "id_segment_truncation": "none -- the session-id segment is unbounded by the encoder (only projectKey is slug.slice(0, 251)-bounded and --<slug>-- wrapped)",
+      "uuid_id_is_verbatim": true
+    },
+    "on_disk_path": "$DSH_HOME/sessions/--<normalized-cwd-slug>--/<encoded-id>/session.jsonl.zstd",
+    "minted_shapes": {
+      "headless_bundle": "session-<uuid>",
+      "configured_agents": "<agent-id>-session-<uuid>",
+      "store_default": "session-<n>",
+      "subagents_and_acp": "<uuid>"
+    },
+    "id_is_branded_unvalidated_string": true,
+    "preassign": true,
+    "preassign_evidence": "SessionStore.create(id?)/prepare(id?) accept an explicit id; the web/SDK RPC session.create accepts an optional sessionId (packages/host/apiproxy/src/api/sessions.schema.ts -- the single SessionId brand cast point)",
+    "resume": "none-cli",
+    "resume_surfaces": [
+      "cordis config: agents[].resumeSessionId (packages/core/agent-loop Config) -- persisted session resumed instead of creating fresh",
+      "web/SDK RPC session.create with an EXISTING sessionId resumes it (packages/host/apiproxy/src/api-proxy.ts resume path, with cwd-conflict/subagent-ownership/preset-unchanged guards)",
+      "programmatic AgentLoop.resume() -- throws `cannot resume: session persistence is not configured` without a persistence backend"
+    ],
+    "resume_cli_flag": "none at 0.1.0-rc.8 -- `--resume` appears only as a passthrough example for out-of-tree profile apps; no in-tree consumer parses it (apps/ = cli, web only)"
+  },
+  "headless": {
+    "argv": ["dsh", "--profile", "headless", "<task...>"],
+    "task_words_joined_by_spaces": true,
+    "one_shot": true,
+    "contract": "Answer one task, print the final assistant message, and exit.",
+    "always_fresh_session": "session-<uuid> -- the headless bundle exposes no resume surface",
+    "help_exit_code": 0,
+    "no_credential_behavior": {
+      "exit_code": 1,
+      "returned_well_before_timeout": true,
+      "stdout": "\n",
+      "stderr": "dsh: MISSING_CREDENTIAL: llm-deepseek: no API key for provider route \"deepseek-official\"; store DEEPSEEK_API_KEY through the credentials service (the web Models page writes it), or export DEEPSEEK_API_KEY in the launching environment",
+      "error_code": "MISSING_CREDENTIAL",
+      "thrown_at": "request time, not plugin load (packages/llm/llm-deepseek/src/index.ts:270, an LlmError code)",
+      "session_persisted_despite_failure": true
+    },
+    "no_task_behavior": {
+      "exit_code": 1,
+      "stderr": "error: a task is required, for example: dsh --profile headless \"run the tests\""
+    },
+    "error_taxonomy": ["MISSING_CREDENTIAL", "INVALID_CREDENTIAL", "QUOTA", "CONTEXT_WINDOW_EXCEEDED", "EMPTY_RESPONSE"]
+  },
+  "auth": {
+    "header": "authorization",
+    "scheme": "Bearer",
+    "endpoint": "<baseURL>/chat/completions",
+    "method": "POST",
+    "accept": "text/event-stream",
+    "attribution_headers": [
+      "x-deepseek-harness-user-id (always)",
+      "x-deepseek-harness-session-id (conditional)",
+      "x-deepseek-harness-compact: 1 (conditional)"
+    ],
+    "on_wire_capture": {
+      "needs_operator_capture": true,
+      "reason": "the header carrier is SOURCE-PINNED from packages/llm/llm-deepseek/src/adapter.ts; no live wire capture was performed this session (plan section 10 Q7), and whether x-deepseek-harness-* headers survive llm-pi-ai routes (Q8) is equally unmeasured"
+    }
+  },
+  "telemetry": {
+    "mode_env": "DSH_TELEMETRY_MODE",
+    "default_mode": "DISABLED",
+    "modes": ["FULL", "FEEDBACK_ONLY"],
+    "hard_off": "DSH_TELEMETRY_DISABLED",
+    "hard_off_semantics": "ANY non-empty value (including '0'/'false') disables -- the launcher patches the row disabled; a privacy switch prefers off-by-mistake over on-by-mistake",
+    "endpoint_env": "DSH_TELEMETRY_OTLP_URL",
+    "default_endpoint": "https://harness-telemetry.deepseeksvc.com/v1/logs",
+    "row_id": "session-telemetry-otel",
+    "mounted_but_disabled_by_default": true,
+    "no_redaction_when_enabled": true,
+    "anonymous_id_file": ".anonymous-user-id",
+    "hard_off_does_not_suppress_provider_headers": true,
+    "network_emission_observed": {
+      "needs_operator_capture": true,
+      "reason": "no traffic capture was run this session by instruction; the measured default-off config row and the absence of .anonymous-user-id after the failed headless run are the only observed indicators"
+    }
+  }
+}

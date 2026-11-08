@@ -1,0 +1,17 @@
+{
+  "max_tokens": 8096,
+  "messages": [
+    {
+      "content": [
+        {
+          "content": "result text",
+          "tool_use_id": "call_1",
+          "type": "tool_result"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "claude-opus-4-8",
+  "stream": false
+}

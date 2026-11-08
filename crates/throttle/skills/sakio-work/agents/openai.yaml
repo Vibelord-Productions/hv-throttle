@@ -1,0 +1,4 @@
+interface:
+  display_name: "Sakio Work"
+  short_description: "Route plan, specification, design, campaign, prototype and product commissions through the Sakio Work controller"
+  default_prompt: "Use $sakio-work to turn this commission into a typed sakio.work-commission/1, prepare a frozen plan with work_prepare (or sakio work prepare), show the plan and assumptions, then start and drive the run with work_start, work_next and work_submit, re-reading work_status after any compaction."

@@ -1,0 +1,199 @@
+{
+  "initialize": {
+    "capabilities": {
+      "prompts": {},
+      "tools": {}
+    },
+    "protocolVersion": "2024-11-05",
+    "serverInfo": {
+      "name": "bworker-mcp-server",
+      "version": "1.0.0"
+    }
+  },
+  "tools": [
+    {
+      "description": "Upload a workblock to Beyond Work after making local changes. Use this when:\n- You've edited workblock files locally (manifest.yaml, task code, assets, etc.)\n- You want to deploy changes to a Beyond Work workspace\n- You need to update a workblock after testing locally\n- An agent has generated or modified workblock code that needs to be saved\n\nThe tool will assemble all files from the local directory, validate the workblock structure, and upload it to the specified stream. The workblock ID must be mapped to a local directory in .stream_ids file (use bind_stream first if not mapped).",
+      "inputSchema": {
+        "properties": {
+          "path": {
+            "description": "Optional: Subdirectory within the workblock to upload (leave empty to upload entire workblock)",
+            "type": "string"
+          },
+          "workblockId": {
+            "description": "The Workblock UUID (stream ID) - this should match an open workspace in Beyond Work",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workblockId"
+        ],
+        "type": "object"
+      },
+      "name": "upload_workblock_files"
+    },
+    {
+      "description": "Download a workblock from Beyond Work to edit locally. Use this when:\n- You need to examine or modify an existing workblock\n- You want to create a local copy for development/testing\n- You're starting work on a workblock that exists in a workspace\n- You need to debug or analyze workblock code\n- You want to version control workblock files\n\nThe tool downloads all workblock files (manifest, code, assets, etc.) preserving the correct directory structure. If a local path is already mapped, files will be saved there, otherwise specify a path.",
+      "inputSchema": {
+        "properties": {
+          "overwrite": {
+            "description": "Whether to overwrite existing local files (default: false - will skip existing files)",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "Optional: Where to save files locally. If not specified, uses existing mapping from .stream_ids",
+            "type": "string"
+          },
+          "workblockId": {
+            "description": "The workblock/stream ID from an open Beyond Work workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workblockId"
+        ],
+        "type": "object"
+      },
+      "name": "get_workblock_files"
+    },
+    {
+      "description": "List all Beyond Work workspaces (streams) that you can work with. Use this when:\n- You need to find a specific workspace/stream ID\n- You want to see what workblocks are currently being edited\n- You're looking for workspaces to download or upload workblocks\n- You need to check which streams are mapped to local directories\n- You want to verify you're connected to the right Beyond Work tenant\n\nOnly shows workspaces that have an open editor. Each stream represents a workspace where workblocks can be edited.",
+      "inputSchema": {
+        "properties": {
+          "includeDetails": {
+            "description": "Set to true to check if each stream has a workblock (slower but more informative)",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "list_streams"
+    },
+    {
+      "description": "Connect a Beyond Work workspace to a local directory for editing. Use this when:\n- You want to start working on a workblock locally\n- You need to set up a workspace for the first time\n- You're organizing workblocks into local project folders\n- Before using upload_workblock_files or get_workblock_files for a new stream\n\nThis creates a persistent mapping between a stream ID and local directory in .stream_ids file. Once bound, you can upload/download without specifying the path each time.",
+      "inputSchema": {
+        "properties": {
+          "createDirectory": {
+            "default": true,
+            "description": "Automatically create the directory if it doesn't exist",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "Local directory path where workblock files should be stored (e.g., ./workblocks/my-project)",
+            "type": "string"
+          },
+          "workblockId": {
+            "description": "The stream ID from list_streams - identifies the workspace to bind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workblockId",
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "bind_stream"
+    },
+    {
+      "description": "Check if a workblock is valid before uploading. Use this when:\n- You've made changes and want to verify they're correct\n- You're debugging validation errors from a failed upload\n- You want to ensure manifest.yaml is properly formatted\n- You need to check task code for syntax errors\n- Before uploading to avoid errors in the workspace\n\nPerforms both local checks (file structure, manifest format) and optionally server-side validation (Python syntax, imports, etc.) if a workblock ID is provided.",
+      "inputSchema": {
+        "properties": {
+          "path": {
+            "description": "Optional: Local directory to validate. If not provided, uses mapped path from workblockId",
+            "type": "string"
+          },
+          "workblockId": {
+            "description": "Optional: Stream ID for server-side validation. If provided, validates against Beyond Work rules",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "validate_workblock"
+    },
+    {
+      "description": "Search for existing workblocks, tasks, and code in the Beyond Work registry. Use this when:\n- You need to find reusable components for a new workblock\n- You're looking for examples of how to implement specific functionality\n- You want to avoid duplicating existing work\n- You need to find tasks that handle specific data types or operations\n- You're researching how other workblocks solve similar problems\n\nThe registry contains published workblocks from your organization. Results include source code and are ranked by relevance.",
+      "inputSchema": {
+        "properties": {
+          "k": {
+            "description": "Maximum number of results to return (default: 5, increase for broader search)",
+            "type": "number"
+          },
+          "query": {
+            "description": "Natural language description of what you're looking for (e.g., \"invoice extraction\", \"PDF processing\", \"data validation\")",
+            "type": "string"
+          },
+          "sourceTypes": {
+            "description": "Filter results by type. Leave empty to search everything. Use [\"task\"] for executable code, [\"library\"] for shared utilities",
+            "items": {
+              "enum": [
+                "task",
+                "library",
+                "react_component",
+                "asset",
+                "workblock"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "search_workblock_registry"
+    },
+    {
+      "description": "Find relevant Beyond Work platform documentation. Use this when:\n- You need to understand how to use Beyond Work APIs or features\n- You're learning about workblock structure or task development\n- You want to know about available functions (messaging, AI tools, data storage)\n- You need syntax or usage examples for platform features\n- You're troubleshooting platform-specific issues\n\nAsk natural language questions like \"How do I send messages between tasks?\" or \"What AI models are available?\"",
+      "inputSchema": {
+        "properties": {
+          "query": {
+            "description": "Your question about Beyond Work functionality (e.g., \"How to use vector store?\", \"Task input/output types\", \"Authentication in tasks\")",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "get_docs"
+    },
+    {
+      "description": "Search Beyond Work documentation using exact patterns or regex. Use this when:\n- You need to find specific function signatures or API calls\n- You're looking for exact code examples in the docs\n- You want to find all mentions of a specific feature or term\n- You need precise pattern matching (unlike get_docs which is semantic)\n- You're searching for configuration options or parameter names\n\nBetter than get_docs when you know exactly what text to search for. Supports regex for complex patterns.",
+      "inputSchema": {
+        "properties": {
+          "afterContext": {
+            "description": "Number of lines to show after each match for context (default: 0)",
+            "type": "number"
+          },
+          "beforeContext": {
+            "description": "Number of lines to show before each match for context (default: 0)",
+            "type": "number"
+          },
+          "invert": {
+            "description": "Find lines that DON'T match the pattern (default: false)",
+            "type": "boolean"
+          },
+          "multiline": {
+            "description": "Enable multiline regex mode to match patterns across lines (default: false)",
+            "type": "boolean"
+          },
+          "pattern": {
+            "description": "Regex pattern to search for (e.g., \"send_message\\(\", \"vector.*store\", \"\\bauth\\b\")",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "type": "object"
+      },
+      "name": "grep_docs"
+    }
+  ]
+}

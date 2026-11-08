@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "deepseek",
+    "fidelity": "shaped",
+    "capture": "SHAPED 401/403 AUTH body — no raw DeepSeek response bytes exist in-repo; real upstream capture requires a funded DeepSeek key — operator ask O-DS (docs/plans/deepseek-integration.md). Classification is status-driven: httpErrorCode returns AUTH for 401/403 BEFORE reading any body detail (packages/llm/llm-deepseek/src/adapter.ts), so the message text is not load-bearing; it mirrors the vendor's own e2e stand-in AUTH_PROVIDER_MESSAGE 'Authentication Fails, Your api key: ... is invalid' (apps/web/tests/live-interactions.e2e.ts) with an unmistakably synthetic key. It must NOT carry quota wording — an auth failure is never the durable QUOTA class. On the Throttle side 403 stays 403:edge_blocked: (non-Anthropic host rule). Key shape is the typed WireError { error: { message, type, code } }.",
+    "derivation": "vendors/deepseek-harness@dsh-v0.1.0-rc.8 packages/llm/llm-deepseek/src/adapter.ts httpErrorCode (401/403 -> AUTH) + apps/web/tests/live-interactions.e2e.ts AUTH_PROVIDER_MESSAGE + packages/llm/llm-deepseek/src/types.ts WireError + tests/fixtures/rc/deepseek/pinned-cli-facts.json headless.error_taxonomy (INVALID_CREDENTIAL)",
+    "needs_operator_capture": true
+  },
+  "kind": "body",
+  "body_file": "auth-401-invalid-key.body.json"
+}

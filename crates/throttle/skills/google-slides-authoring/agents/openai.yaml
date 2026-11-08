@@ -1,0 +1,4 @@
+interface:
+  display_name: "Google Slides Authoring"
+  short_description: "Author a Google Slides deck from a PPTX"
+  default_prompt: "Use $google-slides-authoring to turn a workspace PPTX into a Google Slides deck and hand back its link."

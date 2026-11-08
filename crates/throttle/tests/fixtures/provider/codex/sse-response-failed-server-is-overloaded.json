@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "codex",
+    "fidelity": "reconstructed",
+    "capture": "HTTP-200 Responses semantic failure terminal (server_is_overloaded): provider overload reported inside a committed 200 SSE stream.",
+    "derivation": "src/quota.rs responses_failed_terminal_is_typed_and_never_becomes_clean_eof_success frame shapes; machine codes from upstream openai/codex response.failed handling",
+    "needs_operator_capture": true
+  },
+  "kind": "sse",
+  "sse_file": "sse-response-failed-server-is-overloaded.sse"
+}

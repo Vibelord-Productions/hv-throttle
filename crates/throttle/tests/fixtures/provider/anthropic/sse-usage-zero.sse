@@ -1,0 +1,9 @@
+event: message_start
+data: {"type":"message_start","message":{"usage":{"input_tokens":0}}}
+
+event: message_delta
+data: {"type":"message_delta","usage":{"output_tokens":0}}
+
+event: message_stop
+data: {"type":"message_stop"}
+

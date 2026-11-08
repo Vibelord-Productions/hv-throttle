@@ -1,0 +1,21 @@
+{
+  "provenance": {
+    "provider": "anthropic",
+    "fidelity": "reconstructed",
+    "capture": "PERMANENT NEGATIVE CONTROL - the \u00a73.1.4 header-shape trap literal. Anthropic never sends a unified remaining header; this name must stay inert in every production parser.",
+    "derivation": "Defect class \u00a73.1.4 (AGENTS.md); the literal that hid the calibration blocker for five phases"
+  },
+  "impossible": true,
+  "kind": "headers",
+  "gate": {
+    "now_ms": 1755000000000
+  },
+  "headers": [
+    {
+      "name": "anthropic-ratelimit-unified-remaining",
+      "value": "10",
+      "role": "transport",
+      "note": "Impossible shape: must NOT be read by any production parser."
+    }
+  ]
+}

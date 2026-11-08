@@ -1,0 +1,106 @@
+{
+  "schema": "throttle.tools.harvest",
+  "version": 1,
+  "families": [
+    {
+      "family": "docx",
+      "repository": "https://github.com/bwllaming/React-OOXML-Office.git",
+      "commit": "e5b3c273677e1d8053083e846485c6ed7a283c77",
+      "fixture": "docx-tools.jsonl",
+      "source_path": ".mcp.json",
+      "servers": [
+        {"key":"knowledge","id":"docx-knowledge","native":"word-react-component-knowledge","path":"scripts/knowledge-mcp.mjs","command":"bash","args":["{workspace_root}/scripts/tool-runner-mcp.sh","knowledge"],"env":{"DOCX_TOOL_RUNNER_TARGET":"dev/tools","DOCX_TOOL_RUNNER_REPO_ROOT":"{workspace_root}","DOCX_TOOL_RUNNER_SSH_HOSTS":"docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5","DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT":"4"}},
+        {"key":"visual-smoke","id":"docx-visual-smoke","native":"word-react-component-visual-smoke","path":"scripts/visual-smoke-mcp.mjs","command":"bash","args":["{workspace_root}/scripts/tool-runner-mcp.sh","visual-smoke"],"exec":["visual_smoke_run"],"env":{"DOCX_TOOL_RUNNER_TARGET":"dev/tools","DOCX_TOOL_RUNNER_REPO_ROOT":"{workspace_root}","DOCX_TOOL_RUNNER_SSH_HOSTS":"docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5","DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT":"4"}},
+        {"key":"visual-compat","id":"docx-visual-compat","native":"word-react-component-visual-compat","path":"scripts/visual-compat-mcp.mjs","command":"bash","args":["{workspace_root}/scripts/tool-runner-mcp.sh","visual-compat"],"exec":["visual_compat_run"],"env":{"DOCX_TOOL_RUNNER_TARGET":"dev/tools","DOCX_TOOL_RUNNER_REPO_ROOT":"{workspace_root}","DOCX_TOOL_RUNNER_SSH_HOSTS":"docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5","DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT":"4"}},
+        {"key":"visual-inspect","id":"docx-visual-inspect","native":"word-react-component-visual-inspect","path":"scripts/visual-inspect-mcp.mjs","command":"node","args":["{workspace_root}/scripts/visual-inspect-mcp.mjs"],"env":{"VISUAL_INSPECT_REPO_ROOT":"{workspace_root}"}},
+        {"key":"ooxml-validator","id":"docx-ooxml-validator","native":"word-react-component-ooxml-validator","path":"scripts/ooxml-validator-mcp.mjs","command":"bash","args":["{workspace_root}/scripts/tool-runner-mcp.sh","ooxml-validator"],"exec":["validate_docx_path","validate_harness_source","validate_harness_export","validate_latest_harness_export","validate_scenario","analyse_corpus_coverage"],"env":{"DOCX_TOOL_RUNNER_TARGET":"dev/tools","DOCX_TOOL_RUNNER_REPO_ROOT":"{workspace_root}","OPENXML_VALIDATOR_BASE_URL":"https://openxml-validator-production.up.railway.app","DOCX_TOOL_RUNNER_SSH_HOSTS":"docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5","DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT":"4"}},
+        {"key":"truth","id":"docx-truth","native":"word-react-component-truth","path":"scripts/truth-mcp.mjs","command":"bash","args":["{workspace_root}/scripts/tool-runner-mcp.sh","truth"],"exec":["truth_graph_oracle","truth_word_oracle"],"env":{"DOCX_TOOL_RUNNER_TARGET":"dev/tools","DOCX_TOOL_RUNNER_REPO_ROOT":"{workspace_root}","DOCX_TOOL_RUNNER_SSH_HOSTS":"docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5","DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT":"4"}},
+        {"key":"scope-calibration","id":"docx-scope-calibration","native":"word-react-component-scope-calibration","path":"scripts/scope-calibration-mcp.mjs","command":"bash","args":["{workspace_root}/scripts/tool-runner-mcp.sh","scope-calibration"],"exec":["scope_calibration_run"],"env":{"DOCX_TOOL_RUNNER_TARGET":"dev/tools","DOCX_TOOL_RUNNER_REPO_ROOT":"{workspace_root}","DOCX_TOOL_RUNNER_SSH_HOSTS":"docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5","DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT":"4"}},
+        {"key":"position-audit","id":"docx-position-audit","native":"word-react-component-position-audit","path":"scripts/position-audit-mcp.mjs","command":"bash","args":["{workspace_root}/scripts/tool-runner-mcp.sh","position-audit"],"exec":["position_audit_run"],"env":{"DOCX_TOOL_RUNNER_TARGET":"dev/tools","DOCX_TOOL_RUNNER_REPO_ROOT":"{workspace_root}","DOCX_TOOL_RUNNER_SSH_HOSTS":"docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5","DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT":"4"}},
+        {"key":"pagination-audit","id":"docx-pagination-audit","native":"word-react-component-pagination-audit","path":"scripts/pagination-audit-mcp.mjs","command":"bash","args":["{workspace_root}/scripts/tool-runner-mcp.sh","pagination-audit"],"exec":["pagination_audit_run"],"env":{"DOCX_TOOL_RUNNER_TARGET":"dev/tools","DOCX_TOOL_RUNNER_REPO_ROOT":"{workspace_root}","DOCX_TOOL_RUNNER_SSH_HOSTS":"docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5","DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT":"4"}},
+        {"key":"xlsx-component","id":"docx-xlsx-component","native":"xlsx-component","path":"scripts/xlsx-component-mcp.mjs","command":"bash","args":["{workspace_root}/scripts/tool-runner-mcp.sh","xlsx-component"],"exec":["xlsx_component_excel_smoke","xlsx_component_phase3d_identity","xlsx_component_excel_verify_workbook"],"env":{"DOCX_TOOL_RUNNER_TARGET":"dev/tools","DOCX_TOOL_RUNNER_REPO_ROOT":"{workspace_root}","DOCX_TOOL_RUNNER_SSH_HOSTS":"docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5","DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT":"4"}},
+        {"key":"firefox-profiler","id":"docx-firefox-profiler","native":"word-react-component-firefox-profiler","path":"scripts/firefox-profiler-mcp.mjs","command":"bash","args":["{workspace_root}/scripts/tool-runner-mcp.sh","firefox-profiler"],"exec":["firefox_profiler_run","firefox_profiler_analyse_run"],"env":{"DOCX_TOOL_RUNNER_TARGET":"dev/tools","DOCX_TOOL_RUNNER_REPO_ROOT":"{workspace_root}","DOCX_TOOL_RUNNER_SSH_HOSTS":"docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5","DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT":"4"}},
+        {"key":"eigenpal-firefox-profiler","id":"docx-eigenpal-firefox-profiler","native":"word-react-component-eigenpal-firefox-profiler","path":"scripts/eigenpal-firefox-profiler-mcp.mjs","command":"bash","args":["{workspace_root}/scripts/tool-runner-mcp.sh","eigenpal-firefox-profiler"],"exec":["eigenpal_firefox_profiler_run","eigenpal_firefox_profiler_analyse_run"],"env":{"DOCX_TOOL_RUNNER_TARGET":"dev/tools","DOCX_TOOL_RUNNER_REPO_ROOT":"{workspace_root}","DOCX_TOOL_RUNNER_SSH_HOSTS":"docx-tool-runner-1 docx-tool-runner-2 docx-tool-runner-3 docx-tool-runner-4 docx-tool-runner-5","DOCX_TOOL_RUNNER_PRESSURE_TIMEOUT":"4"}}
+      ]
+    },
+    {
+      "family":"auto-swarm","repository":"git@github.com:Autoswarm-Inc/auto-swarm.git","commit":"211528a79832a6f33eff40e5343af382b5b074ce","fixture":"auto-swarm.json",
+      "source_path":"internal/buildledger/mcp.go",
+      "servers":[{"key":"autoswarm-build-ledger","id":"auto-swarm-build-ledger","native":"build-ledger","path":"internal/buildledger/mcp.go","command":"autoswarm","args":["build-ledger","--root","{workspace_root}","mcp"],"write":["ledger_record_progress","ledger_update_capability","ledger_update_eval_baseline","ledger_update_data_model_element","ledger_bump_version","ledger_register_consumer","ledger_sync_worktree","ledger_generate_overview"]}]
+    },
+    {
+      "family":"design-systems","repository":"https://github.com/bwllaming/design-systems","commit":"9f8874f284969953491fb0edcaf38001273aa07f","fixture":"design-systems.json",
+      "source_path":"services/design-systems/lib/mcp.mjs",
+      "servers":[{"key":"design-systems","id":"design-systems","native":"design-systems","path":"services/design-systems/lib/mcp.mjs","transport":"http","url":"https://design-systems.up.railway.app/mcp","secret_headers":{"Authorization":"env:MAT_BEARER_TOKEN"},"write":["deck_publish","glyph_request","glyph_research","glyph_review","glyph_propose"],"exec":["deck_export","glyph_draft"],"retired_for":{"sakio-work":["compose_design_profile","list_guide_flows","get_guide_flow"]}}]
+    },
+    {
+      "family":"code","repository":"git@github.com:bwllaming/code.git","commit":"aa45d51a2dce45842cab2a8142702d9c8eb54e00","fixture":"code.json",
+      "source_path":"src/ts/packages/mcp-server",
+      "servers":[{"key":"bworker-mcp-server","id":"beyondwork-workblock","native":"beyondwork","path":"src/ts/packages/mcp-server","command":"bw-mcp","args":["start"],"write":["upload_workblock_files","get_workblock_files","bind_stream"],"exec":["validate_workblock"]}]
+    },
+    {
+      "family":"authord","repository":"https://github.com/bwllaming/bw-tools.git","commit":"d9becb579cb3c387eceffbc65aa566d7f8201d9c","fixture":"authord.json",
+      "source_path":"npm/authord/src/interfaces/mcp",
+      "capture":"2026-10-06: initialize, notifications/initialized and tools/list over stdio against node npm/authord/dist/mcp.js built (npm ci, npm run build) from this commit. package.json reads 0.5.0, but the surface is the unreleased 0.6.0 candidate: release PR #438 changes no npm/authord/src file. 25 tools. A second capture under env -i with PATH=/usr/bin:/bin, an empty HOME and a cwd outside any checkout was byte-identical, so the descriptors do not depend on host credentials, configuration or cwd.",
+      "servers":[{"key":"authord","id":"authord","native":"authord","path":"npm/authord/src/interfaces/mcp","command":"authord-mcp","args":[],"write":["authord__create_workblock","authord__create_workblock_version","authord__merge_workblock_branch","authord__registry_install","authord__push"],"exec":["authord__run_task","authord__run_test","authord__run_workblock_replay_tests","authord__deploy_workblock_version","authord__invoke"]}]
+    },
+    {
+      "family":"seta","repository":"https://github.com/chllming/seta.git","commit":"ba0db0544aa3db8af506b28da1168415b7b0b58d","fixture":"seta.json",
+      "source_path":"plugins/seta/mcp",
+      "servers":[{"key":"seta","id":"seta-lifecycle","native":"seta","path":"plugins/seta/mcp","command":"seta","args":["mcp"],"write":["seta_preview","seta_submit","seta_pause","seta_resume","seta_steer","seta_cancel"]}]
+    },
+    {
+      "family": "cadence-world",
+      "repository": "https://github.com/bwllaming/worlds",
+      "commit": "60f9384da6b2b008b8944dcd9d28a0c17bd4cafb",
+      "fixture": "cadence-world.json",
+      "source_path": "gateway/",
+      "servers": [
+        {
+          "key": "cadence-world",
+          "id": "cadence-world",
+          "native": "cadence-world",
+          "path": "gateway/",
+          "transport": "http",
+          "url": "https://worlds-production-7ea1.up.railway.app/mcp",
+          "secret_headers": {
+            "Authorization": "env:CADENCE_WORLD_BEARER"
+          },
+          "write": [
+            "world_propose",
+            "world_source_register",
+            "world_snapshot_request",
+            "world_composition_pin"
+          ]
+        }
+      ]
+    },
+    {
+      "family": "sakio",
+      "repository": "https://github.com/bwllaming/sakio",
+      "commit": "4c21c891ae71144892669de84b0eeed9265ea4d1",
+      "fixture": "sakio-work.json",
+      "source_path": "tooling/sakio/registry/operations.json",
+      "capture": "2026-10-18: DERIVED OFFLINE, not a live tools/list capture. No built sakio binary existed on the authoring host (the fleet gate denies local cargo builds), so scripts/tool-harvest-sakio-work.mjs reproduces the two committed rules that fully determine the surface: crates/sakio-cli/src/discovery.rs::input_schema over tooling/sakio/registry/operations.json + capabilities.json, and tooling/sakio-mcp/work-stdio.mjs::describeTool. The registry's work feature ships defaultEnabled:false; mcp schema omits these ten operations until the preference enables it, so a live capture with the feature off lists zero tools. Launch shape is valid inside a Sakio checkout bound as the workspace: .sakio/bin/sakio is the tracked resolver shim; outside a checkout the RC attach path resolves the npm bundle root and binary itself.",
+      "servers": [
+        {
+          "key": "sakio-work",
+          "id": "sakio",
+          "state": "planned",
+          "state_reason": "2026-10-18: commit 4c21c891ae71144892669de84b0eeed9265ea4d1 is the Sakio Work integration branch head (cli/sakio-work-int-20261018), not yet on bwllaming/sakio main, which carries no work.* operations and no tooling/sakio-mcp/work-stdio.mjs. Flip to callable and re-pin (manifest commit, skills/sakio-work/MIRROR.json sourceCommit, docs, catalog.rs test literal) in one pass once the branch lands.",
+          "native": "sakio-work",
+          "path": "tooling/sakio-mcp/work-stdio.mjs",
+          "description": "Sakio Work MCP entry: the work.* and material.* operations of the built sakio CLI over stdio, derived offline from the pinned operation registry and the stdio entry's descriptor rules.",
+          "command": "node",
+          "args": ["{workspace_root}/tooling/sakio-mcp/work-stdio.mjs"],
+          "env": {"SAKIO_CLI_BINARY": "{workspace_root}/.sakio/bin/sakio"},
+          "write": ["work_start", "work_next", "work_submit", "work_control"],
+          "exec": ["work_check", "work_job"]
+        }
+      ]
+    }
+  ],
+  "inventory_only": [
+    {"family":"agentic-procurement","repository":"https://github.com/bwllaming/agentic-procurement-framework.git","commit":"c4bd6bffb134767d8df0b0b1153b4d509caaae26","path":"docs/architecture/groundworks-system-elements-ledger.csv","reason":"No MCP server exists in the pinned source; the ledger is handled by governance migration."}
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "kimi",
+    "fidelity": "reconstructed",
+    "capture": "Identity negative control: an HTTP-200 semantic error envelope that #[serde(default)] KimiUsage parses to an all-default payload (empty user_id, no windows).",
+    "derivation": "Verbatim reuse of the REAL error body captured live from auth.kimi.com on 2026-07-29 (in-repo literal INVALID_GRANT_BODY in crates/throttle-providers/src/oauth/kimi.rs), standing in for a /usages 200 error envelope until the operator captures one.",
+    "needs_operator_capture": true
+  },
+  "kind": "body",
+  "body_file": "kimi-200-error-envelope.body.json"
+}

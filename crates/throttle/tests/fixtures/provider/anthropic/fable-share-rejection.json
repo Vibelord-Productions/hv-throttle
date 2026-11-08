@@ -1,0 +1,86 @@
+{
+  "provenance": {
+    "provider": "anthropic",
+    "fidelity": "reconstructed",
+    "capture": "The A15 Fable subscription-share rejection envelope. No capture receipt exists; values copied verbatim from the production_fable_share_headers characterization corpus in src/proxy.rs, which encodes the incident-observed conjunction the dedicated classifier requires.",
+    "derivation": "src/proxy.rs production_fable_share_headers (A15 incident corpus) + src/provider/ratelimit.rs parse_fable_share conjunction",
+    "needs_operator_capture": true
+  },
+  "kind": "headers",
+  "gate": {
+    "now_ms": 1786000000000
+  },
+  "headers": [
+    {
+      "name": "anthropic-ratelimit-unified-status",
+      "value": "rejected",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-5h-status",
+      "value": "allowed",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-5h-utilization",
+      "value": "0.0",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-7d-status",
+      "value": "allowed",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-7d-utilization",
+      "value": "0.71",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-7d_oi-status",
+      "value": "rejected",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-7d_oi-utilization",
+      "value": "1.0",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-7d_oi-surpassed-threshold",
+      "value": "1.0",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-7d_oi-reset",
+      "value": "1786007200",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-fallback-percentage",
+      "value": "0.5",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-overage-disabled-reason",
+      "value": "org_level_disabled",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-overage-status",
+      "value": "rejected",
+      "role": "parsed"
+    },
+    {
+      "name": "anthropic-ratelimit-unified-representative-claim",
+      "value": "seven_day_overage_included",
+      "role": "parsed"
+    },
+    {
+      "name": "retry-after",
+      "value": "7200",
+      "role": "transport",
+      "note": "Parsed by proxy-side cooldown policy (parse_retry_after_ms), not by a provider-module parser; the drop-control gate cannot reach that seam."
+    }
+  ]
+}

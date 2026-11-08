@@ -1,0 +1,9 @@
+data: {"message":{"content":{"parts":["He"]}}}
+
+data: {"message":{"content":{"parts":["Hello"]}}}
+
+data: {"message":{"content":{"parts":["Hello 世"]}}}
+
+data: {"message":{"content":{"parts":["Hello 世界"]}}}
+
+data: {"message":{"content":{"parts":["Hello 世界!"]},"end_turn":true}}

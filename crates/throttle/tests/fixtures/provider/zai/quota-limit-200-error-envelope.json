@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "zai",
+    "fidelity": "shaped",
+    "capture": "SHAPED HTTP-200 error envelope from the quota-limit endpoint: Z.ai reports failures (here 1001, missing/invalid authentication) inside a 200 body as {code,msg,success:false} with no data. Must never publish as fresh quota evidence. No raw bytes in-repo (operator capture).",
+    "derivation": "docs.z.ai/api-reference/api-code (business-code table, HTTP status per code, and the documented error-body example {\"error\":{\"code\":\"1001\",\"message\":...}}) (1001 row); zai-org/ZCode packages/services/src/usage-stats/providers/bigmodelUsageQuotaProvider.ts (GET /api/monitor/usage/quota/limit, raw-key authorization header, isSuccessfulBigModelEnvelope) + bigmodelUsageQuotaMapper.ts (BigModelUsageQuotaEnvelope / limit field names) + packages/ui/src/lib/codingPlanQuotaPresentation.ts (TOKENS_LIMIT|CREDIT_LIMIT, unit 3 number 5 = 5h, unit 6 = weekly) + packages/ui/test/modelProviderCodingPlan.test.ts (TOKENS_LIMIT / TIME_LIMIT entry shapes) (isSuccessfulBigModelEnvelope rejects success:false / non-0/200 codes)",
+    "needs_operator_capture": true
+  },
+  "kind": "body",
+  "body_file": "quota-limit-200-error-envelope.body.json"
+}

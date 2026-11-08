@@ -1,0 +1,45 @@
+{
+  "provenance": {
+    "provider": "codex",
+    "fidelity": "reconstructed",
+    "capture": "SEC-01 Q01 raw-evidence shape: a fractional, over-100 primary used-percent (123.4) and a fractional secondary (42.5) on one response. The raw header text must survive capture before the [0,1] clamp; the normalized record must clamp exactly as before.",
+    "derivation": "Header names from upstream openai/codex (codex-rs/codex-api/src/api_bridge.rs; tui/src/chatwidget/rate_limits.rs) as documented in src/provider/ratelimit.rs doc comments; the 123.4 and 42.5 values mirror the fractional/overfull resource-poll pins in src/codex_resources.rs (resource_window_accepts_fractional_and_overfull_percentages_conservatively). Values self-consistent synthetic; no raw Codex response bytes exist in-repo.",
+    "needs_operator_capture": true
+  },
+  "kind": "headers",
+  "gate": {
+    "now_ms": 1755000000000
+  },
+  "headers": [
+    {
+      "name": "x-codex-primary-used-percent",
+      "value": "123.4",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-primary-window-minutes",
+      "value": "300",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-primary-reset-at",
+      "value": "1755010000",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-secondary-used-percent",
+      "value": "42.5",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-secondary-window-minutes",
+      "value": "10080",
+      "role": "parsed"
+    },
+    {
+      "name": "x-codex-secondary-reset-at",
+      "value": "1755500000",
+      "role": "parsed"
+    }
+  ]
+}

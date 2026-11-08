@@ -1,0 +1,26 @@
+schema = "throttle.skill.routing-cases"
+version = 1
+
+[[case]]
+id = "positive-commission"
+class = "positive"
+prompt = "Write up the plan for the Q3 onboarding redesign and spec the first release; it should land as docs/plans/onboarding-redesign.md."
+expected = "invoke"
+
+[[case]]
+id = "positive-run-id"
+class = "positive"
+prompt = "Continue the Sakio Work run 3f9c2a7e1b4d58c0a6e2f17d9b3c4a51 from where it stopped and tell me what the controller still needs."
+expected = "invoke"
+
+[[case]]
+id = "negative-code-question"
+class = "negative"
+prompt = "Why does this Rust function return a borrowed slice instead of an owned String, and is that a lifetime problem?"
+expected = "do-not-invoke"
+
+[[case]]
+id = "near-miss-narrow-fix"
+class = "near-miss"
+prompt = "Fix the typo in the CHANGELOG heading and review the one-line diff; no plan, spec or design is being commissioned."
+expected = "do-not-invoke"

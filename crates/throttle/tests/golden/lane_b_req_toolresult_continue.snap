@@ -1,0 +1,25 @@
+{
+  "max_tokens": 8096,
+  "messages": [
+    {
+      "content": "be nice",
+      "role": "system"
+    },
+    {
+      "content": "res1",
+      "role": "tool",
+      "tool_call_id": "tu1"
+    },
+    {
+      "content": "[{\"text\":\"structured\",\"type\":\"text\"}]",
+      "role": "tool",
+      "tool_call_id": "tu2"
+    }
+  ],
+  "model": "llama-3.3-70b-versatile",
+  "stop": [
+    "END"
+  ],
+  "stream": false,
+  "temperature": 0.2
+}

@@ -1,0 +1,13 @@
+{
+  "content": [],
+  "id": "msg_XXXXXXXX",
+  "model": "claude-x",
+  "role": "assistant",
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "type": "message",
+  "usage": {
+    "input_tokens": 0,
+    "output_tokens": 0
+  }
+}

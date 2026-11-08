@@ -1,0 +1,41 @@
+{
+  "max_tokens": 8096,
+  "messages": [
+    {
+      "content": [
+        {
+          "text": "thinking",
+          "type": "text"
+        },
+        {
+          "id": "c1",
+          "input": {},
+          "name": "f",
+          "type": "tool_use"
+        },
+        {
+          "id": "c2",
+          "input": {
+            "x": 1
+          },
+          "name": "g",
+          "type": "tool_use"
+        }
+      ],
+      "role": "assistant"
+    },
+    {
+      "content": [
+        {
+          "id": "c3",
+          "input": {},
+          "name": "h",
+          "type": "tool_use"
+        }
+      ],
+      "role": "assistant"
+    }
+  ],
+  "model": "claude-opus-4-8",
+  "stream": false
+}

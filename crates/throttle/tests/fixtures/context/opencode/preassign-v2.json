@@ -1,0 +1,15 @@
+{
+  "_meta": {
+    "harness": "opencode",
+    "clientVersion": "1.2.27",
+    "capturedAt": "2026-08-14",
+    "method": "POST http://127.0.0.1:4517/api/session with {\"id\":\"ses_00000000000000000000000000\"} against 'opencode serve' 1.2.27, plus POST /session with an extra id field, plus route-table inspection of the embedded bundle in the opencode-linux-x64 1.2.27 binary.",
+    "redactions": []
+  },
+  "supported": false,
+  "evidence": {
+    "apiSessionRoute": "POST /api/session is NOT a server route at 1.2.27. The request fell through to the server's trailing .all('/*') catch-all, which reverse-proxies to https://app.opencode.ai (response: HTTP 200 text/html web-UI shell with 'Server: cloudflare', 'CF-RAY' header, and the exact Content-Security-Policy string the catch-all handler injects). The binary's route composition mounts /project, /pty, /config, /experimental, /session, /permission, /question, /provider, /mcp, /tui, /global - no /api group.",
+    "v1IdFieldIgnored": "POST /session?directory=<work> with {\"id\":\"ses_00000000000000000000000000\",\"title\":\"preassign-probe\"} returned a session with a server-generated id 'ses_ffeaa2109ffeLDgO66Vl8TUvro' - the zod body schema (parentID?, title?, permission?, workspaceID?) has no id field and strips unknown keys, so pre-assignment is silently ignored rather than honored or rejected.",
+    "conclusion": "Session id pre-assignment is DISPROVEN at 1.2.27 on both the v2-style /api/session path (route absent, proxied to app.opencode.ai) and the v1 /session path (id field stripped). The vendored 1.17.18 tree's /api/session mechanism does not exist in this installed version."
+  }
+}

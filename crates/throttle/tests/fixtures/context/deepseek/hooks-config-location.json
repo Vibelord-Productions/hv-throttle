@@ -1,0 +1,42 @@
+{
+  "_meta": {
+    "harness": "deepseek",
+    "clientVersion": "0.1.0-rc.8",
+    "capturedAt": "2026-08-20",
+    "fidelity": "real-values",
+    "source": [
+      "tests/fixtures/rc/deepseek/pinned-cli-facts.json `hooks` object (measured 2026-08-20 against the real @deepseek-ai/dsh@0.1.0-rc.8 binary plus the vendored source at the exact npm pin)",
+      "vendored hook-protocol source vendors/deepseek-harness@141eb6fef83422698aef7a981029e843e8161534 (tag dsh-v0.1.0-rc.8), example row examples/acp-agent/cordis.yml"
+    ],
+    "method": "Every value below is quoted from the pinned-cli-facts `hooks` object, itself measured against the real rc.8 binary and quoted verbatim from the vendored tree — no value here is synthesized. This is the deepseek analogue of kimi/hooks-config-location.json: it pins WHERE hook config is read from, which is the fact the managed adapter (a throttle-chosen hooks file plus the cordis patch row that mounts it) is built on.",
+    "redactions": []
+  },
+  "readsFrom": "per-plugin-row `configPath` in the cordis composition — NOT a fixed $DSH_HOME file and not mounted by default; each `@deepseek-ai/dsh-hooks-claude-code` plugin row names its own config file (example row config `configPath: ./hooks.json`, examples/acp-agent/cordis.yml)",
+  "bridgePlugin": "@deepseek-ai/dsh-hooks-claude-code",
+  "mountedByDefault": false,
+  "configFormat": "Claude Code hooks JSON: either a settings file's `hooks` key or a bare hooks.json event map; ${CLAUDE_PLUGIN_ROOT}/${CLAUDE_PROJECT_DIR} substituted at parse time",
+  "configPathResolution": "read once at plugin load; a relative path resolves against the process launch cwd (never against $DSH_HOME)",
+  "loadFailure": "warn `hooks-claude-code: could not load hook config ... -- no hooks registered`; no crash",
+  "commandHooksOnly": true,
+  "nonCommandHooks": "http/mcp_tool/prompt/agent hooks are parsed-and-skipped with a warning",
+  "events": [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "Stop",
+    "SubagentStart",
+    "SubagentStop"
+  ],
+  "eventMapping": {
+    "SessionStart": "agent/session-start (emit)",
+    "UserPromptSubmit": "agent/pre-step",
+    "PreToolUse": "tools/pre-execute (deny->deny, ask->ask)",
+    "PostToolUse": "tools/post-execute",
+    "Stop": "agent/turn-stopping (blocking reason via steer())",
+    "SubagentStart": "subagent/start",
+    "SubagentStop": "subagent/end"
+  },
+  "matcherlessEvents": ["UserPromptSubmit", "Stop"],
+  "updatedInputHonored": false
+}

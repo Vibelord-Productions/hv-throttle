@@ -1,0 +1,1210 @@
+//! Model-capability table: the single source of truth for what each Claude
+//! model accepts (September 2026 releases — Fable 5.1, Opus 5, fast mode).
+//!
+//! Motivation (docs/plans/opus5-fast-mode-support.md): the proxy's override
+//! injector and pass-through mutation were model-blind, so it could emit
+//! illegal `(model, thinking, effort)` triples — e.g. `thinking:{disabled}` at
+//! effort `xhigh` on `claude-opus-5` (400), any explicit non-`adaptive`
+//! `thinking` on `claude-fable-5-1`/`claude-fable-5`/`claude-mythos-5` (400),
+//! `speed:"fast"` on `claude-opus-4-7` (hard error since the July 2026
+//! release).
+//!
+//! Matching is LONGEST-PREFIX over the table below, so dated variants
+//! (`claude-opus-5-20260724`) resolve to their family row while a more
+//! specific row (`claude-opus-4-8`) beats its generic prefix
+//! (`claude-opus-4`). A model matching NO row gets [`ModelCaps::PERMISSIVE`]
+//! defaults — pass through untouched — so the proxy never becomes the
+//! bottleneck for a model newer than its table: every sanitizer action below
+//! is gated on a RESTRICTIVE capability, and the permissive default asserts
+//! none.
+
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+
+use tracing::warn;
+
+/// The fast-mode capability beta (Opus 5 / Opus 4.8 only). Injected into
+/// `anthropic-beta` when the speed override applies; stripped alongside a
+/// body-level `speed` field whenever the resolved model does not support fast.
+pub const FAST_MODE_BETA: &str = "fast-mode-2026-02-01";
+
+/// The effort ladder, ordered: `Low < Medium < High < Xhigh < Max`. Ordering
+/// is load-bearing for the Opus 5 rule "`thinking:{disabled}` is only valid at
+/// effort ≤ high".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl Effort {
+    /// Parse the wire string (the same domain `state.rs` validates for the
+    /// effort override). Unknown strings return `None` — an unrecognized
+    /// effort must never trigger a conflict resolution.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "low" => Some(Effort::Low),
+            "medium" => Some(Effort::Medium),
+            "high" => Some(Effort::High),
+            "xhigh" => Some(Effort::Xhigh),
+            "max" => Some(Effort::Max),
+            _ => None,
+        }
+    }
+}
+
+/// What one model accepts. Field semantics are RESTRICTIVE flags: the
+/// sanitizer acts only when a capability is absent, so the permissive default
+/// (every support flag true, every always-on flag false) means "act on
+/// nothing".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelCaps {
+    /// Thinking is always on and cannot be configured: ANY explicit `thinking`
+    /// other than `{"type":"adaptive"}` is a 400 (Fable 5.1 / 5 / Mythos 5).
+    pub thinking_always_on: bool,
+    /// Thinking defaults to ON when the request carries no `thinking` field
+    /// (Opus 5). Informational for callers building side-call bodies.
+    pub thinking_on_by_default: bool,
+    /// `thinking:{"type":"disabled"}` is only valid at effort ≤ this bound
+    /// (Opus 5 ⇒ `Some(High)`). `None` = no such constraint.
+    pub disabled_thinking_max_effort: Option<Effort>,
+    /// Accepts legacy `thinking:{"type":"enabled","budget_tokens":N}` (4.6 and
+    /// older only; removed on every 4.7+ model).
+    pub supports_enabled_thinking: bool,
+    /// Accepts the top-level `thinking` parameter AT ALL (everything except
+    /// Haiku, which rejects it in any form — the same fact
+    /// `strip_unsupported_params_for_simple_model` encodes on the main path).
+    pub supports_thinking_param: bool,
+    /// Accepts `output_config.effort` (everything except Haiku).
+    pub supports_effort: bool,
+    /// Accepts effort `xhigh` (arrived with Opus 4.7; the ≤4.6 ladder is
+    /// `low/medium/high/max` — NOT contiguous, so this is a boolean rather
+    /// than a max bound).
+    pub supports_xhigh_effort: bool,
+    /// Accepts top-level `speed:"fast"` + the fast-mode beta (Opus 5 and
+    /// Opus 4.8 ONLY — removed on Opus 4.7, where it is now a hard error).
+    pub supports_fast: bool,
+    /// Accepts `temperature`/`top_p`/`top_k` (pre-4.7 models only).
+    pub sampling_params_allowed: bool,
+    /// Accepts a `system` role INSIDE the `messages[]` array — Anthropic's
+    /// mid-conversation system messages, introduced with Opus 4.8. Pre-4.8
+    /// models reject them with `400 role 'system' is not supported on this
+    /// model`; every cheaper fallback target (`claude-sonnet-4-6`,
+    /// `claude-haiku-4-5`) is such a model. When this is false,
+    /// [`sanitize_body_for_model`] folds those entries into the top-level
+    /// `system` parameter so a cheaper-model fallback (or a fleet override to an
+    /// older model) never manufactures a 400 out of a legal Opus request. The
+    /// mid-conversation POSITION is not preserved; the instruction CONTENT is.
+    pub supports_system_role_messages: bool,
+}
+
+impl ModelCaps {
+    /// Defaults for models the table does not recognize: pass through
+    /// untouched. Every restrictive action is off, every support flag on.
+    pub const PERMISSIVE: ModelCaps = ModelCaps {
+        thinking_always_on: false,
+        thinking_on_by_default: false,
+        disabled_thinking_max_effort: None,
+        supports_enabled_thinking: true,
+        supports_thinking_param: true,
+        supports_effort: true,
+        supports_xhigh_effort: true,
+        supports_fast: true,
+        sampling_params_allowed: true,
+        // Never bottleneck a model newer than the table: assume a system role in
+        // messages[] is accepted and fold nothing.
+        supports_system_role_messages: true,
+    };
+}
+
+/// Caps for the current 4.7+ generation that is neither fast-capable nor
+/// always-on (Opus 4.7): adaptive/disabled thinking only, no
+/// `budget_tokens` form, no sampling params.
+const GEN_4_7: ModelCaps = ModelCaps {
+    thinking_always_on: false,
+    thinking_on_by_default: false,
+    disabled_thinking_max_effort: None,
+    supports_enabled_thinking: false,
+    supports_thinking_param: true,
+    supports_effort: true,
+    supports_xhigh_effort: true,
+    supports_fast: false,
+    sampling_params_allowed: false,
+    // Mid-conversation system messages arrived with Opus 4.8; the 4.7
+    // generation rejects a system role in messages[]. OPUS_4_8 overrides this.
+    supports_system_role_messages: false,
+};
+
+/// Sonnet 5: the 4.7-generation request surface, but thinking runs ADAPTIVE
+/// when the `thinking` field is omitted (per the July 2026 release notes —
+/// unlike Opus 4.7/4.8, which run thinking-off on omission). Informational
+/// today; the cell must still be true so the table stays the single source
+/// of truth.
+const SONNET_5: ModelCaps = ModelCaps {
+    thinking_on_by_default: true,
+    // A 5-generation model: accepts mid-conversation system messages (override
+    // GEN_4_7's false).
+    supports_system_role_messages: true,
+    ..GEN_4_7
+};
+
+/// Caps for ≤ 4.6 models: legacy `enabled` thinking and sampling params are
+/// still accepted; fast mode is not, and neither is effort `xhigh` (the ≤4.6
+/// ladder is `low/medium/high/max` — `xhigh` arrived with Opus 4.7).
+const LEGACY_4_6: ModelCaps = ModelCaps {
+    thinking_always_on: false,
+    thinking_on_by_default: false,
+    disabled_thinking_max_effort: None,
+    supports_enabled_thinking: true,
+    supports_thinking_param: true,
+    supports_effort: true,
+    supports_xhigh_effort: false,
+    supports_fast: false,
+    sampling_params_allowed: true,
+    // Pre-4.8 (this covers the opus→sonnet fallback target `claude-sonnet-4-6`):
+    // a system role in messages[] is rejected, so the sanitizer folds it.
+    supports_system_role_messages: false,
+};
+
+/// Haiku: no extended thinking (the `thinking` parameter is rejected in ANY
+/// form), no effort, no fast (see `is_simple_model`).
+const HAIKU: ModelCaps = ModelCaps {
+    thinking_always_on: false,
+    thinking_on_by_default: false,
+    disabled_thinking_max_effort: None,
+    supports_enabled_thinking: false,
+    supports_thinking_param: false,
+    supports_effort: false,
+    supports_xhigh_effort: false,
+    supports_fast: false,
+    sampling_params_allowed: true,
+    // The sonnet→haiku fallback target: a simple pre-4.8 model that rejects a
+    // system role in messages[]; the sanitizer folds it.
+    supports_system_role_messages: false,
+};
+
+/// Fable 5 / 5.1 / Mythos 5: thinking always on (only `adaptive` is even legal
+/// to spell), sampling params removed, no fast mode. Fable 5.1 defaults to high
+/// effort; omission already preserves that provider default.
+const ALWAYS_ON_5: ModelCaps = ModelCaps {
+    thinking_always_on: true,
+    thinking_on_by_default: true,
+    disabled_thinking_max_effort: None,
+    supports_enabled_thinking: false,
+    supports_thinking_param: true,
+    supports_effort: true,
+    supports_xhigh_effort: true,
+    supports_fast: false,
+    sampling_params_allowed: false,
+    // 5-generation models: accept mid-conversation system messages.
+    supports_system_role_messages: true,
+};
+
+/// Opus 5 (launched 2026-07-24): thinking ON by default, `disabled` only at
+/// effort ≤ high, fast mode supported, no sampling params, no legacy
+/// `enabled` thinking. Its effort ladder is `low/medium/high/max` — `xhigh`
+/// is REJECTED upstream ("This model does not support effort level 'xhigh'.
+/// Supported levels: high, low, max, medium", observed fleet-wide
+/// 2026-07-26..28), which broke every request on xhigh-configured sessions
+/// INCLUDING Claude Code's autocompact summarization calls, wedging sessions
+/// at the context ceiling. The original `true` cell was never validated
+/// against the real endpoint (the mock accepts everything) — the recurring
+/// fixtures-more-capable-than-reality class.
+const OPUS_5: ModelCaps = ModelCaps {
+    thinking_always_on: false,
+    thinking_on_by_default: true,
+    disabled_thinking_max_effort: Some(Effort::High),
+    supports_enabled_thinking: false,
+    supports_thinking_param: true,
+    supports_effort: true,
+    supports_xhigh_effort: false,
+    supports_fast: true,
+    sampling_params_allowed: false,
+    // Opus 5 (and, by longest-prefix, `claude-opus-5-5`) accepts
+    // mid-conversation system messages — so a request served directly on Opus 5
+    // keeps them; only a fallback to a pre-4.8 target folds.
+    supports_system_role_messages: true,
+};
+
+/// Opus 4.8: like Opus 4.7 but fast-capable and mid-conversation-system-capable.
+const OPUS_4_8: ModelCaps = ModelCaps {
+    supports_fast: true,
+    // Opus 4.8 introduced mid-conversation system messages (override GEN_4_7).
+    supports_system_role_messages: true,
+    ..GEN_4_7
+};
+
+/// The prefix table. Longest matching prefix wins, so keep more specific rows
+/// alongside their generic family prefix (`claude-opus-4-8` vs
+/// `claude-opus-4`) — ORDER in this array does not matter.
+const TABLE: &[(&str, ModelCaps)] = &[
+    ("claude-opus-5", OPUS_5),
+    ("claude-opus-4-8", OPUS_4_8),
+    ("claude-opus-4-7", GEN_4_7),
+    // 4.0 through 4.6 (4-1, 4-5, 4-6, dated variants) — legacy semantics.
+    ("claude-opus-4", LEGACY_4_6),
+    ("claude-sonnet-5", SONNET_5),
+    ("claude-sonnet-4", LEGACY_4_6),
+    ("claude-fable-5-1", ALWAYS_ON_5),
+    ("claude-fable-5", ALWAYS_ON_5),
+    ("claude-mythos-5", ALWAYS_ON_5),
+    ("claude-haiku", HAIKU),
+    ("claude-3-5-haiku", HAIKU),
+    ("claude-3-haiku", HAIKU),
+    // Remaining claude-3-* (opus/sonnet legacy line).
+    ("claude-3", LEGACY_4_6),
+];
+
+/// Resolve the capability row for `model` by longest-prefix match; models the
+/// table does not positively recognize get [`ModelCaps::PERMISSIVE`].
+pub fn model_caps(model: &str) -> ModelCaps {
+    TABLE
+        .iter()
+        .filter(|(prefix, _)| model.starts_with(prefix))
+        .max_by_key(|(prefix, _)| prefix.len())
+        .map(|(_, caps)| *caps)
+        .unwrap_or(ModelCaps::PERMISSIVE)
+}
+
+/// Warn once per `(model, resolution)` that a request was adapted to the
+/// capability table (mirrors the classifier warn-once pattern — per-request
+/// logging would be unbounded on hot paths).
+fn warn_once(model: &str, resolution: &str) {
+    static WARNED: OnceLock<Mutex<HashSet<(String, String)>>> = OnceLock::new();
+    let warned = WARNED.get_or_init(|| Mutex::new(HashSet::new()));
+    let fresh = warned
+        .lock()
+        .map(|mut set| set.insert((model.to_owned(), resolution.to_owned())))
+        .unwrap_or(false);
+    if fresh {
+        warn!(
+            model,
+            resolution, "model-capability adaptation applied (logged once per model+resolution)"
+        );
+    }
+}
+
+/// The effective effort a body would run at, read from `output_config.effort`
+/// (the injected/native form) or the legacy top-level `effort`. `None` when
+/// the body names no effort — only EXPLICIT body evidence triggers conflict
+/// resolution; server-side defaults are not guessed at.
+pub fn effective_effort(val: &serde_json::Value) -> Option<Effort> {
+    val.pointer("/output_config/effort")
+        .or_else(|| val.get("effort"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(Effort::parse)
+}
+
+/// D1: decide what the THINKING OVERRIDE may inject for `model` at
+/// `effective_effort`. Returns the thinking type to inject, or `None` to skip
+/// injection (pass the body through unchanged). Precedence on conflict: keep
+/// the effort, drop/downgrade the thinking — effort is the primary control on
+/// the models where the pair can conflict.
+pub fn plan_thinking_injection(
+    model: &str,
+    mode: &str,
+    effective_effort: Option<Effort>,
+) -> Option<String> {
+    let caps = model_caps(model);
+    if !caps.supports_thinking_param {
+        // Haiku rejects the `thinking` parameter in any form — injecting it
+        // would only be stripped again by the simple-model path.
+        warn_once(model, "thinking-override-skipped-unsupported");
+        return None;
+    }
+    if caps.thinking_always_on {
+        // Any explicit non-adaptive `thinking` is a 400; injecting `adaptive`
+        // is a no-op. Skip entirely.
+        warn_once(model, "thinking-override-skipped-always-on");
+        return None;
+    }
+    if mode == "enabled" && !caps.supports_enabled_thinking {
+        // Defensive: `enabled` is outside the validated override domain today,
+        // but must never reach a 4.7+ model if that ever changes (it requires
+        // `budget_tokens` and the form itself was removed).
+        warn_once(model, "thinking-override-enabled-downgraded-adaptive");
+        return Some("adaptive".to_owned());
+    }
+    if mode == "disabled" {
+        if let Some(max) = caps.disabled_thinking_max_effort {
+            if effective_effort.is_some_and(|e| e > max) {
+                warn_once(model, "thinking-override-disabled-conflicts-effort");
+                return None;
+            }
+        }
+    }
+    Some(mode.to_owned())
+}
+
+/// D1: whether the EFFORT OVERRIDE may inject `output_config.effort` for
+/// `model` (false for Haiku, where the upstream rejects the parameter).
+pub fn effort_injection_allowed(model: &str) -> bool {
+    if model_caps(model).supports_effort {
+        true
+    } else {
+        warn_once(model, "effort-override-skipped-unsupported");
+        false
+    }
+}
+
+/// D3: whether the SPEED OVERRIDE may inject `speed:"fast"` (+ the fast-mode
+/// beta) for `model` — Opus 5 / Opus 4.8 only; unknown/future models are
+/// permissive so an operator toggle keeps working on a model newer than the
+/// table.
+pub fn speed_injection_allowed(model: &str) -> bool {
+    if model_caps(model).supports_fast {
+        true
+    } else {
+        warn_once(model, "speed-override-skipped-unsupported");
+        false
+    }
+}
+
+/// D2: the FINAL body sanitizer, run after ALL mutations (model/effort/
+/// thinking/speed overrides, fallback rewrites) so a client-sent illegal
+/// combination is fixed the same way an injected one is prevented — the proxy
+/// must never manufacture a 400 out of a legal client request plus a fleet
+/// override. Enforces the capability table:
+///
+/// - strips `thinking` entirely where the parameter is rejected in any form
+///   (Haiku — mirrors the simple-model strip so the final word stands alone);
+/// - strips non-`adaptive` `thinking` on always-on models (Fable 5.1/5/Mythos 5) —
+///   including a nominally-`adaptive` config that smuggles `budget_tokens`,
+///   which is just as much a 400 as an `enabled` type;
+/// - downgrades legacy `enabled`/`budget_tokens` thinking to `adaptive` on
+///   models that removed the form (4.7+);
+/// - resolves `disabled` thinking vs effort > bound (Opus 5) in favor of the
+///   effort (drops the thinking field — the model then thinks by default);
+/// - strips `output_config.effort`/`effort`/`reasoning_effort` where effort is
+///   unsupported (Haiku);
+/// - downgrades effort `xhigh` to `high` on models whose ladder predates it
+///   (≤4.6 — otherwise a fallback rewrite or fleet override manufactures a
+///   400 out of Claude Code's default effort);
+/// - strips `temperature`/`top_p`/`top_k` on 4.7+ models;
+/// - strips `speed` where fast mode is unsupported;
+/// - folds every `messages[].role == "system"` entry into the top-level
+///   `system` parameter on models that do not accept a system role in the
+///   messages array (pre-4.8 — every cheaper fallback target), so the
+///   opus→sonnet-4-6 / sonnet→haiku fallback never manufactures a
+///   `400 role 'system' is not supported on this model` out of Claude Code's
+///   mid-conversation system messages.
+///
+/// Models the table does not recognize are passed through untouched (the
+/// permissive default asserts no restriction). Returns true if the body
+/// changed.
+pub fn sanitize_body_for_model(model: &str, val: &mut serde_json::Value) -> bool {
+    let caps = model_caps(model);
+    // Effort is read before taking the &mut borrow of the top-level map.
+    let effort = effective_effort(val);
+    let Some(obj) = val.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+
+    let thinking_type = obj
+        .get("thinking")
+        .and_then(|t| t.get("type"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let has_budget_tokens = obj
+        .get("thinking")
+        .is_some_and(|t| t.get("budget_tokens").is_some());
+    if obj.contains_key("thinking") {
+        if !caps.supports_thinking_param {
+            obj.remove("thinking");
+            changed = true;
+            warn_once(model, "thinking-stripped-unsupported");
+        } else if caps.thinking_always_on {
+            // Only the exact `{"type":"adaptive"}` shape (plus cosmetic keys
+            // like `display`) is legal; a `budget_tokens` rider is a 400 even
+            // when the type says adaptive — the same shape the 4.7+ branch
+            // below repairs.
+            if thinking_type.as_deref() != Some("adaptive") || has_budget_tokens {
+                obj.remove("thinking");
+                changed = true;
+                warn_once(model, "thinking-stripped-always-on");
+            }
+        } else if !caps.supports_enabled_thinking
+            && (thinking_type.as_deref() == Some("enabled") || has_budget_tokens)
+        {
+            obj.insert(
+                "thinking".to_owned(),
+                serde_json::json!({ "type": "adaptive" }),
+            );
+            changed = true;
+            warn_once(model, "thinking-enabled-downgraded-adaptive");
+        } else if thinking_type.as_deref() == Some("disabled") {
+            if let Some(max) = caps.disabled_thinking_max_effort {
+                if effort.is_some_and(|e| e > max) {
+                    // Keep the effort, drop the thinking config: the request
+                    // proceeds at the asked-for effort with default thinking.
+                    obj.remove("thinking");
+                    changed = true;
+                    warn_once(model, "thinking-disabled-conflicts-effort");
+                }
+            }
+        }
+    }
+
+    if !caps.supports_effort {
+        for key in ["effort", "reasoning_effort"] {
+            if obj.remove(key).is_some() {
+                changed = true;
+                warn_once(model, "effort-stripped-unsupported");
+            }
+        }
+        if let Some(serde_json::Value::Object(oc)) = obj.get_mut("output_config") {
+            if oc.remove("effort").is_some() {
+                changed = true;
+                warn_once(model, "effort-stripped-unsupported");
+            }
+            if oc.is_empty() {
+                obj.remove("output_config");
+            }
+        }
+    } else if !caps.supports_xhigh_effort && effort == Some(Effort::Xhigh) {
+        // Two ladders reject `xhigh`: the ≤4.6 generation (low/medium/high/max
+        // — `xhigh` arrived with Opus 4.7) and Opus 5, which dropped it again
+        // (its ladder is also low/medium/high/max; upstream 400s with "does
+        // not support effort level 'xhigh'"). Downgrade to `high` (the nearest
+        // legal level below) in whichever spelling carried it, so a fallback
+        // rewrite, a fleet `xhigh` override, or an xhigh-configured session's
+        // autocompact call can never manufacture a 400.
+        if let Some(serde_json::Value::Object(oc)) = obj.get_mut("output_config") {
+            if oc.get("effort").and_then(serde_json::Value::as_str) == Some("xhigh") {
+                oc.insert("effort".to_owned(), serde_json::json!("high"));
+                changed = true;
+                warn_once(model, "effort-xhigh-downgraded-high");
+            }
+        }
+        if obj.get("effort").and_then(serde_json::Value::as_str) == Some("xhigh") {
+            obj.insert("effort".to_owned(), serde_json::json!("high"));
+            changed = true;
+            warn_once(model, "effort-xhigh-downgraded-high");
+        }
+    }
+
+    if !caps.sampling_params_allowed {
+        for key in ["temperature", "top_p", "top_k"] {
+            if obj.remove(key).is_some() {
+                changed = true;
+                warn_once(model, "sampling-params-stripped");
+            }
+        }
+    }
+
+    if !caps.supports_fast && obj.remove("speed").is_some() {
+        changed = true;
+        warn_once(model, "speed-stripped-unsupported");
+    }
+
+    if !caps.supports_system_role_messages && fold_system_role_messages(obj) {
+        changed = true;
+        warn_once(model, "system-role-messages-folded");
+    }
+
+    changed
+}
+
+/// Fold every `messages[].role == "system"` entry into the top-level `system`
+/// parameter, in array order, and remove them from `messages`. Anthropic's
+/// Messages API permits only `user`/`assistant` roles inside `messages[]`;
+/// mid-conversation system messages (introduced with Opus 4.8) are a newer
+/// shape that pre-4.8 models — including every cheaper fallback target
+/// (`claude-sonnet-4-6`, `claude-haiku-4-5`) — reject with
+/// `400 role 'system' is not supported on this model`. This is what makes the
+/// "all accounts cooling → fall back to a cheaper model" path
+/// (`proxy.rs`) safe for a request Claude Code composed for Opus: the fallback
+/// re-runs [`sanitize_body_for_model`] for the cheaper target, and this fold
+/// turns the illegal shape into a legal one. The mid-conversation POSITION is
+/// not preserved — the instruction is appended after any existing system prompt
+/// — an acceptable degradation on a fallback the pool only reaches when the
+/// requested model is unavailable. Returns true if any system message was
+/// removed.
+fn fold_system_role_messages(obj: &mut serde_json::Map<String, serde_json::Value>) -> bool {
+    let Some(serde_json::Value::Array(messages)) = obj.get_mut("messages") else {
+        return false;
+    };
+    let mut folded: Vec<String> = Vec::new();
+    let mut removed = false;
+    messages.retain_mut(|m| {
+        if m.get("role").and_then(serde_json::Value::as_str) != Some("system") {
+            return true;
+        }
+        removed = true;
+        if let Some(content) = m.get("content") {
+            let text = extract_content_text(content);
+            if !text.is_empty() {
+                folded.push(text);
+            }
+        }
+        false
+    });
+    if !removed {
+        return false;
+    }
+    // Append the folded instructions to the top-level `system`. Content is
+    // preserved even for a system message that carried no extractable text
+    // (the offending role is still removed, which is what clears the 400).
+    if !folded.is_empty() {
+        let addition = folded.join("\n\n");
+        let system = obj
+            .entry("system")
+            .or_insert_with(|| serde_json::Value::String(String::new()));
+        match system {
+            serde_json::Value::String(s) => {
+                if !s.is_empty() {
+                    s.push_str("\n\n");
+                }
+                s.push_str(&addition);
+            }
+            // Keep any existing (possibly cache_control-bearing) blocks in place
+            // and append the folded instruction as a new trailing text block, so
+            // the cached prefix breakpoint is preserved.
+            serde_json::Value::Array(blocks) => {
+                blocks.push(serde_json::json!({ "type": "text", "text": addition }));
+            }
+            // An unexpected `system` shape (number/bool/null): replace with the
+            // legal string form rather than forward something the API rejects.
+            other => {
+                *other = serde_json::Value::String(addition);
+            }
+        }
+    }
+    true
+}
+
+/// Best-effort text extraction from a message/system `content` value: a plain
+/// string, or the concatenation of the `text` fields of text content blocks.
+/// Non-text blocks (images, tool results) carry no system instruction and are
+/// dropped — a folded system message is guidance text, not tool payload.
+fn extract_content_text(content: &serde_json::Value) -> String {
+    match content {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|b| match b {
+                serde_json::Value::String(s) => Some(s.clone()),
+                _ => b
+                    .get("text")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// D7: whether a throttle-built side-call body (the advisory classifier) may
+/// carry `thinking:{"type":"disabled"}` for `model`. Always-on models reject
+/// ANY explicit thinking config, and Haiku rejects the `thinking` parameter
+/// in any form, so the field must be omitted for both. Bodies built through
+/// this helper carry no effort, so the Opus 5 `disabled ≤ high` bound cannot
+/// be violated.
+pub fn side_call_thinking_disabled_allowed(model: &str) -> bool {
+    let caps = model_caps(model);
+    caps.supports_thinking_param && !caps.thinking_always_on
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn longest_prefix_beats_generic_family_row() {
+        // claude-opus-4-8 must resolve to the fast-capable row, not the
+        // legacy claude-opus-4 row it also prefixes.
+        assert!(model_caps("claude-opus-4-8").supports_fast);
+        assert!(!model_caps("claude-opus-4-8").sampling_params_allowed);
+        assert!(model_caps("claude-opus-4-6").sampling_params_allowed);
+        // Dated variants resolve through the same prefix.
+        assert!(model_caps("claude-opus-5-20260724").supports_fast);
+        assert_eq!(
+            model_caps("claude-opus-5-20260724").disabled_thinking_max_effort,
+            Some(Effort::High)
+        );
+    }
+
+    #[test]
+    fn unknown_models_get_permissive_defaults() {
+        for model in ["claude-opus-6", "claude-nova-1", "gpt-9", ""] {
+            assert_eq!(
+                model_caps(model),
+                ModelCaps::PERMISSIVE,
+                "{model} must be permissive"
+            );
+            // The sanitizer must not touch a body for an unrecognized model.
+            let mut body = json!({
+                "model": model,
+                "thinking": {"type": "enabled", "budget_tokens": 1024},
+                "temperature": 0.7,
+                "speed": "fast",
+            });
+            let before = body.clone();
+            assert!(!sanitize_body_for_model(model, &mut body));
+            assert_eq!(body, before, "{model} body must pass through untouched");
+        }
+    }
+
+    #[test]
+    fn capability_cells_match_the_release_notes() {
+        // (model, always_on, enabled_thinking, effort, fast, sampling)
+        let cells = [
+            ("claude-opus-5", false, false, true, true, false),
+            ("claude-opus-4-8", false, false, true, true, false),
+            ("claude-opus-4-7", false, false, true, false, false),
+            ("claude-opus-4-6", false, true, true, false, true),
+            ("claude-opus-4-5", false, true, true, false, true),
+            ("claude-opus-4-1", false, true, true, false, true),
+            ("claude-sonnet-5", false, false, true, false, false),
+            ("claude-sonnet-4-6", false, true, true, false, true),
+            ("claude-fable-5-1", true, false, true, false, false),
+            ("claude-fable-5", true, false, true, false, false),
+            ("claude-mythos-5", true, false, true, false, false),
+            (
+                "claude-haiku-4-5-20251001",
+                false,
+                false,
+                false,
+                false,
+                true,
+            ),
+            (
+                "claude-3-5-haiku-20241022",
+                false,
+                false,
+                false,
+                false,
+                true,
+            ),
+        ];
+        for (model, always_on, enabled, effort, fast, sampling) in cells {
+            let caps = model_caps(model);
+            assert_eq!(caps.thinking_always_on, always_on, "{model} always_on");
+            assert_eq!(
+                caps.supports_enabled_thinking, enabled,
+                "{model} enabled_thinking"
+            );
+            assert_eq!(caps.supports_effort, effort, "{model} effort");
+            assert_eq!(caps.supports_fast, fast, "{model} fast");
+            assert_eq!(caps.sampling_params_allowed, sampling, "{model} sampling");
+        }
+        // Only Opus 5 constrains disabled thinking by effort.
+        assert_eq!(
+            model_caps("claude-opus-5").disabled_thinking_max_effort,
+            Some(Effort::High)
+        );
+        assert_eq!(
+            model_caps("claude-opus-4-8").disabled_thinking_max_effort,
+            None
+        );
+        // Thinking-on-by-default: Opus 5, Sonnet 5 (adaptive on omission per
+        // the July 2026 release notes) and the always-on pair — NOT Opus
+        // 4.7/4.8, which run thinking-off when the field is omitted.
+        assert!(model_caps("claude-opus-5").thinking_on_by_default);
+        assert!(model_caps("claude-fable-5-1").thinking_on_by_default);
+        assert!(model_caps("claude-fable-5").thinking_on_by_default);
+        assert!(model_caps("claude-sonnet-5").thinking_on_by_default);
+        assert!(!model_caps("claude-opus-4-7").thinking_on_by_default);
+        assert!(!model_caps("claude-opus-4-8").thinking_on_by_default);
+        // The `thinking` parameter itself: rejected in any form on Haiku only.
+        assert!(!model_caps("claude-haiku-4-5-20251001").supports_thinking_param);
+        assert!(!model_caps("claude-3-5-haiku-20241022").supports_thinking_param);
+        assert!(model_caps("claude-sonnet-4-6").supports_thinking_param);
+        assert!(model_caps("claude-fable-5").supports_thinking_param);
+        // Effort `xhigh` arrived with Opus 4.7; the ≤4.6 ladder tops out at
+        // low/medium/high/max — and Opus 5 dropped `xhigh` again (upstream
+        // 400s it; observed fleet-wide 2026-07-26..28).
+        for model in [
+            "claude-opus-4-6",
+            "claude-sonnet-4-6",
+            "claude-opus-4-1",
+            "claude-opus-5",
+            "claude-opus-5-20260724",
+        ] {
+            assert!(!model_caps(model).supports_xhigh_effort, "{model}");
+        }
+        for model in [
+            "claude-opus-4-8",
+            "claude-opus-4-7",
+            "claude-sonnet-5",
+            "claude-fable-5-1",
+            "claude-fable-5",
+        ] {
+            assert!(model_caps(model).supports_xhigh_effort, "{model}");
+        }
+    }
+
+    #[test]
+    fn effort_ladder_orders_correctly() {
+        assert!(Effort::parse("xhigh").unwrap() > Effort::High);
+        assert!(Effort::parse("max").unwrap() > Effort::Xhigh);
+        assert!(Effort::parse("high").unwrap() <= Effort::High);
+        assert!(Effort::parse("bogus").is_none());
+    }
+
+    #[test]
+    fn thinking_injection_plan_covers_every_override_model_cell() {
+        // (model, mode, effective effort, expected injection)
+        let cells: &[(&str, &str, Option<&str>, Option<&str>)] = &[
+            // Opus 5: disabled at effort ≤ high injects; above high skips.
+            ("claude-opus-5", "disabled", None, Some("disabled")),
+            ("claude-opus-5", "disabled", Some("high"), Some("disabled")),
+            ("claude-opus-5", "disabled", Some("xhigh"), None),
+            ("claude-opus-5", "disabled", Some("max"), None),
+            ("claude-opus-5", "adaptive", Some("max"), Some("adaptive")),
+            // Fable/Mythos: never inject.
+            ("claude-fable-5-1", "adaptive", None, None),
+            ("claude-fable-5-1", "disabled", Some("xhigh"), None),
+            ("claude-fable-5", "adaptive", None, None),
+            ("claude-fable-5", "disabled", Some("xhigh"), None),
+            ("claude-mythos-5", "disabled", None, None),
+            // Haiku: the thinking parameter is rejected in any form — never
+            // inject (the simple-model strip would only undo it).
+            ("claude-haiku-4-5-20251001", "disabled", None, None),
+            ("claude-haiku-4-5-20251001", "adaptive", None, None),
+            // 4.7/4.8/sonnet-5: no disabled/effort constraint.
+            (
+                "claude-opus-4-8",
+                "disabled",
+                Some("xhigh"),
+                Some("disabled"),
+            ),
+            ("claude-opus-4-7", "adaptive", None, Some("adaptive")),
+            ("claude-sonnet-5", "disabled", Some("max"), Some("disabled")),
+            // ≤4.6: everything passes.
+            (
+                "claude-opus-4-6",
+                "disabled",
+                Some("xhigh"),
+                Some("disabled"),
+            ),
+            // Defensive: enabled downgrades to adaptive on 4.7+.
+            ("claude-opus-5", "enabled", None, Some("adaptive")),
+            ("claude-opus-4-6", "enabled", None, Some("enabled")),
+            // Unknown model: permissive — inject whatever the operator set.
+            ("claude-opus-6", "disabled", Some("max"), Some("disabled")),
+        ];
+        for (model, mode, effort, expected) in cells {
+            let effort = effort.and_then(Effort::parse);
+            let got = plan_thinking_injection(model, mode, effort);
+            assert_eq!(
+                got.as_deref(),
+                *expected,
+                "plan({model}, {mode}, {effort:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn effort_and_speed_injection_gates() {
+        assert!(effort_injection_allowed("claude-opus-5"));
+        assert!(effort_injection_allowed("claude-sonnet-4-6"));
+        assert!(!effort_injection_allowed("claude-haiku-4-5-20251001"));
+        assert!(speed_injection_allowed("claude-opus-5"));
+        assert!(speed_injection_allowed("claude-opus-4-8"));
+        assert!(!speed_injection_allowed("claude-opus-4-7"));
+        assert!(!speed_injection_allowed("claude-sonnet-5"));
+        assert!(!speed_injection_allowed("claude-fable-5"));
+        assert!(!speed_injection_allowed("claude-haiku-4-5-20251001"));
+        // Unknown/future models stay permissive.
+        assert!(speed_injection_allowed("claude-opus-6"));
+    }
+
+    #[test]
+    fn sanitizer_resolves_opus5_disabled_thinking_against_high_effort() {
+        // The D2 headline case: a client-sent thinking:{disabled} while the
+        // body carries effort xhigh — drop the thinking (conflict resolves
+        // first, against the asked-for effort), then the xhigh downgrade
+        // lands too since Opus 5's ladder has no xhigh.
+        let mut body = json!({
+            "model": "claude-opus-5",
+            "thinking": {"type": "disabled"},
+            "output_config": {"effort": "xhigh"},
+        });
+        assert!(sanitize_body_for_model("claude-opus-5", &mut body));
+        assert!(body.get("thinking").is_none(), "thinking must be dropped");
+        assert_eq!(
+            body["output_config"]["effort"], "high",
+            "xhigh downgraded to high (Opus 5 rejects xhigh)"
+        );
+
+        // At effort ≤ high the pair is legal and passes through untouched.
+        let mut ok = json!({
+            "model": "claude-opus-5",
+            "thinking": {"type": "disabled"},
+            "output_config": {"effort": "high"},
+        });
+        assert!(!sanitize_body_for_model("claude-opus-5", &mut ok));
+        assert_eq!(ok["thinking"]["type"], "disabled");
+
+        // No explicit effort in the body: nothing proves a conflict, so the
+        // disabled config is passed through (server default effort ≤ high).
+        let mut bare = json!({
+            "model": "claude-opus-5",
+            "thinking": {"type": "disabled"},
+        });
+        assert!(!sanitize_body_for_model("claude-opus-5", &mut bare));
+        assert_eq!(bare["thinking"]["type"], "disabled");
+    }
+
+    #[test]
+    fn sanitizer_downgrades_xhigh_on_opus_5_both_spellings() {
+        // The production 400 behind the fleet's broken autocompact
+        // (2026-07-26..28): "This model does not support effort level
+        // 'xhigh'. Supported levels: high, low, max, medium" on claude-opus-5.
+        // Both effort spellings must downgrade so an xhigh-configured
+        // session's every call — including its compaction side-call — stays
+        // legal.
+        let mut body = json!({
+            "model": "claude-opus-5",
+            "effort": "xhigh",
+            "output_config": {"effort": "xhigh"},
+        });
+        assert!(sanitize_body_for_model("claude-opus-5", &mut body));
+        assert_eq!(body["effort"], "high");
+        assert_eq!(body["output_config"]["effort"], "high");
+
+        // `max` stays: Opus 5's ladder is low/medium/high/max.
+        let mut max = json!({"model": "claude-opus-5", "effort": "max"});
+        assert!(!sanitize_body_for_model("claude-opus-5", &mut max));
+        assert_eq!(max["effort"], "max");
+    }
+
+    #[test]
+    fn sanitizer_downgrades_budget_tokens_thinking_on_4_7_plus() {
+        for model in ["claude-opus-5", "claude-opus-4-7", "claude-sonnet-5"] {
+            let mut body = json!({
+                "model": model,
+                "thinking": {"type": "enabled", "budget_tokens": 2048},
+            });
+            assert!(sanitize_body_for_model(model, &mut body), "{model}");
+            assert_eq!(body["thinking"], json!({"type": "adaptive"}), "{model}");
+        }
+        // ≤4.6 keeps the legacy form.
+        let mut legacy = json!({
+            "model": "claude-opus-4-6",
+            "thinking": {"type": "enabled", "budget_tokens": 2048},
+        });
+        assert!(!sanitize_body_for_model("claude-opus-4-6", &mut legacy));
+        assert_eq!(legacy["thinking"]["budget_tokens"], 2048);
+    }
+
+    #[test]
+    fn sanitizer_strips_non_adaptive_thinking_on_always_on_models() {
+        for model in ["claude-fable-5-1", "claude-fable-5", "claude-mythos-5"] {
+            for bad in [
+                json!({"type": "disabled"}),
+                json!({"type": "enabled", "budget_tokens": 512}),
+                // A nominally-adaptive config smuggling budget_tokens is just
+                // as illegal on always-on models — the type alone must not
+                // grant it passage (the 4.7+ branch repairs the same shape).
+                json!({"type": "adaptive", "budget_tokens": 1024}),
+            ] {
+                let mut body = json!({"model": model, "thinking": bad});
+                assert!(sanitize_body_for_model(model, &mut body), "{model}");
+                assert!(body.get("thinking").is_none(), "{model}");
+            }
+            // Adaptive is the one legal spelling — left alone.
+            let mut ok = json!({"model": model, "thinking": {"type": "adaptive"}});
+            assert!(!sanitize_body_for_model(model, &mut ok), "{model}");
+            assert_eq!(ok["thinking"]["type"], "adaptive");
+        }
+    }
+
+    #[test]
+    fn sanitizer_strips_thinking_entirely_for_haiku() {
+        // Haiku rejects the thinking parameter in ANY form — the final-word
+        // sanitizer must not depend on the simple-model strip running first.
+        for bad in [
+            json!({"type": "adaptive"}),
+            json!({"type": "disabled"}),
+            json!({"type": "enabled", "budget_tokens": 512}),
+        ] {
+            let mut body = json!({"model": "claude-haiku-4-5-20251001", "thinking": bad});
+            assert!(sanitize_body_for_model(
+                "claude-haiku-4-5-20251001",
+                &mut body
+            ));
+            assert!(body.get("thinking").is_none());
+        }
+    }
+
+    #[test]
+    fn sanitizer_downgrades_xhigh_effort_where_the_ladder_predates_it() {
+        // ≤4.6 models 400 on xhigh (arrived with Opus 4.7): the fallback
+        // rewrite onto sonnet-4-6 must not carry Claude Code's default effort.
+        for model in ["claude-sonnet-4-6", "claude-opus-4-6"] {
+            let mut body = json!({
+                "model": model,
+                "output_config": {"effort": "xhigh"},
+            });
+            assert!(sanitize_body_for_model(model, &mut body), "{model}");
+            assert_eq!(body["output_config"]["effort"], "high", "{model}");
+
+            // The legacy top-level spelling downgrades too.
+            let mut legacy = json!({"model": model, "effort": "xhigh"});
+            assert!(sanitize_body_for_model(model, &mut legacy), "{model}");
+            assert_eq!(legacy["effort"], "high", "{model}");
+
+            // max IS on the ≤4.6 ladder — never touched.
+            let mut max = json!({"model": model, "output_config": {"effort": "max"}});
+            assert!(!sanitize_body_for_model(model, &mut max), "{model}");
+            assert_eq!(max["output_config"]["effort"], "max", "{model}");
+        }
+        // xhigh-capable models pass through untouched (Opus 5 is NOT one:
+        // its ladder dropped xhigh — see sanitizer_downgrades_xhigh_on_opus_5).
+        for model in ["claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5"] {
+            let mut body = json!({"model": model, "output_config": {"effort": "xhigh"}});
+            assert!(!sanitize_body_for_model(model, &mut body), "{model}");
+            assert_eq!(body["output_config"]["effort"], "xhigh", "{model}");
+        }
+    }
+
+    #[test]
+    fn sanitizer_strips_sampling_params_on_4_7_plus_only() {
+        for model in [
+            "claude-opus-5",
+            "claude-opus-4-8",
+            "claude-opus-4-7",
+            "claude-sonnet-5",
+            "claude-fable-5-1",
+            "claude-fable-5",
+        ] {
+            let mut body = json!({
+                "model": model,
+                "temperature": 0.5,
+                "top_p": 0.9,
+                "top_k": 40,
+            });
+            assert!(sanitize_body_for_model(model, &mut body), "{model}");
+            for key in ["temperature", "top_p", "top_k"] {
+                assert!(body.get(key).is_none(), "{model} {key}");
+            }
+        }
+        let mut legacy = json!({"model": "claude-sonnet-4-6", "temperature": 0.5});
+        assert!(!sanitize_body_for_model("claude-sonnet-4-6", &mut legacy));
+        assert_eq!(legacy["temperature"], 0.5);
+    }
+
+    #[test]
+    fn sanitizer_strips_speed_where_fast_is_unsupported() {
+        for model in [
+            "claude-opus-4-7",
+            "claude-sonnet-5",
+            "claude-sonnet-4-6",
+            "claude-fable-5-1",
+            "claude-fable-5",
+            "claude-haiku-4-5-20251001",
+        ] {
+            let mut body = json!({"model": model, "speed": "fast"});
+            assert!(sanitize_body_for_model(model, &mut body), "{model}");
+            assert!(body.get("speed").is_none(), "{model}");
+        }
+        for model in ["claude-opus-5", "claude-opus-4-8", "claude-opus-6"] {
+            let mut body = json!({"model": model, "speed": "fast"});
+            assert!(!sanitize_body_for_model(model, &mut body), "{model}");
+            assert_eq!(body["speed"], "fast", "{model}");
+        }
+    }
+
+    #[test]
+    fn sanitizer_strips_effort_for_haiku() {
+        let mut body = json!({
+            "model": "claude-haiku-4-5-20251001",
+            "output_config": {"effort": "high"},
+            "effort": "high",
+        });
+        assert!(sanitize_body_for_model(
+            "claude-haiku-4-5-20251001",
+            &mut body
+        ));
+        assert!(body.get("effort").is_none());
+        assert!(body.get("output_config").is_none(), "empty oc removed");
+    }
+
+    #[test]
+    fn side_call_thinking_gate_omits_always_on_and_no_thinking_models() {
+        assert!(side_call_thinking_disabled_allowed("claude-sonnet-5"));
+        assert!(side_call_thinking_disabled_allowed("claude-opus-5"));
+        assert!(!side_call_thinking_disabled_allowed("claude-fable-5-1"));
+        assert!(!side_call_thinking_disabled_allowed("claude-fable-5"));
+        assert!(!side_call_thinking_disabled_allowed("claude-mythos-5"));
+        // Haiku rejects the thinking parameter in ANY form (D7: an operator
+        // pointing classifier.model at Haiku must not 400 every advisory
+        // call and trip the classifier circuit).
+        assert!(!side_call_thinking_disabled_allowed(
+            "claude-haiku-4-5-20251001"
+        ));
+        assert!(!side_call_thinking_disabled_allowed(
+            "claude-3-5-haiku-20241022"
+        ));
+    }
+
+    // Helper: the exact shape Claude Code sends to an Opus model — a top-level
+    // `system` plus a mid-conversation `role:"system"` message — that the
+    // opus→sonnet-4-6 fallback must not 400 on.
+    fn body_with_mid_conversation_system() -> serde_json::Value {
+        json!({
+            "system": "You are a subagent.",
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "system", "content": "Reminder: stay on task."},
+                {"role": "assistant", "content": "ok"}
+            ]
+        })
+    }
+
+    fn roles(body: &serde_json::Value) -> Vec<String> {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["role"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn fallback_target_folds_mid_conversation_system_into_top_level() {
+        // Drives the SAME sanitizer the fallback path calls
+        // (proxy.rs:11311 `sanitize_body_for_model(fb, ...)`). Both cheaper
+        // fallback targets must fold the system role away.
+        for model in ["claude-sonnet-4-6", "claude-haiku-4-5-20251001"] {
+            let mut body = body_with_mid_conversation_system();
+            assert!(
+                sanitize_body_for_model(model, &mut body),
+                "{model}: folding a system-role message must report a change"
+            );
+            assert_eq!(
+                roles(&body),
+                ["user", "assistant"],
+                "{model}: no system role may survive in messages[]"
+            );
+            let system = body["system"].as_str().unwrap();
+            assert!(system.contains("You are a subagent."), "{model}: base kept");
+            assert!(
+                system.contains("Reminder: stay on task."),
+                "{model}: folded instruction preserved"
+            );
+        }
+    }
+
+    #[test]
+    fn supporting_models_keep_mid_conversation_system_untouched() {
+        // Sabotage / negative control: the SAME body served on a model that
+        // supports mid-conversation system messages must pass through UNFOLDED.
+        // If the fold were unconditional, this goes red — proving the fold is
+        // gated on the capability, not applied to every request.
+        for model in ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"] {
+            let mut body = body_with_mid_conversation_system();
+            sanitize_body_for_model(model, &mut body);
+            assert_eq!(
+                roles(&body),
+                ["user", "system", "assistant"],
+                "{model} supports mid-conversation system; it must not be folded"
+            );
+            assert_eq!(
+                body["system"].as_str().unwrap(),
+                "You are a subagent.",
+                "{model}: the top-level system must be unchanged"
+            );
+        }
+    }
+
+    #[test]
+    fn fold_creates_top_level_system_when_absent_and_reads_block_content() {
+        // No top-level system, and the mid-conversation system carries content
+        // blocks (the cached shape). The fold synthesizes a legal top-level
+        // system for the fallback target.
+        let mut body = json!({
+            "messages": [
+                {"role": "system", "content": [{"type": "text", "text": "Be terse."}]},
+                {"role": "user", "content": "hi"}
+            ]
+        });
+        assert!(sanitize_body_for_model("claude-sonnet-4-6", &mut body));
+        assert!(roles(&body).iter().all(|r| r != "system"));
+        assert_eq!(body["system"].as_str().unwrap(), "Be terse.");
+    }
+
+    #[test]
+    fn fold_appends_to_array_system_and_preserves_cache_breakpoint() {
+        // Existing top-level system is an array of blocks (Claude Code's cached
+        // form). The folded instruction appends as a new text block, leaving the
+        // earlier cached block and its cache_control in place.
+        let mut body = json!({
+            "system": [
+                {"type": "text", "text": "Base prompt.", "cache_control": {"type": "ephemeral"}}
+            ],
+            "messages": [
+                {"role": "system", "content": "Extra rule."},
+                {"role": "user", "content": "hi"}
+            ]
+        });
+        assert!(sanitize_body_for_model("claude-sonnet-4-6", &mut body));
+        let blocks = body["system"].as_array().unwrap();
+        assert_eq!(
+            blocks.len(),
+            2,
+            "existing block kept, folded block appended"
+        );
+        assert_eq!(blocks[0]["text"], "Base prompt.");
+        assert!(
+            blocks[0]["cache_control"].is_object(),
+            "cached prefix breakpoint preserved"
+        );
+        assert_eq!(blocks[1]["text"], "Extra rule.");
+    }
+
+    #[test]
+    fn fold_does_not_fire_without_a_system_role_message() {
+        // A normal request to a fallback target (no system-role messages) is not
+        // mutated by the fold — the one change that would flip this is the fold
+        // firing on a body it must ignore.
+        let mut body = json!({
+            "system": "s",
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let before = body.clone();
+        sanitize_body_for_model("claude-sonnet-4-6", &mut body);
+        assert_eq!(body["messages"], before["messages"]);
+        assert_eq!(body["system"], before["system"]);
+    }
+
+    #[test]
+    fn mid_conversation_system_capability_matches_generation() {
+        // The new capability column, pinned both ways so it cannot silently drift.
+        for model in [
+            "claude-opus-4-8",
+            "claude-opus-5",
+            "claude-opus-5-5",
+            "claude-opus-5-20260724",
+            "claude-sonnet-5",
+            "claude-fable-5-1",
+            "claude-mythos-5",
+            "claude-opus-6", // unknown → permissive → assume supported
+        ] {
+            assert!(
+                model_caps(model).supports_system_role_messages,
+                "{model} must be treated as supporting mid-conversation system"
+            );
+        }
+        for model in [
+            "claude-opus-4-7",
+            "claude-opus-4-6",
+            "claude-sonnet-4-6",
+            "claude-haiku-4-5-20251001",
+            "claude-3-5-haiku-20241022",
+        ] {
+            assert!(
+                !model_caps(model).supports_system_role_messages,
+                "{model} predates Opus 4.8 and must fold a system role in messages[]"
+            );
+        }
+    }
+}

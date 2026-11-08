@@ -1,0 +1,403 @@
+{
+  "initialize": {
+    "capabilities": {
+      "tools": {}
+    },
+    "protocolVersion": "2024-11-05",
+    "serverInfo": {
+      "name": "autoswarm-build-ledger",
+      "version": "v0.1.0"
+    }
+  },
+  "tools": [
+    {
+      "description": "Read the build ledger manifest.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ledger_read_manifest"
+    },
+    {
+      "description": "List current build capabilities.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ledger_list_capabilities"
+    },
+    {
+      "description": "Show one build capability.",
+      "inputSchema": {
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "ledger_show_capability"
+    },
+    {
+      "description": "List eval baselines, optionally for a capability.",
+      "inputSchema": {
+        "properties": {
+          "capability_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "ledger_list_eval_baselines"
+    },
+    {
+      "description": "Show one eval baseline.",
+      "inputSchema": {
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "ledger_show_eval_baseline"
+    },
+    {
+      "description": "List data model elements, optionally by category.",
+      "inputSchema": {
+        "properties": {
+          "category": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "ledger_list_data_model"
+    },
+    {
+      "description": "Show one data model element and consumers.",
+      "inputSchema": {
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "ledger_show_data_model_element"
+    },
+    {
+      "description": "List stale ledger entries.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ledger_list_stale"
+    },
+    {
+      "description": "List disputed ledger entries.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ledger_list_disputed"
+    },
+    {
+      "description": "List superseded ledger entries.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ledger_list_superseded"
+    },
+    {
+      "description": "Record research/design/code/test/eval/evidence progress.",
+      "inputSchema": {
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "assertion": {
+            "type": "string"
+          },
+          "axis": {
+            "type": "string"
+          },
+          "expected_generation": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "refs": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "status": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "axis",
+          "status",
+          "assertion"
+        ],
+        "type": "object"
+      },
+      "name": "ledger_record_progress"
+    },
+    {
+      "description": "Update capability lifecycle, gaps, disputes, or versioned goal fields.",
+      "inputSchema": {
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "cluster": {
+            "type": "string"
+          },
+          "disputes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expected_generation": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "known_gaps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "lifecycle": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "owner_plane": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "ledger_update_capability"
+    },
+    {
+      "description": "Update eval baseline lifecycle or versioned definition fields.",
+      "inputSchema": {
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "current_eval_state": {
+            "type": "string"
+          },
+          "expected_generation": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "known_gaps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "lifecycle": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "ledger_update_eval_baseline"
+    },
+    {
+      "description": "Update data model lifecycle, drift, questions, or versioned classification fields.",
+      "inputSchema": {
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "expected_generation": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "known_drift": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "lifecycle": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "unresolved_questions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "ledger_update_data_model_element"
+    },
+    {
+      "description": "Bump a ledger element version.",
+      "inputSchema": {
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "expected_generation": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "version"
+        ],
+        "type": "object"
+      },
+      "name": "ledger_bump_version"
+    },
+    {
+      "description": "Register a component or service as a data model consumer.",
+      "inputSchema": {
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "component": {
+            "type": "string"
+          },
+          "expected_generation": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "component"
+        ],
+        "type": "object"
+      },
+      "name": "ledger_register_consumer"
+    },
+    {
+      "description": "Validate build ledger entries and authority boundaries.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ledger_validate"
+    },
+    {
+      "description": "Record this worktree's current ledger revision and regenerate overview.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ledger_sync_worktree"
+    },
+    {
+      "description": "Regenerate docs/ledger.html and JSON exports.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "ledger_generate_overview"
+    }
+  ]
+}

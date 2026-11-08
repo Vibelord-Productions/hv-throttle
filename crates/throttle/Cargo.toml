@@ -1,0 +1,353 @@
+[workspace]
+members = ["crates/*", "apps/*"]
+exclude = ["apps/throttle-ios"]
+
+[workspace.lints.clippy]
+# `disallowed_methods` is warn-by-default once `.clippy.toml` names a method.
+# Build scripts and test-only detector controls legitimately spawn raw
+# processes, so packages start from allow; every production crate root restores
+# deny, and the RC11 isolation gate pins both halves of this boundary. `deny`
+# (not `forbid`) lets proc-macro expansions carry their own generated style
+# allowances; source-level lowering remains rejected by RC11.
+disallowed_methods = "allow"
+
+[package]
+name = "throttle"
+version = "0.6.58"
+edition = "2021"
+authors = ["Beyond Work"]
+description = "A local proxy with isolated native Claude and Codex subscription pools"
+license = "MIT"
+publish = false
+repository = "https://github.com/bwllaming/bw-tools"
+homepage = "https://github.com/bwllaming/bw-tools"
+readme = "README.md"
+keywords = ["claude", "anthropic", "proxy", "rate-limit", "llm"]
+categories = ["command-line-utilities", "network-programming"]
+exclude = [".github/", "tests/", "relay/", "*.tar.gz"]
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "throttle"
+path = "src/main.rs"
+
+[lib]
+name = "throttle"
+path = "src/lib.rs"
+
+[features]
+# The normal binary ships everything.
+default = ["full"]
+# `full` = every optional subsystem. This is what a workstation install builds.
+full = ["swarm", "monitor"]
+# Cross-provider agent bridge (`src/bridge.rs`). The feature name is retained
+# for package compatibility; it contains no Throttle-owned swarm runtime.
+swarm = []
+# Terminal cockpit / live monitor TUI (src/monitor/). Not needed headless.
+monitor = []
+# Lean headless gateway target (§8.6): proxy + providers + control. Build with
+# `cargo build --no-default-features --features gateway`; it deliberately
+# leaves `swarm`/`monitor` off so those modules are not compiled in.
+gateway = []
+# Durable-tier backend (§5.2/§7): replace the whole-file JSON rewrite in the
+# durable state tier with per-key writes in an embedded KV (redb). Opt-in —
+# JSON stays the default backend (safer: no on-disk format change for existing
+# installs, and the JSON-file characterization tests stay green). When enabled,
+# redb imports an existing state.json on first run. See `Durable` in state.rs.
+#
+# NOT SAFE AS THE DEFAULT YET — multi-process reads: redb takes a cross-process
+# exclusive file lock, so only the daemon can own state.redb. Secondary processes
+# built with this feature (`throttle status`/`doctor`, which load state directly)
+# hit DatabaseAlreadyOpen, fall back to state.json, and read STALE state (the
+# daemon only imports state.json once, then writes state.redb thereafter). A
+# read-only/shared secondary open path must land before redb can be promoted to
+# default. See the `Durable::open` doc comment in state.rs.
+redb = ["dep:redb"]
+# Durable-tier backend (SQLite, §5.2/§7). Structured, format-independent
+# capacity storage + a queryable timeseries (`capacity_samples`) that survives
+# restarts AND key-format changes: capacity is stored as `(pool, account,
+# family)` COLUMNS, re-encoded with the current admission key at warm-start, so a
+# future key-format change can never orphan learned capacity (unlike JSON/redb,
+# which round-trip the opaque composite string verbatim). Opt-in — JSON stays the
+# default backend so existing installs and the JSON characterization tests are
+# untouched until the first-run import runs. `bundled` compiles SQLite from source
+# (no system libsqlite; cross-compile unchanged). Unlike redb, SQLite in WAL mode
+# supports one writer + N reader PROCESSES with no cross-process exclusive lock,
+# so the CLI/monitor read path is safe (see `SqliteBackend::open_read_only`).
+sqlite = ["dep:rusqlite"]
+# The HEAVY proving tier. Its live inventory is every `[[test]]` with the exact
+# `required-features = ["sqlite", "heavy"]` declaration below;
+# `scripts/verify.sh:heavy_targets` derives that inventory rather than copying a
+# count or list. Gating daemon-spawning targets off the PR tier keeps a code
+# PR's tests near five minutes; run the current inventory ad hoc through
+# `scripts/verify.sh heavy`.
+#
+# This is a deliberate use of the silently-skipped-target mechanism, so
+# `verify.sh sqlite` PRINTS the list it is skipping — an unannounced smaller
+# run is exactly the trap AGENTS.md §5.1 warns about. Add a target here only
+# when it is genuinely slow AND a heavy lane covers it.
+# The armed-path detector below also exercises the swarm-gated bridge route.
+# Keep that dependency transitive so the exact heavy-target registration shape
+# remains discoverable by `scripts/verify.sh` even under no-default builds.
+heavy = ["sqlite", "swarm"]
+# Subscription-economics calibration runner (E5, SEC-04 / BEY-5884; program
+# decision D7): `src/calibration/**`. Default OFF and absent from `full`, so
+# the workstation daemon and the headless `gateway` build never compile it.
+# INERT: no production composition constructs a Runner; its only admission
+# that admits is the in-memory fixture. The real-daemon driver
+# (`throttle-rc calibration run`) composes `DaemonAdmission`, which refuses
+# `Unsupported(live_admission_pending_thr05)` until THR-05 (BEY-5728) builds
+# the physical-account writer generation.
+calibration = []
+
+[dependencies]
+axum = { version = "0.7", features = ["ws"] }
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls", "blocking", "http2"], default-features = false }
+serde = { version = "1", features = ["derive"] }
+# `float_roundtrip` is load-bearing for the state engine (0.3.4-B2e/DEF-603):
+# the engine event checksum requires decode(encode(event)) to be BYTE-stable,
+# and serde_json's default fast float parse is lossy in the last ulp, which
+# turned a restart of a store holding a production-shaped utilization into a
+# wedged dirty page (`Reduce(Decode)`), caught by the kill9 restart gate.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+toml = "0.8"
+clap = { version = "4", features = ["derive"] }
+dirs = "5"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-appender = "0.2"
+uuid = { version = "1", features = ["v4"] }
+anyhow = "1"
+bytes = "1"
+futures-util = "0.3"
+http = "1"
+hyper-util = { version = "0.1", features = ["server-auto", "tokio", "service"] }
+httpdate = "1"
+rpassword = "7"
+sha2 = "0.10"
+hmac = "0.12"
+ed25519-dalek = "2"
+base64 = "0.22"
+urlencoding = "2.1.3"
+hex = "0.4.3"
+url = "2.5.8"
+libc = "0.2.185"
+crossterm = "0.27"
+ratatui = "0.30"
+aes-gcm = "0.10"
+getrandom = "0.2"
+toml_edit = "0.22"
+# YAML client-config surfaces (`client_config::EditFormat::Yaml`, e.g. the dsh
+# settings.yaml managed route). Same 0.9 pin crates/throttle-review-loop
+# carries; the maintained `serde_yml` fork is a deprecated shim, so serde_yaml
+# stays canonical.
+serde_yaml = "0.9"
+unicode-width = "0.1"
+async-stream = "0.3"
+hostname = "0.4"
+parking_lot = "0.12"
+zeroize = { version = "1", features = ["derive"] }
+regex = "1"
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"] }
+tokio-stream = "0.1"
+redb = { version = "2", optional = true }
+# bundled-sqlcipher-vendored-openssl replaces the plain SQLite amalgamation with
+# SQLCipher (self-contained; no system OpenSSL). Unkeyed databases behave as
+# plain SQLite, so ledger/state/reserved-capacity stores are unaffected; the
+# encrypted per-user context index (workspace-session-registry plan, SR1)
+# requires the cipher. Proven as an isolated substrate gate before any context
+# code landed on top.
+rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl", "hooks", "serialize"], optional = true }
+throttle-base = { path = "crates/throttle-base" }
+throttle-core = { path = "crates/throttle-core" }
+throttle-providers = { path = "crates/throttle-providers" }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["full", "test-util"] }
+reqwest = { version = "0.12", features = ["stream", "json", "rustls-tls"], default-features = false }
+# Durable write-path benchmark: JSON whole-file rewrite versus redb per-key
+# writes. It requires the opt-in redb backend.
+[[bench]]
+name = "durable_write"
+harness = false
+required-features = ["redb"]
+
+# Durable legacy state-engine integration contracts.
+[[test]]
+name = "state_engine_events"
+required-features = ["sqlite"]
+
+[[test]]
+name = "state_engine_differential"
+required-features = ["sqlite", "heavy"]
+
+[[test]]
+name = "state_engine_timers"
+required-features = ["sqlite"]
+
+# Calibration runner (E5, SEC-04): fixture admission + fixture dispatcher
+# composed with the runner for Q12-Q16/Q27/Q28. No daemon, no network.
+[[test]]
+name = "calibration_runner"
+required-features = ["sqlite", "calibration"]
+
+# Lane messaging bus (Lanes W15 T1-T3) integration contracts.
+[[test]]
+name = "lane_bus_registry"
+required-features = ["sqlite"]
+
+[[test]]
+name = "lane_bus_inbox"
+required-features = ["sqlite"]
+
+[[test]]
+name = "lane_bus_delivery"
+required-features = ["sqlite"]
+
+# lanes2 Round 1 D2 (INT-07): idempotent custody on the state engine.
+[[test]]
+name = "lane_bus_custody"
+required-features = ["sqlite"]
+
+# lanes2 Round 1 D7 (INT-08): delivery evidence on the turn-delivery path.
+[[test]]
+name = "lane_bus_delivery_evidence"
+required-features = ["sqlite"]
+
+# Independent Reserved Capacity V1 contracts.
+[[test]]
+name = "reserved_capacity_service_v1"
+required-features = ["sqlite"]
+
+[[test]]
+name = "reserved_capacity_proxy_v1"
+required-features = ["sqlite", "monitor"]
+
+[[test]]
+name = "reserved_capacity_monitor_v1"
+required-features = ["sqlite", "monitor"]
+
+[[test]]
+name = "monitor_parity_fixtures"
+required-features = ["monitor"]
+
+[[test]]
+name = "reserved_capacity_no_sqlite_v1"
+
+[[test]]
+name = "reserved_capacity_daemon_v1"
+required-features = ["sqlite", "heavy"]
+
+# Card P2.3 heavy twin: the deployed `throttle` binary (production composition,
+# `ExecutionAuthorityPolicy::None`) spawned with a two-family pool whose Codex
+# upstream is the recording double — a carried request is refused 503 before
+# any upstream contact, a plain request forwards once without the carrier
+# under the account credential, and the child-observed egress audit holds.
+[[test]]
+name = "execution_carrier_daemon"
+required-features = ["sqlite", "heavy"]
+
+# Shared classic/RC runtime and ordinary daemon integration.
+[[test]]
+name = "rc_dual_composition"
+required-features = ["sqlite", "heavy"]
+
+[[test]]
+name = "integration"
+required-features = ["sqlite", "heavy"]
+
+# Context session-registry integration contracts.
+[[test]]
+name = "context_store"
+required-features = ["sqlite"]
+
+[[test]]
+name = "daemon_spawn_isolation"
+required-features = ["sqlite", "heavy"]
+
+[[test]]
+name = "harness_resilience"
+required-features = ["sqlite", "heavy"]
+
+[[test]]
+name = "context_retention_completeness"
+required-features = ["sqlite"]
+
+[[test]]
+name = "context_ingress"
+required-features = ["sqlite"]
+
+[[test]]
+name = "context_cli"
+required-features = ["sqlite"]
+
+[[test]]
+name = "context_adapters"
+required-features = ["sqlite"]
+
+[[test]]
+name = "context_workspace_import"
+required-features = ["sqlite"]
+
+# Daemon and product-identity isolation contracts.
+[[test]]
+name = "anthropic_429_diagnostic"
+required-features = ["sqlite", "heavy"]
+
+[[test]]
+name = "anthropic_oauth_profile"
+required-features = ["sqlite", "heavy"]
+
+[[test]]
+name = "daemon_guardian"
+required-features = ["sqlite", "heavy"]
+
+[[test]]
+name = "daemon_stop_scope"
+required-features = ["sqlite"]
+
+[[test]]
+name = "daemon_two_instance_isolation"
+required-features = ["sqlite"]
+
+[[test]]
+name = "rc_namespace_reservation"
+required-features = ["sqlite"]
+
+[[test]]
+name = "product_identity_isolation"
+
+# Console route-manifest docs gate: reconciles the documented console IA
+# (web-plane.md §2.1) against the shipped views (console EMBEDDED_VIEWS +
+# shell placeholders + view.js path_patterns). Feature-free — it reads
+# source as text — so it stays in the cheap docs-gate tier.
+[[test]]
+name = "docs_console_routes"
+
+[[test]]
+name = "rc_codex_attachment"
+required-features = ["sqlite"]
+
+[[test]]
+name = "rc_deepseek_attachment"
+required-features = ["sqlite"]
+
+[[test]]
+name = "rc_process_isolation"
+required-features = ["sqlite"]
+
+# Optimize only the third-party SQLite plumbing in dev/test builds.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.dev.package.rusqlite]
+opt-level = 3
+
+[[test]]
+name = "throughput_latency"
+required-features = ["sqlite", "heavy"]

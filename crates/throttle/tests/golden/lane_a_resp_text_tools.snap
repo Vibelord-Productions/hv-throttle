@@ -1,0 +1,40 @@
+{
+  "choices": [
+    {
+      "finish_reason": "tool_calls",
+      "index": 0,
+      "message": {
+        "content": "Hello world!",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"a\":1}",
+              "name": "f"
+            },
+            "id": "t1",
+            "index": 3,
+            "type": "function"
+          },
+          {
+            "function": {
+              "arguments": "rawstring",
+              "name": "g"
+            },
+            "id": "t2",
+            "index": 5,
+            "type": "function"
+          }
+        ]
+      }
+    }
+  ],
+  "id": "chatcmpl-XXXXXXXX",
+  "model": "claude-opus-4-8",
+  "object": "chat.completion",
+  "usage": {
+    "completion_tokens": 7,
+    "prompt_tokens": 3,
+    "total_tokens": 10
+  }
+}

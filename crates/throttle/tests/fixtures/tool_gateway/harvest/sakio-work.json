@@ -1,0 +1,1321 @@
+{
+  "server": "sakio-work",
+  "derivation": {
+    "method": "offline",
+    "registrySchemaVersion": "sakio.operation-registry/1",
+    "catalogVersion": "0.1.0-dev.1",
+    "capabilityCatalogDigest": "sha256:21a408f1336b5fbfb8afd6e2ec6861586c276e85a197ba69f5e1341ec095b535",
+    "rules": [
+      "crates/sakio-cli/src/discovery.rs::input_schema",
+      "crates/sakio-cli/src/mcp.rs::eligible",
+      "tooling/sakio-mcp/work-stdio.mjs::describeTool"
+    ],
+    "assumes": "the work feature is enabled by preference; mcp schema omits these operations while it is off"
+  },
+  "tools": [
+    {
+      "name": "work_prepare",
+      "title": "Interpret a typed commission against pinned recipes and material into a frozen plan.",
+      "description": "Interpret a typed commission against pinned recipes and material into a frozen plan. Effects: read. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "request": {
+            "type": [
+              "object",
+              "string"
+            ]
+          },
+          "recipe-dir": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "material-root": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        },
+        "required": [
+          "request",
+          "recipe-dir"
+        ],
+        "additionalProperties": false,
+        "x-sakio": {
+          "operationId": "work.prepare",
+          "operationVersion": "1",
+          "aliases": [],
+          "flagChoices": [],
+          "capability": {
+            "operationId": "work.prepare",
+            "operationVersion": "1",
+            "provider": "sakio-cli/work",
+            "adapter": "work",
+            "inputSchema": "sakio.work-commission/1",
+            "outputSchema": "sakio.work-plan/1",
+            "nativeProtocol": null,
+            "nativeResult": null,
+            "support": {
+              "posture": "candidate",
+              "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+            },
+            "standing": "candidate",
+            "effects": [
+              "read"
+            ],
+            "dryRun": true,
+            "platform": {
+              "os": [
+                "linux",
+                "darwin"
+              ],
+              "architecture": [
+                "x64",
+                "arm64"
+              ],
+              "runtime": "rust-cli; Node >=22 for JavaScript adapters"
+            },
+            "timeoutMs": 120000,
+            "cancellation": {
+              "supported": true,
+              "signals": [
+                "SIGINT",
+                "SIGTERM"
+              ],
+              "processGroupCleanup": true,
+              "graceMs": 3000
+            },
+            "retry": {
+              "supported": false,
+              "reason": "Submissions carry an idempotency key and expected revision; a replay returns the original result instead of a retry."
+            },
+            "sourceCustody": "digest-pinned-recipes-and-material",
+            "artifactCustody": "private-run-journal-and-snapshot",
+            "source": {
+              "repository": "bwllaming/sakio",
+              "path": "docs/specifications/sakio-cli/work-manufacturing-prd.md",
+              "revision": "86c736112b0805c2b94efe951e3b49c173f8e0f5"
+            },
+            "requirements": [
+              "CLI-SVC-001",
+              "CLI-SVC-026",
+              "CLI-SVC-027"
+            ],
+            "evidence": {
+              "linear": [
+                "CLI-SVC-001",
+                "CLI-SVC-026",
+                "CLI-SVC-027"
+              ],
+              "positive": [],
+              "refusal": []
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "operationId": "work.prepare",
+        "operationVersion": "1",
+        "canonicalPath": [
+          "work",
+          "prepare"
+        ],
+        "effects": [
+          "read"
+        ],
+        "support": {
+          "posture": "candidate",
+          "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+        },
+        "requirements": [
+          "CLI-SVC-001",
+          "CLI-SVC-026",
+          "CLI-SVC-027"
+        ]
+      }
+    },
+    {
+      "name": "work_start",
+      "title": "Re-derive a prepared plan from its pinned recipe, persist a run and accept it.",
+      "description": "Re-derive a prepared plan from its pinned recipe, persist a run and accept it. Effects: read, local-write. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "plan": {
+            "type": [
+              "object",
+              "string"
+            ]
+          },
+          "executor": {
+            "type": "string",
+            "enum": [
+              "current-session",
+              "codex",
+              "claude"
+            ]
+          },
+          "permit": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "recipe-dir": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "material-root": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        },
+        "required": [
+          "plan",
+          "recipe-dir"
+        ],
+        "additionalProperties": false,
+        "x-sakio": {
+          "operationId": "work.start",
+          "operationVersion": "1",
+          "aliases": [],
+          "flagChoices": [],
+          "capability": {
+            "operationId": "work.start",
+            "operationVersion": "1",
+            "provider": "sakio-cli/work",
+            "adapter": "work",
+            "inputSchema": "sakio.work-plan/1",
+            "outputSchema": "sakio.cli-result/2",
+            "nativeProtocol": null,
+            "nativeResult": null,
+            "support": {
+              "posture": "candidate",
+              "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+            },
+            "standing": "candidate",
+            "effects": [
+              "read",
+              "local-write"
+            ],
+            "dryRun": false,
+            "platform": {
+              "os": [
+                "linux",
+                "darwin"
+              ],
+              "architecture": [
+                "x64",
+                "arm64"
+              ],
+              "runtime": "rust-cli; Node >=22 for JavaScript adapters"
+            },
+            "timeoutMs": 120000,
+            "cancellation": {
+              "supported": true,
+              "signals": [
+                "SIGINT",
+                "SIGTERM"
+              ],
+              "processGroupCleanup": true,
+              "graceMs": 3000
+            },
+            "retry": {
+              "supported": false,
+              "reason": "Submissions carry an idempotency key and expected revision; a replay returns the original result instead of a retry."
+            },
+            "sourceCustody": "digest-pinned-recipes-and-material",
+            "artifactCustody": "private-run-journal-and-snapshot",
+            "source": {
+              "repository": "bwllaming/sakio",
+              "path": "docs/specifications/sakio-cli/work-manufacturing-prd.md",
+              "revision": "86c736112b0805c2b94efe951e3b49c173f8e0f5"
+            },
+            "requirements": [
+              "CLI-SVC-001",
+              "CLI-SVC-026",
+              "CLI-SVC-027"
+            ],
+            "evidence": {
+              "linear": [
+                "CLI-SVC-001",
+                "CLI-SVC-026",
+                "CLI-SVC-027"
+              ],
+              "positive": [],
+              "refusal": []
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "operationId": "work.start",
+        "operationVersion": "1",
+        "canonicalPath": [
+          "work",
+          "start"
+        ],
+        "effects": [
+          "read",
+          "local-write"
+        ],
+        "support": {
+          "posture": "candidate",
+          "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+        },
+        "requirements": [
+          "CLI-SVC-001",
+          "CLI-SVC-026",
+          "CLI-SVC-027"
+        ]
+      }
+    },
+    {
+      "name": "work_next",
+      "title": "Claim the next ready assignment for a driver generation.",
+      "description": "Claim the next ready assignment for a driver generation. Effects: local-write. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string"
+          },
+          "driver-generation": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "driver-kind": {
+            "type": "string",
+            "enum": [
+              "current-session",
+              "managed"
+            ]
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "additionalProperties": false,
+        "x-sakio": {
+          "operationId": "work.next",
+          "operationVersion": "1",
+          "aliases": [],
+          "flagChoices": [],
+          "capability": {
+            "operationId": "work.next",
+            "operationVersion": "1",
+            "provider": "sakio-cli/work",
+            "adapter": "work",
+            "inputSchema": "sakio.cli-input/1",
+            "outputSchema": "sakio.work-assignment/1",
+            "nativeProtocol": null,
+            "nativeResult": null,
+            "support": {
+              "posture": "candidate",
+              "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+            },
+            "standing": "candidate",
+            "effects": [
+              "local-write"
+            ],
+            "dryRun": false,
+            "platform": {
+              "os": [
+                "linux",
+                "darwin"
+              ],
+              "architecture": [
+                "x64",
+                "arm64"
+              ],
+              "runtime": "rust-cli; Node >=22 for JavaScript adapters"
+            },
+            "timeoutMs": 120000,
+            "cancellation": {
+              "supported": true,
+              "signals": [
+                "SIGINT",
+                "SIGTERM"
+              ],
+              "processGroupCleanup": true,
+              "graceMs": 3000
+            },
+            "retry": {
+              "supported": false,
+              "reason": "Submissions carry an idempotency key and expected revision; a replay returns the original result instead of a retry."
+            },
+            "sourceCustody": "digest-pinned-recipes-and-material",
+            "artifactCustody": "private-run-journal-and-snapshot",
+            "source": {
+              "repository": "bwllaming/sakio",
+              "path": "docs/specifications/sakio-cli/work-manufacturing-prd.md",
+              "revision": "86c736112b0805c2b94efe951e3b49c173f8e0f5"
+            },
+            "requirements": [
+              "CLI-SVC-001",
+              "CLI-SVC-026",
+              "CLI-SVC-027"
+            ],
+            "evidence": {
+              "linear": [
+                "CLI-SVC-001",
+                "CLI-SVC-026",
+                "CLI-SVC-027"
+              ],
+              "positive": [],
+              "refusal": []
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "operationId": "work.next",
+        "operationVersion": "1",
+        "canonicalPath": [
+          "work",
+          "next"
+        ],
+        "effects": [
+          "local-write"
+        ],
+        "support": {
+          "posture": "candidate",
+          "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+        },
+        "requirements": [
+          "CLI-SVC-001",
+          "CLI-SVC-026",
+          "CLI-SVC-027"
+        ]
+      }
+    },
+    {
+      "name": "work_submit",
+      "title": "Idempotently record an attempt submission, verify declared artifacts and advance the run.",
+      "description": "Idempotently record an attempt submission, verify declared artifacts and advance the run. Effects: read, local-write. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string"
+          },
+          "submission": {
+            "type": [
+              "object",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "run",
+          "submission"
+        ],
+        "additionalProperties": false,
+        "x-sakio": {
+          "operationId": "work.submit",
+          "operationVersion": "1",
+          "aliases": [],
+          "flagChoices": [],
+          "capability": {
+            "operationId": "work.submit",
+            "operationVersion": "1",
+            "provider": "sakio-cli/work",
+            "adapter": "work",
+            "inputSchema": "sakio.work-submission/1",
+            "outputSchema": "sakio.cli-result/2",
+            "nativeProtocol": null,
+            "nativeResult": null,
+            "support": {
+              "posture": "candidate",
+              "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+            },
+            "standing": "candidate",
+            "effects": [
+              "read",
+              "local-write"
+            ],
+            "dryRun": false,
+            "platform": {
+              "os": [
+                "linux",
+                "darwin"
+              ],
+              "architecture": [
+                "x64",
+                "arm64"
+              ],
+              "runtime": "rust-cli; Node >=22 for JavaScript adapters"
+            },
+            "timeoutMs": 120000,
+            "cancellation": {
+              "supported": true,
+              "signals": [
+                "SIGINT",
+                "SIGTERM"
+              ],
+              "processGroupCleanup": true,
+              "graceMs": 3000
+            },
+            "retry": {
+              "supported": false,
+              "reason": "Submissions carry an idempotency key and expected revision; a replay returns the original result instead of a retry."
+            },
+            "sourceCustody": "digest-pinned-recipes-and-material",
+            "artifactCustody": "private-run-journal-and-snapshot",
+            "source": {
+              "repository": "bwllaming/sakio",
+              "path": "docs/specifications/sakio-cli/work-manufacturing-prd.md",
+              "revision": "86c736112b0805c2b94efe951e3b49c173f8e0f5"
+            },
+            "requirements": [
+              "CLI-SVC-001",
+              "CLI-SVC-026",
+              "CLI-SVC-027"
+            ],
+            "evidence": {
+              "linear": [
+                "CLI-SVC-001",
+                "CLI-SVC-026",
+                "CLI-SVC-027"
+              ],
+              "positive": [],
+              "refusal": []
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "operationId": "work.submit",
+        "operationVersion": "1",
+        "canonicalPath": [
+          "work",
+          "submit"
+        ],
+        "effects": [
+          "read",
+          "local-write"
+        ],
+        "support": {
+          "posture": "candidate",
+          "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+        },
+        "requirements": [
+          "CLI-SVC-001",
+          "CLI-SVC-026",
+          "CLI-SVC-027"
+        ]
+      }
+    },
+    {
+      "name": "work_status",
+      "title": "Read a run snapshot with its journal recovery report.",
+      "description": "Read a run snapshot with its journal recovery report. Effects: read. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "additionalProperties": false,
+        "x-sakio": {
+          "operationId": "work.status",
+          "operationVersion": "1",
+          "aliases": [],
+          "flagChoices": [],
+          "capability": {
+            "operationId": "work.status",
+            "operationVersion": "1",
+            "provider": "sakio-cli/work",
+            "adapter": "work",
+            "inputSchema": "sakio.cli-input/1",
+            "outputSchema": "sakio.work-run/1",
+            "nativeProtocol": null,
+            "nativeResult": null,
+            "support": {
+              "posture": "candidate",
+              "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+            },
+            "standing": "candidate",
+            "effects": [
+              "read"
+            ],
+            "dryRun": true,
+            "platform": {
+              "os": [
+                "linux",
+                "darwin"
+              ],
+              "architecture": [
+                "x64",
+                "arm64"
+              ],
+              "runtime": "rust-cli; Node >=22 for JavaScript adapters"
+            },
+            "timeoutMs": 120000,
+            "cancellation": {
+              "supported": true,
+              "signals": [
+                "SIGINT",
+                "SIGTERM"
+              ],
+              "processGroupCleanup": true,
+              "graceMs": 3000
+            },
+            "retry": {
+              "supported": false,
+              "reason": "Submissions carry an idempotency key and expected revision; a replay returns the original result instead of a retry."
+            },
+            "sourceCustody": "digest-pinned-recipes-and-material",
+            "artifactCustody": "private-run-journal-and-snapshot",
+            "source": {
+              "repository": "bwllaming/sakio",
+              "path": "docs/specifications/sakio-cli/work-manufacturing-prd.md",
+              "revision": "86c736112b0805c2b94efe951e3b49c173f8e0f5"
+            },
+            "requirements": [
+              "CLI-SVC-001",
+              "CLI-SVC-026",
+              "CLI-SVC-027"
+            ],
+            "evidence": {
+              "linear": [
+                "CLI-SVC-001",
+                "CLI-SVC-026",
+                "CLI-SVC-027"
+              ],
+              "positive": [],
+              "refusal": []
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "operationId": "work.status",
+        "operationVersion": "1",
+        "canonicalPath": [
+          "work",
+          "status"
+        ],
+        "effects": [
+          "read"
+        ],
+        "support": {
+          "posture": "candidate",
+          "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+        },
+        "requirements": [
+          "CLI-SVC-001",
+          "CLI-SVC-026",
+          "CLI-SVC-027"
+        ]
+      }
+    },
+    {
+      "name": "work_control",
+      "title": "Apply a typed pause, resume, cancel, amend, refresh, renew or release action at an expected revision.",
+      "description": "Apply a typed pause, resume, cancel, amend, refresh, renew or release action at an expected revision. Effects: local-write. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "pause",
+              "resume",
+              "cancel",
+              "amend",
+              "refresh",
+              "renew",
+              "release"
+            ]
+          },
+          "expected-revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "proposal": {
+            "type": [
+              "object",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "run",
+          "action",
+          "expected-revision"
+        ],
+        "additionalProperties": false,
+        "x-sakio": {
+          "operationId": "work.control",
+          "operationVersion": "1",
+          "aliases": [],
+          "flagChoices": [],
+          "capability": {
+            "operationId": "work.control",
+            "operationVersion": "1",
+            "provider": "sakio-cli/work",
+            "adapter": "work",
+            "inputSchema": "sakio.cli-input/1",
+            "outputSchema": "sakio.cli-result/2",
+            "nativeProtocol": null,
+            "nativeResult": null,
+            "support": {
+              "posture": "candidate",
+              "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+            },
+            "standing": "candidate",
+            "effects": [
+              "local-write"
+            ],
+            "dryRun": false,
+            "platform": {
+              "os": [
+                "linux",
+                "darwin"
+              ],
+              "architecture": [
+                "x64",
+                "arm64"
+              ],
+              "runtime": "rust-cli; Node >=22 for JavaScript adapters"
+            },
+            "timeoutMs": 120000,
+            "cancellation": {
+              "supported": true,
+              "signals": [
+                "SIGINT",
+                "SIGTERM"
+              ],
+              "processGroupCleanup": true,
+              "graceMs": 3000
+            },
+            "retry": {
+              "supported": false,
+              "reason": "Submissions carry an idempotency key and expected revision; a replay returns the original result instead of a retry."
+            },
+            "sourceCustody": "digest-pinned-recipes-and-material",
+            "artifactCustody": "private-run-journal-and-snapshot",
+            "source": {
+              "repository": "bwllaming/sakio",
+              "path": "docs/specifications/sakio-cli/work-manufacturing-prd.md",
+              "revision": "86c736112b0805c2b94efe951e3b49c173f8e0f5"
+            },
+            "requirements": [
+              "CLI-SVC-001",
+              "CLI-SVC-026",
+              "CLI-SVC-027"
+            ],
+            "evidence": {
+              "linear": [
+                "CLI-SVC-001",
+                "CLI-SVC-026",
+                "CLI-SVC-027"
+              ],
+              "positive": [],
+              "refusal": []
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "operationId": "work.control",
+        "operationVersion": "1",
+        "canonicalPath": [
+          "work",
+          "control"
+        ],
+        "effects": [
+          "local-write"
+        ],
+        "support": {
+          "posture": "candidate",
+          "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+        },
+        "requirements": [
+          "CLI-SVC-001",
+          "CLI-SVC-026",
+          "CLI-SVC-027"
+        ]
+      }
+    },
+    {
+      "name": "work_job",
+      "title": "Cancel or fetch a managed build job the run itself submitted; the controller supplies the owned job ids and the attempt evidence directory.",
+      "description": "Cancel or fetch a managed build job the run itself submitted; the controller supplies the owned job ids and the attempt evidence directory. Effects: read, execution, local-write. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "cancel",
+              "fetch"
+            ]
+          },
+          "job": {
+            "type": "string"
+          },
+          "out": {
+            "type": "string"
+          },
+          "attempt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run",
+          "action",
+          "job"
+        ],
+        "additionalProperties": false,
+        "x-sakio": {
+          "operationId": "work.job",
+          "operationVersion": "1",
+          "aliases": [],
+          "flagChoices": [],
+          "capability": {
+            "operationId": "work.job",
+            "operationVersion": "1",
+            "provider": "sakio-cli/work",
+            "adapter": "work",
+            "inputSchema": "sakio.cli-input/1",
+            "outputSchema": "sakio.cli-result/2",
+            "nativeProtocol": null,
+            "nativeResult": null,
+            "support": {
+              "posture": "candidate",
+              "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+            },
+            "standing": "candidate",
+            "effects": [
+              "read",
+              "execution",
+              "local-write"
+            ],
+            "dryRun": false,
+            "platform": {
+              "os": [
+                "linux",
+                "darwin"
+              ],
+              "architecture": [
+                "x64",
+                "arm64"
+              ],
+              "runtime": "rust-cli; Node >=22 for JavaScript adapters"
+            },
+            "timeoutMs": 120000,
+            "cancellation": {
+              "supported": true,
+              "signals": [
+                "SIGINT",
+                "SIGTERM"
+              ],
+              "processGroupCleanup": true,
+              "graceMs": 3000
+            },
+            "retry": {
+              "supported": false,
+              "reason": "Submissions carry an idempotency key and expected revision; a replay returns the original result instead of a retry."
+            },
+            "sourceCustody": "digest-pinned-recipes-and-material",
+            "artifactCustody": "private-run-journal-and-snapshot",
+            "source": {
+              "repository": "bwllaming/sakio",
+              "path": "docs/specifications/sakio-cli/work-manufacturing-prd.md",
+              "revision": "86c736112b0805c2b94efe951e3b49c173f8e0f5"
+            },
+            "requirements": [
+              "CLI-SVC-001",
+              "CLI-SVC-026",
+              "CLI-SVC-027"
+            ],
+            "evidence": {
+              "linear": [
+                "CLI-SVC-001",
+                "CLI-SVC-026",
+                "CLI-SVC-027"
+              ],
+              "positive": [],
+              "refusal": []
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "operationId": "work.job",
+        "operationVersion": "1",
+        "canonicalPath": [
+          "work",
+          "job"
+        ],
+        "effects": [
+          "read",
+          "execution",
+          "local-write"
+        ],
+        "support": {
+          "posture": "candidate",
+          "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+        },
+        "requirements": [
+          "CLI-SVC-001",
+          "CLI-SVC-026",
+          "CLI-SVC-027"
+        ]
+      }
+    },
+    {
+      "name": "work_check",
+      "title": "Report Sakio Work readiness: binary, state home, executors, router and MCP install state, recipe and material inputs, schemas; optionally probe one real harness child.",
+      "description": "Report Sakio Work readiness: binary, state home, executors, router and MCP install state, recipe and material inputs, schemas; optionally probe one real harness child. Effects: read, local-write, execution. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "recipe-dir": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "material-root": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "probe": {
+            "type": "string",
+            "enum": [
+              "codex",
+              "claude",
+              "none"
+            ]
+          }
+        },
+        "required": [],
+        "additionalProperties": false,
+        "x-sakio": {
+          "operationId": "work.check",
+          "operationVersion": "1",
+          "aliases": [],
+          "flagChoices": [],
+          "capability": {
+            "operationId": "work.check",
+            "operationVersion": "1",
+            "provider": "sakio-cli/work",
+            "adapter": "work",
+            "inputSchema": "sakio.cli-input/1",
+            "outputSchema": "sakio.cli-result/2",
+            "nativeProtocol": null,
+            "nativeResult": null,
+            "support": {
+              "posture": "candidate",
+              "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+            },
+            "standing": "candidate",
+            "effects": [
+              "read",
+              "local-write",
+              "execution"
+            ],
+            "dryRun": false,
+            "platform": {
+              "os": [
+                "linux",
+                "darwin"
+              ],
+              "architecture": [
+                "x64",
+                "arm64"
+              ],
+              "runtime": "rust-cli; Node >=22 for JavaScript adapters"
+            },
+            "timeoutMs": 30000,
+            "cancellation": {
+              "supported": true,
+              "signals": [
+                "SIGINT",
+                "SIGTERM"
+              ],
+              "processGroupCleanup": true,
+              "graceMs": 3000
+            },
+            "retry": {
+              "supported": false,
+              "reason": "Submissions carry an idempotency key and expected revision; a replay returns the original result instead of a retry."
+            },
+            "sourceCustody": "digest-pinned-recipes-and-material",
+            "artifactCustody": "private-run-journal-and-snapshot",
+            "source": {
+              "repository": "bwllaming/sakio",
+              "path": "docs/specifications/sakio-cli/work-manufacturing-prd.md",
+              "revision": "86c736112b0805c2b94efe951e3b49c173f8e0f5"
+            },
+            "requirements": [
+              "CLI-SVC-001",
+              "CLI-SVC-026",
+              "CLI-SVC-027"
+            ],
+            "evidence": {
+              "linear": [
+                "CLI-SVC-001",
+                "CLI-SVC-026",
+                "CLI-SVC-027"
+              ],
+              "positive": [],
+              "refusal": []
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "operationId": "work.check",
+        "operationVersion": "1",
+        "canonicalPath": [
+          "work",
+          "check"
+        ],
+        "effects": [
+          "read",
+          "local-write",
+          "execution"
+        ],
+        "support": {
+          "posture": "candidate",
+          "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+        },
+        "requirements": [
+          "CLI-SVC-001",
+          "CLI-SVC-026",
+          "CLI-SVC-027"
+        ]
+      }
+    },
+    {
+      "name": "material_resolve",
+      "title": "Search pinned material by intent, World, Craft or explicit reference without starting a run.",
+      "description": "Search pinned material by intent, World, Craft or explicit reference without starting a run. Effects: read. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": [
+              "object",
+              "string"
+            ]
+          },
+          "material-root": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        },
+        "required": [],
+        "additionalProperties": false,
+        "x-sakio": {
+          "operationId": "material.resolve",
+          "operationVersion": "1",
+          "aliases": [],
+          "flagChoices": [],
+          "capability": {
+            "operationId": "material.resolve",
+            "operationVersion": "1",
+            "provider": "sakio-cli/work",
+            "adapter": "work",
+            "inputSchema": "sakio.cli-input/1",
+            "outputSchema": "sakio.cli-result/2",
+            "nativeProtocol": null,
+            "nativeResult": null,
+            "support": {
+              "posture": "candidate",
+              "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+            },
+            "standing": "candidate",
+            "effects": [
+              "read"
+            ],
+            "dryRun": true,
+            "platform": {
+              "os": [
+                "linux",
+                "darwin"
+              ],
+              "architecture": [
+                "x64",
+                "arm64"
+              ],
+              "runtime": "rust-cli; Node >=22 for JavaScript adapters"
+            },
+            "timeoutMs": 120000,
+            "cancellation": {
+              "supported": true,
+              "signals": [
+                "SIGINT",
+                "SIGTERM"
+              ],
+              "processGroupCleanup": true,
+              "graceMs": 3000
+            },
+            "retry": {
+              "supported": false,
+              "reason": "Submissions carry an idempotency key and expected revision; a replay returns the original result instead of a retry."
+            },
+            "sourceCustody": "digest-pinned-recipes-and-material",
+            "artifactCustody": "private-run-journal-and-snapshot",
+            "source": {
+              "repository": "bwllaming/sakio",
+              "path": "docs/specifications/sakio-cli/work-manufacturing-prd.md",
+              "revision": "86c736112b0805c2b94efe951e3b49c173f8e0f5"
+            },
+            "requirements": [
+              "CLI-SVC-001",
+              "CLI-SVC-026",
+              "CLI-SVC-027"
+            ],
+            "evidence": {
+              "linear": [
+                "CLI-SVC-001",
+                "CLI-SVC-026",
+                "CLI-SVC-027"
+              ],
+              "positive": [],
+              "refusal": []
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "operationId": "material.resolve",
+        "operationVersion": "1",
+        "canonicalPath": [
+          "material",
+          "resolve"
+        ],
+        "effects": [
+          "read"
+        ],
+        "support": {
+          "posture": "candidate",
+          "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+        },
+        "requirements": [
+          "CLI-SVC-001",
+          "CLI-SVC-026",
+          "CLI-SVC-027"
+        ]
+      }
+    },
+    {
+      "name": "material_read",
+      "title": "Read exact pinned material, verifying its digest, with provenance.",
+      "description": "Read exact pinned material, verifying its digest, with provenance. Effects: read. Support posture: candidate. Sakio Work is unqualified; see work-manufacturing-prd.md §14.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": [
+              "object",
+              "string"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "section": {
+            "type": "string"
+          },
+          "material-root": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        },
+        "required": [],
+        "additionalProperties": false,
+        "x-sakio": {
+          "operationId": "material.read",
+          "operationVersion": "1",
+          "aliases": [],
+          "flagChoices": [],
+          "capability": {
+            "operationId": "material.read",
+            "operationVersion": "1",
+            "provider": "sakio-cli/work",
+            "adapter": "work",
+            "inputSchema": "sakio.cli-input/1",
+            "outputSchema": "sakio.cli-result/2",
+            "nativeProtocol": null,
+            "nativeResult": null,
+            "support": {
+              "posture": "candidate",
+              "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+            },
+            "standing": "candidate",
+            "effects": [
+              "read"
+            ],
+            "dryRun": true,
+            "platform": {
+              "os": [
+                "linux",
+                "darwin"
+              ],
+              "architecture": [
+                "x64",
+                "arm64"
+              ],
+              "runtime": "rust-cli; Node >=22 for JavaScript adapters"
+            },
+            "timeoutMs": 120000,
+            "cancellation": {
+              "supported": true,
+              "signals": [
+                "SIGINT",
+                "SIGTERM"
+              ],
+              "processGroupCleanup": true,
+              "graceMs": 3000
+            },
+            "retry": {
+              "supported": false,
+              "reason": "Submissions carry an idempotency key and expected revision; a replay returns the original result instead of a retry."
+            },
+            "sourceCustody": "digest-pinned-recipes-and-material",
+            "artifactCustody": "private-run-journal-and-snapshot",
+            "source": {
+              "repository": "bwllaming/sakio",
+              "path": "docs/specifications/sakio-cli/work-manufacturing-prd.md",
+              "revision": "86c736112b0805c2b94efe951e3b49c173f8e0f5"
+            },
+            "requirements": [
+              "CLI-SVC-001",
+              "CLI-SVC-026",
+              "CLI-SVC-027"
+            ],
+            "evidence": {
+              "linear": [
+                "CLI-SVC-001",
+                "CLI-SVC-026",
+                "CLI-SVC-027"
+              ],
+              "positive": [],
+              "refusal": []
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "operationId": "material.read",
+        "operationVersion": "1",
+        "canonicalPath": [
+          "material",
+          "read"
+        ],
+        "effects": [
+          "read"
+        ],
+        "support": {
+          "posture": "candidate",
+          "reason": "Sakio Work is unqualified; see work-manufacturing-prd.md §14."
+        },
+        "requirements": [
+          "CLI-SVC-001",
+          "CLI-SVC-026",
+          "CLI-SVC-027"
+        ]
+      }
+    }
+  ]
+}

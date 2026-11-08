@@ -1,0 +1,4 @@
+interface:
+  display_name: "Google Sheets Authoring"
+  short_description: "Author a Google Sheet from CSV or XLSX"
+  default_prompt: "Use $google-sheets-authoring to turn a workspace CSV or XLSX file into a Google Sheet, or bring a Sheet back as CSV."

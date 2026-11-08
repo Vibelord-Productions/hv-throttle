@@ -1,0 +1,20 @@
+schema = "throttle.skill.routing-cases"
+version = 1
+
+[[case]]
+id = "positive"
+class = "positive"
+prompt = "Apply gmail-ops: find a message, read its text, draft a reply with a workspace file attached, or send a draft the human approved, through the google__gmail_* tools."
+expected = "invoke"
+
+[[case]]
+id = "negative"
+class = "negative"
+prompt = "Summarise a local markdown file; no mailbox and no google__* tool is involved."
+expected = "do-not-invoke"
+
+[[case]]
+id = "near-miss"
+class = "near-miss"
+prompt = "Export a Google Doc into the workspace and import a revised copy back to Drive; nothing is mailed."
+expected = "do-not-invoke"

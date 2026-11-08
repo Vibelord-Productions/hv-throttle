@@ -1,0 +1,50 @@
+{
+  "code": 200,
+  "msg": "Operation successful",
+  "success": true,
+  "data": {
+    "level": "pro",
+    "limits": [
+      {
+        "type": "TIME_LIMIT",
+        "unit": 5,
+        "number": 1,
+        "usage": 1000,
+        "currentValue": 1000,
+        "remaining": 0,
+        "percentage": 100,
+        "nextResetTime": 1793491200000
+      },
+      {
+        "type": "TOKENS_LIMIT",
+        "unit": 6,
+        "number": 1,
+        "usage": 2000,
+        "currentValue": 600,
+        "remaining": 1400,
+        "nextResetTime": 1792454400000
+      },
+      {
+        "type": "TOKENS_LIMIT",
+        "unit": 3,
+        "number": 1,
+        "percentage": 99,
+        "nextResetTime": 1792170000000
+      },
+      {
+        "type": "TOKENS_LIMIT",
+        "unit": 3,
+        "number": 5,
+        "percentage": 60,
+        "nextResetTime": 1792180000000
+      },
+      {
+        "type": "CREDIT_LIMIT",
+        "unit": 3,
+        "number": 5,
+        "percentage": 130,
+        "nextResetTime": 1792186872000
+      }
+    ]
+  }
+}

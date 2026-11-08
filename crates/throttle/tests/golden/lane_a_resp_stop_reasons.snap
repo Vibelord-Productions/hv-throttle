@@ -1,0 +1,5 @@
+end_turn => "stop"
+tool_use => "tool_calls"
+max_tokens => "length"
+stop_sequence => "stop_sequence"
+weird => "weird"

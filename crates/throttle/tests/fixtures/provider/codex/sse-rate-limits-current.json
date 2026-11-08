@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "codex",
+    "fidelity": "reconstructed",
+    "capture": "Current ChatGPT-backend codex.rate_limits shape (resets_at + window_minutes). Bytes moved verbatim from the src/quota.rs characterization literal; no capture receipt exists for the original literal.",
+    "derivation": "src/quota.rs codex_rate_prefers_resets_at_and_parses_window_minutes literal; field names from upstream openai/codex",
+    "needs_operator_capture": true
+  },
+  "kind": "sse",
+  "sse_file": "sse-rate-limits-current.sse"
+}

@@ -1,0 +1,20 @@
+{
+  "_meta": {
+    "harness": "deepseek",
+    "clientVersion": "0.1.0-rc.8",
+    "fidelity": "shaped",
+    "shapedAt": "2026-08-21",
+    "source": [
+      "tests/fixtures/rc/deepseek/pinned-cli-facts.json (measured 2026-08-20 against the real @deepseek-ai/dsh@0.1.0-rc.8 binary): event vocabulary `hooks.events`, mapping `hooks.event_mapping` (SessionStart <- agent/session-start emit), native-id mint shape `session.minted_shapes.headless_bundle` = session-<uuid>",
+      "vendored hook-protocol source vendors/deepseek-harness@141eb6fef83422698aef7a981029e843e8161534 (tag dsh-v0.1.0-rc.8): the @deepseek-ai/dsh-hooks-claude-code bridge parses Claude Code hooks JSON (`hooks.config_format`) and runs command hooks in the Claude-Code hook stdin dialect (hook_event_name/session_id/source/cwd)"
+    ],
+    "method": "SHAPED, not captured: no credentialed dsh run has ever fired a live hook (every measured rc.8 probe was credential-less and the hooks bridge is not mounted by default), so this payload is synthesized in the Claude-Code hook-protocol stdin dialect the dsh bridge implements, carrying only fields with measured or source-pinned backing. Real-values inside the shape: the event name (pinned hooks.events), the SessionStart <- agent/session-start emit mapping (pinned hooks.event_mapping), and the native-id in the measured headless mint shape session-<uuid> (pinned session.minted_shapes.headless_bundle; the uuid itself is synthetic). source=startup is the protocol's fresh-session start: dsh headless is always_fresh_session and rc.8 has no CLI resume (session.resume = none-cli). There is deliberately NO session-start.resume.json sibling: the measured resume surfaces (session.resume_surfaces: cordis resumeSessionId / RPC session.create / programmatic AgentLoop.resume) have no measured hook-level source vocabulary behind them, so shaping one would invent. Replace this fixture with a real capture when an operator runs a credentialed dsh with the managed hooks mount.",
+    "redactions": []
+  },
+  "event": {
+    "hook_event_name": "SessionStart",
+    "session_id": "session-9c1e5f3a-7b2d-4c8e-9a41-6f0d8b2c5e17",
+    "cwd": "/tmp/throttle-ds1a-shaped/deepseek/work",
+    "source": "startup"
+  }
+}

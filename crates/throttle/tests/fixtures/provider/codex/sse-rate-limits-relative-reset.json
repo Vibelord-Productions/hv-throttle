@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "codex",
+    "fidelity": "reconstructed",
+    "capture": "codex.rate_limits carrying ONLY the relative reset_after_seconds field: the parser must retain the raw relative seconds and make no clock call (D2 detector fixture).",
+    "derivation": "Field inventory of src/quota.rs maybe_emit_codex_rate (reset_after_seconds accepted form), framing identical to the two sibling captures",
+    "needs_operator_capture": true
+  },
+  "kind": "sse",
+  "sse_file": "sse-rate-limits-relative-reset.sse"
+}

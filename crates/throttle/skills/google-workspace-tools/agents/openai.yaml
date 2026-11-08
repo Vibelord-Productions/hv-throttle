@@ -1,0 +1,4 @@
+interface:
+  display_name: "Google Workspace Tools"
+  short_description: "Use the connected human's Google Drive, Gmail and Calendar through governed tools"
+  default_prompt: "Use $google-workspace-tools to find, read, export or import Drive files, search or draft mail, and read or manage calendar events through the throttle google__* tools, starting with google__status."

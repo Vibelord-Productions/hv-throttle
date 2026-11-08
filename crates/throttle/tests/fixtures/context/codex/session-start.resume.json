@@ -1,0 +1,24 @@
+{
+  "_meta": {
+    "harness": "codex",
+    "clientVersion": "0.147.0",
+    "capturedAt": "2026-08-14",
+    "method": "Same trusted SessionStart hook during `codex resume <full-uuid>` in the TUI inside tmux; the hook fired at the first resumed turn (tiny prompt submitted, model call routed to a dead-end 127.0.0.1:9 provider override so no real model request was made).",
+    "redactions": [
+      "absolute scratch paths rewritten to /tmp/throttle-sr0-spike/* (capture-host worktree path embedded the retired pre-fork project identity; structure preserved)"
+    ]
+  },
+  "hookEnv": {
+    "TMUX": true,
+    "TMUX_PANE": true
+  },
+  "event": {
+    "session_id": "01a00156-01fb-7cf1-8d29-035b01be4423",
+    "transcript_path": "/tmp/throttle-sr0-spike/codex/codex-home/sessions/2026/08/14/rollout-2026-08-14T17-33-28-01a00156-01fb-7cf1-8d29-035b01be4423.jsonl",
+    "cwd": "/tmp/throttle-sr0-spike/codex/work",
+    "hook_event_name": "SessionStart",
+    "model": "gpt-5.6-sol",
+    "permission_mode": "bypassPermissions",
+    "source": "resume"
+  }
+}

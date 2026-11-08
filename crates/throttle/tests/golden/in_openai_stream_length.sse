@@ -1,0 +1,3 @@
+data: {"choices":[{"index":0,"delta":{"content":"x"},"finish_reason":null}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}

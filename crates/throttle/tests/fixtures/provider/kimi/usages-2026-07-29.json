@@ -1,0 +1,10 @@
+{
+  "provenance": {
+    "provider": "kimi",
+    "fidelity": "real-bytes",
+    "capture": "The EXACT body returned by GET https://api.kimi.com/coding/v1/usages for the operator's account on 2026-07-29, captured verbatim (moved from src/provider/kimi_usage.rs LIVE_PAYLOAD; string-typed quota fields and RFC-3339 resetTime preserved byte-for-byte).",
+    "captured_at": "2026-07-29"
+  },
+  "kind": "body",
+  "body_file": "usages-2026-07-29.body.json"
+}

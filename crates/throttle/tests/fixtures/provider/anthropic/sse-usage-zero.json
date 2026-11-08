@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "anthropic",
+    "fidelity": "reconstructed",
+    "capture": "Anthropic Messages stream reporting EXPLICIT zero usage with a clean terminal: completeness must be Definitive zero (observed-zero is distinct from omitted).",
+    "derivation": "src/quota.rs streaming_usage_is_definitive_only_after_provider_terminal complete-arm literals",
+    "needs_operator_capture": true
+  },
+  "kind": "sse",
+  "sse_file": "sse-usage-zero.sse"
+}

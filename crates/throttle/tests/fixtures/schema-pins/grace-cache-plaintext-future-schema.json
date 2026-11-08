@@ -1,0 +1,11 @@
+{
+  "synthetic-credential-id": {
+    "schema": 99,
+    "credential": {
+      "type": "apikey",
+      "key": "synthetic-fixture-grace-value-not-a-secret"
+    },
+    "expires_at": 4102444800,
+    "grace_until": 4102444800
+  }
+}

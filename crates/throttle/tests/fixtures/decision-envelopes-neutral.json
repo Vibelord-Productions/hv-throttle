@@ -1,0 +1,230 @@
+{
+  "schema": "throttle-v2/envelopes@5",
+  "recorded_at": "2026-07-28T05:33:29Z",
+  "provenance": {
+    "commit": "d91bd70a8a4a8f412dc164f66e402cd2a66db076",
+    "load_harness_secs": 120,
+    "harness_files_rev": "1734be801e8ed6a1df6672f3e176949fdb4d6528",
+    "measurement_subject_rev": "0000000000000000000000000000000000000000",
+    "build_profile": {
+      "profile_rev": "0000000000000000000000000000000000000000",
+      "cargo_features": [
+        "default",
+        "full",
+        "monitor",
+        "sqlite",
+        "swarm"
+      ],
+      "cargo_profile": "debug",
+      "opt_level": "0",
+      "debug_assertions": true,
+      "target": "x86_64-unknown-linux-gnu",
+      "rustc": "STALE TEMPLATE",
+      "cargo": "STALE TEMPLATE",
+      "build_context": "cargo-test-cargo-bin-exe-v1"
+    },
+    "release_profile_attestation": {
+      "schema": "throttle-v2/release-profile-attestation@1",
+      "basis": "Operator-authorized same-source release compilation profile. The release binary is not measured: admission requires the exact schema-v4 source/harness relation, measured compiler and Cargo versions, feature set, optimized release settings, one listed package target, and the pinned GitHub release build context.",
+      "measurement_profile_rev": "0000000000000000000000000000000000000000",
+      "cargo_features": [
+        "default",
+        "full",
+        "monitor",
+        "sqlite",
+        "swarm"
+      ],
+      "cargo_profile": "release",
+      "opt_level": "3",
+      "debug_assertions": false,
+      "targets": [
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "rustc": "STALE TEMPLATE",
+      "cargo": "STALE TEMPLATE",
+      "build_context": "github-release-v1",
+      "release_binary_measured": false
+    },
+    "measurement": {
+      "started_at": "2026-07-28T05:31:29Z",
+      "completed_at": "2026-07-28T05:33:29Z",
+      "observed_elapsed_ms": 180000,
+      "assertions_passed": false,
+      "commit_start": "d91bd70a8a4a8f412dc164f66e402cd2a66db076",
+      "commit_end": "d91bd70a8a4a8f412dc164f66e402cd2a66db076",
+      "harness_rev_start": "1734be801e8ed6a1df6672f3e176949fdb4d6528",
+      "harness_rev_end": "1734be801e8ed6a1df6672f3e176949fdb4d6528",
+      "subject_rev_start": "0000000000000000000000000000000000000000",
+      "subject_rev_end": "0000000000000000000000000000000000000000",
+      "executable_sha256_start": "2222222222222222222222222222222222222222222222222222222222222222",
+      "executable_sha256_end": "2222222222222222222222222222222222222222222222222222222222222222",
+      "runner": "scripts/measure-decision-envelopes.sh"
+    },
+    "recorded_by": "gate_envelopes_measure_and_report (tests/v2_p7_gc_envelopes.rs)",
+    "note": "STALE TEMPLATE ONLY. A fresh schema-v4 measurement must replace these values before merge."
+  },
+  "status": {
+    "mock_measured": false,
+    "real_cli_measured": false,
+    "release_binary_measured": false,
+    "evidence_scope": "mock-debug-measurement+release-profile-attestation",
+    "note": "STALE TEMPLATE ONLY. Every nested measurement row is neutral and makes no current mock claim. The release-profile attestation is unmeasured; real CLI, non-loopback, and deployed-topology parity remain [OPERATOR-GATED]."
+  },
+  "measurement_shape": {
+    "transport": "loopback shaped mock through the spawned daemon pool port",
+    "daemon_build": "Cargo CARGO_BIN_EXE_throttle integration-test debug binary; opt-level 0; debug assertions true; context cargo-test-cargo-bin-exe-v1",
+    "runtime_environment": "env-i-parent+env-clear-daemon-v1",
+    "release_binary": "not measured; exact same-source compilation profiles attested by throttle-v2/release-profile-attestation@1",
+    "account_topology": "one fixture Claude account",
+    "burst_pacing": "disabled through the test-only operator override",
+    "steady_cohort": "interactive=6, swarm=4, depth=6",
+    "incident_cohort": "12 closed-loop sessions post-release first-polled and continuously active through one minimum-duration, latest-attempt/429-emission-aligned rate-window close (interactive=4, swarm=2, depth=4) plus one independently outstanding tail-demand witness; rate counts use that bounded 13-future window, while client terminals and causal attempts use a distinct later full-drain boundary",
+    "upstream": "Healthy{ttfb_ms=5,deltas=4..=20,pacing_ms=2}, then BurstRateLimited{AllAccounts,retry_after_s=3,reset_in_s=6,status_5h=rejected,utilization_5h=0.999}",
+    "prefetch": "all upstream-attempt figures are post-await_prefetch_quiescence deltas"
+  },
+  "d3_queue_first_token": {
+    "per_tier_targets_ms": {
+      "autoswarm": {
+        "queue_p95": null,
+        "first_token_p95": null,
+        "measured": false,
+        "basis": "STALE TEMPLATE ONLY. No measurement claim."
+      },
+      "priority_sessions": {
+        "queue_p95": null,
+        "first_token_p95": null,
+        "measured": false,
+        "basis": "STALE TEMPLATE ONLY. No measurement claim."
+      },
+      "best_effort": {
+        "queue_p95": null,
+        "first_token_p95": null,
+        "measured": false,
+        "basis": "STALE TEMPLATE ONLY. No measurement claim."
+      }
+    },
+    "load_client_timeout_ms": {
+      "mock_closed_loop": 150000,
+      "basis": "configured tests/support/loadgen.rs request timeout; a client setting, not a measured failure boundary"
+    },
+    "queue_hold_max_ms": 90000,
+    "queue_hold_max_basis": "default configured queue_wait_ms",
+    "measured_steady_latency_ms": {
+      "p50": null,
+      "p95": null,
+      "p99": null,
+      "ttfb_p95": null,
+      "derived_upstream_ttfb_ms": null,
+      "max_ok_latency": null,
+      "sent": 0,
+      "ok": 0,
+      "client_errors": 0,
+      "other_errors": 0
+    }
+  },
+  "d3_retry_after": {
+    "honest_429_always_carries_retry_after": false,
+    "measured_client_429": {
+      "total": 0,
+      "with_retry_after": 0,
+      "values_ms": []
+    },
+    "measured_client_incident": {
+      "sent": 0,
+      "ok": 0,
+      "client_errors": 0,
+      "other_errors": 0
+    },
+    "honest_429_basis": "STALE TEMPLATE ONLY. No measurement claim.",
+    "upstream_attempt_never_precedes_retry_after_elapse": null,
+    "measured_min_post_429_emission_gap_ms": null,
+    "post_429_emission_oracle": {
+      "ordering": "same-bearer upstream attempt and first-429-body-emission causal sequence",
+      "post_emission_attempts": 0,
+      "post_emission_subcooldown_attempts": 0,
+      "post_emission_events": [],
+      "transport_acknowledgement_claimed": false
+    },
+    "measured_upstream_retry_after_ms": null,
+    "measured_client_retry_after_ms": null,
+    "measured_upstream_quiet_after_429_ms": null,
+    "deviation_note": "STALE TEMPLATE ONLY. No measurement claim.",
+    "upstream_attempt_rate_within_retry_after_budget": {
+      "holds": false,
+      "measured_attempts": 0,
+      "measured_window_ms": null,
+      "demand_slots": 0,
+      "cohort_sessions_ready_before_release": 0,
+      "cohort_first_requests_active_at_receipt": 0,
+      "cohort_first_requests_active_at_rate_close": 0,
+      "tail_witness_active_at_receipt": false,
+      "tail_witness_active_at_rate_close": false,
+      "client_futures_active_at_receipt": 0,
+      "client_futures_active_at_rate_close": 0,
+      "attempt_window_started_ms": null,
+      "attempt_window_closed_ms": null,
+      "release_burst_allowance": 0,
+      "honoring_ceiling": 0,
+      "no_cooldown_comparator": 0,
+      "continuous_tail_demand": {
+        "window_started_ms": null,
+        "witness_started_ms": null,
+        "witness_observed_through_ms": null,
+        "last_upstream_attempt_ms": null,
+        "last_upstream_attempt_causal_seq": null,
+        "last_429_response_emitted_ms": null,
+        "last_429_response_causal_seq": null,
+        "window_closed_ms": null,
+        "witness_was_one_shot_and_unfinished_at_close": false
+      },
+      "basis": "STALE TEMPLATE ONLY. No measurement claim."
+    },
+    "full_drain_conservation": {
+      "window_started_ms": null,
+      "window_closed_ms": null,
+      "measured_window_ms": null,
+      "measured_attempts": 0,
+      "response_429_body_emissions": 0,
+      "client_terminals": 0,
+      "client_429": 0,
+      "cohort_first_requests_active_at_close": 0,
+      "client_futures_active_at_close": 0,
+      "tail_terminal": {
+        "status": null,
+        "retry_after_ms": null
+      },
+      "basis": "STALE TEMPLATE ONLY. No measurement claim."
+    },
+    "client_honors_retry_after": {
+      "mock_closed_loop": "unknown — STALE TEMPLATE ONLY",
+      "claude_cli": "unknown — STALE TEMPLATE ONLY",
+      "codex_cli": "unknown — STALE TEMPLATE ONLY"
+    }
+  },
+  "d4_budget_day": {
+    "value": "UTC",
+    "resolved_by": "A2 implementation (Phase 6)"
+  },
+  "outstanding": [
+    {
+      "id": "D3-per-tier-separation",
+      "status": "[OPERATOR-GATED]",
+      "owner": "authenticated release smoke",
+      "summary": "mock fixture does not measure tier separation"
+    },
+    {
+      "id": "D3-real-cli-retry-after",
+      "status": "[OPERATOR-GATED]",
+      "owner": "authenticated release smoke",
+      "summary": "real Claude/Codex CLI behavior is not measured here"
+    },
+    {
+      "id": "D3-release-binary-parity",
+      "status": "attested-unmeasured",
+      "owner": "authenticated release smoke",
+      "summary": "three package release compilation profiles are schema-attested; release execution and non-loopback topology remain unmeasured"
+    }
+  ]
+}

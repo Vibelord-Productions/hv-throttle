@@ -1,0 +1,24 @@
+{
+  "_meta": {
+    "harness": "opencode",
+    "clientVersion": "1.2.27",
+    "capturedAt": "2026-08-14",
+    "method": "Ran the root TUI inside a scratch tmux server (tmux -L throttle-sr0-opencode) with isolated XDG dirs: 'opencode --session ses_ffeaa737cffeEfu7I1zYvLhy2P'; captured the pane, confirmed the session title, then exited via the /exit command. Zero model requests (pane showed 0 tokens / $0.00). 'opencode run --help' captured for the -s grammar without invoking run.",
+    "redactions": []
+  },
+  "hookEnv": {
+    "TMUX": true,
+    "TMUX_PANE": true
+  },
+  "argv": [
+    "opencode",
+    "--session",
+    "ses_ffeaa737cffeEfu7I1zYvLhy2P"
+  ],
+  "result": "PROVEN: the TUI opened the pre-created session - pane header showed the session title 'throttle-sr0-spike', footer showed 'OpenCode 1.2.27', context '0 tokens / $0.00 spent'. Typing /exit + Enter terminated the process cleanly (tmux session gone). The TUI bootstrapped its own embedded server against the same $XDG_DATA_HOME/opencode/opencode.db and re-loaded the drop-in plugin (second init line in the capture file).",
+  "flagGrammar": {
+    "rootTui": "opencode [project] --session/-s <id> | --continue/-c | --fork (fork requires --continue or --session)",
+    "run": "opencode run [message..] -s/--session <id> -c/--continue --fork --attach <url> (from 'opencode run --help'; not executed)",
+    "attach": "opencode attach <url> -s/--session <id> -c/--continue --fork -p/--password (present in 1.2.27 binary CLI table)"
+  }
+}

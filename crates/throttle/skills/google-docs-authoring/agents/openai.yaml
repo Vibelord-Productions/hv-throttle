@@ -1,0 +1,4 @@
+interface:
+  display_name: "Google Docs Authoring"
+  short_description: "Author a Google Doc from a workspace file"
+  default_prompt: "Use $google-docs-authoring to turn a workspace Markdown, DOCX or HTML file into a Google Doc and hand back its link."

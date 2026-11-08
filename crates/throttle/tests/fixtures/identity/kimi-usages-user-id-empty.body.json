@@ -1,0 +1,30 @@
+{
+      "user": {
+        "userId": "",
+        "region": "REGION_OVERSEA",
+        "membership": { "level": "LEVEL_STANDARD" },
+        "businessId": ""
+      },
+      "usage": {
+        "limit": "100", "used": "2", "remaining": "98",
+        "resetTime": "2026-07-30T19:39:04Z"
+      },
+      "limits": [
+        {
+          "window": { "duration": 300, "timeUnit": "TIME_UNIT_MINUTE" },
+          "detail": {
+            "limit": "100", "used": "1", "remaining": "99",
+            "resetTime": "2026-07-29T07:39:04Z"
+          }
+        }
+      ],
+      "parallel": {
+        "limit": "30",
+        "details": ["0801a6d4-9604-4acf-b181-9ca5257410dd",
+                    "4ac6c634-eecf-4600-a26b-35b8ea8778b4"]
+      },
+      "totalQuota": {},
+      "authentication": { "method": "METHOD_ACCESS_TOKEN", "scope": "FEATURE_CODING" },
+      "subType": "TYPE_PURCHASE",
+      "domain": "DOMAIN_NEXUS"
+    }

@@ -1,0 +1,46 @@
+{
+  "max_tokens": 8096,
+  "messages": [
+    {
+      "content": "hello",
+      "role": "user"
+    },
+    {
+      "content": "see",
+      "role": "user"
+    },
+    {
+      "content": "let me call",
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "{\"q\":\"x\"}",
+            "name": "fn"
+          },
+          "id": "tu",
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "content": "",
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "function": {
+            "arguments": "raw",
+            "name": "g"
+          },
+          "id": "tu2",
+          "type": "function"
+        }
+      ]
+    }
+  ],
+  "model": "m",
+  "stream": true,
+  "stream_options": {
+    "include_usage": true
+  }
+}
