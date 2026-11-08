@@ -19,15 +19,19 @@
 use serde_json::{Map, Value, json};
 
 use super::JSONRPC;
-use super::ids::{ConnectionId, Cursor, ItemId, RequestId, ThreadId, TurnId};
+use super::agent::{AgentCard, ConsequenceClass, Isolation};
+use super::ids::{AgentId, ConnectionId, Cursor, ItemId, RequestId, RunId, ThreadId, TurnId};
 use super::input::{
     BackgroundOwnerState, CancelReason, CloseMode, InboxDisposition, InputOwnership,
     OwnershipTransition,
 };
 use super::item::{
-    ActionId, ApprovalBody, AttemptOwner, BodyKind, ContentRef, ErrorBody, FileChangeBody, Item,
-    ItemBody, ItemKind, ItemUsage, McpCallOutcome, MessageBody, PagePart, ReasoningBody,
-    ReasoningOrigin, TableBody, TableRow, ToolBody,
+    ActionId, ApprovalBody, ArtifactBody, ArtifactState, AttemptOwner, BodyKind,
+    BranchSummaryBody, CheckpointBody, CheckpointReason, CompactionBody, CompactionReason,
+    ContentRef, ContextEditBody, ContextEditOp, ContextEditor, ErrorBody, FileChangeBody, Item,
+    ItemBody, ItemKind, ItemUsage, LabelBody, McpCallOutcome, MessageBody, OmissionBody,
+    OmissionReason, PagePart, PtyBlockBody, ReasoningBody, ReasoningOrigin, TableBody, TableRow,
+    ToolBody,
 };
 use super::method::{
     BranchScope, ConnectionCloseParams, ConnectionCloseResult, Event, EventPayload,
@@ -40,6 +44,7 @@ use super::method::{
     TurnResult, TurnStartParams, TurnSteerParams,
 };
 use super::outcome::TurnOutcome;
+use super::presentation::{KindDeclaration, Presentation, presentation};
 use super::request::{
     Answer, AnswerBody, AnswerOutcome, AnswerResult, ApprovalCommand, ApprovalFileChange,
     ApprovalPermissions, DecisionFields, DecisionIdentity, DecisionKind, ElicitationField,
@@ -49,6 +54,7 @@ use super::request::{
 use super::rpc::{ErrorData, ErrorResponse, JsonRpcTag, Notification, Request, Response, RpcError};
 use super::telemetry::TokenUsage;
 use super::thread::{Lineage, Thread, Turn};
+use super::workflow::{PlanBody, PlanStage, StageState, WorkflowStageBody};
 use crate::ident::{
     BoundedVec, Content, DIGEST_BYTES, Digest, Generation, Id, LIST_MAX, Label, Limit, Name,
     OPERATION_ID_BYTES, Opaque, OperationId, PAGE_MAX_ITEMS, PROMPT_OPTIONS_MAX, Revision,
@@ -174,7 +180,8 @@ pub fn document<T: WireDocument>() -> (String, Value) {
 /// Every exported document as `(file name, schema)`, in export order: the
 /// four frames, then the event, item, thread, turn, turn outcome, server
 /// request, answer and withdrawal documents, then the input disposition and
-/// decision identity documents. The frame documents embed every method's
+/// decision identity documents, then the agent card, workflow stage, plan
+/// and presentation documents. The frame documents embed every method's
 /// parameters and results, so a decoder generated from `rpc_request`
 /// decodes every method.
 pub fn documents() -> Vec<(String, Value)> {
@@ -193,7 +200,27 @@ pub fn documents() -> Vec<(String, Value)> {
         document::<Withdrawal>(),
         document::<InputDispositionView>(),
         document::<DecisionIdentity>(),
+        document::<AgentCard>(),
+        document::<WorkflowStageBody>(),
+        document::<PlanBody>(),
+        document::<Presentation>(),
     ]
+}
+
+/// The file name of an exported value: `<name>.json`.
+pub fn value_file_name(name: &str) -> String {
+    format!("{name}.json")
+}
+
+/// Every exported value as `(file name, value)`: the presentation
+/// declaration (PRD section 5B.22 rule 2), written beside its schema as
+/// `presentation.json`. The drift test and the export digest cover it.
+pub fn values() -> Vec<(String, Value)> {
+    let presentation = match serde_json::to_value(presentation()) {
+        Ok(value) => value,
+        Err(error) => unreachable!("the presentation declaration has no map keys: {error}"),
+    };
+    vec![(value_file_name(Presentation::NAME), presentation)]
 }
 
 /// The schema of the document named `name` (a file stem or a file name).
@@ -348,6 +375,8 @@ transparent!(
     ItemId => Id,
     RequestId => Id,
     ConnectionId => Id,
+    AgentId => Id,
+    RunId => Id,
     Cursor => Opaque,
 );
 
@@ -395,6 +424,15 @@ wire_enum_schemas!(
     OptionRole,
     PageDirection,
     BranchScope,
+    ConsequenceClass,
+    Isolation,
+    StageState,
+    CheckpointReason,
+    CompactionReason,
+    ContextEditOp,
+    ContextEditor,
+    OmissionReason,
+    ArtifactState,
 );
 
 macro_rules! document {
@@ -423,6 +461,10 @@ document!(
     Withdrawal => "withdrawal", "Withdrawal";
     InputDispositionView => "input_disposition", "Input disposition";
     DecisionIdentity => "decision_identity", "Decision identity";
+    AgentCard => "agent_card", "Agent card";
+    WorkflowStageBody => "workflow_stage", "Workflow stage";
+    PlanBody => "plan", "Plan card";
+    Presentation => "presentation", "Presentation declaration";
 );
 
 // Model.
@@ -472,6 +514,17 @@ impl WireSchema for ItemBody {
                 (ItemKind::FileChange.wire(), FileChangeBody::schema()),
                 (ItemKind::Approval.wire(), ApprovalBody::schema()),
                 (ItemKind::Error.wire(), ErrorBody::schema()),
+                (ItemKind::PtyBlock.wire(), PtyBlockBody::schema()),
+                (ItemKind::Agent.wire(), AgentCard::schema()),
+                (ItemKind::WorkflowStage.wire(), WorkflowStageBody::schema()),
+                (ItemKind::Plan.wire(), PlanBody::schema()),
+                (ItemKind::Checkpoint.wire(), CheckpointBody::schema()),
+                (ItemKind::Compaction.wire(), CompactionBody::schema()),
+                (ItemKind::ContextEdit.wire(), ContextEditBody::schema()),
+                (ItemKind::Label.wire(), LabelBody::schema()),
+                (ItemKind::BranchSummary.wire(), BranchSummaryBody::schema()),
+                (ItemKind::Omission.wire(), OmissionBody::schema()),
+                (ItemKind::Artifact.wire(), ArtifactBody::schema()),
             ],
         )
     }
@@ -605,6 +658,213 @@ impl WireSchema for ErrorBody {
         object(vec![
             required::<Name>("code"),
             required::<ShortText>("message"),
+        ])
+    }
+}
+
+impl WireSchema for PtyBlockBody {
+    fn schema() -> Value {
+        object(vec![
+            required::<Label>("command"),
+            required_nullable::<Label>("cwd"),
+            required::<Id>("shell_session"),
+            required::<BackgroundOwnerState>("owner_state"),
+            required_nullable::<i64>("exit_code"),
+            required_nullable::<u64>("duration_ms"),
+            required_nullable::<u32>("cols"),
+            required_nullable::<u32>("rows"),
+            required::<bool>("background"),
+            required_nullable::<Id>("monitor"),
+            required_nullable::<ContentRef>("ansi"),
+            required::<Name>("to_context"),
+        ])
+    }
+}
+
+impl WireSchema for AgentCard {
+    fn schema() -> Value {
+        object(vec![
+            required::<AgentId>("agent"),
+            required::<ThreadId>("parent_thread"),
+            required_nullable::<ThreadId>("thread"),
+            required::<Name>("role"),
+            required::<ConsequenceClass>("consequence"),
+            required_nullable::<Name>("task_class"),
+            required::<crate::model::Engine>("engine"),
+            required_nullable::<ModelRef>("requested_model"),
+            required_nullable::<ModelRef>("served_model"),
+            required::<Isolation>("isolation"),
+            required_nullable::<u64>("budget_tokens"),
+            required::<BackgroundOwnerState>("owner_state"),
+            required::<u64>("started_at_unix_ms"),
+            required_nullable::<u64>("completed_at_unix_ms"),
+            required_nullable::<ItemId>("completion"),
+            required_nullable::<ShortText>("rationale"),
+            required::<u32>("attempts"),
+        ])
+    }
+}
+
+impl WireSchema for WorkflowStageBody {
+    fn schema() -> Value {
+        object(vec![
+            required::<RunId>("run"),
+            required::<u64>("ordinal"),
+            required::<Label>("name"),
+            required::<ConsequenceClass>("consequence"),
+            required_nullable::<Name>("task_class"),
+            required_nullable::<Name>("role"),
+            required_nullable::<ModelRef>("candidate"),
+            required::<StageState>("state"),
+            required::<BoundedVec<u64, LIST_MAX>>("prerequisites"),
+            required_nullable::<Label>("verifier"),
+            required_nullable::<Id>("receipt"),
+            required_nullable::<ShortText>("reasoning_digest"),
+            required_nullable::<AgentId>("agent"),
+        ])
+    }
+}
+
+impl WireSchema for PlanBody {
+    fn schema() -> Value {
+        object(vec![
+            required_nullable::<RunId>("run"),
+            required::<Revision>("revision"),
+            required::<ShortText>("goal"),
+            required_nullable::<u64>("estimate_low_turns"),
+            required_nullable::<u64>("estimate_high_turns"),
+            required_nullable::<Name>("confidence"),
+            required::<BoundedVec<PlanStage, PAGE_MAX_ITEMS>>("stages"),
+            required::<BoundedVec<Label, LIST_MAX>>("alternatives"),
+            required::<BoundedVec<ShortText, LIST_MAX>>("risks"),
+            required_nullable::<Label>("script_path"),
+        ])
+    }
+}
+
+impl WireSchema for PlanStage {
+    fn schema() -> Value {
+        object(vec![
+            required::<u64>("ordinal"),
+            required::<Label>("name"),
+            required::<ConsequenceClass>("consequence"),
+            required_nullable::<ModelRef>("candidate"),
+            required_nullable::<ShortText>("receipt_reason"),
+            required::<BoundedVec<ModelRef, LIST_MAX>>("rejected"),
+        ])
+    }
+}
+
+impl WireSchema for CheckpointBody {
+    fn schema() -> Value {
+        object(vec![
+            required::<CheckpointReason>("reason"),
+            required_nullable::<Digest>("snapshot"),
+            required::<ItemId>("head"),
+        ])
+    }
+}
+
+impl WireSchema for CompactionBody {
+    fn schema() -> Value {
+        object(vec![
+            required::<CompactionReason>("reason"),
+            required::<ItemId>("supersedes_from"),
+            required::<ItemId>("supersedes_to"),
+            required::<ContentRef>("summary"),
+            required::<BoundedVec<ItemId, LIST_MAX>>("ledger"),
+            required_nullable::<u64>("tokens_before"),
+            required_nullable::<u64>("tokens_after"),
+            required_nullable::<ModelRef>("served_model"),
+        ])
+    }
+}
+
+impl WireSchema for ContextEditBody {
+    fn schema() -> Value {
+        object(vec![
+            required::<ItemId>("target"),
+            required::<ContextEditOp>("op"),
+            required::<ContextEditor>("proposed_by"),
+            required_nullable::<RequestId>("approval"),
+            required_nullable::<ContentRef>("replacement"),
+            required_nullable::<u64>("cache_cost_tokens"),
+            required_nullable::<u64>("saving_tokens"),
+        ])
+    }
+}
+
+impl WireSchema for LabelBody {
+    fn schema() -> Value {
+        object(vec![
+            required::<ItemId>("target"),
+            required::<Label>("label"),
+        ])
+    }
+}
+
+impl WireSchema for BranchSummaryBody {
+    fn schema() -> Value {
+        object(vec![
+            required::<ItemId>("left_head"),
+            required::<ItemId>("entered_head"),
+            required::<ContentRef>("summary"),
+            required::<BoundedVec<Label, LIST_MAX>>("files_read"),
+            required::<BoundedVec<Label, LIST_MAX>>("files_changed"),
+        ])
+    }
+}
+
+impl WireSchema for OmissionBody {
+    fn schema() -> Value {
+        object(vec![
+            required::<BoundedVec<ItemId, LIST_MAX>>("omitted"),
+            required::<OmissionReason>("reason"),
+            required_nullable::<ModelRef>("from_model"),
+            required_nullable::<ModelRef>("to_model"),
+            required::<Name>("lowered_to"),
+        ])
+    }
+}
+
+impl WireSchema for ArtifactBody {
+    fn schema() -> Value {
+        object(vec![
+            required::<Id>("handle"),
+            required::<ArtifactState>("state"),
+            required_nullable::<Label>("path"),
+            required_nullable::<Name>("mime_class"),
+            required_nullable::<u64>("bytes"),
+            required_nullable::<Digest>("digest"),
+            required_nullable::<ItemId>("source"),
+            required_nullable::<i64>("exit_code"),
+            required_nullable::<ContentRef>("content"),
+        ])
+    }
+}
+
+// The presentation declaration.
+
+impl WireSchema for Presentation {
+    fn schema() -> Value {
+        object(vec![
+            required::<Name>("protocol"),
+            required::<u32>("version"),
+            required::<BoundedVec<KindDeclaration, LIST_MAX>>("kinds"),
+        ])
+    }
+}
+
+impl WireSchema for KindDeclaration {
+    fn schema() -> Value {
+        object(vec![
+            required::<ItemKind>("kind"),
+            required::<Name>("compact"),
+            required::<BoundedVec<BodyKind, LIST_MAX>>("body_kinds"),
+            required::<BoundedVec<super::item::ItemStatus, LIST_MAX>>("statuses"),
+            required::<bool>("risk_flags"),
+            required::<BoundedVec<ActionId, LIST_MAX>>("actions"),
+            required::<BoundedVec<PagePart, LIST_MAX>>("pageable"),
         ])
     }
 }

@@ -4,9 +4,12 @@
 //! A thread holds turns and a turn holds items. Items form a tree: each
 //! records its parent. Every item records its engine, its requested and
 //! served model reference, the request class of the call that produced it,
-//! its observed token usage and its timing (PRD RKT-RT-7, section 5B.6). The
-//! item kinds here are message, reasoning, tool, file change, approval and
-//! error.
+//! its observed token usage and its timing (PRD RKT-RT-7, section 5B.6).
+//! There are seventeen item kinds (PRD section 5B.6, section 5B.22 rule 2):
+//! message, reasoning, tool, file change, approval and error; an inline
+//! terminal block; a delegated agent's card, a workflow stage and a plan
+//! card; and the context tree's checkpoint, compaction, context edit, label,
+//! branch summary, reasoning omission and durable artifact handle.
 //!
 //! Large content lives in the engine and is read in pages (section 5B.22
 //! rule 4). [`BodyKind`] names the expandable body kinds of rule 2,
@@ -16,9 +19,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::agent::AgentCard;
 use super::ids::{ItemId, RequestId, ThreadId, TurnId};
+use super::input::BackgroundOwnerState;
 use super::request::{DecisionKind, OptionRole};
 use super::telemetry::TokenUsage;
+use super::workflow::{PlanBody, WorkflowStageBody};
 use crate::ident::{
     BoundedVec, Content, Digest, Generation, Id, LIST_MAX, Label, Name, OperationId, Revision,
     ShortText, TABLE_COLUMNS_MAX,
@@ -35,6 +41,92 @@ pub const ACTION_ITEM_EXPAND: &str = "item.expand";
 pub const ACTION_ITEM_COPY: &str = "item.copy";
 /// Answer the server request an approval item shows. Offered on approvals.
 pub const ACTION_APPROVAL_ANSWER: &str = "approval.answer";
+/// Edit a past item and continue from the edit (PRD RKT-CM-11).
+pub const ACTION_ITEM_EDIT: &str = "item.edit";
+/// Restore the workspace and the thread to an item (PRD RKT-CM-11).
+pub const ACTION_ITEM_RESTORE: &str = "item.restore";
+/// Fork a new thread at an item (PRD RKT-CM-11, section 5B.19 "Forks").
+pub const ACTION_ITEM_FORK_HERE: &str = "item.fork_here";
+/// Label an item (PRD RKT-CM-11).
+pub const ACTION_ITEM_LABEL: &str = "item.label";
+/// Leave an item out of model context; the original stays (PRD RKT-CM-10).
+pub const ACTION_CONTEXT_OMIT: &str = "context.omit";
+/// Replace an item in model context; the original stays (PRD RKT-CM-10).
+pub const ACTION_CONTEXT_REPLACE: &str = "context.replace";
+/// Pin an item in model context (PRD RKT-CM-10).
+pub const ACTION_CONTEXT_PIN: &str = "context.pin";
+/// Undo a context edit (PRD RKT-CM-10).
+pub const ACTION_CONTEXT_RESTORE: &str = "context.restore";
+/// Open a durable artifact handle (PRD RKT-CE-6, level 3 of the tool output
+/// ladder).
+pub const ACTION_ARTIFACT_OPEN: &str = "artifact.open";
+/// Focus an inline terminal block (PRD RKT-TL-6; section 5B.22 rule 9).
+pub const ACTION_PTY_FOCUS: &str = "pty.focus";
+/// Detach from a focused terminal block.
+pub const ACTION_PTY_DETACH: &str = "pty.detach";
+/// Send a running command to the background with a monitor.
+pub const ACTION_PTY_BACKGROUND: &str = "pty.background";
+/// Reattach to a background command.
+pub const ACTION_PTY_REATTACH: &str = "pty.reattach";
+/// Open a terminal block in its own tile, where a host offers one.
+pub const ACTION_PTY_OPEN_TILE: &str = "pty.open_tile";
+/// Open a delegated agent's own thread (PRD RKT-UC-9).
+pub const ACTION_AGENT_OPEN: &str = "agent.open";
+/// Send a delegated agent a message.
+pub const ACTION_AGENT_SEND: &str = "agent.send";
+/// Wait for a delegated agent to settle.
+pub const ACTION_AGENT_WAIT: &str = "agent.wait";
+/// Interrupt a delegated agent.
+pub const ACTION_AGENT_INTERRUPT: &str = "agent.interrupt";
+/// Resume a workflow run.
+pub const ACTION_WORKFLOW_RESUME: &str = "workflow.resume";
+/// Cancel a workflow run.
+pub const ACTION_WORKFLOW_CANCEL: &str = "workflow.cancel";
+/// Save a workflow run's script.
+pub const ACTION_WORKFLOW_SAVE: &str = "workflow.save";
+/// Run a plan card (its Enter; Rocket! plan, "Present").
+pub const ACTION_PLAN_RUN: &str = "plan.run";
+/// Edit a plan card (its `e`).
+pub const ACTION_PLAN_EDIT: &str = "plan.edit";
+/// Save a plan card's script (its `s`).
+pub const ACTION_PLAN_SAVE: &str = "plan.save";
+/// Dismiss a plan card (its Esc).
+pub const ACTION_PLAN_DISMISS: &str = "plan.dismiss";
+/// Expand a reasoning digest to its full text (PRD RKT-CM-6).
+pub const ACTION_REASONING_EXPAND: &str = "reasoning.expand";
+
+/// Every action id, sorted. An item offers only ids from this list.
+pub const ACTION_IDS: &[&str] = &[
+    ACTION_AGENT_INTERRUPT,
+    ACTION_AGENT_OPEN,
+    ACTION_AGENT_SEND,
+    ACTION_AGENT_WAIT,
+    ACTION_APPROVAL_ANSWER,
+    ACTION_ARTIFACT_OPEN,
+    ACTION_CONTEXT_OMIT,
+    ACTION_CONTEXT_PIN,
+    ACTION_CONTEXT_REPLACE,
+    ACTION_CONTEXT_RESTORE,
+    ACTION_ITEM_COPY,
+    ACTION_ITEM_EDIT,
+    ACTION_ITEM_EXPAND,
+    ACTION_ITEM_FORK_HERE,
+    ACTION_ITEM_LABEL,
+    ACTION_ITEM_RESTORE,
+    ACTION_PLAN_DISMISS,
+    ACTION_PLAN_EDIT,
+    ACTION_PLAN_RUN,
+    ACTION_PLAN_SAVE,
+    ACTION_PTY_BACKGROUND,
+    ACTION_PTY_DETACH,
+    ACTION_PTY_FOCUS,
+    ACTION_PTY_OPEN_TILE,
+    ACTION_PTY_REATTACH,
+    ACTION_REASONING_EXPAND,
+    ACTION_WORKFLOW_CANCEL,
+    ACTION_WORKFLOW_RESUME,
+    ACTION_WORKFLOW_SAVE,
+];
 
 wire_enum! {
     /// An item's lifecycle status. Each status is shown as a glyph and a
@@ -94,6 +186,28 @@ wire_enum! {
         Approval = "approval",
         /// An error.
         Error = "error",
+        /// An inline terminal block on the thread's persistent shell.
+        PtyBlock = "pty_block",
+        /// A delegated agent's card.
+        Agent = "agent",
+        /// A workflow stage.
+        WorkflowStage = "workflow_stage",
+        /// A plan card.
+        Plan = "plan",
+        /// A rewind point.
+        Checkpoint = "checkpoint",
+        /// A compaction of a span of the active path.
+        Compaction = "compaction",
+        /// An edit of model context.
+        ContextEdit = "context_edit",
+        /// A label on an item.
+        Label = "label",
+        /// The summary of a branch that was left.
+        BranchSummary = "branch_summary",
+        /// Opaque reasoning left out of a call, and why.
+        Omission = "omission",
+        /// A durable handle to a spill or an artifact.
+        Artifact = "artifact",
     }
 }
 
@@ -273,6 +387,28 @@ pub enum ItemBody {
     Approval(ApprovalBody),
     /// An error.
     Error(ErrorBody),
+    /// An inline terminal block.
+    PtyBlock(PtyBlockBody),
+    /// A delegated agent's card.
+    Agent(AgentCard),
+    /// A workflow stage.
+    WorkflowStage(WorkflowStageBody),
+    /// A plan card.
+    Plan(PlanBody),
+    /// A rewind point.
+    Checkpoint(CheckpointBody),
+    /// A compaction.
+    Compaction(CompactionBody),
+    /// A context edit.
+    ContextEdit(ContextEditBody),
+    /// A label.
+    Label(LabelBody),
+    /// A branch summary.
+    BranchSummary(BranchSummaryBody),
+    /// A reasoning omission.
+    Omission(OmissionBody),
+    /// An artifact handle.
+    Artifact(ArtifactBody),
 }
 
 impl ItemBody {
@@ -285,6 +421,17 @@ impl ItemBody {
             ItemBody::FileChange(_) => ItemKind::FileChange,
             ItemBody::Approval(_) => ItemKind::Approval,
             ItemBody::Error(_) => ItemKind::Error,
+            ItemBody::PtyBlock(_) => ItemKind::PtyBlock,
+            ItemBody::Agent(_) => ItemKind::Agent,
+            ItemBody::WorkflowStage(_) => ItemKind::WorkflowStage,
+            ItemBody::Plan(_) => ItemKind::Plan,
+            ItemBody::Checkpoint(_) => ItemKind::Checkpoint,
+            ItemBody::Compaction(_) => ItemKind::Compaction,
+            ItemBody::ContextEdit(_) => ItemKind::ContextEdit,
+            ItemBody::Label(_) => ItemKind::Label,
+            ItemBody::BranchSummary(_) => ItemKind::BranchSummary,
+            ItemBody::Omission(_) => ItemKind::Omission,
+            ItemBody::Artifact(_) => ItemKind::Artifact,
         }
     }
 }
@@ -453,7 +600,10 @@ wire_enum! {
         Markdown = "markdown",
         /// A diff, read in pages.
         DiffRef = "diff_ref",
-        /// Terminal output with its ANSI styling, read in pages.
+        /// Terminal output, read in pages. Its chunks are text in the lanes2
+        /// `text` alphabet, which refuses control characters, so raw escape
+        /// sequences never cross; how terminal styling crosses is open with
+        /// the lanes2 subset owner.
         AnsiRef = "ansi_ref",
         /// A table.
         Table = "table",
@@ -732,4 +882,276 @@ impl TryFrom<TableBodyWire> for TableBody {
             rest: wire.rest,
         })
     }
+}
+
+/// An inline terminal block (PRD RKT-TL-6; section 5B.22 rule 9): a command
+/// on the thread's persistent `$SHELL` session. Its bytes never cross inline
+/// beyond the first chunk; they are an `ansi_ref` read in pages.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PtyBlockBody {
+    /// The command line.
+    pub command: Label,
+    /// Where it runs.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub cwd: Option<Label>,
+    /// The thread's persistent shell session.
+    pub shell_session: Id,
+    /// `running` while the command runs; `completed`, `stopped`,
+    /// `abandoned` or `unknown` after (contract value
+    /// `background.owner_state`, PRD RKT-RT-14).
+    pub owner_state: BackgroundOwnerState,
+    /// The exit code, once it exited.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub exit_code: Option<i64>,
+    /// How long it ran, in milliseconds.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub duration_ms: Option<u64>,
+    /// The terminal's columns at start; `None` before the PTY opened.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub cols: Option<u32>,
+    /// The terminal's rows at start; `None` before the PTY opened.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub rows: Option<u32>,
+    /// Whether it was sent to the background with a monitor.
+    pub background: bool,
+    /// The monitor's id, when it runs in the background.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub monitor: Option<Id>,
+    /// Its output with ANSI styling: an `ansi_ref` read as part `ansi`.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub ansi: Option<ContentRef>,
+    /// The effective value of the setting `shell.output_to_context`
+    /// (`none`, `summary` or `full`), read at run time.
+    pub to_context: Name,
+}
+
+wire_enum! {
+    /// Why a checkpoint was taken (PRD RKT-RT-7, section 5B.6
+    /// "Snapshots"). Proposed words, owner Rocket!.
+    pub enum CheckpointReason {
+        /// At the start of a turn.
+        TurnStart = "turn_start",
+        /// At the end of a turn.
+        TurnEnd = "turn_end",
+        /// On request.
+        Manual = "manual",
+        /// Before a rewind.
+        Rewind = "rewind",
+    }
+}
+
+/// A rewind point: a per-turn snapshot of the workspace tree (PRD section
+/// 5B.6).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckpointBody {
+    /// Why it was taken.
+    pub reason: CheckpointReason,
+    /// The tree digest in Rocket!'s own object store; `None` when no
+    /// snapshot was taken.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub snapshot: Option<Digest>,
+    /// The item that was the head of the branch at the checkpoint.
+    pub head: ItemId,
+}
+
+wire_enum! {
+    /// Why a compaction ran (PRD RKT-CM-3).
+    pub enum CompactionReason {
+        /// The context passed its threshold.
+        Threshold = "threshold",
+        /// On request (`/compact`).
+        Manual = "manual",
+        /// Compact and retry after a context overflow.
+        Overflow = "overflow",
+    }
+}
+
+/// A compaction: a branch whose head supersedes a span of the active path
+/// (PRD RKT-RT-7, RKT-CM-3). The span stays in history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompactionBody {
+    /// Why it ran.
+    pub reason: CompactionReason,
+    /// The first item of the superseded span.
+    pub supersedes_from: ItemId,
+    /// The last item of the superseded span, inclusive.
+    pub supersedes_to: ItemId,
+    /// The summary: a `markdown` reference read as part `summary`.
+    pub summary: ContentRef,
+    /// The reasoning-ledger items kept beside the summary (PRD section
+    /// 5B.19).
+    pub ledger: BoundedVec<ItemId, LIST_MAX>,
+    /// The span's size before, in tokens; `None` when unknown.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub tokens_before: Option<u64>,
+    /// The summary's size after, in tokens; `None` when unknown.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub tokens_after: Option<u64>,
+    /// The model Throttle reports served the compaction call.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub served_model: Option<ModelRef>,
+}
+
+wire_enum! {
+    /// What a context edit does (PRD RKT-CM-10). Every edit is appended; the
+    /// original item stays in the log.
+    pub enum ContextEditOp {
+        /// Leave the item out of model context.
+        Omit = "omit",
+        /// Put a replacement in its place.
+        Replace = "replace",
+        /// Keep it in context through compaction.
+        Pin = "pin",
+        /// Undo an earlier edit.
+        Restore = "restore",
+    }
+}
+
+wire_enum! {
+    /// Who proposed a context edit (PRD RKT-CM-10).
+    pub enum ContextEditor {
+        /// The person driving the thread.
+        You = "you",
+        /// The agent; applied only on approval.
+        Agent = "agent",
+    }
+}
+
+/// An edit of model context (PRD RKT-CM-10).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextEditBody {
+    /// The item edited.
+    pub target: ItemId,
+    /// What the edit does.
+    pub op: ContextEditOp,
+    /// Who proposed it.
+    pub proposed_by: ContextEditor,
+    /// The approval an agent's proposal waits on.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub approval: Option<RequestId>,
+    /// For `replace` only, the replacement: a `markdown` reference read as
+    /// part `replacement`.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub replacement: Option<ContentRef>,
+    /// What the edit costs in prompt-cache tokens, from the manifest and the
+    /// last cache decision receipt; `None` when Throttle reported nothing.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub cache_cost_tokens: Option<u64>,
+    /// The context tokens it saves; `None` when unknown.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub saving_tokens: Option<u64>,
+}
+
+/// A label on an item (PRD RKT-CM-11).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LabelBody {
+    /// The item labelled.
+    pub target: ItemId,
+    /// The label.
+    pub label: Label,
+}
+
+/// The summary of a branch that was left (PRD RKT-CM-11).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BranchSummaryBody {
+    /// The head of the branch left.
+    pub left_head: ItemId,
+    /// The head of the branch entered.
+    pub entered_head: ItemId,
+    /// The summary: a `markdown` reference read as part `summary`.
+    pub summary: ContentRef,
+    /// The files the left branch read.
+    pub files_read: BoundedVec<Label, LIST_MAX>,
+    /// The files the left branch changed.
+    pub files_changed: BoundedVec<Label, LIST_MAX>,
+}
+
+wire_enum! {
+    /// Why opaque reasoning was left out of a call (PRD section 5B.19,
+    /// RKT-CM-6).
+    pub enum OmissionReason {
+        /// Throttle's reasoning scope changed.
+        ReasoningScopeChanged = "reasoning_scope_changed",
+        /// The model changed.
+        ModelChanged = "model_changed",
+        /// The engine changed.
+        EngineChanged = "engine_changed",
+        /// The setting `reasoning.carry_over` lowered what is carried.
+        CarryOver = "carry_over",
+    }
+}
+
+/// Opaque reasoning left out of a call, and why (PRD section 5B.19,
+/// RKT-CM-6). The omitted items stay in the log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OmissionBody {
+    /// The reasoning items left out.
+    pub omitted: BoundedVec<ItemId, LIST_MAX>,
+    /// Why.
+    pub reason: OmissionReason,
+    /// The model before the change.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub from_model: Option<ModelRef>,
+    /// The model after the change.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub to_model: Option<ModelRef>,
+    /// The effective value of the setting `reasoning.carry_over` (`none`,
+    /// `summary` or `full`), read at run time.
+    pub lowered_to: Name,
+}
+
+wire_enum! {
+    /// The state of an artifact: the contract value `artifact.state` (PRD
+    /// RKT-CE-6).
+    pub enum ArtifactState {
+        /// Saved and unchanged.
+        Committed = "committed",
+        /// Not saved; the exit status survives.
+        Unsaved = "unsaved",
+        /// Gone.
+        Missing = "missing",
+        /// Changed since it was saved.
+        Altered = "altered",
+    }
+}
+
+/// A durable handle to a spill or an artifact (PRD RKT-CE-6, "Durable
+/// handles").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactBody {
+    /// The handle.
+    pub handle: Id,
+    /// Its state.
+    pub state: ArtifactState,
+    /// Where it is saved.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub path: Option<Label>,
+    /// Its content class, such as `text` or `image`.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub mime_class: Option<Name>,
+    /// Its size, in bytes.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub bytes: Option<u64>,
+    /// Its SHA-256.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub digest: Option<Digest>,
+    /// The tool item whose output it holds.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub source: Option<ItemId>,
+    /// The exit code of that tool, kept on `unsaved` so the exit status
+    /// survives.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub exit_code: Option<i64>,
+    /// Its content, read as part `content`: a `markdown`, `ansi_ref` or
+    /// `table` reference; `None` when it is missing.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub content: Option<ContentRef>,
 }

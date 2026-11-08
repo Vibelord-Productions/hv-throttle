@@ -13,9 +13,12 @@
 //! `approval/permissions`, `input/request`, `mcp/elicitation`) and streams
 //! the item log as `event` notifications. Every item carries its engine,
 //! requested and served model reference, request class, usage, timing and
-//! parent (PRD RKT-RT-7, section 5B.6). The types define the wire; the
-//! engine serves only the methods its cut implements, and every other
-//! method is refused `METHOD_NOT_FOUND`.
+//! parent (PRD RKT-RT-7, section 5B.6). There are seventeen item kinds,
+//! and [`presentation`](mod@presentation) declares each kind's compact
+//! form, body kinds, statuses, risk flags, action ids and pageable content
+//! (PRD section 5B.22 rule 2). The types define the wire; the engine serves
+//! only the methods its cut implements, and every other method is refused
+//! `METHOD_NOT_FOUND`.
 //!
 //! Every message is at most the negotiated body bound, which the caller
 //! passes to [`codec::decode`] and [`codec::encode`]; this module holds no
@@ -29,12 +32,14 @@
 //! maps), and [`registration`] builds the `lanes.conversation-protocols/1`
 //! row with the export's digest (HC-3 item 3).
 
+pub mod agent;
 pub mod codec;
 pub mod ids;
 pub mod input;
 pub mod item;
 pub mod method;
 pub mod outcome;
+pub mod presentation;
 pub mod registration;
 pub mod request;
 pub mod rpc;
@@ -42,18 +47,22 @@ pub mod schema;
 mod strict;
 pub mod telemetry;
 pub mod thread;
+pub mod workflow;
 
 pub use crate::ident::*;
 pub use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, RiskFlag, WireEnum};
+pub use agent::*;
 pub use ids::*;
 pub use input::*;
 pub use item::*;
 pub use method::*;
 pub use outcome::*;
+pub use presentation::*;
 pub use request::*;
 pub use rpc::*;
 pub use telemetry::*;
 pub use thread::*;
+pub use workflow::*;
 
 /// The registered protocol id (harness model HC-3 item 3; PRD section 5B.12).
 pub const PROTOCOL_ID: &str = "rocket.app";

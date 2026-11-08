@@ -212,6 +212,15 @@ fn every_wire_enum_agrees_with_serde_and_its_schema() {
     wire_enum_agrees::<OptionRole>();
     wire_enum_agrees::<PageDirection>();
     wire_enum_agrees::<BranchScope>();
+    wire_enum_agrees::<ConsequenceClass>();
+    wire_enum_agrees::<Isolation>();
+    wire_enum_agrees::<StageState>();
+    wire_enum_agrees::<CheckpointReason>();
+    wire_enum_agrees::<CompactionReason>();
+    wire_enum_agrees::<ContextEditOp>();
+    wire_enum_agrees::<ContextEditor>();
+    wire_enum_agrees::<OmissionReason>();
+    wire_enum_agrees::<ArtifactState>();
 }
 
 fn wires<E: WireEnum>() -> Vec<&'static str> {
@@ -573,6 +582,28 @@ fn instances() -> Vec<(String, &'static str, Value)> {
             serde_json::to_value(view).expect("view"),
         ));
     }
+    for state in BackgroundOwnerState::ALL {
+        out.push((
+            format!("agent card {state}"),
+            "agent_card",
+            serde_json::to_value(common::agent_card(*state)).expect("card"),
+        ));
+    }
+    out.push((
+        "workflow stage".to_owned(),
+        "workflow_stage",
+        serde_json::to_value(common::workflow_stage_body()).expect("stage"),
+    ));
+    out.push((
+        "plan".to_owned(),
+        "plan",
+        serde_json::to_value(common::plan_body()).expect("plan"),
+    ));
+    out.push((
+        "presentation".to_owned(),
+        "presentation",
+        serde_json::to_value(presentation()).expect("presentation"),
+    ));
     out
 }
 

@@ -106,7 +106,7 @@ fn ownership_words_and_transitions_are_the_registry_values() {
 }
 
 #[test]
-fn owner_state_attempt_owner_and_mcp_outcome_are_the_registry_values() {
+fn owner_state_attempt_owner_mcp_outcome_class_and_artifact_state_are_the_registry_values() {
     let registry = registry();
     assert_eq!(
         wires::<BackgroundOwnerState>(),
@@ -127,6 +127,14 @@ fn owner_state_attempt_owner_and_mcp_outcome_are_the_registry_values() {
     assert_eq!(
         wires::<RequestClass>(),
         words(&registry, "request_class", "values")
+    );
+    assert_eq!(
+        wires::<ConsequenceClass>(),
+        words(&registry, "consequence_class", "values")
+    );
+    assert_eq!(
+        wires::<ArtifactState>(),
+        words(&registry, "artifact.state", "values")
     );
 }
 

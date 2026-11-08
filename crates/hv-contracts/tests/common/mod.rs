@@ -187,25 +187,37 @@ pub fn usage() -> ItemUsage {
     }
 }
 
-fn actions(kind: ItemKind) -> BoundedVec<ActionId, LIST_MAX> {
-    if kind == ItemKind::Approval {
-        names(&[ACTION_ITEM_EXPAND, ACTION_ITEM_COPY, ACTION_APPROVAL_ANSWER])
-    } else {
-        names(&[ACTION_ITEM_EXPAND, ACTION_ITEM_COPY])
+/// The action ids the presentation declaration offers for `kind`: every
+/// fixture item offers exactly those.
+pub fn actions(kind: ItemKind) -> BoundedVec<ActionId, LIST_MAX> {
+    presentation()
+        .declaration(kind)
+        .expect("every kind is declared")
+        .actions
+        .clone()
+}
+
+/// The request class of the call that produced an item of this body; `None`
+/// for items no model produced.
+fn produced_by(body: &ItemBody) -> Option<RequestClass> {
+    match body {
+        ItemBody::Reasoning(_)
+        | ItemBody::Tool(_)
+        | ItemBody::FileChange(_)
+        | ItemBody::Message(MessageBody {
+            role: MessageRole::Assistant,
+            ..
+        }) => Some(RequestClass::Main),
+        ItemBody::Agent(_) => Some(RequestClass::Subagent),
+        ItemBody::Compaction(_) => Some(RequestClass::Compaction),
+        ItemBody::Plan(_) => Some(RequestClass::Workflow),
+        _ => None,
     }
 }
 
 pub fn item(n: u32, status: ItemStatus, body: ItemBody) -> Item {
-    let produced_by_model = matches!(
-        &body,
-        ItemBody::Reasoning(_)
-            | ItemBody::Tool(_)
-            | ItemBody::FileChange(_)
-            | ItemBody::Message(MessageBody {
-                role: MessageRole::Assistant,
-                ..
-            })
-    );
+    let request_class = produced_by(&body);
+    let produced_by_model = request_class.is_some();
     Item {
         id: item_id(n),
         thread: thread_id(),
@@ -214,7 +226,7 @@ pub fn item(n: u32, status: ItemStatus, body: ItemBody) -> Item {
         engine: Engine::Native,
         requested_model: produced_by_model.then(model),
         served_model: (produced_by_model && status.is_terminal()).then(model),
-        request_class: produced_by_model.then_some(RequestClass::Main),
+        request_class,
         usage: (produced_by_model && status.is_terminal()).then(usage),
         started_at_unix_ms: T0 + u64::from(n) * 100,
         completed_at_unix_ms: status.is_terminal().then_some(T0 + u64::from(n) * 100 + 50),
@@ -357,6 +369,218 @@ pub fn error_item() -> ItemBody {
     })
 }
 
+/// A digest fixture: `sha256:` and 64 hex digits of `nibble`.
+pub fn digest(nibble: char) -> Digest {
+    Digest::new(&format!("sha256:{}", nibble.to_string().repeat(64))).expect("fixture digest")
+}
+
+pub fn agent_id() -> AgentId {
+    AgentId(id("agent-1"))
+}
+
+pub fn run_id() -> RunId {
+    RunId(id("run-1"))
+}
+
+/// An inline terminal block that exited 0, its ANSI output by reference.
+pub fn pty_block() -> ItemBody {
+    ItemBody::PtyBlock(PtyBlockBody {
+        command: label("cargo build -p pool"),
+        cwd: Some(label("/workspace/pool")),
+        shell_session: id("shell-1"),
+        owner_state: BackgroundOwnerState::Completed,
+        exit_code: Some(0),
+        duration_ms: Some(31_000),
+        cols: Some(120),
+        rows: Some(40),
+        background: false,
+        monitor: None,
+        ansi: Some(content_ref(
+            BodyKind::AnsiRef,
+            PagePart::Ansi,
+            9_000,
+            Some("   Compiling pool v0.1.0"),
+        )),
+        to_context: name("summary"),
+    })
+}
+
+/// A delegated reviewer's card in owner state `state`.
+pub fn agent_card(state: BackgroundOwnerState) -> AgentCard {
+    let settled = state != BackgroundOwnerState::Running;
+    AgentCard {
+        agent: agent_id(),
+        parent_thread: thread_id(),
+        thread: Some(ThreadId(id("t-child-1"))),
+        role: name("review"),
+        consequence: ConsequenceClass::V,
+        task_class: Some(name("review.diff")),
+        engine: Engine::Native,
+        requested_model: Some(model()),
+        served_model: settled.then(model),
+        isolation: Isolation::Worktree,
+        budget_tokens: Some(200_000),
+        owner_state: state,
+        started_at_unix_ms: T0 + 1_000,
+        completed_at_unix_ms: settled.then_some(T0 + 61_000),
+        completion: (state == BackgroundOwnerState::Completed).then(|| item_id(24)),
+        rationale: Some(short("Independent review of the select diff.")),
+        attempts: 1,
+    }
+}
+
+/// Stage 2 of run 1, running under its verifier.
+pub fn workflow_stage_body() -> WorkflowStageBody {
+    WorkflowStageBody {
+        run: run_id(),
+        ordinal: 2,
+        name: label("Implement the window selector"),
+        consequence: ConsequenceClass::D3,
+        task_class: Some(name("implement.rust")),
+        role: Some(name("implement")),
+        candidate: Some(model()),
+        state: StageState::Verifying,
+        prerequisites: BoundedVec::new(vec![1]).expect("prerequisites"),
+        verifier: Some(label("cargo test -p pool")),
+        receipt: Some(id("receipt-2")),
+        reasoning_digest: Some(short("The 7-day window needs no new index.")),
+        agent: Some(agent_id()),
+    }
+}
+
+/// A proposed plan of two stages.
+pub fn plan_body() -> PlanBody {
+    PlanBody {
+        run: None,
+        revision: Revision(1),
+        goal: short("Make pool selection use the 7-day window"),
+        estimate_low_turns: Some(4),
+        estimate_high_turns: Some(9),
+        confidence: Some(name("medium")),
+        stages: BoundedVec::new(vec![
+            PlanStage {
+                ordinal: 1,
+                name: label("Map the selector"),
+                consequence: ConsequenceClass::D1,
+                candidate: Some(model()),
+                receipt_reason: Some(short("Read-only survey.")),
+                rejected: BoundedVec::empty(),
+            },
+            PlanStage {
+                ordinal: 2,
+                name: label("Implement the window selector"),
+                consequence: ConsequenceClass::D3,
+                candidate: Some(model()),
+                receipt_reason: None,
+                rejected: BoundedVec::new(vec![ModelRef {
+                    pool: name("codex"),
+                    model: name("gpt-6"),
+                    effort: None,
+                }])
+                .expect("rejected"),
+            },
+        ])
+        .expect("stages"),
+        alternatives: labels(&["leaner: one stage", "thorough: add a benchmark stage"]),
+        risks: BoundedVec::new(vec![short("The window boundary is untested.")]).expect("risks"),
+        script_path: None,
+    }
+}
+
+pub fn checkpoint() -> ItemBody {
+    ItemBody::Checkpoint(CheckpointBody {
+        reason: CheckpointReason::TurnStart,
+        snapshot: Some(digest('a')),
+        head: item_id(1),
+    })
+}
+
+pub fn compaction() -> ItemBody {
+    ItemBody::Compaction(CompactionBody {
+        reason: CompactionReason::Threshold,
+        supersedes_from: item_id(2),
+        supersedes_to: item_id(7),
+        summary: content_ref(
+            BodyKind::Markdown,
+            PagePart::Summary,
+            24,
+            Some("Select now reads 7 days."),
+        ),
+        ledger: BoundedVec::new(vec![item_id(2)]).expect("ledger"),
+        tokens_before: Some(48_000),
+        tokens_after: Some(1_900),
+        served_model: Some(model()),
+    })
+}
+
+pub fn context_edit() -> ItemBody {
+    ItemBody::ContextEdit(ContextEditBody {
+        target: item_id(6),
+        op: ContextEditOp::Replace,
+        proposed_by: ContextEditor::You,
+        approval: None,
+        replacement: Some(content_ref(
+            BodyKind::Markdown,
+            PagePart::Replacement,
+            31,
+            Some("linear.search failed; skipped."),
+        )),
+        cache_cost_tokens: None,
+        saving_tokens: Some(2_400),
+    })
+}
+
+pub fn label_body() -> ItemBody {
+    ItemBody::Label(LabelBody {
+        target: item_id(7),
+        label: label("first green build"),
+    })
+}
+
+pub fn branch_summary() -> ItemBody {
+    ItemBody::BranchSummary(BranchSummaryBody {
+        left_head: item_id(11),
+        entered_head: item_id(7),
+        summary: content_ref(
+            BodyKind::Markdown,
+            PagePart::Summary,
+            40,
+            Some("Tried a cache; reverted it as too slow."),
+        ),
+        files_read: labels(&["src/pool/select.rs"]),
+        files_changed: labels(&["src/pool/cache.rs"]),
+    })
+}
+
+pub fn omission() -> ItemBody {
+    ItemBody::Omission(OmissionBody {
+        omitted: BoundedVec::new(vec![item_id(4)]).expect("omitted"),
+        reason: OmissionReason::ModelChanged,
+        from_model: Some(model()),
+        to_model: Some(ModelRef {
+            pool: name("codex"),
+            model: name("gpt-6"),
+            effort: Some(name("high")),
+        }),
+        lowered_to: name("summary"),
+    })
+}
+
+/// An artifact whose save failed: `unsaved` keeps the tool's exit status.
+pub fn artifact() -> ItemBody {
+    ItemBody::Artifact(ArtifactBody {
+        handle: id("artifact-1"),
+        state: ArtifactState::Unsaved,
+        path: None,
+        mime_class: Some(name("text")),
+        bytes: Some(52_000),
+        digest: None,
+        source: Some(item_id(6)),
+        exit_code: Some(-1),
+        content: None,
+    })
+}
+
 /// One item of every kind, form and role.
 pub fn items_every_kind() -> Vec<Item> {
     vec![
@@ -392,6 +616,25 @@ pub fn items_every_kind() -> Vec<Item> {
             ItemStatus::Completed,
             message(MessageRole::System, Some("input requested")),
         ),
+        item(13, ItemStatus::Completed, pty_block()),
+        item(
+            14,
+            ItemStatus::Running,
+            ItemBody::Agent(agent_card(BackgroundOwnerState::Running)),
+        ),
+        item(
+            15,
+            ItemStatus::Running,
+            ItemBody::WorkflowStage(workflow_stage_body()),
+        ),
+        item(16, ItemStatus::AwaitingInput, ItemBody::Plan(plan_body())),
+        item(17, ItemStatus::Completed, checkpoint()),
+        item(18, ItemStatus::Completed, compaction()),
+        item(19, ItemStatus::Completed, context_edit()),
+        item(20, ItemStatus::Completed, label_body()),
+        item(21, ItemStatus::Completed, branch_summary()),
+        item(22, ItemStatus::Completed, omission()),
+        item(23, ItemStatus::Failed, artifact()),
     ]
 }
 

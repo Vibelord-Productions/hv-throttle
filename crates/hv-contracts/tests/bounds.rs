@@ -800,3 +800,51 @@ fn a_content_ref_inline_chunk_is_bounded_at_one_chunk() {
             if pointer == "/params/payload/body/item/body/body/structured/rest"
     ));
 }
+
+/// A terminal block's first ANSI chunk may be exactly one content chunk,
+/// and the block encodes and decodes under the body fixture; one byte more
+/// is refused at its pointer (PRD section 5B.22 rule 4: the block's bytes
+/// are read in pages, never inline past the first chunk).
+#[test]
+fn a_pty_block_inline_chunk_is_bounded_at_one_chunk() {
+    let full = "a".repeat(CONTENT_MAX_BYTES);
+    let mut block = common::pty_block();
+    if let ItemBody::PtyBlock(body) = &mut block {
+        body.ansi = Some(
+            ContentRef::new(
+                BodyKind::AnsiRef,
+                PagePart::Ansi,
+                CONTENT_MAX_BYTES as u64 * 3,
+                None,
+                Some(content(&full)),
+            )
+            .expect("an exact chunk"),
+        );
+    }
+    let item = common::item(13, ItemStatus::Completed, block);
+    let message = Message::Notification(Notification::new(Event {
+        cursor: Some(common::cursor(1)),
+        generation: Generation(1),
+        thread: thread_id(),
+        payload: EventPayload::ItemCompleted { item },
+    }));
+    // CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4
+    let bytes = encode(&message, BODY_MAX).expect("encode");
+    assert_eq!(decode(&bytes, BODY_MAX), Ok(message));
+    let json = String::from_utf8(bytes).expect("utf8");
+    let over = mutate(
+        &json,
+        &format!(r#""inline":"{full}""#),
+        &format!(r#""inline":"{full}a""#),
+    );
+    assert_eq!(
+        decode(&over, BODY_MAX),
+        Err(DecodeError::Bound {
+            pointer: "/params/payload/body/item/body/body/ansi/inline".to_owned(),
+            error: BoundError::TooLong {
+                max: CONTENT_MAX_BYTES,
+                len: CONTENT_MAX_BYTES + 1
+            }
+        })
+    );
+}

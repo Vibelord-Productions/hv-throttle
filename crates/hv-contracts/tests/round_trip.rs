@@ -82,6 +82,7 @@ fn fixtures_cover_every_method_result_and_event() {
         .collect();
     assert_eq!(request_methods, methods);
     assert_eq!(result_methods, methods);
+    assert_eq!(ItemKind::ALL.len(), 17, "seventeen item kinds");
     assert_eq!(
         item_kinds,
         ItemKind::ALL.iter().copied().collect::<BTreeSet<_>>()
