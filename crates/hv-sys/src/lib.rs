@@ -23,4 +23,6 @@
 //! RC11 boundary constructors in `throttle-base` remain the only ones.
 
 pub mod clock;
+#[cfg(unix)]
+pub mod poll_wake;
 pub mod process;
