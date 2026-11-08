@@ -13,8 +13,7 @@
                 "allow_once",
                 "allow_always",
                 "deny",
-                "edit",
-                "cancel"
+                "edit"
               ],
               "type": "string"
             },
@@ -119,25 +118,6 @@
             },
             "kind": {
               "const": "elicitation"
-            }
-          },
-          "required": [
-            "kind",
-            "body"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "body": {
-              "additionalProperties": false,
-              "properties": {},
-              "required": [],
-              "type": "object"
-            },
-            "kind": {
-              "const": "cancel"
             }
           },
           "required": [

@@ -198,6 +198,37 @@ fn every_wire_enum_agrees_with_serde_and_its_schema() {
     wire_enum_agrees::<Effects>();
     wire_enum_agrees::<WithdrawalReason>();
     wire_enum_agrees::<MethodName>();
+    wire_enum_agrees::<McpCallOutcome>();
+    wire_enum_agrees::<AttemptOwner>();
+    wire_enum_agrees::<BodyKind>();
+    wire_enum_agrees::<PagePart>();
+    wire_enum_agrees::<InputOwnership>();
+    wire_enum_agrees::<OwnershipTransition>();
+    wire_enum_agrees::<InboxDisposition>();
+    wire_enum_agrees::<CancelReason>();
+    wire_enum_agrees::<CloseMode>();
+    wire_enum_agrees::<BackgroundOwnerState>();
+    wire_enum_agrees::<DecisionKind>();
+    wire_enum_agrees::<OptionRole>();
+    wire_enum_agrees::<PageDirection>();
+    wire_enum_agrees::<BranchScope>();
+    wire_enum_agrees::<ConsequenceClass>();
+    wire_enum_agrees::<Isolation>();
+    wire_enum_agrees::<StageState>();
+    wire_enum_agrees::<CheckpointReason>();
+    wire_enum_agrees::<CompactionReason>();
+    wire_enum_agrees::<ContextEditOp>();
+    wire_enum_agrees::<ContextEditor>();
+    wire_enum_agrees::<OmissionReason>();
+    wire_enum_agrees::<ArtifactState>();
+    wire_enum_agrees::<WorkflowRunState>();
+    wire_enum_agrees::<UsageView>();
+    wire_enum_agrees::<Coverage>();
+    wire_enum_agrees::<DiscoveryEmptyReason>();
+    wire_enum_agrees::<ExitReason>();
+    wire_enum_agrees::<HeadlessHandling>();
+    wire_enum_agrees::<Role>();
+    wire_enum_agrees::<ConformanceLeg>();
 }
 
 fn wires<E: WireEnum>() -> Vec<&'static str> {
@@ -483,7 +514,11 @@ fn instances() -> Vec<(String, &'static str, Value)> {
             serde_json::to_value(&item).expect("item"),
         ));
     }
-    for thread in [common::thread(), common::bare_thread()] {
+    for thread in [
+        common::thread(),
+        common::bare_thread(),
+        common::forked_thread(),
+    ] {
         out.push((
             "thread".to_owned(),
             "thread",
@@ -517,7 +552,6 @@ fn instances() -> Vec<(String, &'static str, Value)> {
     }
     for body in [
         AnswerBody::Approval(ApprovalDecision::Edit),
-        AnswerBody::Cancel {},
         AnswerBody::Input {
             choice: None,
             text: Some(common::short("the codex pool")),
@@ -530,19 +564,118 @@ fn instances() -> Vec<(String, &'static str, Value)> {
             serde_json::to_value(answer).expect("answer"),
         ));
     }
+    let identity = DecisionIdentity::of_request(&common::server_requests().remove(0));
     for reason in WithdrawalReason::ALL {
-        let withdrawal = Withdrawal {
-            request: common::request_id(1),
-            revision: Revision(1),
-            reason: *reason,
-        };
+        let withdrawal = if *reason == WithdrawalReason::Superseded {
+            Withdrawal::superseded(&identity, common::op(0x40))
+        } else {
+            Withdrawal::new(&identity, *reason)
+        }
+        .expect("withdrawal");
         out.push((
             format!("withdrawal {reason}"),
             "withdrawal",
             serde_json::to_value(withdrawal).expect("withdrawal"),
         ));
     }
+    out.push((
+        "decision identity".to_owned(),
+        "decision_identity",
+        serde_json::to_value(&identity).expect("identity"),
+    ));
+    for view in [common::queued_view(), common::absorbed_view()] {
+        out.push((
+            format!("input disposition {}", view.disposition),
+            "input_disposition",
+            serde_json::to_value(view).expect("view"),
+        ));
+    }
+    for state in BackgroundOwnerState::ALL {
+        out.push((
+            format!("agent card {state}"),
+            "agent_card",
+            serde_json::to_value(common::agent_card(*state)).expect("card"),
+        ));
+    }
+    out.push((
+        "workflow stage".to_owned(),
+        "workflow_stage",
+        serde_json::to_value(common::workflow_stage_body()).expect("stage"),
+    ));
+    out.push((
+        "plan".to_owned(),
+        "plan",
+        serde_json::to_value(common::plan_body()).expect("plan"),
+    ));
+    out.push((
+        "presentation".to_owned(),
+        "presentation",
+        serde_json::to_value(presentation()).expect("presentation"),
+    ));
+    out.push((
+        "workflow run".to_owned(),
+        "workflow_run",
+        serde_json::to_value(common::workflow_run_view()).expect("run"),
+    ));
+    for entry in common::model_entries() {
+        out.push((
+            format!("model entry {}", entry.display),
+            "model_entry",
+            serde_json::to_value(entry).expect("entry"),
+        ));
+    }
+    out.push((
+        "model capabilities".to_owned(),
+        "model_capabilities",
+        serde_json::to_value(common::model_capabilities()).expect("capabilities"),
+    ));
+    out.push((
+        "usage report".to_owned(),
+        "usage_report",
+        serde_json::to_value(common::usage_report()).expect("report"),
+    ));
+    for line in common::exec_lines() {
+        out.push((
+            format!("exec line {}", line.seq),
+            "exec_line",
+            serde_json::to_value(&line).expect("line"),
+        ));
+    }
+    out.push((
+        "exec result".to_owned(),
+        "exec_result",
+        serde_json::to_value(common::exec_result()).expect("result"),
+    ));
+    out.push((
+        "conformance expectation".to_owned(),
+        "conformance_expectation",
+        serde_json::to_value(expectation_sample()).expect("expectation"),
+    ));
     out
+}
+
+/// A small conformance expectation: the approval item of the fixtures.
+fn expectation_sample() -> Expectation {
+    let item = common::items_every_kind().remove(7);
+    Expectation {
+        stream: common::name("sample"),
+        claims: BoundedVec::new(vec![ConformanceLeg::C3]).expect("claims"),
+        items: BoundedVec::new(vec![ItemExpectation {
+            item: item.id.clone(),
+            kind: item.body.kind(),
+            status: item.status,
+            status_role: Some(Role::StatusApproval),
+            must_show: common::labels(&["cargo test"]),
+            must_hide: BoundedVec::empty(),
+            collapsed_by_default: false,
+            actions: item.actions.clone(),
+            risk_flags: BoundedVec::new(vec![RiskFlag::Network]).expect("flags"),
+        }])
+        .expect("items"),
+        hidden_text: BoundedVec::empty(),
+        gaps: BoundedVec::empty(),
+        final_turn_state: TurnState::AwaitingApproval,
+    }
 }
 
 #[test]

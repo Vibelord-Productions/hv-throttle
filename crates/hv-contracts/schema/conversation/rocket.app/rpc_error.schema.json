@@ -27,6 +27,20 @@
                     }
                   ]
                 },
+                "operation_id": {
+                  "oneOf": [
+                    {
+                      "maxLength": 36,
+                      "minLength": 36,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 36
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "reason": {
                   "maxLength": 64,
                   "minLength": 1,
@@ -49,7 +63,8 @@
               "required": [
                 "reason",
                 "generation",
-                "revision"
+                "revision",
+                "operation_id"
               ],
               "type": "object"
             },

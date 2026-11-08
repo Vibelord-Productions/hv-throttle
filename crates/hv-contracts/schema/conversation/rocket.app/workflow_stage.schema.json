@@ -1,0 +1,204 @@
+{
+  "$id": "workflow_stage.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "oneOf": [
+        {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 128
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "candidate": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "effort": {
+              "oneOf": [
+                {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "model": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 64
+            },
+            "pool": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 64
+            }
+          },
+          "required": [
+            "pool",
+            "model",
+            "effort"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "consequence": {
+      "enum": [
+        "D0",
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "V"
+      ],
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "text",
+      "x-lanes-max-bytes": 256
+    },
+    "ordinal": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "prerequisites": {
+      "items": {
+        "minimum": 0,
+        "type": "integer"
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
+    "reasoning_digest": {
+      "oneOf": [
+        {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "text",
+          "x-lanes-max-bytes": 4096
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "receipt": {
+      "oneOf": [
+        {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 128
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "role": {
+      "oneOf": [
+        {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 64
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "run": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
+    },
+    "state": {
+      "enum": [
+        "pending",
+        "running",
+        "verifying",
+        "completed",
+        "failed",
+        "blocked",
+        "cancelled",
+        "skipped"
+      ],
+      "type": "string"
+    },
+    "task_class": {
+      "oneOf": [
+        {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 64
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "verifier": {
+      "oneOf": [
+        {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "text",
+          "x-lanes-max-bytes": 256
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "run",
+    "ordinal",
+    "name",
+    "consequence",
+    "task_class",
+    "role",
+    "candidate",
+    "state",
+    "prerequisites",
+    "verifier",
+    "receipt",
+    "reasoning_digest",
+    "agent"
+  ],
+  "title": "Workflow stage rocket.app/1 (PRD 5B.12)",
+  "type": "object"
+}

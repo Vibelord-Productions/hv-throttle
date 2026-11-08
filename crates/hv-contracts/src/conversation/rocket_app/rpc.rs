@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use super::JSONRPC;
 use super::method::{Event, MethodName, Params, ResultBody};
-use crate::ident::{Generation, Name, Revision, ShortText};
+use crate::ident::{Generation, Name, OperationId, Revision, ShortText};
 
 /// JSON-RPC's parse error.
 pub const PARSE_ERROR: i64 = -32700;
@@ -26,18 +26,37 @@ pub const INVALID_PARAMS: i64 = -32602;
 /// Rocket!'s refusal code; [`ErrorData::reason`] says why.
 pub const ROCKET_ERROR: i64 = -32000;
 
-/// Every `data.reason` a [`ROCKET_ERROR`] carries in this cut.
+/// Every `data.reason` a refusal carries, sorted. Each is a [`ROCKET_ERROR`]
+/// except `capability_missing`, which is [`METHOD_NOT_FOUND`]: the method
+/// exists but was not negotiated. `not_admitted` is Throttle's typed T9
+/// refusal, never a rate limit.
 pub const ERROR_REASONS: &[&str] = &[
-    "generation_stale",
-    "revision_conflict",
-    "thread_not_found",
-    "item_not_found",
-    "turn_not_active",
-    "turn_active",
-    "not_input_owner",
-    "request_closed",
-    "policy_refused",
+    "agent_not_found",
     "body_too_large",
+    "capability_missing",
+    "effort_unknown",
+    "generation_stale",
+    "input_draining",
+    "item_not_found",
+    "item_not_pageable",
+    "model_unknown",
+    "model_unqualified",
+    "not_admitted",
+    "not_input_owner",
+    "page_out_of_range",
+    "page_part_missing",
+    "policy_refused",
+    "read_only",
+    "request_closed",
+    "revision_conflict",
+    "run_not_found",
+    "session_name_taken",
+    "thread_archived",
+    "thread_not_found",
+    "turn_active",
+    "turn_not_active",
+    "work_refused",
+    "work_unavailable",
 ];
 
 /// The `jsonrpc` member: always the string `2.0`. Anything else is refused
@@ -176,6 +195,11 @@ pub struct ErrorData {
     /// The current revision, when the reason is about one.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub revision: Option<Revision>,
+    /// The refused call's operation id, echoed on a refusal of an
+    /// input-bearing call so a client can read it with `input/status` (PRD
+    /// RKT-RT-2).
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub operation_id: Option<OperationId>,
 }
 
 /// A notification: one event of the item stream. Its method is always
