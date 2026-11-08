@@ -287,7 +287,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let tokens = throttle_base::ManagedLocalClientTokens::establish().unwrap();
+        let tokens = crate::test_support::managed_tokens::shared();
         let bearer = tokens.tool_gateway().to_owned();
         let runtime = GatewayRuntime::load(paths, config_dir.join("config.toml"), tokens)
             .unwrap()
