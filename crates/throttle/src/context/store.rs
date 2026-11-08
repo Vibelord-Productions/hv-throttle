@@ -1389,7 +1389,10 @@ mod tests {
     /// (route, declaring file, release) for this test binary's build route,
     /// read from the file that declares the release.
     fn declared_openssl_release() -> (String, &'static str, String) {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        // The lock and the Bazel module live at the workspace root; this
+        // crate sits at `<workspace>/crates/throttle`.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = root.as_path();
         let route = std::env::var(OPENSSL_ROUTE_ENV).unwrap_or_else(|_| "cargo".to_owned());
         let (source, release) = match route.as_str() {
             "cargo" => {
