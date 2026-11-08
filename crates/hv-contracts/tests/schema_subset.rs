@@ -545,6 +545,16 @@ fn instances() -> Vec<(String, &'static str, Value)> {
             ));
         }
     }
+    // A Result card whose cost was not measured: `unknown`, never zero.
+    let mut unmeasured = common::server_requests().remove(5);
+    if let ServerRequestPayload::Result(card) = &mut unmeasured.payload {
+        card.cost = ResultCost::Unknown {};
+    }
+    out.push((
+        "server request with an unknown cost".to_owned(),
+        "server_request",
+        serde_json::to_value(&unmeasured).expect("request"),
+    ));
     for request in common::server_requests() {
         out.push((
             format!("server request {}", request.request),
