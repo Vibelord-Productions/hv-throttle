@@ -21,7 +21,7 @@ use serde_json::Value;
 type Row = (ExitReason, i32, Axis);
 
 /// PRD section 5B.17 and the contract values `exec.exit_codes` and
-/// `exec.outcome_exits`, as data. The three codes marked proposed have no
+/// `exec.outcome_exits`, as data. The four codes marked proposed have no
 /// source yet (owner rocket-cli).
 const TABLE: &[Row] = &[
     (ExitReason::ThrottleUnreachable, 75, Axis::Execution),
@@ -45,13 +45,15 @@ const TABLE: &[Row] = &[
     (ExitReason::UnresolvedEffects, 77, Axis::Effects),
     (ExitReason::SessionNameTaken, 77, Axis::Execution),
     (ExitReason::OutputSchemaUnmet, 1, Axis::Validation),
+    (ExitReason::InferenceRefused, 77, Axis::Execution),
 ];
 
 /// The reasons whose code is proposed, not registered.
-const PROPOSED: [ExitReason; 3] = [
+const PROPOSED: [ExitReason; 4] = [
     ExitReason::UnresolvedEffects,
     ExitReason::SessionNameTaken,
     ExitReason::OutputSchemaUnmet,
+    ExitReason::InferenceRefused,
 ];
 
 /// An outcome whose `axis` is unclean and every other axis clean.
@@ -107,7 +109,7 @@ fn table_problems(table: &[Row]) -> Vec<String> {
 
 #[test]
 fn every_reason_has_one_row_and_the_row_holds() {
-    assert_eq!(ExitReason::ALL.len(), 20);
+    assert_eq!(ExitReason::ALL.len(), 21);
     assert_eq!(table_problems(TABLE), Vec::<String>::new());
 }
 
@@ -158,7 +160,7 @@ fn every_registry_reason_and_code_has_a_variant() {
         .iter()
         .map(|word| word.as_str().expect("word"))
         .collect();
-    assert_eq!(reasons.len(), 11);
+    assert_eq!(reasons.len(), 12);
     let outcome_exits = values["exec.outcome_exits"]["values"]
         .as_object()
         .expect("outcome exits");

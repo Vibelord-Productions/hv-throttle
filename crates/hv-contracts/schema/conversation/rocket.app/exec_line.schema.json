@@ -11953,6 +11953,7 @@
                             "throttle_unreachable",
                             "binding_refused",
                             "pool_refused",
+                            "inference_refused",
                             "client_not_admitted",
                             "composition_refused",
                             "pinned_route_unavailable",
