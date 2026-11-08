@@ -124,7 +124,6 @@ macro_rules! wire_enum {
         }
     };
 }
-#[cfg(feature = "conv-rocket-app")]
 pub(crate) use wire_enum;
 
 /// A model reference: a pool, a model and an optional effort (PRD section

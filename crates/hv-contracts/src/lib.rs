@@ -40,9 +40,13 @@
 //! * [`ports`], the small transport-neutral ports the Rocket! engine drives,
 //!   each a trait plus the plain values that cross it (A21, Rocket! plan
 //!   section 4): work, inference and the model catalog, policy,
-//!   capabilities, the generic inbox, session identity, the context store,
-//!   settings reads, instruction documents, the checkout owner and the
+//!   capabilities, hooks, the generic inbox, session identity, the context
+//!   store, settings reads, instruction documents, the checkout owner and the
 //!   control store;
+//! * [`tools`], the native tool set's typed arguments, hand-written
+//!   schemas, native descriptors, request footprint, resolved effect and
+//!   typed results (PRD RKT-TL-1), feature-free so the node executor and
+//!   `hv-policy` read them without the body protocol;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
@@ -65,4 +69,5 @@ pub mod money;
 pub mod ports;
 pub mod refusal;
 pub mod settings;
+pub mod tools;
 pub mod usage;

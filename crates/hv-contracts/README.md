@@ -10,20 +10,41 @@ refusal codes and document (`refusal`), the admitted-attempt carrier header
 values (`ident`), model references and contract enums (`model`), the
 Rocket! conversation body protocol `rocket.app/1`
 (`conversation::rocket_app`), the small ports the Rocket! engine drives
-(`ports`), and the types an extension package may contribute to the engine
-(`contribution`).
+(`ports`), the native tool set's typed arguments, schemas, descriptors,
+footprint, resolved effect and results (`tools`), and the types an
+extension package may contribute to the engine (`contribution`).
 
 ## Ports and contributions
 
 `ports` holds feature-free, synchronous traits and the plain values that
 cross them: work, inference and the Throttle-facing request and receipt
-types, the model catalog, policy, capabilities and tool descriptors, the
-generic inbox, session identity, the context store, settings reads and
+types, the model catalog, policy, capabilities and tool descriptors, hooks,
+the generic inbox, session identity, the context store, settings reads and
 instruction documents. No port carries provider windows, paid overflow or
 other subscription economics. `contribution` holds the tier table and the
 contribution types only; manifests, signing, hosts and activation belong to
 other owners. `docs/architecture/rocket-interfaces.md` indexes every Rocket!
 interface, its owner and its state.
+
+## Tools
+
+`tools` is feature-free, so the node executor and `hv-policy` decode and
+judge native tool calls without the body protocol. `tools::native` names the
+twenty-one native tools and decodes their arguments into structs that
+refuse unknown fields, after checking the text against the tool's schema
+from `tools::schema`; both read one `NativeBounds`, so they cannot drift.
+`tools::descriptors` builds the pack in its fixed order from a supplied pack
+name, bounds and texts. Every bound and every model-facing text is a
+parameter. `tools::effect` holds the resolved effect a decision covers; its
+`effect_digest` is the second canonical digest beside the arguments digest,
+and the executor recomputes both before it runs anything.
+`conformance/tools/` holds one attempt per native tool that reaches a port,
+pure reads included, plus one MCP call, with the statuses the engine
+accepts: the node executor's goldens. Each carries its scope, both digests
+and its declared execution context.
+`tests/no_value_in_production.rs` keeps untyped JSON values out of the
+production sources of this crate and `hv-engine`, apart from four named
+exemptions.
 
 The drift tests compare serde field and variant names with
 `tests/fixtures/rocket-contract-values.json`, a verbatim copy of the Rocket!

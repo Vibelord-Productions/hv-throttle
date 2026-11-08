@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use hv_contracts::ident::{Generation, OperationId};
 use hv_contracts::ports::work::{
     AttemptControl, AttemptId, AttemptSpec, AttemptStatus, DispatchError, ExecutionError,
-    ExecutionPort, Observation, Taken,
+    ExecutionPort, Observation, Taken, WorkScope,
 };
 
 /// One ledger record: the spec it was dispatched with and whether it settled.
@@ -81,6 +81,10 @@ impl ExecutionPort for Toy {
 fn spec(command: &str) -> AttemptSpec {
     AttemptSpec {
         operation_id: OperationId::new("0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d").expect("id"),
+        scope: WorkScope {
+            principal: "owner".into(),
+            session: "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+        },
         generation: Generation(1),
         thread: "t-1".into(),
         turn: "u-1".into(),
@@ -89,6 +93,16 @@ fn spec(command: &str) -> AttemptSpec {
         command: command.into(),
         cwd: None,
         descriptor: None,
+        payload: None,
+        footprint: None,
+        arguments_digest: None,
+        context: None,
+        env_refs: Vec::new(),
+        credential_refs: Vec::new(),
+        effect_digest: None,
+        approval: None,
+        policy_revision: None,
+        inline_output_max_bytes: None,
     }
 }
 

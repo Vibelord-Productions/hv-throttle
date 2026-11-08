@@ -333,6 +333,11 @@ pub struct ToolSpec {
     pub name: String,
     /// What it does, for the model.
     pub description: String,
+    /// The JSON Schema text of the tool's arguments, from its descriptor
+    /// (SPEC-TOOLS section 3.4). `None` when the descriptor has none, and in
+    /// messages written before this field.
+    #[serde(default)]
+    pub input_schema: Option<String>,
 }
 
 /// One event of a model call.
