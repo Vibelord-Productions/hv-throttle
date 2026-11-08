@@ -351,6 +351,9 @@ pub(crate) struct CodexWindow {
 ///
 /// Rules:
 /// - a window goes to the slot its DECLARED duration names, not its position;
+/// - each slot records that window's declared duration and the backend's own
+///   label for it (`primary` / `secondary`), so the monitor can name a daily
+///   or weekly window from the source; an undeclared duration stays `None`;
 /// - on a same-slot collision the genuinely LONGER window keeps the long slot;
 /// - each reset is clamped to `now + that window's own duration`;
 /// - a recognized provider signal is the ONLY thing that benches, and only a
@@ -381,20 +384,22 @@ pub(crate) fn codex_rate_limit_info(
         window_secs: w.window_secs.filter(|secs| *secs > 0),
         ..w
     };
-    let placed = |w: Option<CodexWindow>, positional_long: bool| {
+    let placed = |w: Option<CodexWindow>, positional_long: bool, label: &'static str| {
         w.map(sane).map(|w| {
             let is_long = codex_slot_is_long(w.window_secs.map(|s| s / 60), positional_long);
             let effective = w
                 .window_secs
                 .unwrap_or(if is_long { LONG_SECS } else { SHORT_SECS });
-            (w, is_long, effective)
+            (w, is_long, effective, label)
         })
     };
-    let mut entries: Vec<(CodexWindow, bool, u64)> =
-        [placed(primary, false), placed(secondary, true)]
-            .into_iter()
-            .flatten()
-            .collect();
+    let mut entries: Vec<(CodexWindow, bool, u64, &'static str)> = [
+        placed(primary, false, "primary"),
+        placed(secondary, true, "secondary"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
 
     // Same-slot collision: the LONGER window keeps the long slot. Comparing
     // durations is load-bearing — first-writer-wins would demote a weekly
@@ -417,7 +422,7 @@ pub(crate) fn codex_rate_limit_info(
         updated_ms,
         ..Default::default()
     };
-    for (window, is_long, effective) in entries {
+    for (window, is_long, effective, label) in entries {
         // THE rule, and it is a CONJUNCTION evaluated per window: a window is
         // exhausted iff the provider signalled a limit AND that window is itself
         // saturated. This is `codex_resources.rs`'s long-standing predicate,
@@ -462,14 +467,20 @@ pub(crate) fn codex_rate_limit_info(
             None => window.reset_at,
         };
         let status = Some(if exhausted { "exhausted" } else { "allowed" }.to_owned());
+        // The declared duration (never the `effective` default) and the
+        // backend label ride with the slot, for display only.
         if is_long {
             info.utilization_7d = Some(window.util);
             info.reset_7d = reset;
             info.status_7d = status;
+            info.window_secs_7d = window.window_secs;
+            info.window_label_7d = Some(label.to_owned());
         } else {
             info.utilization_5h = Some(window.util);
             info.reset_5h = reset;
             info.status_5h = status;
+            info.window_secs_5h = window.window_secs;
+            info.window_label_5h = Some(label.to_owned());
         }
     }
     info

@@ -37,10 +37,9 @@ pub struct StatusResponse {
     /// compatibility. Current serving and monitor controls ignore it.
     #[serde(default)]
     pub flow_priority_overrides: std::collections::HashMap<String, String>,
-    /// Deprecated `priority_accounts` entries retained in status so the
-    /// monitor can say they are ignored by whole-pool routing.
-    #[serde(default)]
-    pub priority_accounts: Vec<String>,
+    // The retired `priority_accounts` key is no longer read. Current servers
+    // do not emit it; an older server's document that still carries it
+    // decodes because unknown keys are ignored.
     /// Active operator overrides from the generic override store (key ->
     /// value: model/effort/thinking/speed/…). Only set keys appear; absent on
     /// older servers.
@@ -269,6 +268,21 @@ pub struct RateLimit {
     /// Provider-owned prepaid wallet facts; absent means no configured wallet.
     #[serde(default)]
     pub booster_wallet: Option<BoosterWalletStatus>,
+    /// Declared duration in SECONDS of the provider window in the 5h slot
+    /// (Codex `window_minutes` / `limit_window_seconds`). `None` when the
+    /// source declared none and on older servers: never a constant.
+    #[serde(default)]
+    pub window_secs_5h: Option<u64>,
+    /// The backend's own label for the window in the 5h slot (Codex
+    /// `primary` / `secondary`); `None` when the source sent none.
+    #[serde(default)]
+    pub window_label_5h: Option<String>,
+    /// See [`Self::window_secs_5h`], for the 7d slot.
+    #[serde(default)]
+    pub window_secs_7d: Option<u64>,
+    /// See [`Self::window_label_5h`], for the 7d slot.
+    #[serde(default)]
+    pub window_label_7d: Option<String>,
     #[serde(default)]
     pub updated_ms: u64,
 }
@@ -301,8 +315,11 @@ pub struct UsageWindowStatus {
     /// `usage_endpoint` | `response_headers`.
     #[serde(default)]
     pub source: String,
+    /// The source's own staleness declaration (R2): `Some(true)` stale and
+    /// `Some(false)` fresh at any age; `None` when the document carries no
+    /// `stale` key, so the monitor's age fold decides.
     #[serde(default)]
-    pub stale: bool,
+    pub stale: Option<bool>,
 }
 
 /// The presented extra-usage (overage) state with its source age.
@@ -2075,7 +2092,7 @@ mod tests {
         let five = usage.five_hour.as_ref().unwrap();
         assert_eq!(five.used_percent, 26.0);
         assert_eq!(five.source, "usage_endpoint");
-        assert!(!five.stale);
+        assert_eq!(five.stale, Some(false), "a declared fresh window");
         assert!(usage.seven_day.is_none(), "an unread window stays unknown");
         let extra = usage.extra_usage.as_ref().unwrap();
         assert_eq!(extra.is_enabled, Some(false));
@@ -2094,5 +2111,73 @@ mod tests {
         let a: AccountStatus = serde_json::from_value(older).unwrap();
         assert!(a.account_usage.is_none());
         assert_eq!(a.rate_limit.unwrap().overage_status, None);
+    }
+
+    /// R2 (@hypervibe.coordinator, 8 November): a window's `stale` reads as
+    /// the source declared it, and a document without the key reads `None`,
+    /// never a declared fresh window.
+    #[test]
+    fn usage_window_stale_keeps_declared_fresh_apart_from_silent() {
+        let window = |raw: serde_json::Value| -> UsageWindowStatus {
+            serde_json::from_value(raw).expect("a usage window decodes")
+        };
+        assert_eq!(
+            window(serde_json::json!({"used_percent": 10.0, "stale": true})).stale,
+            Some(true)
+        );
+        assert_eq!(
+            window(serde_json::json!({"used_percent": 10.0, "stale": false})).stale,
+            Some(false),
+            "declared fresh"
+        );
+        assert_eq!(
+            window(serde_json::json!({"used_percent": 10.0})).stale,
+            None,
+            "silent: the monitor's age fold decides"
+        );
+    }
+
+    /// Codex window durations and backend labels are additive on
+    /// `rate_limit`: present when the source declared them, `None` from an
+    /// older server, never a constant.
+    #[test]
+    fn rate_limit_window_durations_and_labels_are_additive() {
+        let rate: RateLimit = serde_json::from_value(serde_json::json!({
+            "utilization_5h": 0.2, "window_secs_5h": 86_400, "window_label_5h": "primary",
+            "utilization_7d": 0.6, "window_secs_7d": 604_800, "window_label_7d": "secondary",
+            "updated_ms": 7
+        }))
+        .unwrap();
+        assert_eq!(rate.window_secs_5h, Some(86_400));
+        assert_eq!(rate.window_label_5h.as_deref(), Some("primary"));
+        assert_eq!(rate.window_secs_7d, Some(604_800));
+        assert_eq!(rate.window_label_7d.as_deref(), Some("secondary"));
+
+        let older: RateLimit =
+            serde_json::from_value(serde_json::json!({"utilization_5h": 0.2, "updated_ms": 7}))
+                .unwrap();
+        assert_eq!(older.window_secs_5h, None);
+        assert_eq!(older.window_label_5h, None);
+        assert_eq!(older.window_secs_7d, None);
+        assert_eq!(older.window_label_7d, None);
+    }
+
+    /// The retired `priority_accounts` key is gone from the reader, and a
+    /// recorded status document from an older server that still carries it
+    /// decodes with every other field intact.
+    #[test]
+    fn older_status_document_with_retired_priority_accounts_still_decodes() {
+        let older: StatusResponse = serde_json::from_value(serde_json::json!({
+            "version": "0.6.40", "pool": "claude",
+            "priority_accounts": ["claude/reserve"],
+            "accounts": [{"name": "claude/reserve", "provider": "anthropic", "available": true}],
+            "effective_free": 1
+        }))
+        .expect("an unknown retired key never fails the decode");
+        assert_eq!(older.pool, "claude");
+        assert_eq!(older.effective_free, 1);
+        assert_eq!(older.accounts.len(), 1);
+        assert_eq!(older.accounts[0].name, "claude/reserve");
+        assert!(older.accounts[0].available);
     }
 }

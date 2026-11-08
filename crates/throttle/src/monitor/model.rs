@@ -18,22 +18,55 @@
 //!
 //! - Quota per account: `AccountRow::limiting`, an [`AccountWindowLeft`]
 //!   naming the reported window with the least quota left, its whole percent
-//!   left and its reset in epoch milliseconds. `None` is Unknown, never 0% or
-//!   100% left.
+//!   left, its reset in epoch milliseconds, whether it is stale (R2 below),
+//!   and, when the source declared them, the window's duration in seconds and
+//!   the backend's own label for it (Codex `primary` / `secondary`). A Codex
+//!   window that declares 86 400 s is [`BindingWindow::Daily`] and one that
+//!   declares 604 800 s is [`BindingWindow::Weekly`], so the dock can say
+//!   "daily (24 h)" from the source. `None` is Unknown, never 0% or 100%
+//!   left, and an undeclared duration stays `None`, never a constant.
 //! - State per account: `AccountRow::availability`, an
 //!   [`AccountAvailability`] (Available, Cooling until a known reset,
 //!   Unavailable with no known reset, or Failed). Unavailable is the same
 //!   predicate the capacity-returns curve counts as
 //!   [`CapacityReturnsView::blocked_unknown`].
+//! - Subscription per account and per pool: `AccountRow::subscription` and
+//!   `PoolCapacityRow::subscription`, both answered by the one rule
+//!   [`provider_is_subscription`] (Claude, Codex, Kimi, Muse Code and Z.ai
+//!   plans). The paid overflow account is never a subscription account.
 //! - Pool window: `PoolCapacityRow::worst_window`, carried by consumers as
 //!   [`BindingWindow::id`].
 //! - Money per pool: [`PaidLaneView`] with settled, held, budget, ceiling and
 //!   effective budget, its [`MoneyPeriod`], and `PaidLaneView::remaining_usd`.
+//!   The paid account row's `$y left` is that same `remaining_usd`: the
+//!   effective budget (the ceiling can only lower it), minus settled, minus
+//!   held, never below 0.
 //!
 //! Window evidence is the provider's `rate_limit` slot only. A slot the
 //! transport omitted (a null utilization) reads Unknown, and an account is
 //! available only on the daemon's `available` verdict. This read model is
 //! not a persisted schema.
+//!
+//! ## Rulings (@hypervibe.coordinator, 8 November 2026)
+//!
+//! - R1, readiness: an account's state comes from the daemon's verdicts
+//!   (`available`, `quota_exhausted` with `exhaustion_reset`, and the hard
+//!   failures), classified into the states [`AccountAvailability`] defines.
+//!   The model never re-derives readiness from utilization thresholds or from
+//!   staleness.
+//! - R2, staleness is source-declared first: a window whose snapshot carries
+//!   `stale: true` is stale at any age, and one carrying `stale: false` is
+//!   fresh at any age. Only a window whose source says nothing folds stale by
+//!   age: its `rate_limit.updated_ms` (the only stamp on the wire) more than
+//!   [`CAPACITY_STALE_AFTER_MS`] behind the clock. Decided, not proposed: the
+//!   snapshot reads the flag as `Option<bool>`, so `None` is silence and
+//!   `Some(false)` is a declared fresh window. Today only Anthropic windows
+//!   declare (`account_usage.five_hour` / `seven_day`). R2 sets
+//!   `AccountWindowLeft::stale` and `PoolCapacityRow::stale_age_ms`. It never
+//!   changes availability (R1), and it never removes evidence from the fold:
+//!   `reported` and `unreported` count evidence present, fresh or stale.
+//! - R3, LOW: a pool is LOW at [`CAPACITY_LOW_UTIL`] = 0.90 of its worst
+//!   binding window (or with no free account).
 
 use std::collections::{HashMap, VecDeque};
 
@@ -491,6 +524,9 @@ pub struct AccountRow {
     /// Whether the account can serve now, from the daemon's verdicts only
     /// (classified against the row's own clock).
     pub availability: AccountAvailability,
+    /// Whether the account holds a subscription plan:
+    /// [`provider_is_subscription`] for its provider, the rule the pool rows
+    /// use, and never for the paid overflow account.
     pub subscription: bool,
 }
 
@@ -518,22 +554,38 @@ pub struct AccountWindowLeft {
     /// Epoch MILLISECONDS the window resets, when the provider reported a
     /// reset. The wire carries epoch seconds; this converts them once.
     pub reset_ms: Option<u64>,
+    /// The window's duration in SECONDS as the source declared it (Codex
+    /// `window_minutes` / `limit_window_seconds`, carried on the snapshot as
+    /// `rate_limit.window_secs_5h` / `window_secs_7d`). `None` when the
+    /// source declared none: Unknown, never a constant such as 18 000.
+    pub duration_secs: Option<u64>,
+    /// The backend's own label for the window (Codex `primary` /
+    /// `secondary`); `None` when the source sent none.
+    pub provider_label: Option<ProviderWindowLabel>,
+    /// R2: the source's `stale` declaration for this window when it made one,
+    /// else whether the account's `rate_limit.updated_ms` trails the row's
+    /// clock by more than [`CAPACITY_STALE_AFTER_MS`]. A silent, unstamped
+    /// window is not stale. Staleness never changes
+    /// [`AccountRow::availability`] (R1).
+    pub stale: bool,
 }
 
 impl AccountWindowLeft {
-    /// From one binding selection. A non-finite utilization is no reading,
-    /// so it yields `None` rather than a percentage.
-    fn from_binding(
-        (util, window, reset_secs): (f64, BindingWindow, Option<u64>),
-    ) -> Option<AccountWindowLeft> {
-        if !util.is_finite() {
+    /// From one binding selection and its R2 verdict. A non-finite
+    /// utilization is no reading, so it yields `None` rather than a
+    /// percentage.
+    fn from_binding(reading: WindowReading, stale: bool) -> Option<AccountWindowLeft> {
+        if !reading.util.is_finite() {
             return None;
         }
-        let used = (util.clamp(0.0, 1.0) * 100.0).round() as u8;
+        let used = (reading.util.clamp(0.0, 1.0) * 100.0).round() as u8;
         Some(AccountWindowLeft {
-            window,
+            window: reading.window,
             percent_left: 100u8.saturating_sub(used),
-            reset_ms: reset_secs.map(|secs| secs.saturating_mul(1_000)),
+            reset_ms: reading.reset_secs.map(|secs| secs.saturating_mul(1_000)),
+            duration_secs: reading.duration_secs,
+            provider_label: reading.label,
+            stale,
         })
     }
 }
@@ -622,11 +674,13 @@ pub enum EventLevel {
 // ---------------------------------------------------------------------------
 
 /// A pool is LOW when it has no free account or its worst binding
-/// utilization reaches this fraction.
+/// utilization reaches this fraction (R3: it stays 0.90).
 pub const CAPACITY_LOW_UTIL: f64 = 0.90;
 
-/// A pool's window evidence is stale once its newest `rate_limit.updated_ms`
-/// trails the snapshot's `generated_ms` by more than this.
+/// The age fold of R2: a window whose source does not declare its staleness
+/// is stale once its `rate_limit.updated_ms` trails the clock (the
+/// snapshot's `generated_ms` for a pool, the row clock for an account) by
+/// more than this. A source declaration wins at any age.
 pub const CAPACITY_STALE_AFTER_MS: u64 = 10 * 60 * 1_000;
 
 /// Subscription pools bundled into the FLEET line, in the approved row
@@ -635,30 +689,63 @@ pub const CAPACITY_STALE_AFTER_MS: u64 = 10 * 60 * 1_000;
 /// flat-rate subscription plans and join the fleet line.
 pub const SUBSCRIPTION_POOLS: [&str; 5] = ["claude", "codex", "kimi", "muse-code", "zai"];
 
+/// The provider label (`Provider`'s display spelling, the wire
+/// `accounts[].provider`) of the accounts that hold each native pool's plan.
+/// `None` for a pool this monitor does not know.
+fn pool_plan_provider(pool: &str) -> Option<&'static str> {
+    match pool {
+        "claude" => Some("anthropic"),
+        "codex" => Some("openai"),
+        "kimi" => Some("kimi"),
+        "deepseek" => Some("deepseek"),
+        "muse-code" => Some("muse-code"),
+        "zai" => Some("zai"),
+        _ => None,
+    }
+}
+
+/// THE subscription rule, shared by pool rows and account rows so the two
+/// cannot drift: whether accounts of `provider` hold the plan of a
+/// [`SUBSCRIPTION_POOLS`] pool. A pool row asks it for the provider of its
+/// plan accounts ([`PoolCapacityRow::subscription`]); an account row asks it
+/// for its own provider unless it is the paid overflow account
+/// ([`AccountRow::subscription`]). API-key providers (`anthropic-api`,
+/// `openai-api`, `deepseek` and the rest) are never subscription providers.
+pub fn provider_is_subscription(provider: &str) -> bool {
+    SUBSCRIPTION_POOLS
+        .iter()
+        .any(|pool| pool_plan_provider(pool) == Some(provider))
+}
+
 /// Which provider window binds a meter: the reported window with the highest
 /// use, so the least quota left.
 ///
-/// Only [`FiveHour`](Self::FiveHour) and [`SevenDay`](Self::SevenDay) are
-/// ever selected: they are the only windows the monitor snapshot carries
-/// evidence for (the `rate_limit` 5h and 7d slots). The other variants name
-/// provider windows that reach the edge but not this snapshot, so a consumer
-/// has one id for each; they are not selected until the snapshot carries
-/// their evidence.
+/// The monitor snapshot carries window evidence in two `rate_limit` slots,
+/// 5h and 7d. A slot names [`FiveHour`](Self::FiveHour) or
+/// [`SevenDay`](Self::SevenDay) unless the source declared the window's
+/// duration: a declared 86 400 s window is [`Daily`](Self::Daily) and a
+/// declared 604 800 s window is [`Weekly`](Self::Weekly), whichever slot the
+/// edge placed it in. Today only Codex declares (`window_minutes` /
+/// `limit_window_seconds`, on the snapshot as `rate_limit.window_secs_5h` /
+/// `window_secs_7d`). [`Requests`](Self::Requests) names a provider window
+/// that reaches the edge but not this snapshot, so a consumer has one id for
+/// it; it is not selected until the snapshot carries its evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindingWindow {
-    /// The five-hour window: the `rate_limit` 5h slot.
+    /// The five-hour window: the `rate_limit` 5h slot when it declares no
+    /// daily or weekly duration.
     FiveHour,
-    /// The seven-day window: the `rate_limit` 7d slot.
+    /// The seven-day window: the `rate_limit` 7d slot when it declares no
+    /// daily or weekly duration (every Anthropic and Kimi reading).
     SevenDay,
-    /// A window that resets daily: the Codex daily window and the DeepSeek
-    /// daily budget. Not selected: the edge places a Codex window in the 5h
-    /// or 7d slot by its declared duration and the snapshot omits that
-    /// duration, and the DeepSeek pool's whole-pool `daily_budget_usd` is not
-    /// on the pool status.
+    /// A window that resets daily: a slot declaring 86 400 s, the Codex daily
+    /// window (`window_minutes = 1440`). The DeepSeek daily budget shares the
+    /// id but is not selected: the DeepSeek pool's whole-pool
+    /// `daily_budget_usd` is not on the pool status.
     Daily,
-    /// The Codex weekly window (`window_minutes = 10080`). Not selected: it
-    /// reaches the snapshot in the 7d slot without its declared duration, so
-    /// the fold names it [`SevenDay`](Self::SevenDay).
+    /// The weekly window: a slot declaring 604 800 s, the Codex weekly window
+    /// (`window_minutes = 10080`). A 7d slot that declares no duration stays
+    /// [`SevenDay`](Self::SevenDay).
     Weekly,
     /// The Kimi request window (request-denominated `/usages` limits). Not
     /// selected: Kimi's five-hour and weekly request windows reach the
@@ -703,37 +790,197 @@ impl BindingWindow {
     }
 }
 
-/// One window's provider evidence on an account's `rate_limit`: its
-/// utilization and its reset in epoch SECONDS. `None` for a slot the
-/// transport left null and for every window the snapshot does not carry.
-fn rate_limit_window(
-    rate: &client::RateLimit,
-    window: BindingWindow,
-) -> Option<(f64, Option<u64>)> {
-    match window {
-        BindingWindow::FiveHour => rate.utilization_5h.map(|util| (util, rate.reset_5h)),
-        BindingWindow::SevenDay => rate.utilization_7d.map(|util| (util, rate.reset_7d)),
-        // Declared only: the snapshot carries no evidence for these windows
-        // (see the variant docs), so none is ever invented here.
-        BindingWindow::Daily | BindingWindow::Weekly | BindingWindow::Requests => None,
+/// Seconds in a declared daily window (Codex `window_minutes = 1440`).
+const DAILY_WINDOW_SECS: u64 = 24 * 60 * 60;
+
+/// Seconds in a declared weekly window (Codex `window_minutes = 10080`).
+const WEEKLY_WINDOW_SECS: u64 = 7 * DAILY_WINDOW_SECS;
+
+/// The backend's own label for a window it reported: the Codex payload's
+/// `primary` and `secondary` (headers, stream and usage poll alike). The
+/// edge places each in the 5h or 7d slot by its declared duration, so the
+/// label says where the backend put the window, never how long it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderWindowLabel {
+    Primary,
+    Secondary,
+}
+
+impl ProviderWindowLabel {
+    /// The backend's spelling, as the snapshot carries it.
+    pub fn id(self) -> &'static str {
+        match self {
+            ProviderWindowLabel::Primary => "primary",
+            ProviderWindowLabel::Secondary => "secondary",
+        }
+    }
+
+    /// The label a snapshot carries. An unknown spelling is no label, never
+    /// a guess.
+    fn from_wire(label: &str) -> Option<ProviderWindowLabel> {
+        match label {
+            "primary" => Some(ProviderWindowLabel::Primary),
+            "secondary" => Some(ProviderWindowLabel::Secondary),
+            _ => None,
+        }
     }
 }
 
+/// The two `rate_limit` slots the snapshot carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RateSlot {
+    FiveHour,
+    SevenDay,
+}
+
+/// One reported `rate_limit` slot, as the pool fold and the account rows
+/// read it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WindowReading {
+    /// The slot's own window unless the source declared a daily or weekly
+    /// duration (see [`BindingWindow`]).
+    window: BindingWindow,
+    /// The slot that carried the reading: the key of the source's staleness
+    /// declaration for it (R2).
+    slot: RateSlot,
+    util: f64,
+    /// Epoch SECONDS the window resets.
+    reset_secs: Option<u64>,
+    /// The declared duration in seconds; `None` when the source declared
+    /// none.
+    duration_secs: Option<u64>,
+    label: Option<ProviderWindowLabel>,
+}
+
+/// One slot's evidence, or `None` for a slot the transport left null (no
+/// utilization).
+fn slot_reading(rate: &client::RateLimit, slot: RateSlot) -> Option<WindowReading> {
+    let (slot_window, util, reset_secs, duration_secs, label) = match slot {
+        RateSlot::FiveHour => (
+            BindingWindow::FiveHour,
+            rate.utilization_5h?,
+            rate.reset_5h,
+            rate.window_secs_5h,
+            rate.window_label_5h.as_deref(),
+        ),
+        RateSlot::SevenDay => (
+            BindingWindow::SevenDay,
+            rate.utilization_7d?,
+            rate.reset_7d,
+            rate.window_secs_7d,
+            rate.window_label_7d.as_deref(),
+        ),
+    };
+    // A declared zero is no duration; the edge drops it the same way.
+    let duration_secs = duration_secs.filter(|secs| *secs > 0);
+    let window = match duration_secs {
+        Some(DAILY_WINDOW_SECS) => BindingWindow::Daily,
+        Some(WEEKLY_WINDOW_SECS) => BindingWindow::Weekly,
+        _ => slot_window,
+    };
+    Some(WindowReading {
+        window,
+        slot,
+        util,
+        reset_secs,
+        duration_secs,
+        label: label.and_then(ProviderWindowLabel::from_wire),
+    })
+}
+
+/// One window's provider evidence on an account's `rate_limit`: the reported
+/// slot that names `window` (the higher use if both do). `None` for a window
+/// no reported slot names, so [`BindingWindow::Requests`] and an undeclared
+/// daily or weekly window are never invented here.
+fn rate_limit_window(rate: &client::RateLimit, window: BindingWindow) -> Option<WindowReading> {
+    [RateSlot::FiveHour, RateSlot::SevenDay]
+        .into_iter()
+        .filter_map(|slot| slot_reading(rate, slot))
+        .filter(|reading| reading.window == window)
+        .reduce(|held, next| if next.util >= held.util { next } else { held })
+}
+
 /// The binding window of one account's evidence: the highest utilization,
-/// with ties going to the window later in [`BindingWindow::ALL`]. The reset
-/// travels WITH the window that binds. The pool fold and the account rows
-/// both select through here, so an account and its pool name the same
-/// window.
-fn binding_window(rate: &client::RateLimit) -> Option<(f64, BindingWindow, Option<u64>)> {
-    let mut binding: Option<(f64, BindingWindow, Option<u64>)> = None;
+/// with ties going to the window later in [`BindingWindow::ALL`]. The reset,
+/// the declared duration and the backend label travel WITH the window that
+/// binds. The pool fold and the account rows both select through here, so an
+/// account and its pool name the same window.
+fn binding_window(rate: &client::RateLimit) -> Option<WindowReading> {
+    let mut binding: Option<WindowReading> = None;
     for window in BindingWindow::ALL {
-        if let Some((util, reset_secs)) = rate_limit_window(rate, window) {
-            if binding.is_none_or(|(bound, _, _)| util >= bound) {
-                binding = Some((util, window, reset_secs));
+        if let Some(reading) = rate_limit_window(rate, window) {
+            if binding.is_none_or(|bound| reading.util >= bound.util) {
+                binding = Some(reading);
             }
         }
     }
     binding
+}
+
+/// One account's evidence freshness under R2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WindowFreshness {
+    stale: bool,
+    /// Milliseconds from the evidence's stamp to the clock, floored at 0.
+    age_ms: u64,
+}
+
+/// The source's own staleness declaration for the window in `slot`, with
+/// that reading's `observed_ms`: today the Anthropic `account_usage`
+/// `five_hour` / `seven_day` windows. `None` is silence: no usage object, no
+/// window, or a daemon that sends no `stale`.
+fn declared_staleness(account: &AccountStatus, slot: RateSlot) -> Option<(bool, u64)> {
+    let usage = account.account_usage.as_ref()?;
+    let window = match slot {
+        RateSlot::FiveHour => usage.five_hour.as_ref(),
+        RateSlot::SevenDay => usage.seven_day.as_ref(),
+    }?;
+    window.stale.map(|stale| (stale, window.observed_ms))
+}
+
+/// R2 against `now_ms` (epoch MILLISECONDS). A declaration wins at any age;
+/// its age runs from the declared reading's `observed_ms` (the record stamp
+/// when that is 0). A silent source folds by age: stale once `updated_ms`
+/// trails `now_ms` by more than [`CAPACITY_STALE_AFTER_MS`]. `None` when the
+/// source is silent and the record carries no stamp, so nothing is judged.
+fn window_freshness(
+    declared: Option<(bool, u64)>,
+    updated_ms: u64,
+    now_ms: u64,
+) -> Option<WindowFreshness> {
+    match declared {
+        Some((stale, observed_ms)) => {
+            let stamp = if observed_ms > 0 {
+                observed_ms
+            } else {
+                updated_ms
+            };
+            Some(WindowFreshness {
+                stale,
+                age_ms: now_ms.saturating_sub(stamp),
+            })
+        }
+        None => (updated_ms > 0).then(|| {
+            let age_ms = now_ms.saturating_sub(updated_ms);
+            WindowFreshness {
+                stale: age_ms > CAPACITY_STALE_AFTER_MS,
+                age_ms,
+            }
+        }),
+    }
+}
+
+/// R2 for the evidence the folds read from one account: the declaration for
+/// its binding window's slot, else its `rate_limit` record stamp (also when
+/// no window reported a utilization).
+fn account_evidence_freshness(
+    account: &AccountStatus,
+    rate: &client::RateLimit,
+    binding: Option<&WindowReading>,
+    now_ms: u64,
+) -> Option<WindowFreshness> {
+    let declared = binding.and_then(|reading| declared_staleness(account, reading.slot));
+    window_freshness(declared, rate.updated_ms, now_ms)
 }
 
 /// Countdown until the binding window's reset. Provider resets are epoch
@@ -837,7 +1084,9 @@ impl PaidLaneView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PoolCapacityRow {
     pub pool: String,
-    /// False for the deepseek api-key lane (no plan meter, by design).
+    /// False for the deepseek api-key lane (no plan meter, by design). The
+    /// rule account rows share: [`provider_is_subscription`] asked for the
+    /// provider of the pool's plan accounts.
     pub subscription: bool,
     pub effective_free: usize,
     pub accounts: usize,
@@ -864,8 +1113,12 @@ pub struct PoolCapacityRow {
     pub kimi_parallel: Option<(u32, u32)>,
     pub booster: Option<BoosterChip>,
     pub interruption: Option<PlanInterruption>,
-    /// `Some(age_ms)` only when the newest `rate_limit.updated_ms` is more
-    /// than [`CAPACITY_STALE_AFTER_MS`] behind the snapshot clock.
+    /// R2: `Some(age_ms)` when no folded account's window evidence is fresh,
+    /// carrying the youngest stale evidence's age. A source declaration
+    /// decides first; a silent source is stale once its
+    /// `rate_limit.updated_ms` is more than [`CAPACITY_STALE_AFTER_MS`]
+    /// behind the snapshot clock. With every source silent this is exactly
+    /// the newest `updated_ms` trailing by more than the threshold.
     pub stale_age_ms: Option<u64>,
     pub paid: Option<PaidLaneView>,
 }
@@ -1197,7 +1450,10 @@ fn fold_capacity_pool(
     let mut reported = 0usize;
     // (binding util, binding window, that window's reset in epoch SECONDS)
     let mut worst: Option<(f64, BindingWindow, Option<u64>)> = None;
-    let mut newest_updated_ms = 0u64;
+    // R2 over the folded evidence: whether any account's evidence is fresh,
+    // and the age of the youngest stale evidence.
+    let mut any_fresh = false;
+    let mut youngest_stale_ms: Option<u64> = None;
     let mut model_cooldown_accounts = 0usize;
     let mut codex_credits: Option<CodexCreditsChip> = None;
     let mut kimi_parallel: Option<(u32, u32)> = None;
@@ -1235,7 +1491,17 @@ fn fold_capacity_pool(
         let Some(rate) = account.rate_limit.as_ref() else {
             continue;
         };
-        newest_updated_ms = newest_updated_ms.max(rate.updated_ms);
+        let binding = binding_window(rate);
+        match account_evidence_freshness(account, rate, binding.as_ref(), generated_ms) {
+            Some(WindowFreshness { stale: false, .. }) => any_fresh = true,
+            Some(WindowFreshness {
+                stale: true,
+                age_ms,
+            }) => {
+                youngest_stale_ms = Some(youngest_stale_ms.map_or(age_ms, |age| age.min(age_ms)));
+            }
+            None => {}
+        }
         if let (Some(in_flight), Some(limit)) = (rate.parallel_in_flight, rate.parallel_limit) {
             // Session counts are one unit — summable over reporting accounts.
             let (acc_in, acc_limit) = kimi_parallel.unwrap_or((0, 0));
@@ -1255,12 +1521,12 @@ fn fold_capacity_pool(
         }
         // Binding = the tighter of the account's reported windows; the reset
         // travels WITH the window that binds.
-        let Some((util, window, reset_secs)) = binding_window(rate) else {
+        let Some(reading) = binding else {
             continue;
         };
         reported += 1;
-        if worst.as_ref().is_none_or(|(w, _, _)| util > *w) {
-            worst = Some((util, window, reset_secs));
+        if worst.as_ref().is_none_or(|(w, _, _)| reading.util > *w) {
+            worst = Some((reading.util, reading.window, reading.reset_secs));
         }
     }
 
@@ -1285,16 +1551,16 @@ fn fold_capacity_pool(
         edge_until.map(|until_ms| PlanInterruption::EdgeBlocked { until_ms })
     };
 
-    let stale_age_ms = (newest_updated_ms > 0)
-        .then(|| generated_ms.saturating_sub(newest_updated_ms))
-        .filter(|age| *age > CAPACITY_STALE_AFTER_MS);
+    // R2: stale when no folded account's evidence is fresh, aged by the
+    // youngest stale evidence.
+    let stale_age_ms = if any_fresh { None } else { youngest_stale_ms };
 
     let low =
         status.effective_free == 0 || worst_util.is_some_and(|util| util >= CAPACITY_LOW_UTIL);
 
     PoolCapacityRow {
         pool: name.to_owned(),
-        subscription: SUBSCRIPTION_POOLS.contains(&name),
+        subscription: pool_plan_provider(name).is_some_and(provider_is_subscription),
         effective_free: status.effective_free,
         accounts,
         reported,
@@ -3446,7 +3712,9 @@ fn build_account_rows(
         .iter()
         .map(|a| {
             let paid_lane = !overflow_account.is_empty() && a.name == overflow_account;
-            let subscription = !paid_lane && matches!(a.provider.as_str(), "anthropic" | "openai");
+            // One rule with the pool rows; the paid overflow account is never
+            // a subscription account.
+            let subscription = !paid_lane && provider_is_subscription(&a.provider);
             let failed = a.auth_failed
                 || a.disabled
                 || a.access_blocked
@@ -3503,11 +3771,16 @@ fn build_account_rows(
                 None
             };
 
+            // `$y left` is the pool row's remaining: the effective budget (the
+            // ceiling can only lower it), minus settled, minus held, never
+            // below 0.
             let spend_display = if paid_lane {
-                s.overflow.as_ref().map(|o| {
-                    let left =
-                        (o.daily_budget_usd - o.spend_today_usd - o.reserved_today_usd).max(0.0);
-                    format!("${:.2} today · ${:.0} left", o.spend_today_usd, left)
+                capacity_paid_lane(s).map(|lane| {
+                    format!(
+                        "${:.2} today · ${:.0} left",
+                        lane.settled_usd,
+                        lane.remaining_usd()
+                    )
                 })
             } else {
                 None
@@ -3519,9 +3792,13 @@ fn build_account_rows(
             // them would turn a slot with a reset but no readable utilization
             // into "0% used", that is 100% left.
             let rate = a.rate_limit.as_ref();
-            let limiting = rate
-                .and_then(binding_window)
-                .and_then(AccountWindowLeft::from_binding);
+            let limiting = rate.and_then(|rate| {
+                let reading = binding_window(rate)?;
+                // R2 against the row's own clock, the clock availability uses.
+                let stale = account_evidence_freshness(a, rate, Some(&reading), now_ms)
+                    .is_some_and(|freshness| freshness.stale);
+                AccountWindowLeft::from_binding(reading, stale)
+            });
 
             AccountRow {
                 glyph,
@@ -6433,8 +6710,8 @@ mod tests {
                 "{id}: the id is lowercase"
             );
         }
-        // A fully reported record still never selects a declared-only window:
-        // the snapshot carries evidence for the 5h and 7d slots alone.
+        // A fully reported record that declares no duration never selects a
+        // daily, weekly or request window: its slots stay 5h and 7d.
         let rate = client::RateLimit {
             utilization_5h: Some(0.2),
             reset_5h: Some(1),
@@ -6453,9 +6730,12 @@ mod tests {
             assert_eq!(rate_limit_window(&rate, window), None, "{window:?}");
         }
         assert_eq!(
-            binding_window(&rate),
+            binding_window(&rate).map(|reading| (reading.util, reading.window, reading.reset_secs)),
             Some((0.9, BindingWindow::SevenDay, Some(2)))
         );
+        let binding = binding_window(&rate).expect("the 7d slot binds");
+        assert_eq!(binding.duration_secs, None, "no duration is invented");
+        assert_eq!(binding.label, None);
     }
 
     #[test]
@@ -6507,6 +6787,9 @@ mod tests {
                 window: BindingWindow::SevenDay,
                 percent_left: 38,
                 reset_ms: Some(reset_7d * 1_000),
+                duration_secs: None,
+                provider_label: None,
+                stale: false,
             }),
             "62% used in 7d is the least quota left; the reset travels with it in ms"
         );
@@ -6516,6 +6799,9 @@ mod tests {
                 window: BindingWindow::FiveHour,
                 percent_left: 19,
                 reset_ms: Some(reset_5h * 1_000),
+                duration_secs: None,
+                provider_label: None,
+                stale: false,
             })
         );
         assert_eq!(
@@ -6524,6 +6810,9 @@ mod tests {
                 window: BindingWindow::FiveHour,
                 percent_left: 90,
                 reset_ms: None,
+                duration_secs: None,
+                provider_label: None,
+                stale: false,
             }),
             "an unreported reset stays None"
         );
@@ -6807,5 +7096,482 @@ mod tests {
         let curve = compute_capacity_returns(&fleet);
         assert_eq!(curve.available_now, 0);
         assert_eq!(curve.blocked_unknown, 3);
+    }
+
+    // ---- Dock-fold rulings (HVT-EDGE-07, 8 November) ----------------------
+
+    /// One Anthropic `account_usage` window with the source's staleness
+    /// declaration; `None` is a document without the `stale` key.
+    fn usage_window(stale: Option<bool>, observed_ms: u64) -> client::UsageWindowStatus {
+        client::UsageWindowStatus {
+            used_percent: 30.0,
+            observed_ms,
+            source: "usage_endpoint".to_owned(),
+            stale,
+            ..Default::default()
+        }
+    }
+
+    /// An available Claude account whose 7d window (50% used) binds, stamped
+    /// `age_ms` before `NOW`. `declared` is `None` for no `account_usage` at
+    /// all, `Some(None)` for usage windows without a `stale` key, and
+    /// `Some(Some(stale))` for a source declaration on both windows.
+    fn aged_account(name: &str, age_ms: u64, declared: Option<Option<bool>>) -> AccountStatus {
+        let mut account = windowed_account(name, Some(0.30), Some(0.50), None, None);
+        account.available = true;
+        if let Some(rate) = account.rate_limit.as_mut() {
+            rate.updated_ms = NOW - age_ms;
+        }
+        if let Some(stale) = declared {
+            account.account_usage = Some(client::AccountUsageStatus {
+                scope: "serving_account".to_owned(),
+                five_hour: Some(usage_window(stale, NOW - age_ms)),
+                seven_day: Some(usage_window(stale, NOW - age_ms)),
+                ..Default::default()
+            });
+        }
+        account
+    }
+
+    /// The Claude pool row folded from `accounts` at `NOW`.
+    fn claude_pool_row(accounts: Vec<AccountStatus>) -> PoolCapacityRow {
+        let fleet = capacity_fleet(|s| {
+            s.pools.get_mut("claude").unwrap().status.accounts = accounts;
+        });
+        cockpit_row(&compute_capacity_cockpit(&fleet), "claude").clone()
+    }
+
+    /// R2: a source declaration wins at any age. A window stamped one minute
+    /// ago that the source declares stale is stale; one stamped fifteen
+    /// minutes ago that the source declares fresh (`stale: false`, explicit)
+    /// follows the source. Neither verdict changes availability (R1) or
+    /// removes the window from the fold.
+    #[test]
+    fn r2_source_declared_staleness_wins_over_age() {
+        let declared_stale = aged_account("claude/declared-stale", 60_000, Some(Some(true)));
+        let declared_fresh = aged_account("claude/declared-fresh", 900_000, Some(Some(false)));
+        let response = status(|s| {
+            s.accounts = vec![declared_stale.clone(), declared_fresh.clone()];
+        });
+        let rows = build_account_rows(&response, &HashMap::new(), NOW);
+        let row = |name: &str| {
+            rows.iter()
+                .find(|row| row.name == name)
+                .unwrap_or_else(|| panic!("{name} row missing"))
+        };
+        let stale = row("claude/declared-stale")
+            .limiting
+            .expect("the 7d window binds");
+        assert_eq!(stale.window, BindingWindow::SevenDay);
+        assert!(stale.stale, "declared stale at one minute old");
+        let fresh = row("claude/declared-fresh")
+            .limiting
+            .expect("the 7d window binds");
+        assert!(
+            !fresh.stale,
+            "declared fresh at fifteen minutes old: the source wins over the 10-minute fold"
+        );
+        for name in ["claude/declared-stale", "claude/declared-fresh"] {
+            assert_eq!(
+                row(name).availability,
+                AccountAvailability::Available,
+                "{name}: staleness never changes the daemon's verdict (R1)"
+            );
+        }
+
+        let only_stale = claude_pool_row(vec![declared_stale.clone()]);
+        assert_eq!(
+            only_stale.stale_age_ms,
+            Some(60_000),
+            "declared stale: aged from its own observation"
+        );
+        assert_eq!(
+            only_stale.reported, 1,
+            "a stale window still enters the fold"
+        );
+        assert_eq!(only_stale.worst_util, Some(0.50));
+        assert_eq!(
+            claude_pool_row(vec![declared_fresh.clone()]).stale_age_ms,
+            None,
+            "declared fresh: the 10-minute fold does not apply"
+        );
+        assert_eq!(
+            claude_pool_row(vec![declared_stale, declared_fresh]).stale_age_ms,
+            None,
+            "one fresh account keeps the pool fresh"
+        );
+    }
+
+    /// R2 twin: a silent source folds by age. Fifteen minutes old with no
+    /// declaration is stale and two minutes old is fresh; a usage window
+    /// without a `stale` key is silence, never a declared fresh window.
+    #[test]
+    fn r2_silent_source_folds_stale_by_age() {
+        let old = aged_account("claude/silent-old", 900_000, None);
+        let young = aged_account("claude/silent-young", 120_000, None);
+        let keyless = aged_account("claude/keyless-old", 900_000, Some(None));
+        let response = status(|s| {
+            s.accounts = vec![old.clone(), young.clone(), keyless.clone()];
+        });
+        let rows = build_account_rows(&response, &HashMap::new(), NOW);
+        let stale = |name: &str| {
+            rows.iter()
+                .find(|row| row.name == name)
+                .and_then(|row| row.limiting)
+                .map(|left| left.stale)
+        };
+        assert_eq!(
+            stale("claude/silent-old"),
+            Some(true),
+            "15 minutes is past the 10-minute fold"
+        );
+        assert_eq!(stale("claude/silent-young"), Some(false));
+        assert_eq!(
+            stale("claude/keyless-old"),
+            Some(true),
+            "an absent key is silence: the age fold decides"
+        );
+
+        assert_eq!(
+            claude_pool_row(vec![old.clone()]).stale_age_ms,
+            Some(900_000)
+        );
+        assert_eq!(claude_pool_row(vec![keyless]).stale_age_ms, Some(900_000));
+        assert_eq!(
+            claude_pool_row(vec![old, young]).stale_age_ms,
+            None,
+            "the newest silent evidence is fresh"
+        );
+    }
+
+    /// A Codex account as the edge records `window_minutes` 1440 (primary)
+    /// and 10080 (secondary): the collision rule puts the daily window in the
+    /// 5h slot and the weekly window in the 7d slot, each with its declared
+    /// seconds and backend label.
+    fn codex_account(name: &str, daily_util: f64, weekly_util: f64) -> AccountStatus {
+        AccountStatus {
+            name: name.to_owned(),
+            provider: "openai".to_owned(),
+            available: true,
+            rate_limit: Some(client::RateLimit {
+                utilization_5h: Some(daily_util),
+                reset_5h: Some(NOW / 1_000 + 3_600),
+                window_secs_5h: Some(1_440 * 60),
+                window_label_5h: Some("primary".to_owned()),
+                utilization_7d: Some(weekly_util),
+                reset_7d: Some(NOW / 1_000 + 3 * 86_400),
+                window_secs_7d: Some(10_080 * 60),
+                window_label_7d: Some("secondary".to_owned()),
+                updated_ms: NOW,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// (b): declared Codex durations and labels reach the rows. A snapshot
+    /// with `window_minutes` 1440 and 10080 yields Daily 86 400 s and Weekly
+    /// 604 800 s, and the pool names the same window as its worst account.
+    #[test]
+    fn codex_declared_daily_and_weekly_windows_reach_the_rows() {
+        let daily_binds = codex_account("codex/daily-binds", 0.70, 0.40);
+        let weekly_binds = codex_account("codex/weekly-binds", 0.20, 0.60);
+
+        let rate = daily_binds.rate_limit.clone().expect("rate_limit present");
+        let daily = rate_limit_window(&rate, BindingWindow::Daily).expect("a declared day");
+        assert_eq!(daily.duration_secs, Some(86_400));
+        assert_eq!(daily.label, Some(ProviderWindowLabel::Primary));
+        let weekly = rate_limit_window(&rate, BindingWindow::Weekly).expect("a declared week");
+        assert_eq!(weekly.duration_secs, Some(604_800));
+        assert_eq!(weekly.label, Some(ProviderWindowLabel::Secondary));
+        for slot_name in [BindingWindow::FiveHour, BindingWindow::SevenDay] {
+            assert_eq!(
+                rate_limit_window(&rate, slot_name),
+                None,
+                "{slot_name:?}: a declared duration names the window, not the slot"
+            );
+        }
+
+        let response = status(|s| {
+            s.pool = "codex".to_owned();
+            s.accounts = vec![daily_binds.clone(), weekly_binds.clone()];
+        });
+        let rows = build_account_rows(&response, &HashMap::new(), NOW);
+        let limiting = |name: &str| {
+            rows.iter()
+                .find(|row| row.name == name)
+                .unwrap_or_else(|| panic!("{name} row missing"))
+                .limiting
+        };
+        assert_eq!(
+            limiting("codex/daily-binds"),
+            Some(AccountWindowLeft {
+                window: BindingWindow::Daily,
+                percent_left: 30,
+                reset_ms: Some((NOW / 1_000 + 3_600) * 1_000),
+                duration_secs: Some(86_400),
+                provider_label: Some(ProviderWindowLabel::Primary),
+                stale: false,
+            })
+        );
+        assert_eq!(
+            limiting("codex/weekly-binds"),
+            Some(AccountWindowLeft {
+                window: BindingWindow::Weekly,
+                percent_left: 40,
+                reset_ms: Some((NOW / 1_000 + 3 * 86_400) * 1_000),
+                duration_secs: Some(604_800),
+                provider_label: Some(ProviderWindowLabel::Secondary),
+                stale: false,
+            })
+        );
+        assert_eq!(ProviderWindowLabel::Primary.id(), "primary");
+        assert_eq!(ProviderWindowLabel::Secondary.id(), "secondary");
+
+        let fleet = capacity_fleet(|s| {
+            s.pools.get_mut("codex").unwrap().status.accounts = vec![daily_binds, weekly_binds];
+        });
+        let view = compute_capacity_cockpit(&fleet);
+        let codex = cockpit_row(&view, "codex");
+        assert_eq!(codex.worst_window, Some(BindingWindow::Daily));
+        assert_eq!(
+            codex.recovery.map(|recovery| recovery.window),
+            Some(BindingWindow::Daily)
+        );
+    }
+
+    /// (b) twin: a Codex window that declares no duration keeps its slot's
+    /// name and reads `None`, never a guessed 18 000 or 604 800; an unknown
+    /// label spelling is no label; a declared duration that is neither a day
+    /// nor a week keeps the slot's name and its declared seconds.
+    #[test]
+    fn codex_window_without_a_declared_duration_stays_unknown() {
+        let mut account = codex_account("codex/undeclared", 0.30, 0.80);
+        if let Some(rate) = account.rate_limit.as_mut() {
+            rate.window_secs_5h = None;
+            rate.window_secs_7d = None;
+            rate.window_label_7d = Some("tertiary".to_owned());
+        }
+        let response = status(|s| s.accounts = vec![account.clone()]);
+        let rows = build_account_rows(&response, &HashMap::new(), NOW);
+        assert_eq!(
+            rows[0].limiting,
+            Some(AccountWindowLeft {
+                window: BindingWindow::SevenDay,
+                percent_left: 20,
+                reset_ms: Some((NOW / 1_000 + 3 * 86_400) * 1_000),
+                duration_secs: None,
+                provider_label: None,
+                stale: false,
+            })
+        );
+        let mut rate = account.rate_limit.expect("rate_limit present");
+        let five = rate_limit_window(&rate, BindingWindow::FiveHour).expect("the 5h slot");
+        assert_eq!(five.duration_secs, None, "never the 18 000 s default");
+        assert_eq!(five.label, Some(ProviderWindowLabel::Primary));
+        assert_eq!(rate_limit_window(&rate, BindingWindow::Daily), None);
+        assert_eq!(rate_limit_window(&rate, BindingWindow::Weekly), None);
+
+        rate.window_secs_7d = Some(30 * 86_400);
+        let monthly = rate_limit_window(&rate, BindingWindow::SevenDay).expect("the 7d slot");
+        assert_eq!(monthly.duration_secs, Some(2_592_000));
+        rate.window_secs_7d = Some(0);
+        assert_eq!(
+            rate_limit_window(&rate, BindingWindow::SevenDay).map(|r| r.duration_secs),
+            Some(None),
+            "a declared zero is no duration"
+        );
+    }
+
+    /// (c): one subscription rule. For every pool the pool rule marks
+    /// subscription (Kimi, Muse Code and Z.ai included), an account of that
+    /// pool's plan provider is a subscription account, and the rule is the
+    /// daemon's own `is_subscription_provider` for every provider it knows.
+    #[test]
+    fn account_subscription_follows_the_pool_rule_for_every_subscription_pool() {
+        let fleet = capacity_fleet(|s| {
+            for name in ["muse-code", "zai"] {
+                let mut pool = client::FleetPoolSnapshot {
+                    pool: name.into(),
+                    ..Default::default()
+                };
+                pool.status.pool = name.into();
+                s.pools.insert(name.into(), pool);
+            }
+        });
+        let cockpit = compute_capacity_cockpit(&fleet);
+        let subscription_pools: Vec<&str> = cockpit
+            .pools
+            .iter()
+            .filter(|row| row.subscription)
+            .map(|row| row.pool.as_str())
+            .collect();
+        assert_eq!(subscription_pools, SUBSCRIPTION_POOLS.to_vec());
+        assert!(!cockpit_row(&cockpit, "deepseek").subscription);
+
+        let providers: Vec<&str> = subscription_pools
+            .iter()
+            .map(|pool| pool_plan_provider(pool).expect("a subscription pool names its provider"))
+            .collect();
+        assert_eq!(
+            providers,
+            vec!["anthropic", "openai", "kimi", "muse-code", "zai"]
+        );
+        let response = status(|s| {
+            s.accounts = providers
+                .iter()
+                .map(|provider| AccountStatus {
+                    name: format!("{provider}/main"),
+                    provider: (*provider).to_owned(),
+                    ..Default::default()
+                })
+                .collect();
+        });
+        let rows = build_account_rows(&response, &HashMap::new(), NOW);
+        assert_eq!(rows.len(), providers.len());
+        for row in &rows {
+            assert!(row.subscription, "{} holds a subscription plan", row.name);
+        }
+        assert!(!provider_is_subscription("deepseek"));
+
+        for provider in crate::provider::Provider::all() {
+            assert_eq!(
+                provider_is_subscription(&provider.to_string()),
+                crate::proxy::is_subscription_provider(&provider),
+                "{provider}: the monitor rule is the daemon's"
+            );
+        }
+    }
+
+    /// (c) twin: the paid overflow account is never a subscription account,
+    /// whatever its provider; a plan account of the same provider still is.
+    #[test]
+    fn paid_overflow_account_is_never_subscription() {
+        for provider in [
+            "anthropic",
+            "openai",
+            "kimi",
+            "muse-code",
+            "zai",
+            "anthropic-api",
+        ] {
+            let response = status(|s| {
+                s.accounts = vec![
+                    AccountStatus {
+                        name: "pool/overflow".to_owned(),
+                        provider: provider.to_owned(),
+                        ..Default::default()
+                    },
+                    AccountStatus {
+                        name: "pool/plan".to_owned(),
+                        provider: provider.to_owned(),
+                        ..Default::default()
+                    },
+                ];
+                s.overflow = Some(Overflow {
+                    enabled: true,
+                    account: Some("pool/overflow".to_owned()),
+                    daily_budget_usd: 10.0,
+                    ..Default::default()
+                });
+            });
+            let rows = build_account_rows(&response, &HashMap::new(), NOW);
+            let row = |name: &str| rows.iter().find(|row| row.name == name).unwrap();
+            assert!(row("pool/overflow").paid_lane, "{provider}");
+            assert!(!row("pool/overflow").subscription, "{provider}");
+            assert_eq!(
+                row("pool/plan").subscription,
+                provider != "anthropic-api",
+                "{provider}"
+            );
+        }
+    }
+
+    /// The paid account row's `$y left` for one overflow lane.
+    fn paid_row_display(overflow: Overflow) -> (Option<String>, f64) {
+        let response = status(|s| {
+            s.accounts = vec![AccountStatus {
+                name: "claude/api-overflow".to_owned(),
+                provider: "anthropic-api".to_owned(),
+                ..Default::default()
+            }];
+            s.overflow = Some(overflow);
+        });
+        let remaining = capacity_paid_lane(&response)
+            .expect("an enabled lane is real")
+            .remaining_usd();
+        let rows = build_account_rows(&response, &HashMap::new(), NOW);
+        (rows[0].spend_display.clone(), remaining)
+    }
+
+    /// (d): with a ceiling below the daily budget, `$y left` is
+    /// `remaining_usd()` (200 - 3.10 - 0.85), lower than the daily-budget
+    /// arithmetic it replaced (500 - 3.10 - 0.85). An older server that
+    /// reports the ceiling but not the enforced figure gets the same answer.
+    #[test]
+    fn paid_row_left_is_remaining_usd_under_a_ceiling() {
+        let lane = Overflow {
+            enabled: true,
+            account: Some("claude/api-overflow".to_owned()),
+            daily_budget_usd: 500.0,
+            emergency_ceiling_usd: Some(200.0),
+            spend_today_usd: 3.10,
+            reserved_today_usd: 0.85,
+            ..Default::default()
+        };
+        let current = Overflow {
+            effective_daily_budget_usd: Some(200.0),
+            ..lane.clone()
+        };
+        for overflow in [current, lane] {
+            let replaced = (overflow.daily_budget_usd
+                - overflow.spend_today_usd
+                - overflow.reserved_today_usd)
+                .max(0.0);
+            let (display, remaining) = paid_row_display(overflow);
+            assert!((remaining - 196.05).abs() < 1e-9, "{remaining}");
+            assert!(remaining < replaced, "the ceiling bounds what is left");
+            assert_eq!(
+                display.as_deref(),
+                Some(format!("$3.10 today · ${remaining:.0} left").as_str())
+            );
+            assert_eq!(display.as_deref(), Some("$3.10 today · $196 left"));
+        }
+    }
+
+    /// (d) twin: with no ceiling the effective budget is the daily budget, so
+    /// `remaining_usd()` and the arithmetic it replaced agree.
+    #[test]
+    fn paid_row_left_matches_the_daily_budget_without_a_ceiling() {
+        let overflow = Overflow {
+            enabled: true,
+            account: Some("claude/api-overflow".to_owned()),
+            daily_budget_usd: 500.0,
+            spend_today_usd: 3.10,
+            reserved_today_usd: 0.85,
+            ..Default::default()
+        };
+        let replaced =
+            (overflow.daily_budget_usd - overflow.spend_today_usd - overflow.reserved_today_usd)
+                .max(0.0);
+        let (display, remaining) = paid_row_display(overflow);
+        assert_eq!(remaining, replaced);
+        assert_eq!(display.as_deref(), Some("$3.10 today · $496 left"));
+    }
+
+    /// R3: LOW stays at 0.90 of the worst binding window.
+    #[test]
+    fn r3_low_threshold_stays_at_ninety_percent() {
+        let low_at = |util: f64| {
+            let fleet = capacity_fleet(|s| {
+                let claude = s.pools.get_mut("claude").unwrap();
+                claude.status.accounts =
+                    vec![windowed_account("claude/a", Some(util), None, None, None)];
+                claude.status.effective_free = 1;
+            });
+            cockpit_row(&compute_capacity_cockpit(&fleet), "claude").low
+        };
+        assert!(low_at(0.90), "0.90 is LOW");
+        assert!(!low_at(0.89), "0.89 is not LOW");
     }
 }
