@@ -1,0 +1,339 @@
+//! The capability port: versioned tool descriptors and bounded invocation of
+//! pure reads (PRD RKT-TL-1, section 5B.20 "Tools and delegation").
+//!
+//! Every tool the engine may expose to a model has a versioned
+//! [`ToolDescriptor`]. A descriptor reaches the engine through this port;
+//! there is no `hv-engine` to `hv-capabilities` Cargo edge
+//! (`docs/implementation/closure/rocket.md`), and a generic invocation
+//! supplies neither a descriptor nor execution authority.
+//!
+//! The port runs only pure reads, which need no durable Work record
+//! (`docs/architecture/authority-and-commands.md`: "Local navigation and pure
+//! reads need no synthetic durable work record"). A call with any effect is
+//! refused here ([`CapabilityError::NotPureRead`]); it goes through policy
+//! and then to Work as an attempt (decision A21). The one implementation this
+//! port anticipates is `hv-capabilities`, which is not in this cut.
+
+use serde::{Deserialize, Serialize};
+
+use crate::ident::{CONTENT_MAX_BYTES, OperationId};
+use crate::ports::inference::ToolSpec;
+
+/// One tool's versioned descriptor. The field names after `description` are
+/// the contract value `tool_descriptor_fields` of the Rocket! settings
+/// registry (bw-tools `3f5742997d`), spelled exactly as listed there; `name`,
+/// `version` and `description` are the identity fields that list does not
+/// repeat.
+///
+/// ```
+/// use hv_contracts::ports::capability::{EffectClass, ToolDescriptor};
+///
+/// let tool = ToolDescriptor::conservative("mcp.search", "Search the index.");
+/// assert_eq!(tool.effect_class, EffectClass::Unknown);
+/// assert!(!tool.is_pure_read());
+/// assert_eq!(tool.to_tool_spec().name, "mcp.search");
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolDescriptor {
+    /// The tool the model calls, for example `read` or `shell`.
+    pub name: String,
+    /// The descriptor's revision. A change re-enters policy (decision A11).
+    /// Revision 0 marks the conservative default of
+    /// [`ToolDescriptor::conservative`].
+    pub version: u32,
+    /// What the tool does, for the model.
+    pub description: String,
+    /// The tool pack this descriptor belongs to (PRD RKT-CE-5). Empty for a
+    /// conservative descriptor, which belongs to no pack.
+    pub pack: String,
+    /// Whether the model sees the tool's schema. Registry availability,
+    /// model visibility and permission are distinct: hiding a schema saves
+    /// tokens and never revokes a permission (PRD RKT-CE-5).
+    pub visibility_class: VisibilityClass,
+    /// What the tool may change.
+    pub effect_class: EffectClass,
+    /// What the tool touches while it runs.
+    pub resource_footprint: ResourceFootprint,
+    /// Whether a repeat of the same call has the same effect.
+    pub idempotency: Idempotency,
+    /// How a running call stops.
+    pub cancellation_policy: CancellationPolicy,
+    /// A capability name the host must advertise before the tool is
+    /// offered; `None` when it needs none.
+    pub required_capability: Option<String>,
+    /// The bound and the shape of the tool's output.
+    pub output_contract: OutputContract,
+    /// How an effect of unknown outcome is reconciled (PRD section 5B.20,
+    /// the exactly-once classes).
+    pub reconciliation_method: ReconciliationMethod,
+    /// The argument fields that key verified-artifact reuse (cache contract,
+    /// meaning 3). Empty means no reuse.
+    pub exact_reuse_key_fields: Vec<String>,
+}
+
+/// Whether the model sees a tool (PRD RKT-CE-5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisibilityClass {
+    /// Always in the model's tool list.
+    Core,
+    /// Offered when the model asks for it.
+    Discoverable,
+    /// Never in the model's tool list.
+    Hidden,
+}
+
+/// What a tool may change. The conservative default is [`EffectClass::Unknown`]
+/// (the registry's `tool_descriptor_fields.conservative_default`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectClass {
+    /// Reads only; changes nothing.
+    PureRead,
+    /// Changes the workspace.
+    Workspace,
+    /// Changes something outside the workspace.
+    External,
+    /// Not known: treated as an effect.
+    Unknown,
+}
+
+/// Whether a repeat of the same call has the same effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Idempotency {
+    /// A repeat has the same effect.
+    Idempotent,
+    /// A repeat may have another effect. The conservative default.
+    NonIdempotent,
+}
+
+/// How a running call stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CancellationPolicy {
+    /// The tool stops at its next safe point when asked.
+    Cooperative,
+    /// The executor kills the call.
+    Kill,
+    /// The call cannot be stopped once it runs. The conservative default.
+    NotCancellable,
+}
+
+/// How an effect of unknown outcome is reconciled (PRD section 5B.20).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReconciliationMethod {
+    /// It cannot be reconciled; the effect stays unresolved.
+    None,
+    /// A read of the target says whether it happened.
+    Query,
+    /// The call carried an idempotency key the target honours.
+    IdempotencyKey,
+    /// A pre-image and post-image comparison says whether it happened.
+    PreimagePostimage,
+}
+
+/// The bound and the shape of a tool's output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutputContract {
+    /// The largest output the tool returns, in bytes.
+    pub max_bytes: u64,
+    /// Whether the tool supports the output ladder (PRD RKT-CE-6; contract
+    /// value `tool_output_ladder`).
+    pub ladder: bool,
+}
+
+/// What a tool touches while it runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceFootprint {
+    /// It reads the workspace.
+    pub reads_workspace: bool,
+    /// It writes the workspace.
+    pub writes_workspace: bool,
+    /// It reaches the network.
+    pub network: bool,
+    /// It needs a terminal.
+    pub pty: bool,
+    /// It may run beside other calls. The conservative default is `false`.
+    pub parallel: bool,
+}
+
+impl ToolDescriptor {
+    /// The conservative descriptor for an MCP or plugin tool that brings
+    /// none (PRD RKT-TL-1; the registry's
+    /// `tool_descriptor_fields.conservative_default`): effect unknown,
+    /// non-idempotent, not cancellable, no reuse, never parallel, revision
+    /// 0, no pack. Its output bound is one content chunk
+    /// ([`CONTENT_MAX_BYTES`], the wire's structural bound), without the
+    /// ladder.
+    pub fn conservative(name: &str, description: &str) -> ToolDescriptor {
+        ToolDescriptor {
+            name: name.to_owned(),
+            version: 0,
+            description: description.to_owned(),
+            pack: String::new(),
+            visibility_class: VisibilityClass::Discoverable,
+            effect_class: EffectClass::Unknown,
+            resource_footprint: ResourceFootprint::default(),
+            idempotency: Idempotency::NonIdempotent,
+            cancellation_policy: CancellationPolicy::NotCancellable,
+            required_capability: None,
+            output_contract: OutputContract {
+                max_bytes: u64::try_from(CONTENT_MAX_BYTES).unwrap_or(u64::MAX),
+                ladder: false,
+            },
+            reconciliation_method: ReconciliationMethod::None,
+            exact_reuse_key_fields: Vec::new(),
+        }
+    }
+
+    /// The model-facing shape the inference port carries.
+    pub fn to_tool_spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.name.clone(),
+            description: self.description.clone(),
+        }
+    }
+
+    /// The reference an attempt or a decision records: which descriptor
+    /// revision admitted the call.
+    pub fn reference(&self) -> DescriptorRef {
+        DescriptorRef {
+            name: self.name.clone(),
+            version: self.version,
+        }
+    }
+
+    /// Whether a call may run through [`CapabilityPort::invoke`] instead of
+    /// Work: a pure read that writes nothing, reaches no network and needs no
+    /// terminal.
+    pub fn is_pure_read(&self) -> bool {
+        self.effect_class == EffectClass::PureRead
+            && !self.resource_footprint.writes_workspace
+            && !self.resource_footprint.network
+            && !self.resource_footprint.pty
+    }
+}
+
+/// Which descriptor revision admitted a call. The engine puts it on an
+/// attempt and on a policy request.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DescriptorRef {
+    /// The tool.
+    pub name: String,
+    /// The descriptor's revision.
+    pub version: u32,
+}
+
+/// What the engine asks a pure-read capability to run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Invocation {
+    /// The invocation's operation id, stable across retries (harness model
+    /// HC-3 item 7).
+    pub operation_id: OperationId,
+    /// The descriptor revision that admitted the call.
+    pub descriptor: DescriptorRef,
+    /// The model's call id.
+    pub call_id: String,
+    /// The arguments, as the model gave them.
+    pub arguments: String,
+    /// The working directory, when the call names one.
+    pub cwd: Option<String>,
+}
+
+/// A running pure-read invocation, as the capability owner names it. Opaque
+/// to the engine.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct InvocationHandle(pub String);
+
+/// How a pure-read invocation ended. The variants are the contract value
+/// `mcp.call_outcome` without `tool_error_malformed`, which the connector
+/// owner reports as [`InvocationOutcome::ToolError`] with its raw bytes by
+/// reference (PRD RKT-TL-2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum InvocationOutcome {
+    /// The tool returned a result. Truncated output is paged by the engine
+    /// like any tool output.
+    Result {
+        /// The output.
+        output: String,
+        /// Whether the owner cut the output.
+        truncated: bool,
+        /// How long it ran, in milliseconds.
+        duration_ms: u64,
+    },
+    /// The tool reported an error.
+    ToolError {
+        /// The error, for a person.
+        message: String,
+    },
+    /// The tool's result did not match its schema.
+    SchemaFailure {
+        /// What did not match.
+        message: String,
+    },
+    /// The owner cannot say what happened. The engine records the effect
+    /// as unresolved, as for Work's unknown outcome (PRD section 5B.20).
+    Unknown,
+}
+
+/// Why the capability port refused a call.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum CapabilityError {
+    /// The call has an effect; Work owns it.
+    #[error("not a pure read: {name}")]
+    NotPureRead {
+        /// The tool.
+        name: String,
+    },
+    /// No such tool.
+    #[error("unknown tool: {name}")]
+    UnknownTool {
+        /// The tool.
+        name: String,
+    },
+    /// The capability owner cannot be reached now.
+    #[error("capability unavailable: {reason}")]
+    Unavailable {
+        /// Why, for a person.
+        reason: String,
+    },
+    /// The owner refused the call.
+    #[error("refused: {reason}")]
+    Refused {
+        /// Why, for a person.
+        reason: String,
+    },
+}
+
+/// The capability port (PRD RKT-TL-1). Every call is synchronous and
+/// returns at once; the engine polls [`CapabilityPort::poll`] instead of
+/// waiting.
+pub trait CapabilityPort {
+    /// The descriptors of the pack `pack`, in a stable order. A reorder is a
+    /// prefix change for the prompt cache (cache contract, meaning 1).
+    fn descriptors(&self, pack: &str) -> Vec<ToolDescriptor>;
+
+    /// Start one pure read. Anything with an effect is refused with
+    /// [`CapabilityError::NotPureRead`].
+    fn invoke(&mut self, invocation: Invocation) -> Result<InvocationHandle, CapabilityError>;
+
+    /// Read a started invocation: `None` while it still runs.
+    fn poll(
+        &mut self,
+        handle: &InvocationHandle,
+    ) -> Result<Option<InvocationOutcome>, CapabilityError>;
+
+    /// Stop a started invocation. An acknowledgement does not prove it
+    /// stopped; the next poll says.
+    fn cancel(&mut self, handle: &InvocationHandle) -> Result<(), CapabilityError>;
+}
