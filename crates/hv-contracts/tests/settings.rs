@@ -291,9 +291,19 @@ fn keys_follow_the_grammar() {
 
 #[test]
 fn a_descriptor_with_an_incoherent_declaration_is_refused() {
+    // The owner is declared and need not equal the key's namespace.
     let mut d = base();
-    d.owner = "lanes".into();
-    assert!(matches!(refused(d), DescriptorError::OwnerNamespace { .. }));
+    d.owner = "rocket-client".into();
+    assert!(registry_of(vec![d]).is_ok());
+    for owner in ["Rocket", "1rocket", "rocket client", ""] {
+        let mut d = base();
+        d.owner = owner.into();
+        assert_eq!(
+            refused(d),
+            DescriptorError::Owner(owner.to_owned()),
+            "{owner:?}"
+        );
+    }
 
     let mut d = base();
     d.summary = " ".into();

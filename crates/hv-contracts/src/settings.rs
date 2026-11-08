@@ -89,6 +89,8 @@ pub const KEY_MAX_SEGMENTS: usize = 8;
 pub const KEY_SEGMENT_MAX_CHARS: usize = 48;
 /// The most characters a whole key may have.
 pub const KEY_MAX_CHARS: usize = 160;
+/// The most characters an owner name may have.
+pub const OWNER_MAX_CHARS: usize = 64;
 /// The most characters a summary may have.
 pub const SUMMARY_MAX_CHARS: usize = 240;
 /// The most characters one choice value may have.
@@ -115,7 +117,7 @@ pub const TIE_BREAK_MAX_FIELDS: usize = 8;
 
 /// A registry key: two to [`KEY_MAX_SEGMENTS`] dot-separated segments, each
 /// a lowercase ASCII letter followed by lowercase letters, digits or `_`.
-/// The first segment is the owner's namespace.
+/// The first segment is a namespace; it need not name the owner.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct SettingKey(String);
@@ -146,7 +148,7 @@ impl SettingKey {
         &self.0
     }
 
-    /// The first segment: the namespace of the owner that registers the key.
+    /// The first segment: the key's namespace.
     pub fn namespace(&self) -> &str {
         self.0.split('.').next().unwrap_or_default()
     }
@@ -171,7 +173,16 @@ impl From<SettingKey> for String {
     }
 }
 
-/// One segment of a key, or an owner name: `[a-z][a-z0-9_]*`, at most
+/// An owner name: a lowercase ASCII letter, then lowercase letters, digits,
+/// `_` or `-`, at most [`OWNER_MAX_CHARS`] characters.
+fn is_owner(owner: &str) -> bool {
+    let mut chars = owner.chars();
+    matches!(chars.next(), Some('a'..='z'))
+        && owner.len() <= OWNER_MAX_CHARS
+        && chars.all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-'))
+}
+
+/// One segment of a key: `[a-z][a-z0-9_]*`, at most
 /// [`KEY_SEGMENT_MAX_CHARS`] characters.
 fn is_segment(segment: &str) -> bool {
     let mut chars = segment.chars();
@@ -571,7 +582,10 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 pub struct SettingDescriptor {
     /// The key.
     pub key: SettingKey,
-    /// The owning component. It equals the key's namespace.
+    /// The owning component, declared: `[a-z][a-z0-9_-]*`, at most
+    /// [`OWNER_MAX_CHARS`] characters. It need not equal the key's namespace
+    /// (Rocket! owners such as `rocket-client` own `tui.*`); keys stay unique
+    /// across owners because a joined registry refuses a key registered twice.
     pub owner: String,
     /// One line that says what the value controls and, for a nullable key,
     /// what applies while it is unset.
@@ -651,11 +665,8 @@ impl SettingDescriptor {
     }
 
     fn check(&self) -> Result<(), DescriptorError> {
-        if self.owner != self.key.namespace() {
-            return Err(DescriptorError::OwnerNamespace {
-                owner: self.owner.clone(),
-                namespace: self.key.namespace().to_owned(),
-            });
+        if !is_owner(&self.owner) {
+            return Err(DescriptorError::Owner(self.owner.clone()));
         }
         if !is_line(&self.summary) {
             return Err(DescriptorError::Summary);
@@ -1130,13 +1141,9 @@ impl std::error::Error for ValueError {}
 /// Why one descriptor is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DescriptorError {
-    /// The owner differs from the key's namespace.
-    OwnerNamespace {
-        /// The declared owner.
-        owner: String,
-        /// The key's first segment.
-        namespace: String,
-    },
+    /// The owner is not `[a-z][a-z0-9_-]*` of at most [`OWNER_MAX_CHARS`]
+    /// characters.
+    Owner(String),
     /// The summary is empty, too long or has a control character.
     Summary,
     /// No scope is listed.
@@ -1174,9 +1181,9 @@ pub enum DescriptorError {
 impl fmt::Display for DescriptorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::OwnerNamespace { owner, namespace } => write!(
+            Self::Owner(owner) => write!(
                 f,
-                "owner {owner:?} differs from the key namespace {namespace:?}"
+                "owner {owner:?} is not [a-z][a-z0-9_-]* of at most {OWNER_MAX_CHARS} characters"
             ),
             Self::Summary => write!(
                 f,
