@@ -1,0 +1,8 @@
+# RC11 compiler-resolved backstop. Every production crate root denies this
+# lint; throttle-base's exactly three structurally pinned boundary constructors
+# carry local allows. RC11 rejects source-level lint lowering, while `deny`
+# remains compatible with proc-macro-generated style allowances.
+disallowed-methods = [
+  "std::process::Command::new",
+  "tokio::process::Command::new",
+]

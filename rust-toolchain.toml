@@ -1,0 +1,7 @@
+# Rust 1.97.1 is the toolchain that bw-tools CI pins at e39a0c18
+# (dtolnay/rust-toolchain, toolchain: 1.97.1) and that the buildctl rust-node
+# image places on PATH.
+[toolchain]
+channel = "1.97.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"
