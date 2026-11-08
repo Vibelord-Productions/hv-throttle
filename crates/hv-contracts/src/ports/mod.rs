@@ -11,7 +11,9 @@
 //!   port joins Reactor and node execution, registered in `hv-contracts`);
 //! * [`inference`] starts one model call through Throttle and reads its
 //!   events, and reads the qualified model catalog (PRD RKT-TH-0: inference
-//!   goes through Throttle only);
+//!   goes through Throttle only), with the message parts, request controls,
+//!   controls receipt and typed refusals of Rocket!'s inference contract,
+//!   and Throttle's catalogue document through the catalog read port;
 //! * [`policy`] admits one tool request over a supplied policy snapshot
 //!   (PRD RKT-SF-1; decision A11: the effect owner rechecks before dispatch);
 //! * [`capability`] carries the versioned tool descriptors and runs bounded
@@ -35,11 +37,13 @@
 //! The ports are feature-free and synchronous: a node or control build can
 //! name them without the `conv-rocket-app` body protocol, and they need no
 //! async runtime. They reuse the feature-free [`crate::ident`] and
-//! [`crate::model`] values. Their own strings are plain `String`s; the
-//! engine bounds and validates whatever it puts on the `rocket.app/1` wire.
-//! The exceptions are identities with a registered grammar (a lane address
-//! and the session identities), which are newtypes that refuse a wrong
-//! spelling when they are parsed or decoded.
+//! [`crate::model`] values. The inference port's message parts, request
+//! controls, controls receipt and catalogue document are bounded wire values;
+//! the ports' other strings are plain `String`s, and the engine bounds and
+//! validates whatever it puts on the `rocket.app/1` wire. The exceptions are
+//! identities with a registered grammar (a lane address and the session
+//! identities), which are newtypes that refuse a wrong spelling when they are
+//! parsed or decoded.
 //!
 //! No port here carries provider windows, paid overflow, Fleet capacity or
 //! any other subscription economics: those stay in Lanes (hypervibe PR #50).
