@@ -697,9 +697,8 @@ fn table_notification(table: TableBody) -> Message {
 #[test]
 fn the_worst_inline_table_fits_the_body_fixture() {
     let cell = "\"".repeat(LABEL_MAX_BYTES);
-    let row = || {
-        BoundedVec::new(vec![common::label(&cell); TABLE_COLUMNS_MAX]).expect("a full row")
-    };
+    let row =
+        || BoundedVec::new(vec![common::label(&cell); TABLE_COLUMNS_MAX]).expect("a full row");
     let table = TableBody::new(
         row(),
         BoundedVec::new((0..LIST_MAX).map(|_| row()).collect()).expect("full rows"),
@@ -718,11 +717,7 @@ fn the_worst_inline_table_fits_the_body_fixture() {
 #[test]
 fn a_table_refuses_a_ragged_row_and_too_many_columns() {
     let page = fixture_json("response thread/read #3");
-    let ragged = mutate(
-        &page,
-        r#"["select","14","0"]"#,
-        r#"["select","14"]"#,
-    );
+    let ragged = mutate(&page, r#"["select","14","0"]"#, r#"["select","14"]"#);
     match decode(&ragged, BODY_MAX) {
         Err(DecodeError::Invalid { pointer, message }) => {
             assert_eq!(pointer, "/result/body/items/4/body/body/structured");

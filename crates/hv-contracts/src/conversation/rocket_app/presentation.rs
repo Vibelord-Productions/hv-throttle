@@ -293,7 +293,11 @@ fn declared(kind: ItemKind) -> Declared {
             body_kinds: &[],
             statuses: &[S::Completed],
             risk_flags: false,
-            actions: vec![ACTION_ITEM_RESTORE, ACTION_ITEM_FORK_HERE, ACTION_ITEM_LABEL],
+            actions: vec![
+                ACTION_ITEM_RESTORE,
+                ACTION_ITEM_FORK_HERE,
+                ACTION_ITEM_LABEL,
+            ],
             pageable: &[],
         },
         // PRD RKT-CM-3: the summary streams, and the span stays in history.

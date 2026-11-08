@@ -163,9 +163,7 @@ pub fn exit_code(outcome: &TurnOutcome, reason: Option<ExitReason>) -> i32 {
             | R::PinnedRouteUnavailable
             | R::StreamInterrupted => EXIT_TEMPFAIL,
             // PRD section 5B.17: refusals that need a person.
-            R::BindingRefused | R::ClientNotAdmitted | R::CompositionRefused => {
-                EXIT_NO_PERMISSION
-            }
+            R::BindingRefused | R::ClientNotAdmitted | R::CompositionRefused => EXIT_NO_PERMISSION,
             // `exec.outcome_exits`; RKT-RT-8 puts an unsatisfiable schema
             // under `config_invalid`.
             R::OutputSchemaUnsatisfiable | R::ConfigInvalid | R::RegistryDisabled => EXIT_CONFIG,

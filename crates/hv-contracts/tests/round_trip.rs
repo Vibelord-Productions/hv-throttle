@@ -88,7 +88,11 @@ fn fixtures_cover_every_method_result_and_event() {
         ItemKind::ALL.iter().copied().collect::<BTreeSet<_>>()
     );
     assert_eq!(event_kinds.len(), 15, "{event_kinds:?}");
-    assert_eq!(MethodName::ALL.len(), 45, "39 client methods, 5 server requests, 1 notification");
+    assert_eq!(
+        MethodName::ALL.len(),
+        45,
+        "39 client methods, 5 server requests, 1 notification"
+    );
 }
 
 #[test]
@@ -286,7 +290,12 @@ fn an_approval_item_shows_the_decision_identity_of_its_request() {
             .find(|request| request.request == body.request)
             .expect("the request that opened the approval");
         let identity = DecisionIdentity::of_request(request);
-        assert_eq!(DecisionIdentity::of_item(&item, body), identity, "{}", item.id);
+        assert_eq!(
+            DecisionIdentity::of_item(&item, body),
+            identity,
+            "{}",
+            item.id
+        );
         checked += 1;
     }
     assert_eq!(checked, 2);
@@ -298,7 +307,10 @@ fn an_answer_matches_only_its_exact_decision() {
     let identity = DecisionIdentity::of_request(&request);
     let answer = common::answer(1, AnswerBody::Approval(ApprovalDecision::AllowOnce));
     assert!(identity.matches(&answer));
-    assert_eq!(identity.commit_key(), (&request.operation_id, request.revision));
+    assert_eq!(
+        identity.commit_key(),
+        (&request.operation_id, request.revision)
+    );
     let bumped_revision = Answer {
         revision: Revision(2),
         ..answer.clone()
@@ -349,7 +361,10 @@ fn a_withdrawal_carries_the_decision_identity_and_names_its_replacement() {
         r#""superseded_by":"018f6b1e-7c3a-7d4e-9f00-000000000040""#,
     ));
     assert_eq!(pointer, "/params/payload/body/withdrawal");
-    assert!(message.starts_with("a withdrawal names a replacing operation"), "{message}");
+    assert!(
+        message.starts_with("a withdrawal names a replacing operation"),
+        "{message}"
+    );
 }
 
 #[test]

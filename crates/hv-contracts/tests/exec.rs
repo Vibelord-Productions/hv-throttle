@@ -11,7 +11,9 @@ use std::fs;
 use std::path::Path;
 
 use common::{BODY_MAX, success, thread_id};
-use hv_contracts::conversation::rocket_app::codec::{DecodeError, decode_document, encode_document};
+use hv_contracts::conversation::rocket_app::codec::{
+    DecodeError, decode_document, encode_document,
+};
 use hv_contracts::conversation::rocket_app::*;
 use serde_json::Value;
 
@@ -87,7 +89,9 @@ fn table_problems(table: &[Row]) -> Vec<String> {
         let outcome = outcome_dirtying(*axis, *reason);
         let found = exit_code(&outcome, Some(*reason));
         if found != *code {
-            problems.push(format!("{reason}: exit_code gives {found}, the table {code}"));
+            problems.push(format!(
+                "{reason}: exit_code gives {found}, the table {code}"
+            ));
         }
         if *code == 0 {
             problems.push(format!("{reason}: a failure never exits 0"));
@@ -161,7 +165,10 @@ fn every_registry_reason_and_code_has_a_variant() {
     assert_eq!(outcome_exits.len(), 8);
     let mut sourced = BTreeSet::new();
     for word in &reasons {
-        assert!(ExitReason::from_wire(word).is_some(), "{word} has no variant");
+        assert!(
+            ExitReason::from_wire(word).is_some(),
+            "{word} has no variant"
+        );
         sourced.insert((*word).to_owned());
     }
     for (word, code) in outcome_exits {
@@ -201,12 +208,7 @@ fn a_result_is_consistent_by_construction() {
     .expect("consistent");
     assert_eq!(result.exit_code, EXIT_TEMPFAIL);
     assert_eq!(
-        ExecResult::new(
-            success(),
-            Some(ExitReason::Cancelled),
-            thread_id(),
-            1
-        ),
+        ExecResult::new(success(), Some(ExitReason::Cancelled), thread_id(), 1),
         Err(ExecInvariant::ReasonPresence)
     );
     // A reason whose axis the outcome reports clean.
@@ -303,8 +305,8 @@ fn every_line_round_trips_under_the_body_bound() {
 #[test]
 fn decoding_refuses_another_version_and_an_inconsistent_result() {
     let lines = common::exec_lines();
-    let started = String::from_utf8(encode_document(&lines[0], BODY_MAX).expect("encode"))
-        .expect("utf8");
+    let started =
+        String::from_utf8(encode_document(&lines[0], BODY_MAX).expect("encode")).expect("utf8");
     let other = common::mutate(&started, r#"{"v":1,"#, r#"{"v":2,"#);
     match decode_document::<ExecLine>(&other, BODY_MAX) {
         Err(DecodeError::Invalid { pointer, message }) => {
@@ -314,8 +316,7 @@ fn decoding_refuses_another_version_and_an_inconsistent_result() {
         other => panic!("another version decoded: {other:?}"),
     }
     let last = lines.last().expect("result line");
-    let result = String::from_utf8(encode_document(last, BODY_MAX).expect("encode"))
-        .expect("utf8");
+    let result = String::from_utf8(encode_document(last, BODY_MAX).expect("encode")).expect("utf8");
     let planted = common::mutate(&result, r#""exit_code":0"#, r#""exit_code":75"#);
     match decode_document::<ExecLine>(&planted, BODY_MAX) {
         Err(DecodeError::Invalid { pointer, message }) => {

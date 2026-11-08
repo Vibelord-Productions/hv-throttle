@@ -1,0 +1,33 @@
+{
+  "claims": [
+    "C5"
+  ],
+  "final_turn_state": "completed",
+  "gaps": [],
+  "hidden_text": [],
+  "items": [
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "pty.focus",
+        "pty.detach",
+        "pty.background",
+        "pty.reattach",
+        "pty.open_tile",
+        "item.label"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-13",
+      "kind": "pty_block",
+      "must_hide": [],
+      "must_show": [
+        "cargo build"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    }
+  ],
+  "stream": "pty_block"
+}

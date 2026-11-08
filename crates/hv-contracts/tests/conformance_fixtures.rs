@@ -170,11 +170,18 @@ fn expectation(
 /// C1: messages, tools, file changes and errors, with their compact forms
 /// and statuses.
 fn transcript() -> Built {
-    let you = item(1, ItemStatus::Completed, message(MessageRole::You, Some("Make select faster")));
+    let you = item(
+        1,
+        ItemStatus::Completed,
+        message(MessageRole::You, Some("Make select faster")),
+    );
     let text = item(
         2,
         ItemStatus::Completed,
-        message(MessageRole::Assistant, Some("Select now reads the 7-day window.")),
+        message(
+            MessageRole::Assistant,
+            Some("Select now reads the 7-day window."),
+        ),
     );
     let tool = item(3, ItemStatus::Completed, common::tool());
     let failed = item(4, ItemStatus::Failed, common::failed_tool());
@@ -216,7 +223,11 @@ fn transcript() -> Built {
 /// C2: deltas, a checkpoint, a lost delta and a resync. The partial item
 /// shows its durable prefix and a gap.
 fn streaming_resume() -> Built {
-    let started = item(11, ItemStatus::Running, message(MessageRole::Assistant, None));
+    let started = item(
+        11,
+        ItemStatus::Running,
+        message(MessageRole::Assistant, None),
+    );
     let mut checkpoint = started.clone();
     checkpoint.body = message(MessageRole::Assistant, Some("Implement now "));
     let mut stream = Stream::new();
@@ -243,7 +254,12 @@ fn streaming_resume() -> Built {
     let expected = expectation(
         "streaming_resume",
         &[ConformanceLeg::C2],
-        vec![expect_item(&checkpoint, &["Implement now"], &["then verify."], false)],
+        vec![expect_item(
+            &checkpoint,
+            &["Implement now"],
+            &["then verify."],
+            false,
+        )],
         &[],
         vec![item_id(11)],
         TurnState::Running,
@@ -340,9 +356,21 @@ fn approvals_race() -> Built {
 /// C4: readable, summary and opaque reasoning. The opaque block never
 /// crosses, and Throttle's reasoning scope token is never shown.
 fn reasoning_forms() -> Built {
-    let readable = item(2, ItemStatus::Completed, common::reasoning(ReasoningForm::Readable));
-    let summary = item(3, ItemStatus::Completed, common::reasoning(ReasoningForm::Summary));
-    let opaque = item(4, ItemStatus::Completed, common::reasoning(ReasoningForm::Opaque));
+    let readable = item(
+        2,
+        ItemStatus::Completed,
+        common::reasoning(ReasoningForm::Readable),
+    );
+    let summary = item(
+        3,
+        ItemStatus::Completed,
+        common::reasoning(ReasoningForm::Summary),
+    );
+    let opaque = item(
+        4,
+        ItemStatus::Completed,
+        common::reasoning(ReasoningForm::Opaque),
+    );
     let mut stream = Stream::new();
     for done in [&readable, &summary, &opaque] {
         stream.run(done.clone());
@@ -351,7 +379,12 @@ fn reasoning_forms() -> Built {
         "reasoning_forms",
         &[ConformanceLeg::C4],
         vec![
-            expect_item(&readable, &["Read select.rs first."], &["Then the tests."], true),
+            expect_item(
+                &readable,
+                &["Read select.rs first."],
+                &["Then the tests."],
+                true,
+            ),
             expect_item(&summary, &["summary"], &["Then the tests."], true),
             expect_item(&opaque, &["opaque reasoning", "3100 bytes"], &[], true),
         ],
@@ -415,13 +448,19 @@ fn agents_workflow() -> Built {
         ItemStatus::Running,
         ItemBody::WorkflowStage(common::workflow_stage_body()),
     );
-    let plan = item(17, ItemStatus::AwaitingInput, ItemBody::Plan(common::plan_body()));
+    let plan = item(
+        17,
+        ItemStatus::AwaitingInput,
+        ItemBody::Plan(common::plan_body()),
+    );
     let mut stream = Stream::new();
     stream.durable(EventPayload::ItemStarted { item: plan.clone() });
     stream.durable(EventPayload::WorkflowUpdated {
         run: common::workflow_run_view(),
     });
-    stream.durable(EventPayload::ItemStarted { item: stage.clone() });
+    stream.durable(EventPayload::ItemStarted {
+        item: stage.clone(),
+    });
     for (done, card) in [(&reviewer, &finished), (&lost, &abandoned)] {
         let started = Item {
             body: ItemBody::Agent(AgentCard {
@@ -539,17 +578,19 @@ fn ownership() -> Built {
         item: (disposition == InboxDisposition::Delivered).then(|| item_id(1)),
         committed_at_unix_ms: (disposition == InboxDisposition::Delivered).then_some(T0 + 900),
     };
-    let owner_change = |state: InputOwnership, transition: OwnershipTransition| {
-        EventPayload::InputOwnership {
+    let owner_change =
+        |state: InputOwnership, transition: OwnershipTransition| EventPayload::InputOwnership {
             connection: ConnectionId(common::id("conn-a")),
             ownership: state,
             transition,
             cancel_reason: (transition == OwnershipTransition::Close)
                 .then_some(CancelReason::Closed),
-        }
-    };
+        };
     let mut stream = Stream::new();
-    stream.durable(owner_change(InputOwnership::Input, OwnershipTransition::Acquire));
+    stream.durable(owner_change(
+        InputOwnership::Input,
+        OwnershipTransition::Acquire,
+    ));
     stream.durable(EventPayload::InputDisposition {
         view: view(6, InboxDisposition::Queued),
     });
@@ -566,14 +607,22 @@ fn ownership() -> Built {
         InputOwnership::ReadOnly,
         OwnershipTransition::Transfer,
     ));
-    stream.durable(owner_change(InputOwnership::ReadOnly, OwnershipTransition::Close));
+    stream.durable(owner_change(
+        InputOwnership::ReadOnly,
+        OwnershipTransition::Close,
+    ));
     stream.durable(EventPayload::InputDisposition {
         view: view(7, InboxDisposition::Cancelled),
     });
     let expected = expectation(
         "ownership",
         &[ConformanceLeg::C9],
-        vec![expect_item(&follow_up, &["Then update the monitor golden"], &[], false)],
+        vec![expect_item(
+            &follow_up,
+            &["Then update the monitor golden"],
+            &[],
+            false,
+        )],
         &[],
         Vec::new(),
         TurnState::Completed,
@@ -583,24 +632,21 @@ fn ownership() -> Built {
 
 /// Every stream, by directory name.
 fn streams() -> Vec<(&'static str, Vec<Event>, Expectation)> {
-    let builders: [(&'static str, fn() -> Built); 9] = [
-        ("transcript", transcript),
-        ("streaming_resume", streaming_resume),
-        ("approvals_race", approvals_race),
-        ("reasoning_forms", reasoning_forms),
-        ("pty_block", pty_block),
-        ("agents_workflow", agents_workflow),
-        ("context_tree", context_tree),
-        ("artifacts_usage", artifacts_usage),
-        ("ownership", ownership),
+    let built = [
+        ("transcript", transcript()),
+        ("streaming_resume", streaming_resume()),
+        ("approvals_race", approvals_race()),
+        ("reasoning_forms", reasoning_forms()),
+        ("pty_block", pty_block()),
+        ("agents_workflow", agents_workflow()),
+        ("context_tree", context_tree()),
+        ("artifacts_usage", artifacts_usage()),
+        ("ownership", ownership()),
     ];
-    builders
+    built
         .into_iter()
-        .map(|(name, build)| {
-        let (events, expected) = build();
-        (name, events, expected)
-    })
-    .collect()
+        .map(|(name, (events, expected))| (name, events, expected))
+        .collect()
 }
 
 /// The exact bytes of a stream's two files.
@@ -614,7 +660,10 @@ fn files_of(events: &[Event], expected: &Expectation) -> [(&'static str, String)
         lines.push('\n');
     }
     let value = serde_json::to_value(expected).expect("expectation");
-    [("events.jsonl", lines), ("expect.json", schema::render(&value))]
+    [
+        ("events.jsonl", lines),
+        ("expect.json", schema::render(&value)),
+    ]
 }
 
 fn write_stream(dir: &Path, files: &[(&'static str, String); 2]) {
@@ -636,7 +685,10 @@ fn the_checked_in_streams_match_the_builders() {
         if root.exists() {
             for entry in fs::read_dir(&root).expect("read the kit") {
                 let path = entry.expect("entry").path();
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
                 if !built.contains_key(name) {
                     fs::remove_dir_all(&path).expect("remove a stale stream");
                 }
@@ -717,7 +769,9 @@ fn stream_problems(name: &str, events: &[Event], expected: &Expectation) -> Vec<
     }
     match events.last().map(|event| &event.payload) {
         Some(EventPayload::TurnCompleted { .. } | EventPayload::Resync { .. }) => {}
-        _ => problems.push(format!("{name}: the last event is not turn_completed or resync")),
+        _ => problems.push(format!(
+            "{name}: the last event is not turn_completed or resync"
+        )),
     }
     let mut last_cursor = 0u32;
     for (index, event) in events.iter().enumerate() {
@@ -847,10 +901,8 @@ fn every_line_and_expectation_decodes_strictly() {
         let mut decoded = Vec::new();
         for line in lines.lines() {
             // CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4
-            let notification =
-                decode_notification(line.as_bytes(), BODY_MAX).unwrap_or_else(|error| {
-                    panic!("{name}: {error}")
-                });
+            let notification = decode_notification(line.as_bytes(), BODY_MAX)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
             decoded.push(notification.params);
         }
         assert_eq!(decoded, events, "{name}");

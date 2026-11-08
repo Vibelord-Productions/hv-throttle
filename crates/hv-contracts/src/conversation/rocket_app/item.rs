@@ -958,14 +958,17 @@ pub struct CheckpointBody {
 }
 
 wire_enum! {
-    /// Why a compaction ran (PRD RKT-CM-3).
+    /// Why a compaction ran (PRD RKT-CM-3: at the threshold, on `/compact`,
+    /// or compact-and-retry after the context overflowed). The last word is
+    /// `context_limit`, not `overflow`, because `overflow` names paid
+    /// overflow, which never crosses this protocol (`tests/boundary.rs`).
     pub enum CompactionReason {
         /// The context passed its threshold.
         Threshold = "threshold",
         /// On request (`/compact`).
         Manual = "manual",
-        /// Compact and retry after a context overflow.
-        Overflow = "overflow",
+        /// A call exceeded the context window: compact, then retry.
+        ContextLimit = "context_limit",
     }
 }
 

@@ -909,9 +909,15 @@ pub fn added_requests() -> Vec<Params> {
             view: UsageView::Turn,
             turn: Some(turn_id()),
         }),
-        Params::SkillsList(ThreadScopeParams { thread: thread_id() }),
-        Params::McpStatus(ThreadScopeParams { thread: thread_id() }),
-        Params::HooksList(ThreadScopeParams { thread: thread_id() }),
+        Params::SkillsList(ThreadScopeParams {
+            thread: thread_id(),
+        }),
+        Params::McpStatus(ThreadScopeParams {
+            thread: thread_id(),
+        }),
+        Params::HooksList(ThreadScopeParams {
+            thread: thread_id(),
+        }),
     ]
 }
 
@@ -946,9 +952,7 @@ pub fn workflow_start(source: WorkflowSource) -> Params {
 pub fn variant_requests() -> Vec<Params> {
     vec![
         review_start(ReviewScope::Uncommitted {}),
-        review_start(ReviewScope::Commit {
-            sha: id("91ed149"),
-        }),
+        review_start(ReviewScope::Commit { sha: id("91ed149") }),
         review_start(ReviewScope::Paths {
             paths: labels(&["src/pool/select.rs"]),
         }),

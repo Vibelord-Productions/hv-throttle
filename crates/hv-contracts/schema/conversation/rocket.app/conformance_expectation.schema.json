@@ -1,0 +1,225 @@
+{
+  "$id": "conformance_expectation.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "claims": {
+      "items": {
+        "enum": [
+          "C1",
+          "C2",
+          "C3",
+          "C4",
+          "C5",
+          "C6",
+          "C7",
+          "C8",
+          "C9"
+        ],
+        "type": "string"
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
+    "final_turn_state": {
+      "enum": [
+        "running",
+        "steering",
+        "awaiting_approval",
+        "awaiting_input",
+        "completed",
+        "interrupted",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "gaps": {
+      "items": {
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string",
+        "x-lanes-alphabet": "token",
+        "x-lanes-max-bytes": 128
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
+    "hidden_text": {
+      "items": {
+        "maxLength": 256,
+        "minLength": 1,
+        "type": "string",
+        "x-lanes-alphabet": "text",
+        "x-lanes-max-bytes": 256
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
+    "items": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 64
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "collapsed_by_default": {
+            "type": "boolean"
+          },
+          "item": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 128
+          },
+          "kind": {
+            "enum": [
+              "message",
+              "reasoning",
+              "tool",
+              "file_change",
+              "approval",
+              "error",
+              "pty_block",
+              "agent",
+              "workflow_stage",
+              "plan",
+              "checkpoint",
+              "compaction",
+              "context_edit",
+              "label",
+              "branch_summary",
+              "omission",
+              "artifact"
+            ],
+            "type": "string"
+          },
+          "must_hide": {
+            "items": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "text",
+              "x-lanes-max-bytes": 256
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "must_show": {
+            "items": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "text",
+              "x-lanes-max-bytes": 256
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "risk_flags": {
+            "items": {
+              "enum": [
+                "network",
+                "sudo",
+                "pipe_download_to_shell",
+                "writes_outside_workspace",
+                "protected_path",
+                "destructive"
+              ],
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "running",
+              "completed",
+              "failed",
+              "interrupted",
+              "refused",
+              "substituted",
+              "awaiting_approval",
+              "awaiting_input"
+            ],
+            "type": "string"
+          },
+          "status_role": {
+            "oneOf": [
+              {
+                "enum": [
+                  "plain",
+                  "fg",
+                  "muted",
+                  "faint",
+                  "accent",
+                  "info",
+                  "success",
+                  "warning",
+                  "danger",
+                  "reasoning",
+                  "diff-add",
+                  "diff-remove",
+                  "selection",
+                  "selection-fg",
+                  "rule",
+                  "status-approval",
+                  "status-input",
+                  "status-working",
+                  "status-done",
+                  "status-error",
+                  "status-shell",
+                  "status-idle"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "item",
+          "kind",
+          "status",
+          "status_role",
+          "must_show",
+          "must_hide",
+          "collapsed_by_default",
+          "actions",
+          "risk_flags"
+        ],
+        "type": "object"
+      },
+      "maxItems": 500,
+      "type": "array"
+    },
+    "stream": {
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 64
+    }
+  },
+  "required": [
+    "stream",
+    "claims",
+    "items",
+    "hidden_text",
+    "gaps",
+    "final_turn_state"
+  ],
+  "title": "Conformance expectation rocket.app/1 (PRD 5B.12)",
+  "type": "object"
+}
