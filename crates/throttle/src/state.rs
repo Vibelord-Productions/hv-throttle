@@ -946,6 +946,24 @@ pub struct RateLimitInfo {
     /// See [`Self::window_5h_updated_ms`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_7d_updated_ms: Option<u64>,
+    /// The declared duration, in seconds, of the provider window held in the
+    /// 5h slot (Codex `window_minutes` / `limit_window_seconds`), set by
+    /// `provider::ratelimit::codex_rate_limit_info` beside the slot it chose.
+    /// `None` when the source declared none: display evidence for the
+    /// monitor, never a routing input, never a constant. Carried forward with
+    /// its slot like [`Self::window_5h_updated_ms`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_secs_5h: Option<u64>,
+    /// The backend's own label for the window in the 5h slot (Codex
+    /// `primary` / `secondary`); `None` when the source sent none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_label_5h: Option<String>,
+    /// See [`Self::window_secs_5h`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_secs_7d: Option<u64>,
+    /// See [`Self::window_label_5h`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_label_7d: Option<String>,
     pub updated_ms: u64,
     /// SEC-01 raw provider-meter evidence (D1, DEF-1611): what the parser saw
     /// BEFORE it normalized — exact header text, unclamped percentages, every
@@ -4860,6 +4878,8 @@ impl StateStore {
                 info.status_5h.clone_from(&previous.status_5h);
                 info.window_5h_updated_ms =
                     previous.window_5h_updated_ms.or(Some(previous.updated_ms));
+                info.window_secs_5h = previous.window_secs_5h;
+                info.window_label_5h.clone_from(&previous.window_label_5h);
             }
             if incoming_7d_absent
                 && !slot_absent(
@@ -4873,6 +4893,8 @@ impl StateStore {
                 info.status_7d.clone_from(&previous.status_7d);
                 info.window_7d_updated_ms =
                     previous.window_7d_updated_ms.or(Some(previous.updated_ms));
+                info.window_secs_7d = previous.window_secs_7d;
+                info.window_label_7d.clone_from(&previous.window_label_7d);
             }
         }
 
@@ -10214,6 +10236,82 @@ mod tests {
             "and the now-omitted 5h slot is retained in turn"
         );
         assert_eq!(replaced.window_5h_updated_ms, Some(later_ms));
+    }
+
+    /// HVT-EDGE-07 (b): a slot's declared duration and backend label travel
+    /// with the slot. A later record that omits the slot carries them forward
+    /// beside its meter; a record that reports the slot replaces them,
+    /// including with `None` when it declares no duration.
+    #[test]
+    fn codex_window_duration_and_label_carry_forward_with_their_slot() {
+        let store = StateStore::new_empty();
+        let now_ms = 1_700_000_000_000_u64;
+        let seeded = crate::provider::codex_rate_limit_info(
+            Some(now_ms),
+            now_ms,
+            Some(crate::provider::CodexWindow {
+                util: 0.4,
+                window_secs: Some(300 * 60),
+                reset_at: None,
+            }),
+            Some(crate::provider::CodexWindow {
+                util: 0.8,
+                window_secs: Some(10_080 * 60),
+                reset_at: None,
+            }),
+            CodexLimitSignal::Unknown,
+        );
+        store.update_rate_limits_at("codex/main", seeded, Some(now_ms));
+
+        let later_ms = now_ms + 60_000;
+        let primary_only = crate::provider::codex_rate_limit_info(
+            Some(later_ms),
+            later_ms,
+            Some(crate::provider::CodexWindow {
+                util: 0.45,
+                window_secs: Some(300 * 60),
+                reset_at: None,
+            }),
+            None,
+            CodexLimitSignal::Unknown,
+        );
+        store.update_rate_limits_at("codex/main", primary_only, Some(later_ms));
+        let retained = &store.rate_limit_snapshot()["codex/main"];
+        assert_eq!(retained.utilization_5h, Some(0.45));
+        assert_eq!(retained.window_secs_5h, Some(18_000));
+        assert_eq!(retained.window_label_5h.as_deref(), Some("primary"));
+        assert_eq!(retained.utilization_7d, Some(0.8), "premise: carried");
+        assert_eq!(
+            retained.window_secs_7d,
+            Some(604_800),
+            "the omitted slot keeps its declared duration"
+        );
+        assert_eq!(retained.window_label_7d.as_deref(), Some("secondary"));
+
+        // Negative control: a REPORTED 7d slot with no declared duration
+        // replaces the duration with None rather than keeping the old one.
+        let third_ms = now_ms + 120_000;
+        let undeclared = crate::provider::codex_rate_limit_info(
+            Some(third_ms),
+            third_ms,
+            None,
+            Some(crate::provider::CodexWindow {
+                util: 0.1,
+                window_secs: None,
+                reset_at: None,
+            }),
+            CodexLimitSignal::Unknown,
+        );
+        store.update_rate_limits_at("codex/main", undeclared, Some(third_ms));
+        let replaced = &store.rate_limit_snapshot()["codex/main"];
+        assert_eq!(replaced.utilization_7d, Some(0.1));
+        assert_eq!(replaced.window_secs_7d, None);
+        assert_eq!(replaced.window_label_7d.as_deref(), Some("secondary"));
+        assert_eq!(
+            replaced.window_secs_5h,
+            Some(18_000),
+            "and the now-omitted 5h slot keeps its own"
+        );
     }
 
     #[test]

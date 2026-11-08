@@ -538,8 +538,17 @@ mod tests {
             ..Default::default()
         };
         for name in ["claude", "codex", "kimi", "deepseek"] {
+            // Claude's status starts as an older daemon's document that still
+            // carries the retired `priority_accounts` key.
+            let retired: &[&str] = if name == "claude" {
+                &["claude/reserve"]
+            } else {
+                &[]
+            };
             let mut pool = FleetPoolSnapshot {
                 pool: name.into(),
+                status: serde_json::from_value(serde_json::json!({ "priority_accounts": retired }))
+                    .unwrap(),
                 ..Default::default()
             };
             pool.status.pool = name.into();
@@ -548,7 +557,6 @@ mod tests {
             pool.status.pressure.in_flight = 4;
             pool.status.pressure.max_in_flight = 8;
             if name == "claude" {
-                pool.status.priority_accounts = vec!["claude/reserve".into()];
                 pool.status
                     .accounts
                     .push(crate::monitor::client::AccountStatus {
