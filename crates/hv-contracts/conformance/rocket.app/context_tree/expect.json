@@ -1,0 +1,129 @@
+{
+  "claims": [
+    "C7"
+  ],
+  "final_turn_state": "completed",
+  "gaps": [],
+  "hidden_text": [],
+  "items": [
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.label",
+        "artifact.open",
+        "context.omit",
+        "context.replace",
+        "context.pin",
+        "context.restore"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-6",
+      "kind": "tool",
+      "must_hide": [],
+      "must_show": [
+        "linear.search"
+      ],
+      "risk_flags": [],
+      "status": "failed",
+      "status_role": "status-error"
+    },
+    {
+      "actions": [
+        "item.restore",
+        "item.fork_here",
+        "item.label"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-17",
+      "kind": "checkpoint",
+      "must_hide": [],
+      "must_show": [
+        "turn_start"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.label"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-18",
+      "kind": "compaction",
+      "must_hide": [],
+      "must_show": [
+        "Select now reads 7 days."
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    },
+    {
+      "actions": [
+        "item.expand",
+        "context.restore"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-19",
+      "kind": "context_edit",
+      "must_hide": [],
+      "must_show": [
+        "replace"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    },
+    {
+      "actions": [
+        "item.copy"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-20",
+      "kind": "label",
+      "must_hide": [],
+      "must_show": [
+        "first green build"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-21",
+      "kind": "branch_summary",
+      "must_hide": [],
+      "must_show": [
+        "Tried a cache"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    },
+    {
+      "actions": [
+        "item.expand"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-22",
+      "kind": "omission",
+      "must_hide": [],
+      "must_show": [
+        "model_changed"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    }
+  ],
+  "stream": "context_tree"
+}

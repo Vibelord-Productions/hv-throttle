@@ -1,0 +1,261 @@
+{
+  "$id": "plan.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "alternatives": {
+      "items": {
+        "maxLength": 256,
+        "minLength": 1,
+        "type": "string",
+        "x-lanes-alphabet": "text",
+        "x-lanes-max-bytes": 256
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
+    "confidence": {
+      "oneOf": [
+        {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 64
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "estimate_high_turns": {
+      "oneOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "estimate_low_turns": {
+      "oneOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "goal": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "text",
+      "x-lanes-max-bytes": 4096
+    },
+    "revision": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "risks": {
+      "items": {
+        "maxLength": 4096,
+        "minLength": 1,
+        "type": "string",
+        "x-lanes-alphabet": "text",
+        "x-lanes-max-bytes": 4096
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
+    "run": {
+      "oneOf": [
+        {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 128
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "script_path": {
+      "oneOf": [
+        {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "text",
+          "x-lanes-max-bytes": 256
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "stages": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "effort": {
+                    "oneOf": [
+                      {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-lanes-alphabet": "token",
+                        "x-lanes-max-bytes": 64
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "model": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 64
+                  },
+                  "pool": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 64
+                  }
+                },
+                "required": [
+                  "pool",
+                  "model",
+                  "effort"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "consequence": {
+            "enum": [
+              "D0",
+              "D1",
+              "D2",
+              "D3",
+              "D4",
+              "V"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "text",
+            "x-lanes-max-bytes": 256
+          },
+          "ordinal": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "receipt_reason": {
+            "oneOf": [
+              {
+                "maxLength": 4096,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "text",
+                "x-lanes-max-bytes": 4096
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rejected": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "effort": {
+                  "oneOf": [
+                    {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 64
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "model": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                },
+                "pool": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                }
+              },
+              "required": [
+                "pool",
+                "model",
+                "effort"
+              ],
+              "type": "object"
+            },
+            "maxItems": 64,
+            "type": "array"
+          }
+        },
+        "required": [
+          "ordinal",
+          "name",
+          "consequence",
+          "candidate",
+          "receipt_reason",
+          "rejected"
+        ],
+        "type": "object"
+      },
+      "maxItems": 500,
+      "type": "array"
+    }
+  },
+  "required": [
+    "run",
+    "revision",
+    "goal",
+    "estimate_low_turns",
+    "estimate_high_turns",
+    "confidence",
+    "stages",
+    "alternatives",
+    "risks",
+    "script_path"
+  ],
+  "title": "Plan card rocket.app/1 (PRD 5B.12)",
+  "type": "object"
+}

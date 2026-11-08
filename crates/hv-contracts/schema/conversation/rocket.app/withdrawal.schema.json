@@ -3,12 +3,30 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "generation": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "item": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
+    },
+    "operation_id": {
+      "maxLength": 36,
+      "minLength": 36,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 36
+    },
     "reason": {
       "enum": [
         "answered",
         "cancelled",
-        "generation_ended",
-        "expired"
+        "superseded",
+        "generation_ended"
       ],
       "type": "string"
     },
@@ -22,12 +40,46 @@
     "revision": {
       "minimum": 0,
       "type": "integer"
+    },
+    "superseded_by": {
+      "oneOf": [
+        {
+          "maxLength": 36,
+          "minLength": 36,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 36
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "thread": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
+    },
+    "turn": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
     }
   },
   "required": [
     "request",
     "revision",
-    "reason"
+    "reason",
+    "operation_id",
+    "thread",
+    "turn",
+    "item",
+    "generation",
+    "superseded_by"
   ],
   "title": "Withdrawal rocket.app/1 (PRD 5B.12)",
   "type": "object"

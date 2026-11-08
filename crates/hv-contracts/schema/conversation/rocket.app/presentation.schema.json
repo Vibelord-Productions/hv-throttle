@@ -1,0 +1,139 @@
+{
+  "$id": "presentation.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "kinds": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 64
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "body_kinds": {
+            "items": {
+              "enum": [
+                "markdown",
+                "diff_ref",
+                "ansi_ref",
+                "table",
+                "reasoning_digest",
+                "approval_prompt",
+                "agent_card",
+                "plan_card",
+                "workflow_stage"
+              ],
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "compact": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 64
+          },
+          "kind": {
+            "enum": [
+              "message",
+              "reasoning",
+              "tool",
+              "file_change",
+              "approval",
+              "error",
+              "pty_block",
+              "agent",
+              "workflow_stage",
+              "plan",
+              "checkpoint",
+              "compaction",
+              "context_edit",
+              "label",
+              "branch_summary",
+              "omission",
+              "artifact"
+            ],
+            "type": "string"
+          },
+          "pageable": {
+            "items": {
+              "enum": [
+                "content",
+                "ansi",
+                "structured",
+                "summary",
+                "replacement",
+                "rationale"
+              ],
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "risk_flags": {
+            "type": "boolean"
+          },
+          "statuses": {
+            "items": {
+              "enum": [
+                "pending",
+                "running",
+                "completed",
+                "failed",
+                "interrupted",
+                "refused",
+                "substituted",
+                "awaiting_approval",
+                "awaiting_input"
+              ],
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "compact",
+          "body_kinds",
+          "statuses",
+          "risk_flags",
+          "actions",
+          "pageable"
+        ],
+        "type": "object"
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
+    "protocol": {
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 64
+    },
+    "version": {
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "protocol",
+    "version",
+    "kinds"
+  ],
+  "title": "Presentation declaration rocket.app/1 (PRD 5B.12)",
+  "type": "object"
+}
