@@ -1,0 +1,142 @@
+//! `hv-contracts::identity`: the `PrincipalRef` wire form, its bounds and
+//! its strictness (coordinator, 8 November 2026: kinds person, device,
+//! machine and lane agent, with id and organization scope).
+
+use hv_contracts::ident::{BoundError, ID_MAX_BYTES};
+use hv_contracts::identity::{PrincipalKind, PrincipalRef};
+use serde_json::{Value, json};
+
+fn person() -> PrincipalRef {
+    PrincipalRef::new(
+        PrincipalKind::Person,
+        "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+        "0193f1c2-7a4e-7d10-9b2c-000000000001",
+    )
+    .expect("a bounded reference")
+}
+
+#[test]
+fn every_kind_round_trips_with_its_wire_spelling() {
+    let spellings = ["person", "device", "machine", "lane_agent"];
+    assert_eq!(PrincipalKind::ALL.len(), spellings.len());
+    for (kind, spelling) in PrincipalKind::ALL.into_iter().zip(spellings) {
+        assert_eq!(kind.as_str(), spelling);
+        assert_eq!(serde_json::to_value(kind).expect("encode"), json!(spelling));
+        let reference = PrincipalRef::new(kind, "lanes/hypervibe/rocket", "org-1").expect("new");
+        let encoded = serde_json::to_value(&reference).expect("encode");
+        assert_eq!(
+            encoded,
+            json!({"kind": spelling, "id": "lanes/hypervibe/rocket", "org": "org-1"})
+        );
+        let back: PrincipalRef = serde_json::from_value(encoded).expect("decode");
+        assert_eq!(back, reference);
+    }
+}
+
+#[test]
+fn the_wire_form_has_exactly_three_members() {
+    let encoded = serde_json::to_value(person()).expect("encode");
+    let Value::Object(members) = encoded else {
+        panic!("not an object")
+    };
+    let mut names: Vec<&str> = members.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["id", "kind", "org"]);
+}
+
+#[test]
+fn an_unknown_member_is_refused() {
+    let mut encoded = serde_json::to_value(person()).expect("encode");
+    encoded["on_behalf_of"] = json!("someone-else");
+    let error = serde_json::from_value::<PrincipalRef>(encoded).expect_err("refused");
+    assert!(error.to_string().contains("on_behalf_of"), "{error}");
+}
+
+#[test]
+fn a_missing_member_is_refused() {
+    for missing in ["kind", "id", "org"] {
+        let mut encoded = serde_json::to_value(person()).expect("encode");
+        encoded.as_object_mut().expect("object").remove(missing);
+        let error = serde_json::from_value::<PrincipalRef>(encoded).expect_err(missing);
+        assert!(error.to_string().contains(missing), "{missing}: {error}");
+    }
+}
+
+#[test]
+fn an_unknown_kind_is_refused() {
+    for kind in ["Person", "user", "agent", "lane-agent", "host", ""] {
+        let encoded = json!({"kind": kind, "id": "u-1", "org": "org-1"});
+        assert!(
+            serde_json::from_value::<PrincipalRef>(encoded).is_err(),
+            "{kind:?} decoded"
+        );
+    }
+}
+
+#[test]
+fn id_and_org_hold_their_bound_and_refuse_one_byte_more() {
+    let at_bound = "a".repeat(ID_MAX_BYTES);
+    let over = "a".repeat(ID_MAX_BYTES + 1);
+    assert!(PrincipalRef::new(PrincipalKind::Machine, &at_bound, &at_bound).is_ok());
+    assert_eq!(
+        PrincipalRef::new(PrincipalKind::Machine, &over, "org-1"),
+        Err(BoundError::TooLong {
+            max: ID_MAX_BYTES,
+            len: ID_MAX_BYTES + 1
+        })
+    );
+    assert!(PrincipalRef::new(PrincipalKind::Machine, "w-1", &over).is_err());
+    let decoded = serde_json::from_value::<PrincipalRef>(
+        json!({"kind": "machine", "id": over, "org": "org-1"}),
+    );
+    assert!(decoded.is_err(), "an over-bound id decoded");
+}
+
+#[test]
+fn empty_and_out_of_alphabet_values_are_refused() {
+    assert_eq!(
+        PrincipalRef::new(PrincipalKind::Device, "", "org-1"),
+        Err(BoundError::Empty)
+    );
+    assert_eq!(
+        PrincipalRef::new(PrincipalKind::Device, "d-1", ""),
+        Err(BoundError::Empty)
+    );
+    for bad in ["has space", "quote\"", "back\\slash", "tab\t", "caf\u{e9}"] {
+        assert!(
+            PrincipalRef::new(PrincipalKind::Device, bad, "org-1").is_err(),
+            "{bad:?} accepted as an id"
+        );
+        let decoded = serde_json::from_value::<PrincipalRef>(
+            json!({"kind": "device", "id": "d-1", "org": bad}),
+        );
+        assert!(decoded.is_err(), "{bad:?} decoded as an org");
+    }
+}
+
+#[test]
+fn the_organization_is_part_of_identity() {
+    let first = person();
+    let other_org =
+        PrincipalRef::new(PrincipalKind::Person, first.id.as_str(), "org-2").expect("new");
+    assert_ne!(
+        first, other_org,
+        "one person in two organizations has two references"
+    );
+    let other_kind =
+        PrincipalRef::new(PrincipalKind::Device, first.id.as_str(), first.org.as_str())
+            .expect("new");
+    assert_ne!(
+        first, other_kind,
+        "the same id under another kind is another principal"
+    );
+    assert!(first.is_person());
+    assert!(!other_kind.is_person());
+}
+
+#[test]
+fn display_is_kind_id_and_org() {
+    let reference =
+        PrincipalRef::new(PrincipalKind::LaneAgent, "@hypervibe.rocket", "org-1").expect("new");
+    assert_eq!(reference.to_string(), "lane_agent:@hypervibe.rocket@org-1");
+}

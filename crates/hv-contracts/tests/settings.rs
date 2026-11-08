@@ -684,6 +684,7 @@ fn scopes_run_from_the_widest_to_the_narrowest_with_their_chains() {
         [
             "product",
             "organization",
+            "machine",
             "account",
             "plugin",
             "workspace",
@@ -696,6 +697,14 @@ fn scopes_run_from_the_widest_to_the_narrowest_with_their_chains() {
         ]
     );
     assert!(Scope::Workspace < Scope::Lane && Scope::Lane < Scope::Device);
+    assert!(
+        Scope::Organization < Scope::Machine && Scope::Machine < Scope::Account,
+        "a machine value sits between the organization and the account"
+    );
+    assert!(!Scope::Machine.is_narrow_only());
+    assert_eq!(Scope::Machine.chain(), Chain::Profile);
+    // Lanes' one-profile spelling of the machine scope.
+    assert_eq!(Scope::from_import("host"), Some(Scope::Machine));
     for scope in Scope::ALL {
         assert_eq!(
             serde_json::to_value(scope).expect("serialize"),
