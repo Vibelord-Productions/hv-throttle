@@ -1,9 +1,13 @@
 //! Tests of the settings descriptor model (HV-DUP-03).
 //!
 //! The Lanes presentation registry in `tests/fixtures` describes the Lanes
-//! shared preference set (PV-10). Its parity test reads the Lanes sources by
-//! text, so a field added to or dropped from `SHARED_HOMES`, or a changed
-//! bound, fails here until the registry follows.
+//! shared preference set (PV-10). Its parity tests read the sources by text:
+//! the record in `hv-control::profile` (moved from
+//! `lanes-runtime::preferences` in #36) and the wire bounds in
+//! `lanes-protocol`. A field added to or dropped from `SHARED_HOMES`, or a
+//! changed bound, fails here until the registry follows. They read text, not
+//! the types: a dev-dependency on `hv-control` would cycle once `hv-control`
+//! depends on this crate.
 
 use std::path::PathBuf;
 
@@ -101,7 +105,7 @@ fn refused(descriptor: SettingDescriptor) -> DescriptorError {
 
 #[test]
 fn the_lanes_registry_covers_the_shared_set_field_for_field() {
-    let record = workspace_file("lanes-runtime/src/preferences/record.rs");
+    let record = workspace_file("hv-control/src/profile/record.rs");
     let homes = between(&record, "pub const SHARED_HOMES", "];");
     // Each entry is ("the specification's words", "field"): every second string.
     let fields: Vec<String> = quoted(homes).into_iter().skip(1).step_by(2).collect();
@@ -134,7 +138,7 @@ fn the_lanes_registry_covers_the_shared_set_field_for_field() {
 #[test]
 fn the_lanes_registry_keeps_the_lanes_bounds_and_defaults() {
     let limits = workspace_file("lanes-protocol/src/limits.rs");
-    let record = workspace_file("lanes-runtime/src/preferences/record.rs");
+    let record = workspace_file("hv-control/src/profile/record.rs");
     let list_max = integer(&constant(&limits, "PREFERENCE_LIST_MAX"));
     let id_max = integer(&constant(&limits, "ID_MAX_BYTES"));
     let frame_max = integer(&constant(&limits, "FRAME_MAX_BYTES"));
@@ -194,7 +198,7 @@ fn the_lanes_registry_keeps_the_lanes_bounds_and_defaults() {
 
 #[test]
 fn the_appearance_choices_are_the_lanes_wire_spellings() {
-    let record = workspace_file("lanes-runtime/src/preferences/record.rs");
+    let record = workspace_file("hv-control/src/profile/record.rs");
     let registry = lanes();
     let choices = |key: &str| match &registry.get(key).expect(key).value_type {
         ValueType::Choice { values } => values.clone(),
