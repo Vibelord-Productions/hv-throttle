@@ -15,8 +15,8 @@ use super::{
     AttemptCost, AttemptState, CostLine, CostTotals, Disposition, ErrorCause, ErrorClass,
     EstimateBasis, JobOutcome, JobPurpose, JobState, LineCost, MemoryEvents, RUN_RECEIPT_LINES_MAX,
     RUN_RECEIPT_SCHEMA, ReceiptError, RunIdentity, RunReceipt, UnknownReason, UnverifiedReason,
-    Verdict,
 };
+use crate::eval::Outcome;
 use crate::ident::{BoundedVec, Id, Name, OperationId};
 use crate::model::RequestClass;
 use crate::money::MicroDollars;
@@ -37,7 +37,7 @@ pub struct RunRecord {
     /// The candidate's revision, when the run produced one.
     pub candidate_revision: Option<Name>,
     /// The verifier's verdict; `None` when no verifier checked the candidate.
-    pub verdict: Option<Verdict>,
+    pub verdict: Option<Outcome>,
     /// The receiver's decision on the candidate; `None` when not decided.
     pub disposition: Option<Disposition>,
     /// Every attempt of the run.

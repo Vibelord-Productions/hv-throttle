@@ -83,7 +83,9 @@ through buildctl, then copy the fetched files into place and commit them.
 cost (BEY-7611, HV-06), and `run_receipt::assemble`, the pure join of the
 service store's run and attempts, hv-inference's usage facts and Reactor's
 job receipts. Every cost line is settled, estimated or unknown, and an
-unknown cost never reads as zero. `docs/architecture/run-receipt.md` states
+unknown cost never reads as zero. Its verdict is `eval::Outcome`; its
+display maps for the verdict and the disposition are pinned to
+`tokens/glyphs.json`. `docs/architecture/run-receipt.md` states
 the rules and what each store adapter must expose. The schema export is
 `schema/run-receipt/` and the golden receipts are
 `conformance/run-receipt/`; `tests/run_receipt_export.rs` regenerates both

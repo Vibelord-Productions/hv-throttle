@@ -14,8 +14,9 @@ use serde_json::{Map, Value, json};
 use super::{
     AttemptState, ErrorCause, ErrorClass, EstimateBasis, JobPurpose, JobState,
     RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, RejectionReason,
-    UnknownReason, UnverifiedReason, Verdict,
+    UnknownReason, UnverifiedReason,
 };
+use crate::eval::Outcome;
 use crate::ident::{
     ALPHABET_TEXT, ALPHABET_TOKEN, ID_MAX_BYTES, NAME_MAX_BYTES, OPERATION_ID_BYTES, TEXT_MAX_BYTES,
 };
@@ -117,6 +118,14 @@ fn object(fields: Vec<(&str, Value)>) -> Value {
         "required": Value::Array(required),
         "additionalProperties": false
     })
+}
+
+fn outcome() -> Value {
+    let names: Vec<Value> = Outcome::ALL
+        .iter()
+        .map(|outcome| Value::from(outcome.as_str()))
+        .collect();
+    json!({ "type": "string", "enum": names })
 }
 
 fn principal() -> Value {
@@ -247,7 +256,7 @@ pub fn document() -> Value {
         ),
         ("base_revision", nullable(name())),
         ("candidate_revision", nullable(name())),
-        ("verdict", nullable(wire::<Verdict>())),
+        ("verdict", nullable(outcome())),
         ("unverified_reason", nullable(wire::<UnverifiedReason>())),
         ("disposition", nullable(disposition())),
         ("attempts", array(attempt(), RUN_RECEIPT_ATTEMPTS_MAX)),

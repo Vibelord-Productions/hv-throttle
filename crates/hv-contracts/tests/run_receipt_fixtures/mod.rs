@@ -3,6 +3,7 @@
 //! illustrative fixture values, not defaults of anything.
 #![allow(dead_code)]
 
+use hv_contracts::eval::Outcome;
 use hv_contracts::ident::{Id, Name, OperationId, ShortText};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::RequestClass;
@@ -87,7 +88,7 @@ pub fn run(attempts: Vec<AttemptRecord>) -> RunRecord {
         operation_id: op(0x100),
         base_revision: Some(name("277102c8a1f0e3b4c5d6e7f8091a2b3c4d5e6f70")),
         candidate_revision: Some(name(CANDIDATE)),
-        verdict: Some(Verdict::Pass),
+        verdict: Some(Outcome::Pass),
         disposition: Some(accepted()),
         attempts,
     }

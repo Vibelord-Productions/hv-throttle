@@ -35,7 +35,7 @@
 //! - **Nothing is dropped.** A usage fact or a job receipt that matches no
 //!   attempt of the run is kept as an orphan line and counts in the totals.
 //! - **Not checked is not a pass.** A `null` verdict means no verdict
-//!   exists, and [`UnverifiedReason`] says why. Only [`Verdict::Pass`] is a
+//!   exists, and [`UnverifiedReason`] says why. Only [`Outcome::Pass`] is a
 //!   pass, and a verdict needs the candidate it was given on.
 //! - **Deterministic.** Attempts are ordered by number and lines by kind and
 //!   identity, so the same records in any order give the same bytes.
@@ -47,11 +47,12 @@
 //!   checks every line rule, so a decoded receipt cannot claim a complete or
 //!   a smaller total than its lines give.
 //!
-//! The verdict, the disposition and the run and task identities are
-//! receipt-side types until their owners publish theirs: the verdict becomes
-//! Reactor's `eval::Outcome` (hypervibe PR 182, BEY-7593) with the same
-//! spellings, the disposition the Disposition record of BEY-7593 (typed here
-//! by integration ruling C-10), and the identities Work's (BEY-7596). The
+//! The verdict is Reactor's [`Outcome`] (BEY-7593), the one verdict
+//! contract type; "not checked" is not a value but how a surface shows its
+//! absence ([`verdict_shown`]). The disposition and the run and task
+//! identities are receipt-side until their owners publish theirs: the
+//! Disposition record of BEY-7593 (typed here by integration ruling C-10)
+//! and Work's identities (BEY-7596). The
 //! error class is the five-value v1 vocabulary of buildctl receipts; the
 //! error cause mirrors `receipt-error-cause-v1` (BEY-7534 ruling 1).
 
@@ -59,6 +60,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::eval::Outcome;
 use crate::ident::{BoundError, BoundedVec, Id, Name, OperationId, PAGE_MAX_ITEMS, ShortText};
 use crate::identity::PrincipalRef;
 use crate::model::{RequestClass, wire_enum};
@@ -102,7 +104,7 @@ pub struct RunReceipt {
     /// The independent verifier's verdict on the candidate. `null` means no
     /// verdict exists ("not checked"), which is never a pass.
     #[serde(deserialize_with = "crate::ident::nullable")]
-    pub verdict: Option<Verdict>,
+    pub verdict: Option<Outcome>,
     /// Why there is no verdict; `null` exactly when there is one.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub unverified_reason: Option<UnverifiedReason>,
@@ -130,27 +132,6 @@ pub struct RunIdentity {
     /// The commission's operation id: the `task.create` invocation that
     /// commissioned the task, kept across retries.
     pub operation_id: OperationId,
-}
-
-wire_enum! {
-    /// The independent verifier's verdict on the exact candidate, in the
-    /// words of `docs/implementation/acceptance-and-evals.md`. A
-    /// receipt-side vocabulary until Reactor's `eval::Outcome` (BEY-7593)
-    /// lands; the receipt's verdict then becomes an `Option<eval::Outcome>`
-    /// with the same four spellings.
-    pub enum Verdict {
-        /// A verifier other than the producer ran the pinned recipe on the
-        /// exact candidate, and every required check passed. A pass is not
-        /// acceptance: it reads "awaiting acceptance".
-        Pass = "pass",
-        /// It ran, and a required check failed.
-        Fail = "fail",
-        /// It ran, and its evidence does not decide.
-        Inconclusive = "inconclusive",
-        /// The verification did not run to a result, so it says nothing about
-        /// the candidate.
-        Error = "error",
-    }
 }
 
 wire_enum! {
@@ -669,6 +650,44 @@ wire_enum! {
     }
 }
 
+/// How a surface shows a verdict or a disposition: the word, the glyph and
+/// its ASCII fallback of `tokens/glyphs.json`'s `verdict` and `disposition`
+/// entries, which `tests/run_receipt.rs` pins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    /// The word.
+    pub word: &'static str,
+    /// The glyph.
+    pub glyph: &'static str,
+    /// The glyph's ASCII fallback.
+    pub ascii: &'static str,
+}
+
+/// A verdict as a surface shows it. No verdict shows "not checked", never a
+/// pass; a pass alone reads "awaiting acceptance" ([`Outcome::reading`])
+/// until the receiver decides.
+pub fn verdict_shown(verdict: Option<Outcome>) -> Shown {
+    let (word, glyph, ascii) = match verdict {
+        Some(Outcome::Pass) => ("pass", "\u{2713}", "+"),
+        Some(Outcome::Fail) => ("fail", "\u{d7}", "x"),
+        Some(Outcome::Inconclusive) => ("inconclusive", "\u{26a0}", "!"),
+        Some(Outcome::Error) => ("error", "\u{26a0}", "!"),
+        None => ("not checked", "\u{b7}", "."),
+    };
+    Shown { word, glyph, ascii }
+}
+
+/// A disposition as a surface shows it. No disposition shows "awaiting
+/// acceptance".
+pub fn disposition_shown(disposition: Option<&Disposition>) -> Shown {
+    let (word, glyph, ascii) = match disposition {
+        Some(Disposition::Accepted { .. }) => ("accepted", "\u{2713}", "+"),
+        Some(Disposition::Rejected { .. }) => ("rejected", "\u{d7}", "x"),
+        None => ("awaiting acceptance", "\u{2026}", "~"),
+    };
+    Shown { word, glyph, ascii }
+}
+
 /// Totals over a set of lines. The three states are never added together:
 /// the settled sum, the estimated sum and the unknown line count stand side
 /// by side.
@@ -838,7 +857,7 @@ impl RunReceipt {
     /// Whether the verifier passed the candidate. A receipt with no verdict
     /// was not checked, and is not a pass.
     pub fn passed(&self) -> bool {
-        self.verdict == Some(Verdict::Pass)
+        self.verdict == Some(Outcome::Pass)
     }
 
     /// Every line of the receipt: each attempt's lines in order, then the

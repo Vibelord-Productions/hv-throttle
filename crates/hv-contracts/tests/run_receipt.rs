@@ -6,6 +6,7 @@
 
 mod run_receipt_fixtures;
 
+use hv_contracts::eval::Outcome;
 use hv_contracts::ident::{BoundError, ID_MAX_BYTES, NAME_MAX_BYTES, ShortText, TEXT_MAX_BYTES};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::{RequestClass, WireEnum};
@@ -602,11 +603,12 @@ fn not_checked_is_not_a_pass() {
         json!("not_verified"),
         "a candidate without a verdict says so"
     );
-    for verdict in Verdict::ALL {
-        records.verdict = Some(*verdict);
+    for verdict in Outcome::ALL {
+        records.verdict = Some(verdict);
         let receipt = assembled(records.clone(), Vec::new(), Vec::new());
-        assert_eq!(receipt.passed(), *verdict == Verdict::Pass, "{verdict}");
+        assert_eq!(receipt.passed(), verdict == Outcome::Pass, "{verdict}");
         assert_eq!(receipt.unverified_reason, None, "{verdict}");
+        assert_eq!(to_value(&receipt)["verdict"], json!(verdict.as_str()));
     }
     let mut value = to_value(&assembled(
         run(vec![attempt(1, &[])]),
@@ -1149,7 +1151,6 @@ fn every_vocabulary_is_closed() {
         }
         assert!(serde_json::from_value::<E>(json!("not-a-value")).is_err());
     }
-    closed::<Verdict>();
     closed::<RejectionReason>();
     closed::<UnverifiedReason>();
     closed::<AttemptState>();
@@ -1159,4 +1160,99 @@ fn every_vocabulary_is_closed() {
     closed::<ErrorCause>();
     closed::<EstimateBasis>();
     closed::<UnknownReason>();
+}
+
+// ------------------------------------------------------------ display
+
+/// `tokens/glyphs.json`, read from the repository root.
+fn glyph_tokens() -> Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tokens/glyphs.json");
+    let text = std::fs::read_to_string(&path).expect("read tokens/glyphs.json");
+    serde_json::from_str(&text).expect("tokens/glyphs.json is JSON")
+}
+
+/// The `word`, `glyph` and `ascii` of `set[key]`.
+fn token_shown(tokens: &Value, set: &str, key: &str) -> [String; 3] {
+    ["word", "glyph", "ascii"].map(|field| {
+        tokens[set][key][field]
+            .as_str()
+            .unwrap_or_else(|| panic!("{set}.{key}.{field} is a string"))
+            .to_owned()
+    })
+}
+
+/// The word, glyph and ASCII fallback a display map gives.
+fn parts(shown: Shown) -> [String; 3] {
+    [shown.word, shown.glyph, shown.ascii].map(str::to_owned)
+}
+
+/// The keys of a token set other than its `note`.
+fn token_keys(tokens: &Value, set: &str) -> Vec<String> {
+    let mut keys: Vec<String> = tokens[set]
+        .as_object()
+        .unwrap_or_else(|| panic!("{set} is an object"))
+        .keys()
+        .filter(|key| *key != "note")
+        .cloned()
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// The verdict display map is `tokens/glyphs.json`'s `verdict` set: each
+/// outcome by its spelling, and no verdict by `none` ("not checked"). Every
+/// state of the set is mapped, so the two cannot drift.
+#[test]
+fn the_verdict_display_follows_the_glyph_tokens() {
+    let tokens = glyph_tokens();
+    for outcome in Outcome::ALL {
+        assert_eq!(
+            parts(verdict_shown(Some(outcome))),
+            token_shown(&tokens, "verdict", outcome.as_str()),
+            "{outcome}"
+        );
+    }
+    let none = verdict_shown(None);
+    assert_eq!(parts(none), token_shown(&tokens, "verdict", "none"));
+    assert_eq!(none.word, "not checked");
+    assert_ne!(
+        none,
+        verdict_shown(Some(Outcome::Pass)),
+        "not checked is never a pass"
+    );
+    let mut mapped: Vec<String> = Outcome::ALL
+        .iter()
+        .map(|outcome| outcome.as_str().to_owned())
+        .chain(["none".to_owned()])
+        .collect();
+    mapped.sort();
+    assert_eq!(token_keys(&tokens, "verdict"), mapped);
+}
+
+/// The disposition display map is `tokens/glyphs.json`'s `disposition` set:
+/// accepted, rejected, and `awaiting` ("awaiting acceptance") for none.
+#[test]
+fn the_disposition_display_follows_the_glyph_tokens() {
+    let tokens = glyph_tokens();
+    assert_eq!(
+        parts(disposition_shown(Some(&accepted()))),
+        token_shown(&tokens, "disposition", "accepted")
+    );
+    for reason in RejectionReason::ALL {
+        assert_eq!(
+            parts(disposition_shown(Some(&rejected(*reason, None)))),
+            token_shown(&tokens, "disposition", "rejected"),
+            "{reason}"
+        );
+    }
+    let awaiting = disposition_shown(None);
+    assert_eq!(
+        parts(awaiting),
+        token_shown(&tokens, "disposition", "awaiting")
+    );
+    assert_eq!(awaiting.word, "awaiting acceptance");
+    assert_eq!(
+        token_keys(&tokens, "disposition"),
+        ["accepted", "awaiting", "rejected"]
+    );
 }
