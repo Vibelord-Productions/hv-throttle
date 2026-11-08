@@ -1840,7 +1840,7 @@ mod tests {
     static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     fn managed_local_tokens() -> throttle_base::ManagedLocalClientTokens {
-        throttle_base::ManagedLocalClientTokens::establish().unwrap()
+        crate::test_support::managed_tokens::shared()
     }
 
     fn init_test_repo(root: &Path) -> PathBuf {
