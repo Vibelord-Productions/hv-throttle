@@ -404,6 +404,10 @@ fn as_integer(value: &Value) -> Option<i128> {
         .or_else(|| value.as_u64().map(i128::from))
 }
 
+/// A named edit of a valid receipt that both the schema and the decoder
+/// must refuse.
+type Sabotage = (&'static str, fn(&mut Value));
+
 /// The validator refuses what the decoder refuses: an amount on an unknown
 /// line, a missing verdict member, a spelling outside the vocabulary, an
 /// over-long id, and an unknown member.
@@ -416,7 +420,7 @@ fn the_validator_refuses_what_the_decoder_refuses() {
         .expect("the incomplete golden");
     let base = serde_json::to_value(&receipt).expect("serialize");
     assert!(valid(&schema, &base));
-    let edits: [(&str, fn(&mut Value)); 5] = [
+    let edits: [Sabotage; 5] = [
         ("an amount on an unknown line", |v| {
             v["attempts"][1]["lines"][0]["cost"]["micros"] = json!(0);
         }),

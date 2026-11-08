@@ -177,7 +177,7 @@ fn the_totals_never_turn_unknown_into_zero() {
         (None, Some(17)),
     ];
     let job_costs = [(None, None), (Some(0), None), (None, Some(11))];
-    let mut cases = 0;
+    let mut completeness = Vec::new();
     for a in fact_costs {
         for b in fact_costs {
             for c in fact_costs {
@@ -238,12 +238,13 @@ fn the_totals_never_turn_unknown_into_zero() {
                             "{cost}"
                         );
                     }
-                    cases += 1;
+                    completeness.push(totals.complete);
                 }
             }
         }
     }
-    assert_eq!(cases, 192);
+    assert_eq!(completeness.len(), 192);
+    assert!(completeness.contains(&true) && completeness.contains(&false));
 }
 
 // ------------------------------------------------------------ attempts and orphans
@@ -439,16 +440,19 @@ fn the_join_is_deterministic() {
             let mut records = records.clone();
             let mut usage = usage.clone();
             let mut jobs = jobs.clone();
+            let (attempts, facts, receipts) = (
+                records.attempts.len().max(1),
+                usage.len().max(1),
+                jobs.len().max(1),
+            );
             records.attempts.reverse();
-            records
-                .attempts
-                .rotate_left(turn % records.attempts.len().max(1));
+            records.attempts.rotate_left(turn % attempts);
             for attempt in &mut records.attempts {
                 attempt.jobs.reverse();
             }
             usage.reverse();
-            usage.rotate_left(turn % usage.len().max(1));
-            jobs.rotate_right(turn % jobs.len().max(1));
+            usage.rotate_left(turn % facts);
+            jobs.rotate_right(turn % receipts);
             let bytes = encode(&assembled(records, usage, jobs)).expect("encode");
             assert_eq!(bytes, expected, "turn {turn}");
         }

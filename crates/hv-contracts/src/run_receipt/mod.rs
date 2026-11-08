@@ -170,8 +170,7 @@ pub struct AttemptCost {
 }
 
 wire_enum! {
-    /// Where an attempt is: the variants of
-    /// [`AttemptStatus`](crate::ports::work::AttemptStatus) without their
+    /// Where an attempt is: the variants of [`AttemptStatus`] without their
     /// payloads.
     pub enum AttemptState {
         /// Waiting for placement.
