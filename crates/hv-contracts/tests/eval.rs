@@ -1,12 +1,13 @@
-//! The evaluation contracts (BEY-7593): wire spellings, refusal of unknown
-//! members, the candidate ref grammar and every pure check, each with the
-//! case that must pass beside the cases that must be refused.
+//! The evaluation contracts (BEY-7593) and the receiver's disposition
+//! (C-10): wire spellings, refusal of unknown members, the candidate ref
+//! grammar and every pure check, each with the case that must pass beside
+//! the cases that must be refused.
 
 use hv_contracts::eval::{
-    CandidateRef, CheckSpec, EvalCase, EvalRun, EvidenceRef, Outcome, RefError, Verdict,
-    VerdictRefusal, same_principal,
+    AWAITING_ACCEPTANCE, CandidateRef, CheckSpec, Disposition, EvalCase, EvalRun, EvidenceRef,
+    Outcome, RefError, RejectionCategory, RejectionReason, Verdict, VerdictRefusal, same_principal,
 };
-use hv_contracts::ident::{BoundedVec, Digest, Id, Name, ShortText};
+use hv_contracts::ident::{BoundedVec, Digest, Id, Name, ShortText, TEXT_MAX_BYTES};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::ports::checkout::GitObjectId;
 use serde_json::{Value, json};
@@ -386,4 +387,231 @@ fn a_pass_alone_reads_awaiting_acceptance() {
         assert_ne!(outcome.reading(), "accepted", "no outcome reads accepted");
     }
     assert_eq!(Outcome::Inconclusive.reading(), "inconclusive");
+}
+
+// The receiver's disposition (C-10) ------------------------------------------
+
+fn receiver() -> PrincipalRef {
+    PrincipalRef::new(PrincipalKind::Person, "owner", "personal").expect("receiver")
+}
+
+fn accepted() -> Disposition {
+    Disposition::Accepted {
+        receiver: receiver(),
+        candidate: oid(CANDIDATE),
+    }
+}
+
+fn rejected(category: RejectionCategory, text: Option<&str>) -> Disposition {
+    Disposition::Rejected {
+        receiver: receiver(),
+        candidate: oid(CANDIDATE),
+        reason: RejectionReason {
+            category,
+            text: text.map(|t| ShortText::new(t).expect("text")),
+        },
+    }
+}
+
+fn round_trip(disposition: &Disposition) -> Value {
+    let value = serde_json::to_value(disposition).expect("encode");
+    let back: Disposition = serde_json::from_value(value.clone()).expect("decode");
+    assert_eq!(&back, disposition);
+    value
+}
+
+#[test]
+fn both_dispositions_round_trip_with_every_category() {
+    let value = round_trip(&accepted());
+    assert_eq!(
+        value,
+        json!({
+            "kind": "accepted",
+            "receiver": {"kind": "person", "id": "owner", "org": "personal"},
+            "candidate": CANDIDATE,
+        })
+    );
+
+    let words: Vec<&str> = RejectionCategory::ALL.iter().map(|c| c.as_str()).collect();
+    assert_eq!(
+        words,
+        [
+            "needs_revision",
+            "incorrect",
+            "wrong_target",
+            "insufficient_evidence",
+            "not_needed",
+            "other"
+        ]
+    );
+    for category in RejectionCategory::ALL {
+        for text in [
+            None,
+            Some("The migration drops a column the reader still uses."),
+        ] {
+            let value = round_trip(&rejected(category, text));
+            assert_eq!(value["kind"], json!("rejected"));
+            assert_eq!(value["candidate"], json!(CANDIDATE));
+            assert_eq!(value["reason"]["category"], json!(category.as_str()));
+            assert_eq!(value["reason"]["text"], json!(text));
+            assert_eq!(
+                serde_json::to_value(category).unwrap(),
+                json!(category.as_str())
+            );
+        }
+    }
+}
+
+#[test]
+fn a_disposition_binds_the_receiver_and_the_verdicts_candidate_type() {
+    let disposition = accepted();
+    assert_eq!(disposition.receiver(), &receiver());
+    assert_eq!(disposition.candidate(), &pass().candidate);
+    assert!(disposition.is_accepted());
+    assert_eq!(disposition.rejection(), None);
+
+    let revision = rejected(RejectionCategory::NeedsRevision, None);
+    assert!(!revision.is_accepted());
+    let reason = revision.rejection().expect("a reason");
+    assert!(reason.category.asks_for_revision());
+    for category in RejectionCategory::ALL {
+        assert_eq!(
+            category.asks_for_revision(),
+            category == RejectionCategory::NeedsRevision
+        );
+    }
+}
+
+#[test]
+fn an_unknown_kind_category_or_member_is_refused() {
+    // "Needs revision" is a rejection's category, "pending" is None,
+    // "blocked" is a Work state and "inconclusive" is a verdict state: none
+    // is a disposition kind.
+    for kind in [
+        "rework",
+        "needs_revision",
+        "pending",
+        "blocked",
+        "inconclusive",
+        "Accepted",
+    ] {
+        let mut value = serde_json::to_value(accepted()).unwrap();
+        value["kind"] = json!(kind);
+        assert!(
+            serde_json::from_value::<Disposition>(value).is_err(),
+            "kind {kind} is refused"
+        );
+    }
+    for category in ["rework", "NeedsRevision", "blocked", "unknown"] {
+        let mut value = serde_json::to_value(rejected(RejectionCategory::Other, None)).unwrap();
+        value["reason"]["category"] = json!(category);
+        assert!(
+            serde_json::from_value::<Disposition>(value).is_err(),
+            "category {category} is refused"
+        );
+    }
+
+    let accepted_value = serde_json::to_value(accepted()).unwrap();
+    let rejected_value =
+        serde_json::to_value(rejected(RejectionCategory::Incorrect, Some("why"))).unwrap();
+    refuses_unknown::<Disposition>(accepted_value.clone(), &[]);
+    refuses_unknown::<Disposition>(accepted_value.clone(), &["receiver"]);
+    refuses_unknown::<Disposition>(rejected_value.clone(), &[]);
+    refuses_unknown::<Disposition>(rejected_value.clone(), &["reason"]);
+
+    // A decider, a timestamp or a reason on an acceptance is not a member.
+    for (member, extra) in [
+        (
+            "decider",
+            json!({"kind": "machine", "id": "timer", "org": "personal"}),
+        ),
+        ("decided_at", json!(1)),
+        ("reason", json!({"category": "other", "text": null})),
+    ] {
+        let mut value = accepted_value.clone();
+        value[member] = extra;
+        assert!(
+            serde_json::from_value::<Disposition>(value).is_err(),
+            "{member} on an acceptance is refused"
+        );
+    }
+
+    // Each required member is required.
+    for (mut value, member) in [
+        (accepted_value.clone(), "receiver"),
+        (accepted_value, "candidate"),
+        (rejected_value.clone(), "reason"),
+    ] {
+        value.as_object_mut().unwrap().remove(member);
+        assert!(
+            serde_json::from_value::<Disposition>(value).is_err(),
+            "a missing {member} is refused"
+        );
+    }
+    let mut value = rejected_value;
+    value["reason"].as_object_mut().unwrap().remove("category");
+    assert!(serde_json::from_value::<Disposition>(value).is_err());
+
+    // The candidate is the verdict's commit id, never a free string.
+    let mut value = serde_json::to_value(accepted()).unwrap();
+    value["candidate"] =
+        json!("sha256:035e1de2b6f993cd968104a287be4c15c2c2dab328c19188f479abc20ed02502");
+    assert!(serde_json::from_value::<Disposition>(value).is_err());
+}
+
+#[test]
+fn rejection_text_is_bounded_text() {
+    let with_text = |text: &str| {
+        let mut value = serde_json::to_value(rejected(RejectionCategory::Other, None)).unwrap();
+        value["reason"]["text"] = json!(text);
+        serde_json::from_value::<Disposition>(value)
+    };
+    let at_bound = "a".repeat(TEXT_MAX_BYTES);
+    let decoded = with_text(&at_bound).expect("the bound is accepted");
+    assert_eq!(
+        decoded
+            .rejection()
+            .and_then(|r| r.text.as_ref())
+            .map(|t| t.as_str().len()),
+        Some(TEXT_MAX_BYTES)
+    );
+    assert!(
+        with_text(&"a".repeat(TEXT_MAX_BYTES + 1)).is_err(),
+        "one byte over the bound is refused"
+    );
+    assert!(
+        with_text("line one\nline two\tindented").is_ok(),
+        "newline and tab are text"
+    );
+    assert!(
+        with_text("bell \u{7}").is_err(),
+        "a control character is refused"
+    );
+    assert!(with_text("escape \u{1b}[31m").is_err());
+    assert!(
+        with_text("").is_err(),
+        "no text is spelled null, never empty"
+    );
+}
+
+#[test]
+fn no_disposition_is_json_null_and_reads_awaiting_acceptance() {
+    let none: Option<Disposition> = None;
+    assert_eq!(serde_json::to_value(&none).unwrap(), Value::Null);
+    let back: Option<Disposition> = serde_json::from_str("null").expect("null");
+    assert_eq!(back, None);
+    let some: Option<Disposition> =
+        serde_json::from_value(serde_json::to_value(accepted()).unwrap()).expect("some");
+    assert_eq!(some, Some(accepted()));
+
+    assert_eq!(AWAITING_ACCEPTANCE, "awaiting acceptance");
+    assert_eq!(Disposition::reading_of(None), AWAITING_ACCEPTANCE);
+    assert_eq!(Disposition::reading_of(None), Outcome::Pass.reading());
+    assert_eq!(Disposition::reading_of(Some(&accepted())), "accepted");
+    for category in RejectionCategory::ALL {
+        assert_eq!(
+            Disposition::reading_of(Some(&rejected(category, None))),
+            "rejected"
+        );
+    }
 }

@@ -1,5 +1,6 @@
 //! Evaluation contracts for one candidate: [`EvalCase`], [`EvalRun`] and
-//! [`Verdict`] (BEY-7593, milestone V1-M4; AR-06, BEY-7541).
+//! [`Verdict`] (BEY-7593, milestone V1-M4; AR-06, BEY-7541), and the
+//! receiver's [`Disposition`] (integration ruling C-10).
 //!
 //! A producer, such as the Rocket! agent, commits a candidate on a candidate
 //! ref. An [`EvalCase`] pins what is verified before the check runs: the
@@ -31,7 +32,14 @@
 //!   ([`VerdictRefusal::CandidateRewritten`]).
 //! - Missing evidence is never a pass ([`VerdictRefusal::PassWithoutEvidence`]).
 //! - A pass reads "awaiting acceptance" ([`Outcome::reading`]). Acceptance is
-//!   the receiver's separate disposition; nothing here records or implies it.
+//!   the receiver's separate [`Disposition`], which no verdict records or
+//!   implies.
+//!
+//! [`Disposition`] is the one definition of the receiver's decision on a
+//! candidate: accepted, or rejected with a [`RejectionReason`]. A task holds
+//! it as `Option<Disposition>`, and `None` reads "awaiting acceptance"
+//! ([`Disposition::reading_of`]). Reactor defines the type and records none;
+//! the service's Work owner records it.
 //!
 //! The types are pure: no clock reads, no I/O and no lookup. Every wire
 //! struct refuses unknown members, and every string is a bounded
@@ -213,6 +221,11 @@ impl EvalRun {
     }
 }
 
+/// How a candidate with no disposition yet reads, after a pass or before
+/// any verdict: the one wording [`Outcome::reading`] and
+/// [`Disposition::reading_of`] share.
+pub const AWAITING_ACCEPTANCE: &str = "awaiting acceptance";
+
 /// The technical result of one check. The wire spelling is snake case:
 /// `pass`, `fail`, `inconclusive`, `error`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -255,7 +268,7 @@ impl Outcome {
     /// reads accepted.
     pub fn reading(self) -> &'static str {
         match self {
-            Outcome::Pass => "awaiting acceptance",
+            Outcome::Pass => AWAITING_ACCEPTANCE,
             Outcome::Fail => "failed",
             Outcome::Inconclusive => "inconclusive",
             Outcome::Error => "error",
@@ -270,6 +283,170 @@ impl Outcome {
 }
 
 impl fmt::Display for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The receiver's disposition of one candidate: the one definition
+/// (integration ruling C-10, with the coordinator's reason categories, 8
+/// November 2026). The service's Work owner and Rocket!'s result card use
+/// this type; no crate defines a second one (BEY-7629).
+///
+/// A task holds it as `Option<Disposition>`:
+///
+/// - `None` is pending. It reads "awaiting acceptance"
+///   ([`Disposition::reading_of`]). A decision timeout leaves it `None`:
+///   nothing decides in the receiver's place, so there is no decider field.
+/// - "Needs revision" is a rejection whose reason asks for a revision
+///   ([`RejectionCategory::NeedsRevision`]). The revision is made as a new
+///   commission revision with a new id, never as a third disposition.
+/// - "Blocked" is a Work state, not a disposition.
+/// - "Inconclusive" and "not run" are verdict states: a task's verdict is
+///   `Option<Outcome>`, where `None` is not run and
+///   [`Outcome::Inconclusive`] is inconclusive.
+///
+/// A disposition binds the exact candidate by the candidate digest, the same
+/// [`GitObjectId`] a [`Verdict`] binds. The base stays on the verdict the
+/// receiver judged. A disposition is not a verdict: a pass alone accepts
+/// nothing, and a receiver may reject a candidate that passed.
+///
+/// Reactor defines this type and records none. The service records it, for
+/// the named receiver only. The wire form is internally tagged, snake case,
+/// and refuses unknown members:
+/// `{"kind": "accepted", "receiver": {...}, "candidate": "<commit>"}` or
+/// `{"kind": "rejected", "receiver": {...}, "candidate": "<commit>",
+/// "reason": {"category": "needs_revision", "text": null}}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Disposition {
+    /// The receiver accepted the candidate.
+    Accepted {
+        /// The named receiver who decided.
+        receiver: PrincipalRef,
+        /// The candidate digest decided on.
+        candidate: GitObjectId,
+    },
+    /// The receiver rejected the candidate, for a reason.
+    Rejected {
+        /// The named receiver who decided.
+        receiver: PrincipalRef,
+        /// The candidate digest decided on.
+        candidate: GitObjectId,
+        /// Why, and whether a revision is asked for.
+        reason: RejectionReason,
+    },
+}
+
+impl Disposition {
+    /// The receiver who decided.
+    pub fn receiver(&self) -> &PrincipalRef {
+        match self {
+            Disposition::Accepted { receiver, .. } | Disposition::Rejected { receiver, .. } => {
+                receiver
+            }
+        }
+    }
+
+    /// The candidate digest decided on.
+    pub fn candidate(&self) -> &GitObjectId {
+        match self {
+            Disposition::Accepted { candidate, .. } | Disposition::Rejected { candidate, .. } => {
+                candidate
+            }
+        }
+    }
+
+    /// Whether the receiver accepted the candidate.
+    pub fn is_accepted(&self) -> bool {
+        matches!(self, Disposition::Accepted { .. })
+    }
+
+    /// The rejection reason, when the receiver rejected the candidate.
+    pub fn rejection(&self) -> Option<&RejectionReason> {
+        match self {
+            Disposition::Accepted { .. } => None,
+            Disposition::Rejected { reason, .. } => Some(reason),
+        }
+    }
+
+    /// How the disposition reads: "accepted" or "rejected".
+    pub fn reading(&self) -> &'static str {
+        match self {
+            Disposition::Accepted { .. } => "accepted",
+            Disposition::Rejected { .. } => "rejected",
+        }
+    }
+
+    /// How a task's disposition reads, `None` included: `None` is pending
+    /// and reads [`AWAITING_ACCEPTANCE`], the wording a pass reads.
+    pub fn reading_of(disposition: Option<&Disposition>) -> &'static str {
+        disposition.map_or(AWAITING_ACCEPTANCE, Disposition::reading)
+    }
+}
+
+/// Why a receiver rejected a candidate.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RejectionReason {
+    /// The closed reason category.
+    pub category: RejectionCategory,
+    /// The receiver's own words, bounded to
+    /// [`crate::ident::TEXT_MAX_BYTES`] bytes with no control character
+    /// other than newline and tab. `None` when the receiver gave none.
+    pub text: Option<ShortText>,
+}
+
+/// The closed categories of a rejection (the coordinator's reason
+/// categories, 8 November 2026). The wire spelling is snake case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RejectionCategory {
+    /// The receiver asks for a revision. The revision is a new commission
+    /// revision with a new id.
+    NeedsRevision,
+    /// The candidate is wrong.
+    Incorrect,
+    /// The candidate changes the wrong target.
+    WrongTarget,
+    /// The evidence does not let the receiver accept it.
+    InsufficientEvidence,
+    /// The change is not needed.
+    NotNeeded,
+    /// Another reason, which the text should give.
+    Other,
+}
+
+impl RejectionCategory {
+    /// Every category, in wire order.
+    pub const ALL: [RejectionCategory; 6] = [
+        RejectionCategory::NeedsRevision,
+        RejectionCategory::Incorrect,
+        RejectionCategory::WrongTarget,
+        RejectionCategory::InsufficientEvidence,
+        RejectionCategory::NotNeeded,
+        RejectionCategory::Other,
+    ];
+
+    /// The wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RejectionCategory::NeedsRevision => "needs_revision",
+            RejectionCategory::Incorrect => "incorrect",
+            RejectionCategory::WrongTarget => "wrong_target",
+            RejectionCategory::InsufficientEvidence => "insufficient_evidence",
+            RejectionCategory::NotNeeded => "not_needed",
+            RejectionCategory::Other => "other",
+        }
+    }
+
+    /// Whether the rejection asks for a revision.
+    pub fn asks_for_revision(self) -> bool {
+        self == RejectionCategory::NeedsRevision
+    }
+}
+
+impl fmt::Display for RejectionCategory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
