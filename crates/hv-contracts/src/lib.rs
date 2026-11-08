@@ -28,7 +28,8 @@
 //!   shares (the lanes2 bounds and alphabets);
 //! * [`identity`], the [`identity::PrincipalRef`] that names a person,
 //!   device, machine or lane agent acting inside one organization, as the
-//!   service's `identity` module records it (hypervibe-service);
+//!   service's `identity` module records it, and the [`identity::GrantSubject`]
+//!   a grant is for: a principal, a team or a workspace (hypervibe-service);
 //! * [`model`], model references, engine kinds, request classes and the other
 //!   contract enums the ports and protocols name;
 //! * [`installation`], the installation contracts (HV-INST-01): release set,

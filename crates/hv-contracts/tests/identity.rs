@@ -140,3 +140,93 @@ fn display_is_kind_id_and_org() {
         PrincipalRef::new(PrincipalKind::LaneAgent, "@hypervibe.rocket", "org-1").expect("new");
     assert_eq!(reference.to_string(), "lane_agent:@hypervibe.rocket@org-1");
 }
+
+mod grant_subject {
+    use hv_contracts::ident::BoundError;
+    use hv_contracts::identity::{GrantSubject, PrincipalKind, PrincipalRef, SubjectKind};
+    use serde_json::json;
+
+    #[test]
+    fn every_kind_round_trips_and_only_teams_and_workspaces_are_groups() {
+        let spellings = [
+            "person",
+            "device",
+            "machine",
+            "lane_agent",
+            "team",
+            "workspace",
+        ];
+        assert_eq!(SubjectKind::ALL.len(), spellings.len());
+        for (kind, spelling) in SubjectKind::ALL.into_iter().zip(spellings) {
+            assert_eq!(kind.as_str(), spelling);
+            let subject = GrantSubject::new(kind, "s-1", "org-1").expect("new");
+            let encoded = serde_json::to_value(&subject).expect("encode");
+            assert_eq!(
+                encoded,
+                json!({"kind": spelling, "id": "s-1", "org": "org-1"})
+            );
+            let back: GrantSubject = serde_json::from_value(encoded).expect("decode");
+            assert_eq!(back, subject);
+            let group = matches!(kind, SubjectKind::Team | SubjectKind::Workspace);
+            assert_eq!(subject.is_group(), group, "{spelling}");
+            assert_eq!(subject.principal().is_none(), group, "{spelling}");
+        }
+    }
+
+    #[test]
+    fn every_principal_reference_is_a_subject_with_the_same_wire_form() {
+        for kind in PrincipalKind::ALL {
+            let principal = PrincipalRef::new(kind, "p-1", "org-1").expect("new");
+            let subject = GrantSubject::from(principal.clone());
+            assert_eq!(
+                serde_json::to_value(&subject).expect("encode"),
+                serde_json::to_value(&principal).expect("encode"),
+                "{kind}"
+            );
+            let decoded: GrantSubject =
+                serde_json::from_value(serde_json::to_value(&principal).expect("encode"))
+                    .expect("a principal decodes as a subject");
+            assert_eq!(decoded.principal(), Some(principal), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_group_never_decodes_as_a_principal() {
+        for kind in ["team", "workspace"] {
+            let encoded = json!({"kind": kind, "id": "t-1", "org": "org-1"});
+            assert!(
+                serde_json::from_value::<PrincipalRef>(encoded).is_err(),
+                "a {kind} decoded as a principal"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_members_kinds_and_bounds_are_refused() {
+        let mut encoded = json!({"kind": "team", "id": "t-1", "org": "org-1"});
+        encoded["members"] = json!(["u-1"]);
+        assert!(
+            serde_json::from_value::<GrantSubject>(encoded).is_err(),
+            "a member list must never ride in a subject"
+        );
+        for kind in ["organization", "group", "Team", ""] {
+            let encoded = json!({"kind": kind, "id": "t-1", "org": "org-1"});
+            assert!(
+                serde_json::from_value::<GrantSubject>(encoded).is_err(),
+                "{kind:?}"
+            );
+        }
+        assert_eq!(
+            GrantSubject::new(SubjectKind::Workspace, "", "org-1"),
+            Err(BoundError::Empty)
+        );
+        let over = "w".repeat(hv_contracts::ident::ID_MAX_BYTES + 1);
+        assert!(GrantSubject::new(SubjectKind::Workspace, &over, "org-1").is_err());
+    }
+
+    #[test]
+    fn display_is_kind_id_and_org() {
+        let subject = GrantSubject::new(SubjectKind::Team, "team-7", "org-1").expect("new");
+        assert_eq!(subject.to_string(), "team:team-7@org-1");
+    }
+}
