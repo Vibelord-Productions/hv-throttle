@@ -3,7 +3,7 @@
 //!
 //! Lanes lists each registered conversation protocol by id, version range,
 //! owner, schema export, schema digest, message bound and page support. This
-//! module builds Rocket's row as a value. The manifest file itself and its
+//! module builds Rocket!'s row as a value. The manifest file itself and its
 //! registration are the Lanes registration lane's (Lanes ask L-1).
 
 use serde::{Deserialize, Serialize};
@@ -59,7 +59,7 @@ pub fn schema_digest() -> Digest {
     }
 }
 
-/// Rocket's registration row for a message bound of `max_message_bytes`
+/// Rocket!'s registration row for a message bound of `max_message_bytes`
 /// (the caller's negotiated bound; this crate holds no copy of it).
 pub fn registration(max_message_bytes: u64) -> Registration {
     let name = |text: &str| match Name::new(text) {

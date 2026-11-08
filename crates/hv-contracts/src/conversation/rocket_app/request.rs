@@ -1,5 +1,5 @@
 //! Server requests and their answers (PRD section 5B.12, "Server requests and
-//! approval identity"; Rocket plan section 5; harness model HC-3 item 7).
+//! approval identity"; Rocket! plan section 5; harness model HC-3 item 7).
 //!
 //! Approvals, input and elicitation are server-to-client requests. Each
 //! carries a request id and a revision. The first committed answer wins;

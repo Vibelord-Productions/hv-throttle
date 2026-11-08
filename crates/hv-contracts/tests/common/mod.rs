@@ -558,7 +558,7 @@ pub fn responses() -> Vec<(String, Response)> {
         .collect()
 }
 
-/// Error responses: a Rocket refusal and a parse error with no id.
+/// Error responses: a Rocket! refusal and a parse error with no id.
 pub fn errors() -> Vec<(String, ErrorResponse)> {
     vec![
         (

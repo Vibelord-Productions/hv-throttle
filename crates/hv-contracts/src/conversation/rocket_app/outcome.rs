@@ -1,7 +1,7 @@
 //! The terminal outcome of a turn (PRD section 5B.17, #928 P0-01).
 //!
 //! Every turn ends with one typed outcome over five axes: the contract value
-//! `exec.outcome_axes` of the Rocket settings registry, spelled exactly as
+//! `exec.outcome_axes` of the Rocket! settings registry, spelled exactly as
 //! listed there. No axis stands in for another, and success needs every axis
 //! clean (the invariant `outcome.success_requires_all_axes = true`, PRD
 //! RKT-RT-12).

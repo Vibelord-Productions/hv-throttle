@@ -127,7 +127,7 @@ wire_enum! {
     }
 }
 
-/// One item of a thread (Rocket plan section 5 item metadata; PRD RKT-RT-7).
+/// One item of a thread (Rocket! plan section 5 item metadata; PRD RKT-RT-7).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Item {

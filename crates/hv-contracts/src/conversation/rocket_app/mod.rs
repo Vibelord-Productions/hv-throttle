@@ -1,7 +1,7 @@
-//! The `rocket.app/1` conversation protocol: Rocket's engine-owned body
+//! The `rocket.app/1` conversation protocol: Rocket!'s engine-owned body
 //! protocol (PRD section 5B.12, the wire contract; section 5B.22 rule 1).
 //!
-//! It is strict JSON-RPC 2.0 with `jsonrpc` kept (Rocket plan section 5,
+//! It is strict JSON-RPC 2.0 with `jsonrpc` kept (Rocket! plan section 5,
 //! "Protocol `rocket.app/1`"). A client calls the engine with ten methods
 //! (`initialize`, `thread/{start,resume,read}`, `item/page`,
 //! `turn/{start,steer,interrupt}`, `request/answer`, `events/subscribe`);
@@ -50,6 +50,6 @@ pub use thread::*;
 pub const PROTOCOL_ID: &str = "rocket.app";
 /// The protocol's major version.
 pub const PROTOCOL_VERSION: u32 = 1;
-/// The JSON-RPC version every frame carries (Rocket plan section 5: strict
+/// The JSON-RPC version every frame carries (Rocket! plan section 5: strict
 /// JSON-RPC 2.0, `jsonrpc` kept).
 pub const JSONRPC: &str = "2.0";

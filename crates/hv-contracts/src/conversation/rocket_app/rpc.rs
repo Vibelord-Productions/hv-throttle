@@ -1,4 +1,4 @@
-//! JSON-RPC 2.0 frames (Rocket plan section 5: strict JSON-RPC 2.0 with
+//! JSON-RPC 2.0 frames (Rocket! plan section 5: strict JSON-RPC 2.0 with
 //! `jsonrpc` kept).
 //!
 //! The lanes2 schema subset has no untagged unions, so the four frames are
@@ -23,7 +23,7 @@ pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 /// JSON-RPC's invalid params.
 pub const INVALID_PARAMS: i64 = -32602;
-/// Rocket's refusal code; [`ErrorData::reason`] says why.
+/// Rocket!'s refusal code; [`ErrorData::reason`] says why.
 pub const ROCKET_ERROR: i64 = -32000;
 
 /// Every `data.reason` a [`ROCKET_ERROR`] carries in this cut.

@@ -6,7 +6,7 @@
 //! and the five HC-3 item 2 documents) belongs to the Lanes slice and is not
 //! in this crate yet.
 //!
-//! The Rocket-owned body protocol `rocket.app/1` is the [`rocket_app`]
+//! The Rocket!-owned body protocol `rocket.app/1` is the [`rocket_app`]
 //! module, compiled only with the cargo feature `conv-rocket-app`. Bodies
 //! cross the host as bounded bytes that only this registered decoder reads.
 //! Node, control, service, inference and capabilities crates never enable

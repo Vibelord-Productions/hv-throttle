@@ -1,5 +1,5 @@
 //! Methods, their parameters and results, and the event stream (PRD section
-//! 5B.12; Rocket plan section 5, "Protocol `rocket.app/1`").
+//! 5B.12; Rocket! plan section 5, "Protocol `rocket.app/1`").
 //!
 //! [`Params`] and [`ResultBody`] are adjacently tagged by `method` and
 //! `body`, so a parameter object can never be read as another method's. The

@@ -9,7 +9,7 @@ use crate::ident::{Generation, Label, Name, Revision};
 use crate::model::{ModelRef, wire_enum};
 
 /// A thread's metadata. Threads carry their model and effort (PRD RKT-RT-2;
-/// Rocket plan section 5).
+/// Rocket! plan section 5).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Thread {

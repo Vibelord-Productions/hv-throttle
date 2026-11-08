@@ -4,7 +4,7 @@
 //! model reference without the `rocket.app/1` body module (spec decision
 //! 3.6). Every enum here is a [`WireEnum`]: a unit enum with one frozen wire
 //! spelling per variant, taken from the PRD or from a contract value of the
-//! Rocket settings registry (`docs/contracts/rocket/settings-registry.json`
+//! Rocket! settings registry (`docs/contracts/rocket/settings-registry.json`
 //! at bw-tools `3f5742997d`).
 
 use std::fmt;
@@ -143,10 +143,10 @@ pub struct ModelRef {
 }
 
 wire_enum! {
-    /// The engine that produced an item (Rocket plan section 5 "Engines";
+    /// The engine that produced an item (Rocket! plan section 5 "Engines";
     /// PRD section 5B.6: every item records its engine).
     pub enum Engine {
-        /// Rocket's own agent loop.
+        /// Rocket!'s own agent loop.
         Native = "native",
         /// Claude Code driven as a compatibility child.
         ClaudeCode = "claude-code",
@@ -161,7 +161,7 @@ wire_enum! {
 
 wire_enum! {
     /// Why a model call is made: the contract value `request_class` of the
-    /// Rocket settings registry (PRD RKT-CE-1), spelled exactly as listed.
+    /// Rocket! settings registry (PRD RKT-CE-1), spelled exactly as listed.
     pub enum RequestClass {
         /// The main conversation turn.
         Main = "main",
