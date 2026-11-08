@@ -41,11 +41,11 @@
 //!   each a trait plus the plain values that cross it (A21, Rocket! plan
 //!   section 4): work, inference and the model catalog, policy,
 //!   capabilities, the generic inbox, session identity, the context store,
-//!   settings reads and instruction documents; the inference port carries
-//!   message parts with inline attachments, opaque reasoning by reference,
-//!   request controls with their receipt and typed inference refusals, and
-//!   its catalogue read port serves the catalogue document with each model's
-//!   controls;
+//!   settings reads, instruction documents, the checkout owner and the
+//!   control store; the inference port carries message parts with inline
+//!   attachments, opaque reasoning by reference, request controls with their
+//!   receipt and typed inference refusals, and its catalogue read port serves
+//!   the catalogue document with each model's controls;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
