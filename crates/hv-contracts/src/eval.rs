@@ -1,0 +1,470 @@
+//! Evaluation contracts for one candidate: [`EvalCase`], [`EvalRun`] and
+//! [`Verdict`] (BEY-7593, milestone V1-M4; AR-06, BEY-7541).
+//!
+//! A producer, such as the Rocket! agent, commits a candidate on a candidate
+//! ref. An [`EvalCase`] pins what is verified before the check runs: the
+//! repository, the base revision, the candidate ref and its commit (the
+//! candidate digest), the producer and the [`CheckSpec`]. Reactor runs the
+//! check as one job and records an [`EvalRun`]: the job, its attempt and the
+//! `source_revision` the job captured. A verifier that is not the producer
+//! then issues a [`Verdict`] bound to the candidate digest and the base.
+//!
+//! These are the build-verification subset of the one evaluation contract in
+//! `docs/architecture/graph-and-economics.md`. Case populations, rubrics,
+//! baselines and coverage (Rocket! port plan, section 6.1) are not part of
+//! v1; adding them changes these documents, and every struct refuses unknown
+//! members, so an older reader refuses a newer document instead of dropping
+//! its fields.
+//!
+//! The rules the pure checks hold to:
+//!
+//! - An [`Outcome`] is `pass`, `fail`, `inconclusive` or `error`. "Not
+//!   checked" is not an outcome: it means no verdict exists.
+//! - A run whose `source_revision` differs from the candidate digest yields
+//!   no verdict ([`VerdictRefusal::SourceRevisionMismatch`]).
+//! - A verifier that is the producer yields no verdict
+//!   ([`VerdictRefusal::SelfVerification`]). Principals are compared by kind
+//!   and id; the organization is ignored, so one principal acting in two
+//!   organizations still cannot verify itself.
+//! - A candidate ref that no longer names the candidate digest means the
+//!   producer rewrote the candidate, and yields no verdict
+//!   ([`VerdictRefusal::CandidateRewritten`]).
+//! - Missing evidence is never a pass ([`VerdictRefusal::PassWithoutEvidence`]).
+//! - A pass reads "awaiting acceptance" ([`Outcome::reading`]). Acceptance is
+//!   the receiver's separate disposition; nothing here records or implies it.
+//!
+//! The types are pure: no clock reads, no I/O and no lookup. Every wire
+//! struct refuses unknown members, and every string is a bounded
+//! [`crate::ident`] value or a parsed git object id.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::ident::{BoundedVec, Digest, Id, LABEL_MAX_BYTES, LIST_MAX, Name, ShortText};
+use crate::identity::PrincipalRef;
+use crate::ports::checkout::GitObjectId;
+
+/// Why a string is not a candidate ref.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RefError {
+    /// The ref does not start with `refs/`. A short name could resolve to a
+    /// branch, a tag or an option, so only a full ref name is accepted.
+    #[error("a candidate ref is a full ref name starting with refs/")]
+    NotFull,
+    /// The ref is longer than [`LABEL_MAX_BYTES`].
+    #[error("a candidate ref has at most {} bytes", LABEL_MAX_BYTES)]
+    TooLong,
+    /// The ref holds a byte git refuses in a ref name, or one outside the
+    /// token alphabet: a space, a control character, `"`, `\`, `~`, `^`,
+    /// `:`, `?`, `*` or `[`.
+    #[error("a candidate ref holds a character git refuses in a ref name")]
+    Character,
+    /// The ref has a form git refuses: `..`, `@{`, an empty segment, a
+    /// segment starting with `.`, or a name ending in `/`, `.` or `.lock`.
+    #[error("a candidate ref has a form git refuses in a ref name")]
+    Form,
+}
+
+/// The full name of the ref a producer committed its candidate to, such as
+/// `refs/heads/candidate/7`. Checked against the git ref-name rules that
+/// matter for an unambiguous lookup; git itself still resolves it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct CandidateRef(String);
+
+impl CandidateRef {
+    /// Parse a ref name.
+    pub fn parse(text: &str) -> Result<Self, RefError> {
+        let Some(rest) = text.strip_prefix("refs/") else {
+            return Err(RefError::NotFull);
+        };
+        if text.len() > LABEL_MAX_BYTES {
+            return Err(RefError::TooLong);
+        }
+        let refused = |b: u8| {
+            !b.is_ascii_graphic()
+                || matches!(b, b'"' | b'\\' | b'~' | b'^' | b':' | b'?' | b'*' | b'[')
+        };
+        if text.bytes().any(refused) {
+            return Err(RefError::Character);
+        }
+        let bad_segment = rest
+            .split('/')
+            .any(|segment| segment.is_empty() || segment.starts_with('.'));
+        if text.contains("..")
+            || text.contains("@{")
+            || bad_segment
+            || text.ends_with('.')
+            || text.ends_with(".lock")
+        {
+            return Err(RefError::Form);
+        }
+        Ok(Self(text.to_owned()))
+    }
+
+    /// The ref name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for CandidateRef {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+impl fmt::Display for CandidateRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The check a case runs: one complete command under one executor profile.
+///
+/// The case pins the resolved command, never a recipe name. A recipe name is
+/// resolved from the repository's own recipe file, which is part of the
+/// candidate the producer wrote.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckSpec {
+    /// The executor profile (image, toolchains and resources), for example
+    /// `rust-node`.
+    pub profile: Name,
+    /// The complete command, one argument per item. Submission refuses an
+    /// empty command.
+    pub command: BoundedVec<ShortText, LIST_MAX>,
+    /// The job's time budget in seconds. `None` takes the profile's budget.
+    /// A job that exhausts it reads `inconclusive`.
+    pub timeout_seconds: Option<u64>,
+}
+
+/// What one evaluation verifies, pinned before the check runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvalCase {
+    /// The case id, issued by the Work owner.
+    pub id: Id,
+    /// The repository, as the workspace inventory names it.
+    pub repository: Id,
+    /// The base revision the candidate was produced on.
+    pub base: GitObjectId,
+    /// The ref the producer committed the candidate to.
+    pub candidate_ref: CandidateRef,
+    /// The candidate digest: the commit `candidate_ref` named when the case
+    /// was pinned.
+    pub candidate: GitObjectId,
+    /// Who produced the candidate. The verifier must be someone else.
+    pub producer: PrincipalRef,
+    /// The check to run.
+    pub check: CheckSpec,
+}
+
+impl EvalCase {
+    /// Refuse a candidate ref that no longer names the candidate digest:
+    /// the producer rewrote the candidate. `observed` is the commit the ref
+    /// names now, as the caller read it.
+    pub fn check_candidate(&self, observed: &GitObjectId) -> Result<(), VerdictRefusal> {
+        if observed == &self.candidate {
+            Ok(())
+        } else {
+            Err(VerdictRefusal::CandidateRewritten {
+                candidate: self.candidate.to_string(),
+                observed: observed.to_string(),
+            })
+        }
+    }
+}
+
+/// One execution of a case: the job that ran its check.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvalRun {
+    /// The case this run executes.
+    pub case: Id,
+    /// The executor's job id.
+    pub job: Id,
+    /// The attempt that holds the job. `None` until a worker leases it.
+    pub attempt: Option<Id>,
+    /// The commit the job captured, as the executor reports it.
+    pub source_revision: GitObjectId,
+}
+
+impl EvalRun {
+    /// Refuse a run of another case, or one that captured another commit
+    /// than the candidate digest.
+    pub fn check(&self, case: &EvalCase) -> Result<(), VerdictRefusal> {
+        if self.case != case.id {
+            return Err(VerdictRefusal::Mismatch {
+                field: "case",
+                expected: case.id.to_string(),
+                found: self.case.to_string(),
+            });
+        }
+        if self.source_revision != case.candidate {
+            return Err(VerdictRefusal::SourceRevisionMismatch {
+                candidate: case.candidate.to_string(),
+                source_revision: self.source_revision.to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The technical result of one check. The wire spelling is snake case:
+/// `pass`, `fail`, `inconclusive`, `error`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// The check ran on the candidate and passed.
+    Pass,
+    /// The check ran on the candidate and failed.
+    Fail,
+    /// The check did not reach a result: its time budget ran out, or it was
+    /// cancelled.
+    Inconclusive,
+    /// The executor failed around the check: the command never started, the
+    /// execution was lost, the job was rejected or quarantined, or the
+    /// evidence a pass needs is missing.
+    Error,
+}
+
+impl Outcome {
+    /// Every outcome, in wire order.
+    pub const ALL: [Outcome; 4] = [
+        Outcome::Pass,
+        Outcome::Fail,
+        Outcome::Inconclusive,
+        Outcome::Error,
+    ];
+
+    /// The wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Outcome::Pass => "pass",
+            Outcome::Fail => "fail",
+            Outcome::Inconclusive => "inconclusive",
+            Outcome::Error => "error",
+        }
+    }
+
+    /// How a task with this verdict reads. A pass reads "awaiting
+    /// acceptance": the receiver's disposition is separate, and no outcome
+    /// reads accepted.
+    pub fn reading(self) -> &'static str {
+        match self {
+            Outcome::Pass => "awaiting acceptance",
+            Outcome::Fail => "failed",
+            Outcome::Inconclusive => "inconclusive",
+            Outcome::Error => "error",
+        }
+    }
+
+    /// Whether the candidate now waits for the receiver's disposition. True
+    /// for a pass only.
+    pub fn awaits_acceptance(self) -> bool {
+        self == Outcome::Pass
+    }
+}
+
+impl fmt::Display for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The executor evidence a verdict rests on: one job receipt.
+///
+/// `state`, `error_class` and `error_cause` are the executor's own words,
+/// recorded verbatim (BuildCTL `receipt-error-class-v1` and
+/// `receipt-error-cause-v1`). The executor may add words, so they are tokens
+/// here; the verifier interprets them when it chooses the outcome.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceRef {
+    /// The executor's job id.
+    pub job: Id,
+    /// The attempt the receipt belongs to, when a worker leased the job.
+    pub attempt: Option<Id>,
+    /// The worker that ran it, when one did.
+    pub worker: Option<Id>,
+    /// The executor's terminal state word, for example `passed`.
+    pub state: Name,
+    /// The executor's error class, when it reported one.
+    pub error_class: Option<Name>,
+    /// The executor's error cause, when it reported one.
+    pub error_cause: Option<Name>,
+    /// The command's exit status, when it ran.
+    pub exit_code: Option<i64>,
+    /// The commit the job built, as its receipt states it.
+    pub source_revision: Option<GitObjectId>,
+    /// The digest of the job's artifact archive, when the worker recorded
+    /// one.
+    pub artifact: Option<Digest>,
+}
+
+/// An independent verifier's technical verdict on one candidate.
+///
+/// A verdict grants nothing: no acceptance, no promotion and no budget.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Verdict {
+    /// The case this verdict answers.
+    pub case: Id,
+    /// The technical result.
+    pub outcome: Outcome,
+    /// The candidate digest the verdict binds.
+    pub candidate: GitObjectId,
+    /// The base revision the verdict binds. A later base needs a new verdict.
+    pub base: GitObjectId,
+    /// Who issued the verdict.
+    pub verifier: PrincipalRef,
+    /// The executor evidence.
+    pub evidence: EvidenceRef,
+}
+
+impl Verdict {
+    /// Check the verdict against its case and run.
+    ///
+    /// Refuses a verdict for another case, candidate, base or job; one whose
+    /// evidence names another attempt or another commit than the candidate;
+    /// one issued by the producer; and a pass without the evidence a pass
+    /// needs (the attempt, the commit, exit status 0 and the artifact).
+    pub fn check(&self, case: &EvalCase, run: &EvalRun) -> Result<(), VerdictRefusal> {
+        run.check(case)?;
+        let pairs = [
+            ("case", case.id.as_str(), self.case.as_str()),
+            (
+                "candidate",
+                case.candidate.as_str(),
+                self.candidate.as_str(),
+            ),
+            ("base", case.base.as_str(), self.base.as_str()),
+            ("job", run.job.as_str(), self.evidence.job.as_str()),
+        ];
+        for (field, expected, found) in pairs {
+            if expected != found {
+                return Err(VerdictRefusal::Mismatch {
+                    field,
+                    expected: expected.to_owned(),
+                    found: found.to_owned(),
+                });
+            }
+        }
+        if let (Some(expected), Some(found)) = (&run.attempt, &self.evidence.attempt)
+            && expected != found
+        {
+            return Err(VerdictRefusal::Mismatch {
+                field: "attempt",
+                expected: expected.to_string(),
+                found: found.to_string(),
+            });
+        }
+        if let Some(built) = &self.evidence.source_revision
+            && built != &case.candidate
+        {
+            return Err(VerdictRefusal::SourceRevisionMismatch {
+                candidate: case.candidate.to_string(),
+                source_revision: built.to_string(),
+            });
+        }
+        if same_principal(&self.verifier, &case.producer) {
+            return Err(VerdictRefusal::SelfVerification {
+                principal: self.verifier.to_string(),
+            });
+        }
+        if self.outcome == Outcome::Pass {
+            let evidence = &self.evidence;
+            let missing = if evidence.attempt.is_none() {
+                Some("attempt")
+            } else if evidence.source_revision.is_none() {
+                Some("source_revision")
+            } else if evidence.exit_code != Some(0) {
+                Some("exit_code 0")
+            } else if evidence.artifact.is_none() {
+                Some("artifact")
+            } else if evidence.error_class.is_some() || evidence.error_cause.is_some() {
+                Some("an error-free receipt")
+            } else {
+                None
+            };
+            if let Some(missing) = missing {
+                return Err(VerdictRefusal::PassWithoutEvidence { missing });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether two references name the same principal: the same kind and id,
+/// in any organization.
+pub fn same_principal(a: &PrincipalRef, b: &PrincipalRef) -> bool {
+    a.kind == b.kind && a.id == b.id
+}
+
+/// Why no verdict can be issued or recorded.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum VerdictRefusal {
+    /// The run has not finished, so there is no technical result yet. A
+    /// verifier that stops waiting detaches; it does not issue a verdict.
+    #[error("the run has not finished (state {state}); no verdict exists yet")]
+    NotFinished {
+        /// The executor's state word.
+        state: String,
+    },
+    /// The job captured another commit than the candidate digest.
+    #[error("the job built {source_revision}, not the candidate {candidate}")]
+    SourceRevisionMismatch {
+        /// The candidate digest.
+        candidate: String,
+        /// The commit the job reports.
+        source_revision: String,
+    },
+    /// The executor reported no commit for the job, so it cannot be bound.
+    #[error("the job reports no source revision, so it cannot be bound to the candidate")]
+    SourceRevisionMissing,
+    /// The candidate ref names another commit than the candidate digest: the
+    /// producer rewrote the candidate.
+    #[error(
+        "the candidate ref now names {observed}, not {candidate}: the producer rewrote the candidate"
+    )]
+    CandidateRewritten {
+        /// The candidate digest the case pinned.
+        candidate: String,
+        /// The commit the ref names now.
+        observed: String,
+    },
+    /// The verifier is the producer.
+    #[error("{principal} produced the candidate and cannot verify it")]
+    SelfVerification {
+        /// The principal, in its display form.
+        principal: String,
+    },
+    /// The verdict, run or evidence names another case, candidate, base,
+    /// job or attempt.
+    #[error("{field} mismatch: expected {expected}, found {found}")]
+    Mismatch {
+        /// The field that differs.
+        field: &'static str,
+        /// The value the case or run pinned.
+        expected: String,
+        /// The value found.
+        found: String,
+    },
+    /// A pass without the evidence a pass needs.
+    #[error("a pass needs {missing} in its evidence")]
+    PassWithoutEvidence {
+        /// What is missing.
+        missing: &'static str,
+    },
+    /// The executor's evidence holds a value the contract cannot carry.
+    #[error("the executor's {field} is not usable evidence: {detail}")]
+    InvalidEvidence {
+        /// The field.
+        field: &'static str,
+        /// Why.
+        detail: String,
+    },
+}
