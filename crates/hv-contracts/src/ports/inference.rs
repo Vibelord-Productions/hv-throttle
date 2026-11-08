@@ -605,7 +605,7 @@ fn base64_value(symbol: u8) -> Option<u32> {
 /// string has exactly one spelling.
 fn base64_decode(text: &str) -> Result<Vec<u8>, &'static str> {
     let symbols = text.as_bytes();
-    if symbols.len() % 4 != 0 {
+    if !symbols.len().is_multiple_of(4) {
         return Err("its length is not a multiple of four");
     }
     let groups = symbols.len() / 4;
