@@ -9,6 +9,8 @@
 //!   only writer will be `hv-control::profile` (HVT-DUP-02);
 //! * [`command`], the typed command descriptors generated from the registry
 //!   and the handler port that connects an ActionId to its owner (A03);
+//! * [`contribution`], what an extension package may contribute to the
+//!   Rocket! engine by tier, as types only (PRD section 5B.13);
 //! * [`money`], the money types and arithmetic over supplied integer rates
 //!   (HVT-EDGE-03), whose rate source is the inference domain's price table;
 //! * [`usage`], the `QuotaObservation` v1 usage observation types: the raw
@@ -24,13 +26,22 @@
 //!   edge reads (contracts §4), where the attempt descriptor arrives later;
 //! * [`ident`], bounded wire strings, lists and the identities every contract
 //!   shares (the lanes2 bounds and alphabets);
+//! * [`identity`], the [`identity::PrincipalRef`] that names a person,
+//!   device, machine or lane agent acting inside one organization, as the
+//!   service's `identity` module records it, and the [`identity::GrantSubject`]
+//!   a grant is for: a principal, a team or a workspace (hypervibe-service);
 //! * [`model`], model references, engine kinds, request classes and the other
 //!   contract enums the ports and protocols name;
 //! * [`installation`], the installation contracts (HV-INST-01): release set,
 //!   trust policy, installation policy, local installation, bootstrap
-//!   bindings, activation receipt, `doctor/1` and the setup outcome;
-//! * [`ports`], the small transport-neutral ports the Rocket! engine drives
-//!   (work, inference and policy), feature-free and synchronous;
+//!   bindings, activation receipt, `doctor/1` and the setup outcome, plus
+//!   the owner migration contract (`hypervibe.migration/1`, installer
+//!   gate 3) in [`installation::migration`];
+//! * [`ports`], the small transport-neutral ports the Rocket! engine drives,
+//!   each a trait plus the plain values that cross it (A21, Rocket! plan
+//!   section 4): work, inference and the model catalog, policy,
+//!   capabilities, the generic inbox, session identity, the context store,
+//!   settings reads and instruction documents;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
@@ -43,8 +54,10 @@
 pub mod account_identity;
 pub mod attempt;
 pub mod command;
+pub mod contribution;
 pub mod conversation;
 pub mod ident;
+pub mod identity;
 pub mod installation;
 pub mod model;
 pub mod money;
