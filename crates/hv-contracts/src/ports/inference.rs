@@ -124,11 +124,13 @@ pub struct PromptMessage {
 
 /// Where a message's text came from: PRD RKT-SF-4's list, plus
 /// `child_report` (PRD section 5B.7: a subagent's result is an untrusted
-/// item). Untrusted text is never consent.
+/// item) and `model` (the model's own words). Untrusted text is never
+/// consent, and only `human` passes a gate that needs a person (RKT-SF-4:
+/// budget and permission escalation, `/ultracode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Provenance {
-    /// The person driving the thread, or the model's own words.
+    /// The person driving the thread.
     #[default]
     Human,
     /// A script.
@@ -141,6 +143,10 @@ pub enum Provenance {
     LaneMessage,
     /// A child agent's report.
     ChildReport,
+    /// The model's own words: an assistant message that joins the
+    /// conversation after a call. Never human, so the model cannot pass a
+    /// gate that needs a person by writing the words a person would.
+    Model,
 }
 
 /// What Rocket! tells Throttle about a request's cacheable shape (PRD

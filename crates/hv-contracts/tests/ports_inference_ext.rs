@@ -160,6 +160,28 @@ fn old_messages_still_decode() {
 }
 
 #[test]
+fn provenance_words_name_who_wrote_the_text() {
+    let words = [
+        (Provenance::Human, "human"),
+        (Provenance::Script, "script"),
+        (Provenance::Tool, "tool"),
+        (Provenance::Webhook, "webhook"),
+        (Provenance::LaneMessage, "lane_message"),
+        (Provenance::ChildReport, "child_report"),
+        (Provenance::Model, "model"),
+    ];
+    for (provenance, word) in words {
+        assert_eq!(serde_json::to_value(provenance).unwrap(), json!(word));
+        let read: Provenance = serde_json::from_value(json!(word)).unwrap();
+        assert_eq!(read, provenance);
+    }
+    // A message without the field is a person's; the model's own words
+    // are not (PRD RKT-SF-4).
+    assert_eq!(Provenance::default(), Provenance::Human);
+    assert_ne!(Provenance::Model, Provenance::Human);
+}
+
+#[test]
 fn cache_intent_field_names_match_the_contract_value() {
     assert_eq!(
         keys_of(&three_segments()),
