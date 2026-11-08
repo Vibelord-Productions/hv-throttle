@@ -28,7 +28,7 @@
 //! - Pool window: `PoolCapacityRow::worst_window`, carried by consumers as
 //!   [`BindingWindow::id`].
 //! - Money per pool: [`PaidLaneView`] with settled, held, budget, ceiling and
-//!   effective budget, its [`MoneyPeriod`], and `PaidLaneView::headroom_usd`.
+//!   effective budget, its [`MoneyPeriod`], and `PaidLaneView::remaining_usd`.
 //!
 //! Window evidence is the provider's `rate_limit` slot only. A slot the
 //! transport omitted (a null utilization) reads Unknown, and an account is
@@ -821,7 +821,7 @@ impl PaidLaneView {
     /// `max(0, effective_budget_usd - settled_usd - held_usd)`. Surfaces show
     /// it as remaining (the vocabulary's settled, held and remaining). It is
     /// never negative, and a non-finite input reads 0.
-    pub fn headroom_usd(&self) -> f64 {
+    pub fn remaining_usd(&self) -> f64 {
         (self.effective_budget_usd - self.settled_usd - self.held_usd).max(0.0)
     }
 }
@@ -6683,14 +6683,14 @@ mod tests {
         assert_eq!(claude.effective_budget_usd, 300.0);
         assert_eq!(claude.period, MoneyPeriod::UtcDay);
         assert_eq!(
-            claude.headroom_usd(),
+            claude.remaining_usd(),
             188.0,
             "the ceiling, not the 1,500 budget, bounds what is left"
         );
 
         let codex = paid("codex");
         assert_eq!(codex.committed_usd, 54.5);
-        assert_eq!(codex.headroom_usd(), 0.0, "clamped at zero, never -4.5");
+        assert_eq!(codex.remaining_usd(), 0.0, "clamped at zero, never -4.5");
 
         let kimi = paid("kimi");
         assert_eq!(
@@ -6701,7 +6701,7 @@ mod tests {
             kimi.budget_usd, 500.0,
             "the bar keeps its existing older-server fallback"
         );
-        assert_eq!(kimi.headroom_usd(), 175.0);
+        assert_eq!(kimi.remaining_usd(), 175.0);
 
         // A zero ceiling turns paid dispatch off: nothing is left.
         let off = capacity_paid_lane(&status(|s| {
@@ -6715,7 +6715,7 @@ mod tests {
         }))
         .expect("an enabled lane is real");
         assert_eq!(off.effective_budget_usd, 0.0);
-        assert_eq!(off.headroom_usd(), 0.0);
+        assert_eq!(off.remaining_usd(), 0.0);
     }
 
     #[test]
