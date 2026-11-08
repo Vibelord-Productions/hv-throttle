@@ -82,6 +82,9 @@ pub fn thread() -> Thread {
         created_at_unix_ms: T0,
         head: Some(item_id(8)),
         active_turn: None,
+        archived_at_unix_ms: None,
+        custom_name: Some(label("pool selector")),
+        lineage: None,
     }
 }
 
@@ -96,6 +99,27 @@ pub fn bare_thread() -> Thread {
         created_at_unix_ms: T0,
         head: None,
         active_turn: None,
+        archived_at_unix_ms: None,
+        custom_name: None,
+        lineage: None,
+    }
+}
+
+/// A thread forked from [`thread`] at item 6, then archived.
+pub fn forked_thread() -> Thread {
+    Thread {
+        id: ThreadId(id("t-3")),
+        revision: Revision(3),
+        title: Some(label("Rocket start, fork")),
+        head: Some(item_id(6)),
+        archived_at_unix_ms: Some(T0 + 9_000),
+        custom_name: None,
+        lineage: Some(Lineage {
+            parent: thread_id(),
+            fork_item: item_id(6),
+            parent_writer_epoch: 4,
+        }),
+        ..thread()
     }
 }
 
@@ -147,6 +171,22 @@ pub fn turn_interrupted() -> Turn {
     }
 }
 
+/// Usage reported for a model-produced item: the cache-write count is
+/// unknown, never zero.
+pub fn usage() -> ItemUsage {
+    ItemUsage {
+        tokens: TokenUsage {
+            input_tokens: Some(1_200),
+            output_tokens: Some(340),
+            cache_read_tokens: Some(9_800),
+            cache_write_tokens: None,
+            reasoning_tokens: Some(120),
+        },
+        request_id: Some(id("req_0193")),
+        turn_key: Some(id("tk-1")),
+    }
+}
+
 fn actions(kind: ItemKind) -> BoundedVec<ActionId, LIST_MAX> {
     if kind == ItemKind::Approval {
         names(&[ACTION_ITEM_EXPAND, ACTION_ITEM_COPY, ACTION_APPROVAL_ANSWER])
@@ -174,6 +214,8 @@ pub fn item(n: u32, status: ItemStatus, body: ItemBody) -> Item {
         engine: Engine::Native,
         requested_model: produced_by_model.then(model),
         served_model: (produced_by_model && status.is_terminal()).then(model),
+        request_class: produced_by_model.then_some(RequestClass::Main),
+        usage: (produced_by_model && status.is_terminal()).then(usage),
         started_at_unix_ms: T0 + u64::from(n) * 100,
         completed_at_unix_ms: status.is_terminal().then_some(T0 + u64::from(n) * 100 + 50),
         status,
@@ -209,6 +251,35 @@ pub fn reasoning(form: ReasoningForm) -> ItemBody {
     })
 }
 
+pub fn labels<const MAX: usize>(texts: &[&str]) -> BoundedVec<Label, MAX> {
+    BoundedVec::new(texts.iter().map(|text| label(text)).collect()).expect("fixture labels")
+}
+
+/// Content of `bytes` bytes held by reference, with `inline` as its first
+/// chunk.
+pub fn content_ref(kind: BodyKind, part: PagePart, bytes: u64, inline: Option<&str>) -> ContentRef {
+    ContentRef::new(kind, part, bytes, None, inline.map(content)).expect("fixture content ref")
+}
+
+/// The test summary as a two-row table whose third row is paged.
+pub fn test_table() -> TableBody {
+    TableBody::new(
+        labels(&["suite", "passed", "failed"]),
+        BoundedVec::new(vec![
+            labels(&["select", "14", "0"]),
+            labels(&["window", "6", "0"]),
+        ])
+        .expect("rows"),
+        Some(content_ref(
+            BodyKind::Table,
+            PagePart::Structured,
+            48,
+            Some("monitor\t3\t0"),
+        )),
+    )
+    .expect("fixture table")
+}
+
 pub fn tool() -> ItemBody {
     ItemBody::Tool(ToolBody {
         tool: name("shell"),
@@ -219,19 +290,25 @@ pub fn tool() -> ItemBody {
         duration_ms: Some(4_200),
         truncated: false,
         attempt: Some(id("attempt-1")),
+        mcp_outcome: None,
+        structured: Some(test_table()),
+        attempt_owner: Some(AttemptOwner::Throttle),
     })
 }
 
 pub fn failed_tool() -> ItemBody {
     ItemBody::Tool(ToolBody {
-        tool: name("shell"),
-        summary: label("false"),
+        tool: name("linear.search"),
+        summary: label("search team:Platform"),
         call_id: id("call-2"),
         output: None,
         exit_code: Some(-1),
         duration_ms: None,
         truncated: true,
         attempt: None,
+        mcp_outcome: Some(McpCallOutcome::ToolError),
+        structured: None,
+        attempt_owner: None,
     })
 }
 
@@ -245,15 +322,32 @@ pub fn file_change() -> ItemBody {
     })
 }
 
-pub fn approval(decision: Option<ApprovalDecision>) -> ItemBody {
+/// The operation server request `n` decides.
+pub fn request_op(n: u32) -> OperationId {
+    op(0x20 + n as u8)
+}
+
+/// The approval item of server request `n` is item `7 + n`.
+pub fn approval_item_id(n: u32) -> ItemId {
+    item_id(7 + n)
+}
+
+/// The approval item body of server request `n` of kind `kind`.
+pub fn approval_of(n: u32, kind: ApprovalKind, decision: Option<ApprovalDecision>) -> ItemBody {
     ItemBody::Approval(ApprovalBody {
-        request: request_id(1),
+        request: request_id(n),
+        operation_id: request_op(n),
         revision: Revision(1),
-        kind: ApprovalKind::Command,
+        generation: Generation(1),
+        kind,
         summary: label("cargo test -p pool select::"),
         risk_flags: BoundedVec::new(vec![RiskFlag::Network]).expect("flags"),
         decision,
     })
+}
+
+pub fn approval(decision: Option<ApprovalDecision>) -> ItemBody {
+    approval_of(1, ApprovalKind::Command, decision)
 }
 
 pub fn error_item() -> ItemBody {
@@ -281,7 +375,11 @@ pub fn items_every_kind() -> Vec<Item> {
         item(
             9,
             ItemStatus::Completed,
-            approval(Some(ApprovalDecision::AllowOnce)),
+            approval_of(
+                2,
+                ApprovalKind::FileChange,
+                Some(ApprovalDecision::AllowOnce),
+            ),
         ),
         item(10, ItemStatus::Failed, error_item()),
         item(
@@ -298,14 +396,33 @@ pub fn items_every_kind() -> Vec<Item> {
 }
 
 fn server_request(n: u32, payload: ServerRequestPayload) -> ServerRequest {
+    let decision = match n {
+        // A command with every decision field: it expires to `deny`.
+        1 => DecisionFields {
+            recommended: Some(name("allow_once")),
+            effect: Some(label("runs a command · network")),
+            blocks: Some(label("turn turn-1")),
+            undoable: Some(false),
+            expires_at_unix_ms: Some(T0 + 600_000),
+            fallback: Some(name("deny")),
+        },
+        // A question whose recommended choice is the second.
+        4 => DecisionFields {
+            recommended: Some(name("1")),
+            ..DecisionFields::default()
+        },
+        _ => DecisionFields::default(),
+    };
     ServerRequest {
         request: request_id(n),
+        operation_id: request_op(n),
         revision: Revision(1),
         thread: thread_id(),
         turn: turn_id(),
-        item: if n == 1 { Some(item_id(8)) } else { None },
+        item: approval_item_id(n),
         generation: Generation(1),
         opened_at_unix_ms: T0 + 800,
+        decision,
         payload,
     }
 }
@@ -374,7 +491,171 @@ pub fn answer(n: u32, body: AnswerBody) -> Answer {
     }
 }
 
-/// One request per method: the ten client methods and the five server
+/// The disposition of `turn/queue` operation 6.
+pub fn queued_view() -> InputDispositionView {
+    InputDispositionView {
+        operation_id: op(6),
+        method: MethodName::TurnQueue,
+        disposition: InboxDisposition::Queued,
+        cancel_reason: None,
+        item: None,
+        committed_at_unix_ms: None,
+    }
+}
+
+/// The disposition of a steer that was absorbed into the running turn.
+pub fn absorbed_view() -> InputDispositionView {
+    InputDispositionView {
+        operation_id: op(3),
+        method: MethodName::TurnSteer,
+        disposition: InboxDisposition::Absorbed,
+        cancel_reason: None,
+        item: Some(item_id(12)),
+        committed_at_unix_ms: Some(T0 + 2_400),
+    }
+}
+
+/// The client methods added after the first cut, one request each.
+pub fn added_requests() -> Vec<Params> {
+    vec![
+        Params::ThreadFork(ThreadForkParams {
+            operation_id: op(5),
+            thread: thread_id(),
+            at: item_id(7),
+            expected_revision: Revision(2),
+            expected_generation: Generation(1),
+            title: Some(label("Rocket start, fork")),
+            custom_name: None,
+        }),
+        Params::ThreadList(ThreadListParams {
+            after: None,
+            limit: PageLimit::new(50).expect("limit"),
+            include_archived: true,
+        }),
+        Params::ThreadArchive(ThreadArchiveParams {
+            operation_id: op(7),
+            thread: ThreadId(id("t-3")),
+            expected_revision: Revision(2),
+            archive: true,
+        }),
+        Params::ThreadPageFrom(ThreadPageFromParams {
+            thread: thread_id(),
+            item: item_id(6),
+            direction: PageDirection::Backward,
+            scope: BranchScope::ActivePath,
+            limit: PageLimit::new(20).expect("limit"),
+        }),
+        Params::ThreadUpdate(ThreadUpdateParams {
+            operation_id: op(8),
+            thread: thread_id(),
+            expected_revision: Revision(2),
+            model: Some(model()),
+            effort: None,
+            title: None,
+            custom_name: None,
+            clear_model: false,
+            clear_effort: true,
+        }),
+        Params::TurnQueue(TurnStartParams {
+            operation_id: op(6),
+            thread: thread_id(),
+            expected_revision: Revision(2),
+            expected_generation: Generation(1),
+            text: content("Then update the monitor golden"),
+            model: None,
+            effort: None,
+        }),
+        Params::InputAcquire(InputAcquireParams {
+            operation_id: op(9),
+            thread: thread_id(),
+            expected_generation: Generation(1),
+        }),
+        Params::InputRelease(InputAcquireParams {
+            operation_id: op(10),
+            thread: thread_id(),
+            expected_generation: Generation(1),
+        }),
+        Params::InputTransfer(InputTransferParams {
+            operation_id: op(11),
+            thread: thread_id(),
+            expected_generation: Generation(1),
+            to: ConnectionId(id("conn-b")),
+        }),
+        Params::InputStatus(InputStatusParams {
+            operation_id: op(6),
+        }),
+        Params::ConnectionClose(ConnectionCloseParams {
+            operation_id: op(12),
+            mode: CloseMode::Drain,
+        }),
+    ]
+}
+
+/// The results of the client methods added after the first cut.
+pub fn added_results() -> Vec<ResultBody> {
+    let ownership = |ownership: InputOwnership, holders: u32| InputOwnershipResult {
+        thread: thread_id(),
+        connection: ConnectionId(id("conn-a")),
+        ownership,
+        holders,
+    };
+    vec![
+        ResultBody::ThreadFork(ThreadForkResult {
+            thread: forked_thread(),
+            snapped_from: Some(item_id(7)),
+        }),
+        ResultBody::ThreadList(ThreadListResult {
+            threads: BoundedVec::new(vec![
+                ThreadSummary {
+                    thread: thread(),
+                    item_count: 12,
+                    last_activity_unix_ms: T0 + 4_200,
+                    open_requests: 1,
+                    owner_state: None,
+                },
+                ThreadSummary {
+                    thread: forked_thread(),
+                    item_count: 6,
+                    last_activity_unix_ms: T0 + 9_000,
+                    open_requests: 0,
+                    owner_state: Some(BackgroundOwnerState::Completed),
+                },
+            ])
+            .expect("threads"),
+            next: None,
+        }),
+        ResultBody::ThreadArchive(ThreadResult {
+            thread: forked_thread(),
+        }),
+        ResultBody::ThreadPageFrom(ThreadReadResult {
+            thread: thread(),
+            items: BoundedVec::new(items_every_kind().into_iter().take(6).rev().collect())
+                .expect("items"),
+            next: None,
+        }),
+        ResultBody::ThreadUpdate(ThreadResult {
+            thread: Thread {
+                revision: Revision(3),
+                effort: None,
+                ..thread()
+            },
+        }),
+        ResultBody::TurnQueue(TurnQueueResult {
+            view: queued_view(),
+        }),
+        ResultBody::InputAcquire(ownership(InputOwnership::Input, 2)),
+        ResultBody::InputRelease(ownership(InputOwnership::ReadOnly, 1)),
+        ResultBody::InputTransfer(ownership(InputOwnership::ReadOnly, 1)),
+        ResultBody::InputStatus(absorbed_view()),
+        ResultBody::ConnectionClose(ConnectionCloseResult {
+            connection: ConnectionId(id("conn-a")),
+            mode: CloseMode::Drain,
+            queued: 1,
+        }),
+    ]
+}
+
+/// One request per method: the client methods and the five server
 /// requests.
 pub fn requests() -> Vec<(String, Request)> {
     let mut requests = vec![
@@ -401,6 +682,7 @@ pub fn requests() -> Vec<(String, Request)> {
         }),
         Params::ItemPage(ItemPageParams {
             item: item_id(5),
+            part: Some(PagePart::Structured),
             offset: 0,
             limit: ByteLimit::new(4096).expect("limit"),
         }),
@@ -435,6 +717,7 @@ pub fn requests() -> Vec<(String, Request)> {
             after: None,
         }),
     ];
+    requests.extend(added_requests());
     requests.extend(
         server_requests()
             .into_iter()
@@ -455,7 +738,7 @@ pub fn responses() -> Vec<(String, Response)> {
     let answers = [
         AnswerBody::Approval(ApprovalDecision::AllowOnce),
         AnswerBody::Approval(ApprovalDecision::Deny),
-        AnswerBody::Cancel {},
+        AnswerBody::Approval(ApprovalDecision::Edit),
         AnswerBody::Input {
             choice: Some(1),
             text: None,
@@ -506,6 +789,7 @@ pub fn responses() -> Vec<(String, Response)> {
         }),
         ResultBody::RequestAnswer(AnswerResult {
             request: request_id(1),
+            operation_id: request_op(1),
             revision: Revision(1),
             outcome: AnswerOutcome::Committed {},
         }),
@@ -515,6 +799,7 @@ pub fn responses() -> Vec<(String, Response)> {
             replayed: 9,
         }),
     ];
+    results.extend(added_results());
     for (request, body) in server_requests().iter().zip(answers) {
         let n = match request.request.as_str() {
             "req-1" => 1,
@@ -541,6 +826,7 @@ pub fn responses() -> Vec<(String, Response)> {
     ] {
         results.push(ResultBody::RequestAnswer(AnswerResult {
             request: request_id(1),
+            operation_id: request_op(1),
             revision: Revision(1),
             outcome,
         }));
@@ -572,6 +858,7 @@ pub fn errors() -> Vec<(String, ErrorResponse)> {
                         reason: name("generation_stale"),
                         generation: Some(Generation(2)),
                         revision: None,
+                        operation_id: Some(op(2)),
                     }),
                 },
             ),
@@ -614,6 +901,7 @@ pub fn events() -> Vec<Event> {
         Some("Implement now routes to codex."),
     );
     let request = server_requests().remove(0);
+    let request_copy = request.clone();
     vec![
         durable(1, EventPayload::ThreadUpdated { thread: thread() }),
         durable(
@@ -639,11 +927,11 @@ pub fn events() -> Vec<Event> {
         durable(
             7,
             EventPayload::RequestClosed {
-                withdrawal: Withdrawal {
-                    request: request_id(1),
-                    revision: Revision(1),
-                    reason: WithdrawalReason::Answered,
-                },
+                withdrawal: Withdrawal::new(
+                    &DecisionIdentity::of_request(&request_copy),
+                    WithdrawalReason::Answered,
+                )
+                .expect("withdrawal"),
             },
         ),
         durable(
@@ -656,6 +944,21 @@ pub fn events() -> Vec<Event> {
             9,
             EventPayload::Resync {
                 reason: name("lagged"),
+            },
+        ),
+        durable(
+            10,
+            EventPayload::InputDisposition {
+                view: absorbed_view(),
+            },
+        ),
+        durable(
+            11,
+            EventPayload::InputOwnership {
+                connection: ConnectionId(id("conn-a")),
+                ownership: InputOwnership::ReadOnly,
+                transition: OwnershipTransition::Revoke,
+                cancel_reason: Some(CancelReason::Revoked),
             },
         ),
     ]

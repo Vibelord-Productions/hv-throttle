@@ -42,7 +42,7 @@ fn write_all(dir: &Path, files: &BTreeMap<String, String>) {
 fn checked_in_export_matches_the_generated_documents() {
     let dir = export_dir();
     let files = expected();
-    assert_eq!(files.len(), 13, "twelve documents and DIGEST");
+    assert_eq!(files.len(), 15, "fourteen documents and DIGEST");
     if std::env::var_os("HV_SCHEMA_BLESS").is_some() {
         if dir.exists() {
             for entry in fs::read_dir(&dir).expect("read the export directory") {
@@ -114,6 +114,8 @@ fn the_digest_covers_every_document_in_order() {
             "server_request",
             "answer",
             "withdrawal",
+            "input_disposition",
+            "decision_identity",
         ]
         .map(schema::file_name)
     );

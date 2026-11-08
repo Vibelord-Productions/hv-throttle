@@ -673,3 +673,130 @@ fn every_member_of_every_fixture_is_required_and_every_object_is_strict() {
     }
     assert!(checked > 1000, "only {checked} mutations");
 }
+
+/// A tool item whose structured table is `table`, as an `item_started`
+/// notification.
+fn table_notification(table: TableBody) -> Message {
+    let mut tool = common::tool();
+    if let ItemBody::Tool(body) = &mut tool {
+        body.structured = Some(table);
+    }
+    let item = common::item(5, ItemStatus::Completed, tool);
+    Message::Notification(Notification::new(Event {
+        cursor: Some(common::cursor(1)),
+        generation: Generation(1),
+        thread: thread_id(),
+        payload: EventPayload::ItemStarted { item },
+    }))
+}
+
+/// The worst inline table (spec A-D5): every column and cell a label of
+/// `LABEL_MAX_BYTES` that JSON must escape, so each encodes to twice its
+/// bytes. It still encodes, with room to spare, under the conversation body
+/// fixture.
+#[test]
+fn the_worst_inline_table_fits_the_body_fixture() {
+    let cell = "\"".repeat(LABEL_MAX_BYTES);
+    let row = || {
+        BoundedVec::new(vec![common::label(&cell); TABLE_COLUMNS_MAX]).expect("a full row")
+    };
+    let table = TableBody::new(
+        row(),
+        BoundedVec::new((0..LIST_MAX).map(|_| row()).collect()).expect("full rows"),
+        None,
+    )
+    .expect("the worst table");
+    let message = table_notification(table);
+    // CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4
+    let bytes = encode(&message, BODY_MAX).expect("the worst table encodes");
+    let cells = (LIST_MAX + 1) * TABLE_COLUMNS_MAX;
+    assert!(bytes.len() > cells * 2 * LABEL_MAX_BYTES, "{}", bytes.len());
+    assert!(bytes.len() < BODY_MAX / 2 + 64 * 1024, "{}", bytes.len());
+    assert_eq!(decode(&bytes, BODY_MAX), Ok(message));
+}
+
+#[test]
+fn a_table_refuses_a_ragged_row_and_too_many_columns() {
+    let page = fixture_json("response thread/read #3");
+    let ragged = mutate(
+        &page,
+        r#"["select","14","0"]"#,
+        r#"["select","14"]"#,
+    );
+    match decode(&ragged, BODY_MAX) {
+        Err(DecodeError::Invalid { pointer, message }) => {
+            assert_eq!(pointer, "/result/body/items/4/body/body/structured");
+            assert!(
+                message.starts_with("table row 0 has 2 cells, the table has 3 columns"),
+                "{message}"
+            );
+        }
+        other => panic!("a ragged row decoded: {other:?}"),
+    }
+    let columns = [r#""c""#; TABLE_COLUMNS_MAX + 1].join(",");
+    assert_eq!(
+        decode(
+            &mutate(
+                &page,
+                r#""columns":["suite","passed","failed"]"#,
+                &format!(r#""columns":[{columns}]"#)
+            ),
+            BODY_MAX
+        ),
+        Err(DecodeError::Bound {
+            pointer: "/result/body/items/4/body/body/structured/columns".to_owned(),
+            error: BoundError::TooMany {
+                max: TABLE_COLUMNS_MAX,
+                len: TABLE_COLUMNS_MAX + 1
+            }
+        })
+    );
+}
+
+/// A by-reference chunk may be exactly one content chunk; one byte more is
+/// refused at its pointer.
+#[test]
+fn a_content_ref_inline_chunk_is_bounded_at_one_chunk() {
+    let full = "a".repeat(CONTENT_MAX_BYTES);
+    let rest = ContentRef::new(
+        BodyKind::Table,
+        PagePart::Structured,
+        CONTENT_MAX_BYTES as u64 + 1,
+        None,
+        Some(content(&full)),
+    )
+    .expect("an exact chunk");
+    assert!(rest.truncated);
+    let mut table = common::test_table();
+    table.rest = Some(rest);
+    let message = table_notification(table);
+    let bytes = encode(&message, BODY_MAX).expect("encode");
+    assert_eq!(decode(&bytes, BODY_MAX), Ok(message));
+    let json = String::from_utf8(bytes).expect("utf8");
+    let over = mutate(
+        &json,
+        &format!(r#""inline":"{full}""#),
+        &format!(r#""inline":"{full}a""#),
+    );
+    assert_eq!(
+        decode(&over, BODY_MAX),
+        Err(DecodeError::Bound {
+            pointer: "/params/payload/body/item/body/body/structured/rest/inline".to_owned(),
+            error: BoundError::TooLong {
+                max: CONTENT_MAX_BYTES,
+                len: CONTENT_MAX_BYTES + 1
+            }
+        })
+    );
+    // A chunk longer than the content it starts is refused.
+    let short = mutate(
+        &json,
+        &format!(r#""bytes":{}"#, CONTENT_MAX_BYTES + 1),
+        r#""bytes":3"#,
+    );
+    assert!(matches!(
+        decode(&short, BODY_MAX),
+        Err(DecodeError::Invalid { ref pointer, .. })
+            if pointer == "/params/payload/body/item/body/body/structured/rest"
+    ));
+}

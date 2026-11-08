@@ -198,6 +198,20 @@ fn every_wire_enum_agrees_with_serde_and_its_schema() {
     wire_enum_agrees::<Effects>();
     wire_enum_agrees::<WithdrawalReason>();
     wire_enum_agrees::<MethodName>();
+    wire_enum_agrees::<McpCallOutcome>();
+    wire_enum_agrees::<AttemptOwner>();
+    wire_enum_agrees::<BodyKind>();
+    wire_enum_agrees::<PagePart>();
+    wire_enum_agrees::<InputOwnership>();
+    wire_enum_agrees::<OwnershipTransition>();
+    wire_enum_agrees::<InboxDisposition>();
+    wire_enum_agrees::<CancelReason>();
+    wire_enum_agrees::<CloseMode>();
+    wire_enum_agrees::<BackgroundOwnerState>();
+    wire_enum_agrees::<DecisionKind>();
+    wire_enum_agrees::<OptionRole>();
+    wire_enum_agrees::<PageDirection>();
+    wire_enum_agrees::<BranchScope>();
 }
 
 fn wires<E: WireEnum>() -> Vec<&'static str> {
@@ -483,7 +497,11 @@ fn instances() -> Vec<(String, &'static str, Value)> {
             serde_json::to_value(&item).expect("item"),
         ));
     }
-    for thread in [common::thread(), common::bare_thread()] {
+    for thread in [
+        common::thread(),
+        common::bare_thread(),
+        common::forked_thread(),
+    ] {
         out.push((
             "thread".to_owned(),
             "thread",
@@ -517,7 +535,6 @@ fn instances() -> Vec<(String, &'static str, Value)> {
     }
     for body in [
         AnswerBody::Approval(ApprovalDecision::Edit),
-        AnswerBody::Cancel {},
         AnswerBody::Input {
             choice: None,
             text: Some(common::short("the codex pool")),
@@ -530,16 +547,30 @@ fn instances() -> Vec<(String, &'static str, Value)> {
             serde_json::to_value(answer).expect("answer"),
         ));
     }
+    let identity = DecisionIdentity::of_request(&common::server_requests().remove(0));
     for reason in WithdrawalReason::ALL {
-        let withdrawal = Withdrawal {
-            request: common::request_id(1),
-            revision: Revision(1),
-            reason: *reason,
-        };
+        let withdrawal = if *reason == WithdrawalReason::Superseded {
+            Withdrawal::superseded(&identity, common::op(0x40))
+        } else {
+            Withdrawal::new(&identity, *reason)
+        }
+        .expect("withdrawal");
         out.push((
             format!("withdrawal {reason}"),
             "withdrawal",
             serde_json::to_value(withdrawal).expect("withdrawal"),
+        ));
+    }
+    out.push((
+        "decision identity".to_owned(),
+        "decision_identity",
+        serde_json::to_value(&identity).expect("identity"),
+    ));
+    for view in [common::queued_view(), common::absorbed_view()] {
+        out.push((
+            format!("input disposition {}", view.disposition),
+            "input_disposition",
+            serde_json::to_value(view).expect("view"),
         ));
     }
     out

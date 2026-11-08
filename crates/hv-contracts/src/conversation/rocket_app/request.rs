@@ -3,42 +3,341 @@
 //!
 //! Approvals, input and elicitation are server-to-client requests. Each
 //! carries a request id and a revision. The first committed answer wins;
-//! every other attached client receives a withdrawal; Esc is Cancel. This
-//! module carries those values; the engine applies the rules: an answer for
-//! an older revision is superseded, an answer naming an older generation is
-//! stale, and the first committed answer closes the request.
+//! every other attached client receives a withdrawal. This module carries
+//! those values; the engine applies the rules: an answer for an older
+//! revision is superseded, an answer naming an older generation is stale,
+//! and the first committed answer closes the request.
+//!
+//! One approval is one decision, shared with Lanes (hypervibe PR #50; the
+//! final decision field list agreed with Lanes on 8 November). Its identity,
+//! [`DecisionIdentity`], is the request's operation, revision, turn,
+//! generation (the Lanes incarnation), item and thread; the request id
+//! seeds the host's prompt id unchanged. The first committed answer wins by
+//! compare-and-set on the operation and the revision. Rocket! is the
+//! producer: [`DecisionFields`] carries the optional fields of that
+//! decision, and [`ServerRequest::options`] derives its options and their
+//! roles. Cancel (Esc) is a local dismiss: never an option and never a
+//! withdrawal.
 
 use serde::{Deserialize, Serialize};
 
 use super::ids::{ItemId, RequestId, ThreadId, TurnId};
-use super::item::ApprovalDecision;
+use super::item::{ApprovalBody, ApprovalDecision, Item};
 use crate::ident::{
     BoundedVec, Generation, LIST_MAX, Label, Name, OperationId, PROMPT_OPTIONS_MAX, Revision,
     ShortText,
 };
-use crate::model::{RiskFlag, wire_enum};
+use crate::model::{RiskFlag, WireEnum, wire_enum};
 
 /// A server request: an approval, an input request or an MCP elicitation.
+/// Decoding checks its decision fields against its options
+/// ([`ServerRequest::check`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "ServerRequestWire")]
 pub struct ServerRequest {
-    /// The request.
+    /// The request. It seeds the host's prompt id unchanged.
     pub request: RequestId,
-    /// Its revision.
+    /// The operation the request decides. With `revision` it is the
+    /// compare-and-set key of the first committed answer.
+    pub operation_id: OperationId,
+    /// Its revision. One counter, engine-owned; the host echoes it.
     pub revision: Revision,
     /// The thread it belongs to.
     pub thread: ThreadId,
     /// The turn it belongs to.
     pub turn: TurnId,
-    /// The item that shows it, if any.
-    #[serde(deserialize_with = "crate::ident::nullable")]
-    pub item: Option<ItemId>,
-    /// The engine generation that opened it.
+    /// The approval item that shows it. Every server request has one.
+    pub item: ItemId,
+    /// The engine generation that opened it (the Lanes incarnation).
     pub generation: Generation,
     /// When it opened, milliseconds since the Unix epoch.
     pub opened_at_unix_ms: u64,
+    /// The optional fields of the decision Lanes shows for it.
+    pub decision: DecisionFields,
     /// What it asks.
     pub payload: ServerRequestPayload,
+}
+
+impl ServerRequest {
+    /// The decision's options, in order. An approval offers the four
+    /// [`ApprovalDecision`]s, each with its role; an input request offers
+    /// its choices, whose ids are their indices from 0 (the
+    /// `AnswerBody::Input` choice) and which have no role; an elicitation
+    /// offers none.
+    pub fn options(&self) -> Vec<DecisionOption> {
+        match &self.payload {
+            ServerRequestPayload::ApprovalCommand(_)
+            | ServerRequestPayload::ApprovalFileChange(_)
+            | ServerRequestPayload::ApprovalPermissions(_) => ApprovalDecision::ALL
+                .iter()
+                .map(|decision| DecisionOption {
+                    id: option_id(decision.wire()),
+                    role: Some(decision.role()),
+                })
+                .collect(),
+            ServerRequestPayload::InputRequest(input) => (0..input.options.len())
+                .map(|index| DecisionOption {
+                    id: option_id(&index.to_string()),
+                    role: None,
+                })
+                .collect(),
+            ServerRequestPayload::McpElicitation(_) => Vec::new(),
+        }
+    }
+
+    /// Check the decision fields against the options: `recommended` and
+    /// `fallback` name options, a fallback never approves (registry
+    /// `approval.expiry_s`: waiting never authorizes an effect), and an
+    /// expiry and a fallback come together.
+    pub fn check(&self) -> Result<(), DecisionError> {
+        let fields = &self.decision;
+        if fields.expires_at_unix_ms.is_some() != fields.fallback.is_some() {
+            return Err(DecisionError::ExpiryWithoutFallback);
+        }
+        let options = self.options();
+        let find = |member: &'static str, id: &Name| {
+            options
+                .iter()
+                .find(|option| option.id == *id)
+                .ok_or_else(|| DecisionError::UnknownOption {
+                    member,
+                    option: id.as_str().to_owned(),
+                })
+        };
+        if let Some(recommended) = &fields.recommended {
+            find("recommended", recommended)?;
+        }
+        if let Some(fallback) = &fields.fallback {
+            let option = find("fallback", fallback)?;
+            if option.role == Some(OptionRole::Approve) {
+                return Err(DecisionError::FallbackApproves(
+                    fallback.as_str().to_owned(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn option_id(text: &str) -> Name {
+    match Name::new(text) {
+        Ok(id) => id,
+        Err(error) => unreachable!("{text:?} is a valid option id: {error}"),
+    }
+}
+
+/// The wire form of a [`ServerRequest`], checked into one on decode.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerRequestWire {
+    request: RequestId,
+    operation_id: OperationId,
+    revision: Revision,
+    thread: ThreadId,
+    turn: TurnId,
+    item: ItemId,
+    generation: Generation,
+    opened_at_unix_ms: u64,
+    decision: DecisionFields,
+    payload: ServerRequestPayload,
+}
+
+impl TryFrom<ServerRequestWire> for ServerRequest {
+    type Error = DecisionError;
+
+    fn try_from(wire: ServerRequestWire) -> Result<ServerRequest, DecisionError> {
+        let request = ServerRequest {
+            request: wire.request,
+            operation_id: wire.operation_id,
+            revision: wire.revision,
+            thread: wire.thread,
+            turn: wire.turn,
+            item: wire.item,
+            generation: wire.generation,
+            opened_at_unix_ms: wire.opened_at_unix_ms,
+            decision: wire.decision,
+            payload: wire.payload,
+        };
+        request.check()?;
+        Ok(request)
+    }
+}
+
+wire_enum! {
+    /// The kind of a decision (final decision field list, 8 November): an
+    /// approval of a command, file change or permission is `permission`, an
+    /// input request is `question`, an MCP elicitation is `input`.
+    pub enum DecisionKind {
+        /// A question with options.
+        Question = "question",
+        /// A permission to run an effect.
+        Permission = "permission",
+        /// A form to fill in.
+        Input = "input",
+    }
+}
+
+wire_enum! {
+    /// The role of a decision option (final decision field list, 8
+    /// November): `allow_once` and `allow_always` approve, `deny` rejects,
+    /// `edit` is custom. A single key binds to an option by its id, never by
+    /// its role.
+    pub enum OptionRole {
+        /// Lets the effect run.
+        Approve = "approve",
+        /// Refuses it.
+        Reject = "reject",
+        /// Something else, such as editing the request.
+        Custom = "custom",
+    }
+}
+
+/// One option of a decision, as [`ServerRequest::options`] derives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecisionOption {
+    /// The option's id: an [`ApprovalDecision`] spelling, or an input
+    /// choice's index from 0.
+    pub id: Name,
+    /// Its role, for an approval option.
+    pub role: Option<OptionRole>,
+}
+
+/// The optional fields of a decision (final decision field list, 8
+/// November). Every member may be empty; [`DecisionFields::default`] has
+/// none. Rocket! sends one question per decision and never a multi-select,
+/// so those two fields of the list are derived, not carried.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionFields {
+    /// The option the agent recommends, by id. A client never preselects
+    /// it.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub recommended: Option<Name>,
+    /// What the effect does, in one line: the payload kind, its risk flags
+    /// and the tool's effect class.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub effect: Option<Label>,
+    /// What waits on the decision, in one line: the turn, or a workflow
+    /// stage.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub blocks: Option<Label>,
+    /// Whether the effect can be undone; `None` when unknown, and a client
+    /// then says nothing.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub undoable: Option<bool>,
+    /// When the host applies `fallback` and closes the decision as expired,
+    /// milliseconds since the Unix epoch. Rocket! has no timer of its own:
+    /// it sets this only from the setting `approval.expiry_s`, whose
+    /// default `none` keeps the request pending.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub expires_at_unix_ms: Option<u64>,
+    /// The option the host applies at expiry, by id. It never approves.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub fallback: Option<Name>,
+}
+
+/// Why a decision's fields or a withdrawal are refused. Decoding reports it
+/// as `DecodeError::Invalid` at the value's pointer.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DecisionError {
+    /// An expiry without a fallback, or a fallback without an expiry.
+    #[error("a decision has an expiry exactly when it has a fallback")]
+    ExpiryWithoutFallback,
+    /// `recommended` or `fallback` names no option of the request.
+    #[error("decision member `{member}` names no option `{option}`")]
+    UnknownOption {
+        /// The member.
+        member: &'static str,
+        /// The option id it names.
+        option: String,
+    },
+    /// The fallback approves; waiting never authorizes an effect.
+    #[error("the fallback `{0}` approves, and waiting never authorizes an effect")]
+    FallbackApproves(String),
+    /// A withdrawal names a replacing operation exactly when it was
+    /// superseded, and never its own operation.
+    #[error("a withdrawal names a replacing operation exactly when it is superseded")]
+    SupersededBy,
+}
+
+/// The identity of one decision, the same on Rocket!'s approval item and
+/// server request and on the Lanes decision: the request, the decided
+/// operation, the revision, the turn, the engine generation (the Lanes
+/// incarnation), the item and the thread. It is derived from what the
+/// request, item and withdrawal carry, never a second id.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionIdentity {
+    /// The request; it seeds the host's prompt id unchanged.
+    pub request: RequestId,
+    /// The operation decided.
+    pub operation_id: OperationId,
+    /// The request's revision.
+    pub revision: Revision,
+    /// The turn it blocks.
+    pub turn: TurnId,
+    /// The engine generation that opened it (the Lanes incarnation).
+    pub generation: Generation,
+    /// The approval item that shows it.
+    pub item: ItemId,
+    /// The thread.
+    pub thread: ThreadId,
+}
+
+impl DecisionIdentity {
+    /// The identity of `request`.
+    pub fn of_request(request: &ServerRequest) -> DecisionIdentity {
+        DecisionIdentity {
+            request: request.request.clone(),
+            operation_id: request.operation_id.clone(),
+            revision: request.revision,
+            turn: request.turn.clone(),
+            generation: request.generation,
+            item: request.item.clone(),
+            thread: request.thread.clone(),
+        }
+    }
+
+    /// The identity shown by the approval item `item` with body `body`.
+    pub fn of_item(item: &Item, body: &ApprovalBody) -> DecisionIdentity {
+        DecisionIdentity {
+            request: body.request.clone(),
+            operation_id: body.operation_id.clone(),
+            revision: body.revision,
+            turn: item.turn.clone(),
+            generation: body.generation,
+            item: item.id.clone(),
+            thread: item.thread.clone(),
+        }
+    }
+
+    /// The identity a withdrawal closes.
+    pub fn of_withdrawal(withdrawal: &Withdrawal) -> DecisionIdentity {
+        DecisionIdentity {
+            request: withdrawal.request.clone(),
+            operation_id: withdrawal.operation_id.clone(),
+            revision: withdrawal.revision,
+            turn: withdrawal.turn.clone(),
+            generation: withdrawal.generation,
+            item: withdrawal.item.clone(),
+            thread: withdrawal.thread.clone(),
+        }
+    }
+
+    /// Whether `answer` is bound to this decision: the same request,
+    /// revision and generation. An answer that is not is refused
+    /// (`superseded` or `stale_generation`) and nothing commits.
+    pub fn matches(&self, answer: &Answer) -> bool {
+        answer.request == self.request
+            && answer.revision == self.revision
+            && answer.expected_generation == self.generation
+    }
+
+    /// The compare-and-set key of the first committed answer: the operation
+    /// and the revision.
+    pub fn commit_key(&self) -> (&OperationId, Revision) {
+        (&self.operation_id, self.revision)
+    }
 }
 
 /// What a server request asks, adjacently tagged (`kind`, `body`). The kind
@@ -64,6 +363,19 @@ pub enum ServerRequestPayload {
 }
 
 impl ServerRequestPayload {
+    /// The kind of the decision Lanes shows for it: approvals are
+    /// `permission`, an input request is `question`, an elicitation is
+    /// `input`.
+    pub fn decision_kind(&self) -> DecisionKind {
+        match self {
+            ServerRequestPayload::ApprovalCommand(_)
+            | ServerRequestPayload::ApprovalFileChange(_)
+            | ServerRequestPayload::ApprovalPermissions(_) => DecisionKind::Permission,
+            ServerRequestPayload::InputRequest(_) => DecisionKind::Question,
+            ServerRequestPayload::McpElicitation(_) => DecisionKind::Input,
+        }
+    }
+
     /// The wire spelling of the payload's kind (also its method name).
     pub fn kind(&self) -> &'static str {
         match self {
@@ -156,7 +468,9 @@ pub struct ElicitationField {
     pub secret: bool,
 }
 
-/// An answer to a server request.
+/// An answer to a server request. It is bound to the decision whose
+/// request, revision and generation it names
+/// ([`DecisionIdentity::matches`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Answer {
@@ -164,7 +478,8 @@ pub struct Answer {
     pub request: RequestId,
     /// The revision answered.
     pub revision: Revision,
-    /// The answer's operation id, kept across retries.
+    /// The answering call's own operation id, kept across retries: a retry
+    /// returns the same [`AnswerResult`].
     pub operation_id: OperationId,
     /// The engine generation the client expects.
     pub expected_generation: Generation,
@@ -197,8 +512,6 @@ pub enum AnswerBody {
         /// One value per answered field.
         values: BoundedVec<ElicitationValue, LIST_MAX>,
     },
-    /// Dismissed (Esc). The body is an empty object.
-    Cancel {},
 }
 
 /// One answered elicitation field.
@@ -217,6 +530,9 @@ pub struct ElicitationValue {
 pub struct AnswerResult {
     /// The request answered.
     pub request: RequestId,
+    /// The operation the request decides, so the answering client holds the
+    /// whole decision identity.
+    pub operation_id: OperationId,
     /// The revision answered.
     pub revision: Revision,
     /// What happened to the answer.
@@ -247,22 +563,28 @@ pub enum AnswerOutcome {
 }
 
 wire_enum! {
-    /// Why a server request closed for the clients that did not answer it.
+    /// Why a server request closed. Rocket! withdraws a request as
+    /// `cancelled`, or as `superseded` when a newer request replaces it; a
+    /// generation change closes it as `generation_ended`; `answered` closes
+    /// it for every client but the one whose answer committed. Expiry is the
+    /// host's: Rocket! has no timer of its own (PRD RKT-RT-2).
     pub enum WithdrawalReason {
         /// Another client's answer was committed first.
         Answered = "answered",
         /// The turn was interrupted.
         Cancelled = "cancelled",
+        /// A newer request replaced it.
+        Superseded = "superseded",
         /// The engine generation that opened it ended.
         GenerationEnded = "generation_ended",
-        /// It expired.
-        Expired = "expired",
     }
 }
 
-/// A withdrawal: the request closed without this client's answer.
+/// A withdrawal: the request closed without this client's answer. It names
+/// the whole decision identity, so a close from one generation can never
+/// close a decision of another.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "WithdrawalWire")]
 pub struct Withdrawal {
     /// The request.
     pub request: RequestId,
@@ -270,4 +592,101 @@ pub struct Withdrawal {
     pub revision: Revision,
     /// Why it closed.
     pub reason: WithdrawalReason,
+    /// The operation the request decided.
+    pub operation_id: OperationId,
+    /// The thread.
+    pub thread: ThreadId,
+    /// The turn.
+    pub turn: TurnId,
+    /// The approval item.
+    pub item: ItemId,
+    /// The engine generation that opened the request.
+    pub generation: Generation,
+    /// The replacing request's operation; `Some` exactly when superseded.
+    pub superseded_by: Option<OperationId>,
+}
+
+impl Withdrawal {
+    /// The withdrawal of `decision` for `reason`. A `superseded` withdrawal
+    /// needs the replacing operation: use [`Withdrawal::superseded`].
+    pub fn new(
+        decision: &DecisionIdentity,
+        reason: WithdrawalReason,
+    ) -> Result<Withdrawal, DecisionError> {
+        Withdrawal::build(decision, reason, None)
+    }
+
+    /// The withdrawal of `decision` because the request of operation `by`
+    /// replaced it.
+    pub fn superseded(
+        decision: &DecisionIdentity,
+        by: OperationId,
+    ) -> Result<Withdrawal, DecisionError> {
+        Withdrawal::build(decision, WithdrawalReason::Superseded, Some(by))
+    }
+
+    fn build(
+        decision: &DecisionIdentity,
+        reason: WithdrawalReason,
+        superseded_by: Option<OperationId>,
+    ) -> Result<Withdrawal, DecisionError> {
+        Withdrawal::checked(Withdrawal {
+            request: decision.request.clone(),
+            revision: decision.revision,
+            reason,
+            operation_id: decision.operation_id.clone(),
+            thread: decision.thread.clone(),
+            turn: decision.turn.clone(),
+            item: decision.item.clone(),
+            generation: decision.generation,
+            superseded_by,
+        })
+    }
+
+    fn checked(withdrawal: Withdrawal) -> Result<Withdrawal, DecisionError> {
+        let superseded = withdrawal.reason == WithdrawalReason::Superseded;
+        let consistent = match &withdrawal.superseded_by {
+            Some(by) => superseded && *by != withdrawal.operation_id,
+            None => !superseded,
+        };
+        if consistent {
+            Ok(withdrawal)
+        } else {
+            Err(DecisionError::SupersededBy)
+        }
+    }
+}
+
+/// The wire form of a [`Withdrawal`], checked into one on decode.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WithdrawalWire {
+    request: RequestId,
+    revision: Revision,
+    reason: WithdrawalReason,
+    operation_id: OperationId,
+    thread: ThreadId,
+    turn: TurnId,
+    item: ItemId,
+    generation: Generation,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    superseded_by: Option<OperationId>,
+}
+
+impl TryFrom<WithdrawalWire> for Withdrawal {
+    type Error = DecisionError;
+
+    fn try_from(wire: WithdrawalWire) -> Result<Withdrawal, DecisionError> {
+        Withdrawal::checked(Withdrawal {
+            request: wire.request,
+            revision: wire.revision,
+            reason: wire.reason,
+            operation_id: wire.operation_id,
+            thread: wire.thread,
+            turn: wire.turn,
+            item: wire.item,
+            generation: wire.generation,
+            superseded_by: wire.superseded_by,
+        })
+    }
 }

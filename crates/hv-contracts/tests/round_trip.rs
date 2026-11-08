@@ -86,7 +86,7 @@ fn fixtures_cover_every_method_result_and_event() {
         item_kinds,
         ItemKind::ALL.iter().copied().collect::<BTreeSet<_>>()
     );
-    assert_eq!(event_kinds.len(), 10, "{event_kinds:?}");
+    assert_eq!(event_kinds.len(), 12, "{event_kinds:?}");
 }
 
 #[test]
@@ -260,4 +260,287 @@ fn registration_row_names_the_export_and_its_digest() {
     let json = serde_json::to_string(&row).expect("row");
     let back: registration::Registration = serde_json::from_str(&json).expect("row back");
     assert_eq!(back, row);
+}
+
+/// The pointer and message of the refusal of `bytes`, which must be a
+/// `DecodeError::Invalid`.
+fn invalid_at(bytes: &[u8]) -> (String, String) {
+    match decode(bytes, BODY_MAX) {
+        Err(DecodeError::Invalid { pointer, message }) => (pointer, message),
+        other => panic!("expected an invalid value, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_approval_item_shows_the_decision_identity_of_its_request() {
+    let requests = common::server_requests();
+    let mut checked = 0;
+    for item in common::items_every_kind() {
+        let ItemBody::Approval(body) = &item.body else {
+            continue;
+        };
+        let request = requests
+            .iter()
+            .find(|request| request.request == body.request)
+            .expect("the request that opened the approval");
+        let identity = DecisionIdentity::of_request(request);
+        assert_eq!(DecisionIdentity::of_item(&item, body), identity, "{}", item.id);
+        checked += 1;
+    }
+    assert_eq!(checked, 2);
+}
+
+#[test]
+fn an_answer_matches_only_its_exact_decision() {
+    let request = common::server_requests().remove(0);
+    let identity = DecisionIdentity::of_request(&request);
+    let answer = common::answer(1, AnswerBody::Approval(ApprovalDecision::AllowOnce));
+    assert!(identity.matches(&answer));
+    assert_eq!(identity.commit_key(), (&request.operation_id, request.revision));
+    let bumped_revision = Answer {
+        revision: Revision(2),
+        ..answer.clone()
+    };
+    let bumped_generation = Answer {
+        expected_generation: Generation(2),
+        ..answer.clone()
+    };
+    let other_request = Answer {
+        request: common::request_id(2),
+        ..answer.clone()
+    };
+    for stale in [bumped_revision, bumped_generation, other_request] {
+        assert!(!identity.matches(&stale), "{stale:?}");
+    }
+}
+
+#[test]
+fn a_withdrawal_carries_the_decision_identity_and_names_its_replacement() {
+    let request = common::server_requests().remove(0);
+    let identity = DecisionIdentity::of_request(&request);
+    for reason in [
+        WithdrawalReason::Answered,
+        WithdrawalReason::Cancelled,
+        WithdrawalReason::GenerationEnded,
+    ] {
+        let withdrawal = Withdrawal::new(&identity, reason).expect("withdrawal");
+        assert_eq!(DecisionIdentity::of_withdrawal(&withdrawal), identity);
+        assert_eq!(withdrawal.superseded_by, None);
+    }
+    assert_eq!(
+        Withdrawal::new(&identity, WithdrawalReason::Superseded),
+        Err(DecisionError::SupersededBy)
+    );
+    assert_eq!(
+        Withdrawal::superseded(&identity, request.operation_id.clone()),
+        Err(DecisionError::SupersededBy)
+    );
+    let superseded = Withdrawal::superseded(&identity, common::op(0x40)).expect("superseded");
+    assert_eq!(superseded.reason, WithdrawalReason::Superseded);
+    assert_eq!(DecisionIdentity::of_withdrawal(&superseded), identity);
+
+    // Decoding refuses a replacement on a withdrawal that was not superseded.
+    let closed = common::fixture_json("notification request_closed #7");
+    let (pointer, message) = invalid_at(&common::mutate(
+        &closed,
+        r#""superseded_by":null"#,
+        r#""superseded_by":"018f6b1e-7c3a-7d4e-9f00-000000000040""#,
+    ));
+    assert_eq!(pointer, "/params/payload/body/withdrawal");
+    assert!(message.starts_with("a withdrawal names a replacing operation"), "{message}");
+}
+
+#[test]
+fn decision_options_carry_their_roles_and_kinds() {
+    let requests = common::server_requests();
+    let approval = &requests[0];
+    let options: Vec<(String, Option<OptionRole>)> = approval
+        .options()
+        .into_iter()
+        .map(|option| (option.id.as_str().to_owned(), option.role))
+        .collect();
+    assert_eq!(
+        options,
+        [
+            ("allow_once".to_owned(), Some(OptionRole::Approve)),
+            ("allow_always".to_owned(), Some(OptionRole::Approve)),
+            ("deny".to_owned(), Some(OptionRole::Reject)),
+            ("edit".to_owned(), Some(OptionRole::Custom)),
+        ]
+    );
+    let question = &requests[3];
+    let ids: Vec<String> = question
+        .options()
+        .into_iter()
+        .map(|option| {
+            assert_eq!(option.role, None);
+            option.id.as_str().to_owned()
+        })
+        .collect();
+    assert_eq!(ids, ["0", "1"]);
+    assert!(requests[4].options().is_empty());
+
+    let kinds: Vec<DecisionKind> = requests
+        .iter()
+        .map(|request| request.payload.decision_kind())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            DecisionKind::Permission,
+            DecisionKind::Permission,
+            DecisionKind::Permission,
+            DecisionKind::Question,
+            DecisionKind::Input,
+        ]
+    );
+    let item_kinds = [
+        ApprovalKind::Command,
+        ApprovalKind::FileChange,
+        ApprovalKind::Permissions,
+        ApprovalKind::Input,
+        ApprovalKind::Elicitation,
+    ];
+    for (kind, expected) in item_kinds.iter().zip(&kinds) {
+        assert_eq!(kind.decision_kind(), *expected, "{kind}");
+    }
+    assert_eq!(ApprovalKind::ALL.to_vec(), item_kinds.to_vec());
+    // Cancel is a local dismiss, never an option.
+    assert!(ApprovalDecision::from_wire("cancel").is_none());
+}
+
+#[test]
+fn decision_fields_are_checked_against_the_options_on_decode() {
+    let command = common::fixture_json("request approval/command");
+    let cases = [
+        // A fallback that approves: waiting never authorizes an effect.
+        (
+            r#""fallback":"deny""#,
+            r#""fallback":"allow_once""#,
+            "the fallback `allow_once` approves",
+        ),
+        // A fallback without an expiry.
+        (
+            r#""expires_at_unix_ms":1762611060000"#,
+            r#""expires_at_unix_ms":null"#,
+            "a decision has an expiry exactly when it has a fallback",
+        ),
+        // A recommended option the request does not offer.
+        (
+            r#""recommended":"allow_once""#,
+            r#""recommended":"cancel""#,
+            "decision member `recommended` names no option `cancel`",
+        ),
+    ];
+    for (from, to, starts) in cases {
+        let (pointer, message) = invalid_at(&common::mutate(&command, from, to));
+        assert_eq!(pointer, "/params/body", "{to}");
+        assert!(message.starts_with(starts), "{to}: {message}");
+    }
+    // The same request built directly fails the same check.
+    let mut request = common::server_requests().remove(0);
+    request.decision.fallback = Some(common::name("allow_always"));
+    assert_eq!(
+        request.check(),
+        Err(DecisionError::FallbackApproves("allow_always".to_owned()))
+    );
+}
+
+#[test]
+fn error_reasons_are_sorted_unique_names() {
+    assert_eq!(ERROR_REASONS.len(), 26);
+    for reason in ERROR_REASONS {
+        assert!(Name::new(reason).is_ok(), "{reason}");
+    }
+    assert!(
+        ERROR_REASONS.windows(2).all(|pair| pair[0] < pair[1]),
+        "ERROR_REASONS is not sorted and unique"
+    );
+}
+
+#[test]
+fn every_added_method_is_a_named_capability() {
+    let first_cut = [
+        MethodName::Initialize,
+        MethodName::ThreadStart,
+        MethodName::ThreadResume,
+        MethodName::ThreadRead,
+        MethodName::ItemPage,
+        MethodName::TurnStart,
+        MethodName::TurnSteer,
+        MethodName::TurnInterrupt,
+        MethodName::RequestAnswer,
+        MethodName::EventsSubscribe,
+    ];
+    let mut added = 0;
+    for method in MethodName::ALL {
+        if first_cut.contains(method) || !method.is_client_method() {
+            assert_eq!(method.capability(), None, "{method}");
+        } else {
+            let word = method.capability().expect("a capability word");
+            assert!(Name::new(word).is_ok(), "{word}");
+            added += 1;
+        }
+    }
+    assert_eq!(added, 11);
+    assert_eq!(
+        MethodName::ThreadFork.capability(),
+        Some("thread/fork"),
+        "a method's word is its name"
+    );
+    assert_eq!(
+        MethodName::ALL
+            .iter()
+            .filter(|method| method.is_server_request())
+            .count(),
+        5
+    );
+    for method in [MethodName::TurnQueue, MethodName::ThreadFork] {
+        assert!(method.is_input_bearing(), "{method}");
+    }
+    for method in [MethodName::ThreadList, MethodName::InputStatus] {
+        assert!(!method.is_input_bearing(), "{method}");
+    }
+}
+
+#[test]
+fn content_refs_hold_only_pageable_kinds() {
+    for kind in BodyKind::ALL {
+        let built = ContentRef::new(*kind, PagePart::Content, 10, None, None);
+        if kind.is_by_reference() {
+            let content = built.expect("a by-reference kind");
+            assert!(content.truncated);
+        } else {
+            assert_eq!(built, Err(BodyError::NotByReference(*kind)));
+        }
+    }
+    assert_eq!(
+        BodyKind::ALL
+            .iter()
+            .filter(|kind| kind.is_by_reference())
+            .count(),
+        4
+    );
+    let whole = ContentRef::new(
+        BodyKind::Markdown,
+        PagePart::Summary,
+        5,
+        None,
+        Some(common::content("hello")),
+    )
+    .expect("whole content");
+    assert!(!whole.truncated);
+    assert_eq!(
+        ContentRef::new(
+            BodyKind::Markdown,
+            PagePart::Summary,
+            4,
+            None,
+            Some(common::content("hello"))
+        ),
+        Err(BodyError::InlineLonger {
+            inline: 5,
+            bytes: 4
+        })
+    );
 }
