@@ -19,7 +19,7 @@
 //!
 //! All assertions are deterministic decisions (which bearer served, which
 //! account picked); no timing thresholds. The high-concurrency permit
-//! conservation cases live in `crates/throttle-core/src/limiter.rs` unit
+//! conservation cases live in `crates/hv-inference/src/admission/limiter.rs` unit
 //! tests (PR-CI unit tier).
 
 use std::collections::HashSet;

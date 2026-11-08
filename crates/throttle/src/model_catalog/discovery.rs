@@ -3736,9 +3736,9 @@ mod tests {
             cache_max_secs: None,
             credential_id: "fixture-reference".into(),
             team_id: Some("fixture-team".into()),
-            actor: Some(throttle_core::identity::LeaseActorIdentity::human(
-                "actor-before".into(),
-            )),
+            actor: Some(
+                hv_inference::admission::identity::LeaseActorIdentity::human("actor-before".into()),
+            ),
         });
         config
             .model_mapping
@@ -3751,7 +3751,9 @@ mod tests {
                 credential: credential.clone(),
                 attribution: Some(crate::config::BrokerLeaseAttribution {
                     team_id: "fixture-team".into(),
-                    actor: throttle_core::identity::LeaseActorIdentity::human(actor.into()),
+                    actor: hv_inference::admission::identity::LeaseActorIdentity::human(
+                        actor.into(),
+                    ),
                 }),
             })
         };
@@ -4764,9 +4766,11 @@ credential_source = "none"
                 cache_max_secs: None,
                 credential_id: "lease-reference".into(),
                 team_id: Some("fixture-team".into()),
-                actor: Some(throttle_core::identity::LeaseActorIdentity::human(
-                    "actor-before".into(),
-                )),
+                actor: Some(
+                    hv_inference::admission::identity::LeaseActorIdentity::human(
+                        "actor-before".into(),
+                    ),
+                ),
             });
             config
                 .model_mapping
@@ -4790,7 +4794,7 @@ credential_source = "none"
                     credential: source.account.credential.clone().unwrap(),
                     attribution: Some(crate::config::BrokerLeaseAttribution {
                         team_id: "fixture-team".into(),
-                        actor: throttle_core::identity::LeaseActorIdentity::human(
+                        actor: hv_inference::admission::identity::LeaseActorIdentity::human(
                             "actor-after".into(),
                         ),
                     }),
@@ -4857,9 +4861,9 @@ credential_source = "none"
                 cache_max_secs: None,
                 credential_id: "fixture-reference".into(),
                 team_id: Some("fixture-team".into()),
-                actor: Some(throttle_core::identity::LeaseActorIdentity::human(
-                    "before".into(),
-                )),
+                actor: Some(
+                    hv_inference::admission::identity::LeaseActorIdentity::human("before".into()),
+                ),
             });
             let service = CatalogService::default();
             publish(&service, &config, 0, json!({"data":[future("only-a")]}));
@@ -4883,7 +4887,9 @@ credential_source = "none"
                     credential: a.account.credential.clone().unwrap(),
                     attribution: Some(crate::config::BrokerLeaseAttribution {
                         team_id: "fixture-team".into(),
-                        actor: throttle_core::identity::LeaseActorIdentity::human("after".into()),
+                        actor: hv_inference::admission::identity::LeaseActorIdentity::human(
+                            "after".into(),
+                        ),
                     }),
                 }),
             );
@@ -4917,7 +4923,7 @@ credential_source = "none"
                         },
                         attribution: Some(crate::config::BrokerLeaseAttribution {
                             team_id: "fixture-team".into(),
-                            actor: throttle_core::identity::LeaseActorIdentity::human(
+                            actor: hv_inference::admission::identity::LeaseActorIdentity::human(
                                 "after".into(),
                             ),
                         }),
