@@ -12,7 +12,9 @@
 //! the pipe flavour on every unix target, so both flavours run on a Linux
 //! test host. Every descriptor this module creates is close-on-exec and
 //! non-blocking, is held as an [`OwnedFd`] and is closed when its owner is
-//! dropped.
+//! dropped. On Apple targets the pipe's close-on-exec flag is not set
+//! atomically, so the wake must be created before any concurrent spawn
+//! ([`WakeFd::new`]).
 //!
 //! The input descriptor is the caller's. [`PollWait`] borrows it through
 //! [`AsFd`] for each call and never changes its flags: a terminal's file
@@ -29,7 +31,11 @@
 //! Each call passes only integers, a descriptor borrowed for the duration of
 //! the call, and pointers into a local or exclusively borrowed buffer whose
 //! length it passes with it. The `SAFETY` comment at each block names the
-//! invariant it relies on.
+//! invariant it relies on. The tests add the signal and pseudo-terminal
+//! calls their measurements need (`sigaction`, `sigemptyset`,
+//! `pthread_kill`, `openpty`, `tcgetattr`, `cfmakeraw`, `tcsetattr`) and
+//! the adoption of the two descriptors `openpty` returns, each with its own
+//! `SAFETY` comment.
 
 use std::fmt;
 use std::io;
@@ -132,6 +138,12 @@ impl WakeFd {
     /// The platform's wake descriptor: an `eventfd(2)` with `EFD_CLOEXEC`
     /// and `EFD_NONBLOCK` on Linux and Android, and [`WakeFd::pipe`] on the
     /// other unix targets.
+    ///
+    /// On Apple targets that pipe is not made close-on-exec atomically:
+    /// there is no `pipe2`, so the standard library calls `pipe()` and then
+    /// sets `FIOCLEX` on each end, and a child another thread spawns between
+    /// the two inherits both ends. Create the wake before any concurrent
+    /// spawn.
     pub fn new() -> io::Result<Self> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
@@ -160,7 +172,8 @@ impl WakeFd {
 
     /// The portable wake descriptor: a pipe pair, both ends close-on-exec
     /// and non-blocking, on any unix target. The standard library creates
-    /// the pair close-on-exec (atomically where `pipe2` exists); this
+    /// the pair close-on-exec (atomically where `pipe2` exists; on Apple
+    /// targets `pipe()` and then `FIOCLEX`, see [`WakeFd::new`]); this
     /// function checks the flag, sets it if it is missing, and sets
     /// `O_NONBLOCK` on both ends.
     pub fn pipe() -> io::Result<Self> {
@@ -597,6 +610,228 @@ mod tests {
         let fault = wait.wait(Some(LONG)).expect_err("POLLERR");
         assert_eq!(PollFault::of(&fault), Some(PollFault::Error));
         assert_eq!(fault.kind(), io::ErrorKind::Other);
+    }
+
+    /// How many SIGUSR1 signals [`count_signal`] has handled.
+    #[cfg(target_os = "linux")]
+    static SIGNALS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// A SIGUSR1 handler that only counts: an atomic add is
+    /// async-signal-safe.
+    #[cfg(target_os = "linux")]
+    extern "C" fn count_signal(_: c_int) {
+        SIGNALS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Send SIGUSR1 to `thread`, and pthread_kill's result.
+    #[cfg(target_os = "linux")]
+    fn signal(thread: libc::pthread_t) -> c_int {
+        // SAFETY: pthread_kill takes two integers. Every caller passes a
+        // thread of this process that has not been joined, so the id is
+        // valid, and SIGUSR1's handler only counts.
+        unsafe { libc::pthread_kill(thread, libc::SIGUSR1) }
+    }
+
+    /// An interrupted `poll(2)` polls again: SIGUSR1, whose handler is
+    /// installed without `SA_RESTART`, is sent five times to a thread
+    /// blocked in [`PollWait::wait`]; each signal is handled and the wait
+    /// goes on, and only the wake ends it, as [`Polled::Woken`].
+    ///
+    /// The control proves that the signal interrupts `poll(2)` on this host:
+    /// a bare `poll(2)` signalled the same way fails with `EINTR`. A signal
+    /// that lands before its thread enters `poll(2)` interrupts nothing, so
+    /// the control signals until its poll returns, and the waiter is
+    /// signalled only after 100 ms of blocking. Measured: the five signals
+    /// are handled and the wait does not end. Inferred: at least one of them
+    /// interrupted the waiter's `poll(2)`, as the control's did.
+    ///
+    /// Linux only: the plumbing is per target (`pthread_t` is an integer
+    /// here and a pointer on Apple targets, and `sigaction`'s layout
+    /// differs), and Linux is the one target measured. Elsewhere the retry
+    /// is the same code, unmeasured.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_interrupted_poll_polls_again_until_the_wake() {
+        use std::os::unix::thread::JoinHandleExt as _;
+        use std::sync::atomic::Ordering;
+
+        // SAFETY: an all-zero sigaction is a valid value: no handler, an
+        // empty mask, no flags and no restorer.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = count_signal as extern "C" fn(c_int) as libc::sighandler_t;
+        // No SA_RESTART: a call the handler interrupts fails with EINTR.
+        action.sa_flags = 0;
+        // SAFETY: sigemptyset writes only the mask it is handed, a field of
+        // a live local.
+        cvt(unsafe { libc::sigemptyset(&mut action.sa_mask) }).expect("an empty mask");
+        // SAFETY: as for `action`.
+        let mut previous: libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: sigaction reads `action` and writes `previous`, both live
+        // locals for the call; the handler only adds to an atomic.
+        cvt(unsafe { libc::sigaction(libc::SIGUSR1, &action, &mut previous) })
+            .expect("install the SIGUSR1 handler");
+
+        let (control, _control_keys) = io::pipe().expect("a control pipe");
+        let (sent, returned) = mpsc::channel();
+        let poller = thread::spawn(move || {
+            let mut fds = [poll_entry(control.as_fd())];
+            // SAFETY: `fds` is a live local array of one pollfd for the
+            // call, and `control` keeps its descriptor open.
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), 1, 10_000) };
+            let _ = sent.send((ready, io::Error::last_os_error().raw_os_error()));
+        });
+        let deadline = Instant::now() + LONG;
+        let (ready, errno) = loop {
+            let rc = signal(poller.as_pthread_t());
+            assert!(rc == 0 || rc == libc::ESRCH, "control: pthread_kill: {rc}");
+            match returned.recv_timeout(SHORT) {
+                Ok(result) => break result,
+                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+                Err(error) => panic!("control: the bare poll(2) never returned: {error}"),
+            }
+        };
+        poller.join().expect("the control poller");
+        assert_eq!(
+            (ready, errno),
+            (-1, Some(libc::EINTR)),
+            "control: the signal interrupts a bare poll(2)"
+        );
+
+        let (mut wait, _keys, wake) = input_with(WakeFd::new().expect("wake"));
+        let (done, finished) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            let _ = done.send(wait.wait(None));
+        });
+        assert!(
+            matches!(
+                finished.recv_timeout(Duration::from_millis(100)),
+                Err(RecvTimeoutError::Timeout)
+            ),
+            "control: with no input and no wake the wait blocks"
+        );
+        let before = SIGNALS.load(Ordering::SeqCst);
+        for round in 1..=5 {
+            assert_eq!(signal(waiter.as_pthread_t()), 0, "signal {round}");
+            let handled = Instant::now() + LONG;
+            while SIGNALS.load(Ordering::SeqCst) < before + round {
+                assert!(Instant::now() < handled, "signal {round} was never handled");
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(
+                matches!(finished.recv_timeout(SHORT), Err(RecvTimeoutError::Timeout)),
+                "signal {round}: the interrupted wait polls again"
+            );
+        }
+        wake.wake().expect("wake");
+        let polled = finished.recv_timeout(LONG).expect("the wake ends the wait");
+        assert_eq!(polled.expect("the wait"), Polled::Woken);
+        waiter.join().expect("the waiter");
+
+        // SAFETY: sigaction reads `previous`, a live local, and writes no
+        // old action (null).
+        cvt(unsafe { libc::sigaction(libc::SIGUSR1, &previous, std::ptr::null_mut()) })
+            .expect("restore the SIGUSR1 disposition");
+    }
+
+    /// A pseudo-terminal's slave as the input, in raw mode as a terminal
+    /// reader holds it: what is written through the master is
+    /// [`Polled::Input`] and the read returns the bytes as written; closing
+    /// the master hangs the slave up, and then the wait reports the end and
+    /// the read returns 0.
+    ///
+    /// On Linux this measures the character-device path: a hung-up tty
+    /// polls readable together with `POLLHUP` and `POLLERR`, so the wait is
+    /// [`Polled::Input`] (hv-terminal's adapter maps a
+    /// [`PollFault::Hangup`] to input as well), and its read is end of
+    /// input. Apple's `poll(2)` has a history of answering `POLLNVAL` for
+    /// tty devices; that is inferred from its record, not measured, and
+    /// macOS stays unmeasured until a runner exists. There a hangup fault
+    /// is accepted in place of [`Polled::Input`]; a `POLLNVAL` fails this
+    /// test by name.
+    ///
+    /// openpty's descriptors are not close-on-exec, so the test sets the
+    /// flag at once: a child a sibling test spawned in between would hold
+    /// the master open and delay the hangup past the bounded wait.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_pty_reads_what_its_master_writes_and_the_master_s_close_is_the_end() {
+        use std::os::fd::FromRawFd as _;
+
+        let (mut master, mut slave): (c_int, c_int) = (-1, -1);
+        // SAFETY: openpty writes one descriptor into each of the two live
+        // locals it is handed; the null name, settings and size ask it to
+        // write no name and keep the defaults.
+        cvt(unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut::<libc::termios>(),
+                std::ptr::null_mut::<libc::winsize>(),
+            )
+        })
+        .expect("a pseudo-terminal");
+        // SAFETY: openpty has just returned both open descriptors and
+        // nothing else holds them, so each `OwnedFd` is the only owner.
+        let (master, slave) =
+            unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+            // SAFETY: F_SETFD takes integers and changes only the flags of
+            // `fd`, which is open for the call.
+            cvt(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) })
+                .expect("close-on-exec");
+        }
+        // SAFETY: an all-zero termios is a valid value for tcgetattr to
+        // overwrite.
+        let mut settings: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: tcgetattr writes only `settings`, a live local; `slave` is
+        // open for the call.
+        cvt(unsafe { libc::tcgetattr(slave.as_raw_fd(), &mut settings) }).expect("the settings");
+        // SAFETY: cfmakeraw changes only `settings`, a live local.
+        unsafe { libc::cfmakeraw(&mut settings) };
+        // SAFETY: tcsetattr reads only `settings`, a live local; `slave` is
+        // open for the call.
+        cvt(unsafe { libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &settings) })
+            .expect("raw mode");
+
+        let mut master = std::fs::File::from(master);
+        let mut wait = PollWait::new(slave, Arc::new(WakeFd::new().expect("wake")));
+        let typed = b"x\x1b[A\r";
+        master.write_all(typed).expect("typed through the master");
+        let mut buffer = [0_u8; 16];
+        let mut read = Vec::new();
+        while read.len() < typed.len() {
+            assert_eq!(
+                wait.wait(Some(LONG)).expect("wait"),
+                Polled::Input,
+                "after {read:?}"
+            );
+            let n = wait.read(&mut buffer).expect("read");
+            assert_ne!(n, 0, "end of input after {read:?}");
+            read.extend_from_slice(&buffer[..n]);
+        }
+        assert_eq!(
+            read, typed,
+            "raw mode: the bytes as written, CR untranslated"
+        );
+        assert_eq!(
+            wait.wait(Some(SHORT)).expect("wait"),
+            Polled::Timeout,
+            "everything was read"
+        );
+
+        drop(master);
+        match wait.wait(Some(LONG)) {
+            Ok(Polled::Input) => {}
+            #[cfg(not(target_os = "linux"))]
+            Err(fault) if PollFault::of(&fault) == Some(PollFault::Hangup) => {}
+            other => panic!("not the hangup: {other:?}"),
+        }
+        assert_eq!(
+            wait.read(&mut buffer).expect("read at the hangup"),
+            0,
+            "end of input"
+        );
     }
 
     #[test]
