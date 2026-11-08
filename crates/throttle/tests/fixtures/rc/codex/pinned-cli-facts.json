@@ -1,0 +1,138 @@
+{
+  "provenance": {
+    "harness": "codex",
+    "fidelity": "real-values",
+    "capture": "Two measurements. (1) 2026-08-18 against the REAL codex-cli 0.147.0 binary at /home/coder/.local/bin/codex (then exactly throttle::context::client::CODEX_PIN) with an isolated CODEX_HOME under a scratch directory, plus the vendored source at vendors/codex@22781d40019779abc158723f2387cc6bce22a7ce. (2) Re-measured 2026-09-17 (card P2.6) against the REAL codex-cli 0.154.0 installed by npm (@openai/codex 0.154.0; the native ELF at node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex) with an isolated CODEX_HOME under $HOME/.cache, plus one `codex exec --json` run against a LOCAL fake Responses upstream on 127.0.0.1 (stdlib Python, SSE) to measure the JSONL event shapes and the request the CLI sends. Every value below was observed, not inferred. No vendor network call, no credential and no upstream request left the host in either capture: every probe is `--help`, `--version`, `codex debug prompt-input` or the local fake upstream.",
+    "captured_at": "2026-09-17",
+    "previous_capture_at": "2026-08-18",
+    "needs_operator_capture": false
+  },
+  "vendor": {
+    "submodule": "vendors/codex",
+    "commit": "22781d40019779abc158723f2387cc6bce22a7ce",
+    "note": "The submodule pin is the 0.147.0-era source (quotes below). It is not checked out on the P2.6 build host, so the 0.154.0 re-measurement cross-checks the CLI's observable behaviour only; the suffix and resolver behaviour were re-observed (profile file resolution and the silent-missing-profile rule are unchanged).",
+    "quotes": [
+      {
+        "file": "codex-rs/core/src/config/mod.rs",
+        "line": 273,
+        "text": "const CONFIG_PROFILE_V2_SUFFIX: &str = \".config.toml\";"
+      },
+      {
+        "file": "codex-rs/core/src/config/mod.rs",
+        "line": 1755,
+        "text": "pub fn resolve_profile_v2_config_path("
+      },
+      {
+        "file": "codex-rs/core/src/config/mod.rs",
+        "line": 1760,
+        "text": "format!(\"{profile_name}{CONFIG_PROFILE_V2_SUFFIX}\"),"
+      }
+    ]
+  },
+  "binary": {
+    "version_line": "codex-cli 0.154.0",
+    "pin": "0.154.0",
+    "measured_previously": {
+      "version_line": "codex-cli 0.147.0",
+      "pin": "0.147.0",
+      "captured_at": "2026-08-18"
+    },
+    "root_floor_pin_note": "throttle::context::client::CODEX_PIN remains 0.147.0: it is the deployed product's launch-wrapper FLOOR (a newer CLI is NewerThanPinned and admitted). The refinery worker adapter (crates/throttle-worker/src/codex.rs, card P2.6) pins EXACT version AND SHA-256 of the native executable per worker profile and refuses anything else; the two semantics are deliberately different and this fixture records the CLI generation the adapter was measured against.",
+    "npm_layout": {
+      "package": "@openai/codex",
+      "version": "0.154.0",
+      "entry": "bin/codex.js (a Node ESM shim that spawns the platform package's native binary)",
+      "platform_packages": ["@openai/codex-linux-x64", "@openai/codex-linux-arm64", "@openai/codex-darwin-x64", "@openai/codex-darwin-arm64", "@openai/codex-win32-x64", "@openai/codex-win32-arm64"],
+      "native_binary_relative": "node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+      "native_binary_magic": "ELF",
+      "native_binary_sha256_on_build_host": "3188814c35471432d4123203e0eb38e5bddc60226e3d7ddf0e59e649ea140022",
+      "native_binary_size_bytes": 262858016,
+      "sibling_binaries": ["bin/codex-code-mode-host", "codex-path/rg"]
+    },
+    "wrapper_hazard": "On the build host `/home/coder/.local/bin/codex` is a bash wrapper (`#!/usr/bin/env bash`) that execs `${CODEX_REAL_BIN:-…/.npm-global/bin/codex}` (itself the Node shim) and APPENDS `--dangerously-bypass-approvals-and-sandbox` to every invocation, optionally injecting `developer_instructions` from `CODEX_SYSTEM_PROMPT_FILE`. Its sha256 (517d4c4da60c7ea026af8a732a02ca5134aa6468a31ae13e8a0c17664242206d) pins nothing about the CLI that runs. This is why the worker adapter refuses any pinned file that is not an ELF/Mach-O image and clears the environment before spawning."
+  },
+  "profile_v2": {
+    "suffix": ".config.toml",
+    "example_profile": "throttle-rc",
+    "example_filename": "throttle-rc.config.toml",
+    "resolved_against": "CODEX_HOME",
+    "missing_profile_file_is_silent": true,
+    "missing_profile_file_evidence": "`codex --profile no-such-profile debug prompt-input` exits 0 on 0.147.0 AND on 0.154.0 (re-observed 2026-09-17) -- a profile whose file does not exist is NOT an error, so an attachment that writes only the profile file and never verifies it would silently fall back to the base configuration. This is why doctor (RC) and verify_home (worker adapter) check presence, not merely spelling.",
+    "home_side_effects_on_0_154_0": "Running any command with a fresh CODEX_HOME creates `installation_id`, `shell_snapshots/` and `skills/` inside it; a CODEX_HOME under a temporary directory (/tmp) prints `WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir` and continues (exit unaffected). The worker adapter places its private home under the product data root, never /tmp."
+  },
+  "profile_flag": {
+    "spelling": "--profile",
+    "short": "-p",
+    "value_name": "CONFIG_PROFILE_V2",
+    "help_text_0_154_0": "Layer $CODEX_HOME/<name>.config.toml on top of the base user config",
+    "root_position_accepted": true,
+    "root_position_evidence": "`codex --profile throttle-rc resume --help` exits 0 and prints `codex resume` help on both generations, so the flag parses at ROOT position, before the subcommand.",
+    "subcommand_position_accepted": true,
+    "subcommand_position_evidence": "`codex resume --profile throttle-rc --help` exits 0 as well; both placements parse. The RC and the worker adapter render the ROOT placement.",
+    "applicability_error_text": "--profile only applies to runtime commands and `codex mcp`: `codex`, `codex exec`, `codex review`, `codex resume`, `codex queue`, `codex archive`, `codex delete`, `codex unarchive`, `codex fork`, `codex mcp`, `codex sandbox`, and `codex debug prompt-input`.",
+    "applicable_commands": [
+      "codex",
+      "codex exec",
+      "codex review",
+      "codex resume",
+      "codex queue",
+      "codex archive",
+      "codex delete",
+      "codex unarchive",
+      "codex fork",
+      "codex mcp",
+      "codex sandbox",
+      "codex debug prompt-input"
+    ],
+    "inapplicable_command_example": "codex debug models",
+    "inapplicable_placement_note": "`codex debug models --profile x` (flag AFTER an inapplicable subcommand) is a plain clap error on 0.154.0: `error: unexpected argument '--profile' found`; `codex --profile x debug models` (root placement) prints the applicability text above."
+  },
+  "layering": {
+    "profile_layers_over_base": true,
+    "evidence": "With CODEX_HOME/config.toml empty of providers and CODEX_HOME/throttle-rc.config.toml carrying `model_provider = \"nope-not-defined\"`, `codex --profile throttle-rc debug prompt-input` fails with `Error: Model provider `nope-not-defined` not found` while the same command without --profile exits 0 -- the profile file is read and its keys take effect.",
+    "base_defined_provider_selected_by_profile": true,
+    "base_defined_provider_evidence": "`[model_providers.throttle-rc-codex]` in CODEX_HOME/config.toml plus `model_provider = \"throttle-rc-codex\"` in CODEX_HOME/throttle-rc.config.toml resolves (exit 0).",
+    "provider_fully_defined_in_profile": true,
+    "provider_in_profile_evidence": "The same provider table written entirely inside CODEX_HOME/rc2.config.toml also resolves (exit 0). On 0.154.0 the worker adapter writes the identical provider table into BOTH files and verifies both before every spawn."
+  },
+  "provider_auth_0_154_0": {
+    "env_key_honoured": true,
+    "evidence": "A `[model_providers.<id>]` table with `base_url`, `wire_api = \"responses\"` and `env_key = \"RR_PROBE_RELAY_CAPABILITY\"` and NO `auth` table: `codex exec` sent `Authorization: Bearer <value of that variable>` to the configured base_url and needed no login. This is the mechanism the worker adapter uses to present the per-attempt relay capability (THROTTLE_WORKER_RELAY_CAPABILITY); no vendor credential is involved.",
+    "request_observed": {
+      "method": "POST",
+      "path": "/backend-api/codex/responses",
+      "header_names": ["accept", "authorization", "content-length", "content-type", "host", "originator", "session-id", "thread-id", "user-agent", "x-client-request-id", "x-codex-beta-features", "x-codex-turn-metadata", "x-codex-window-id"],
+      "originator": "codex_exec",
+      "user_agent_shape": "codex_exec/0.154.0 (<os>; <arch>) <terminal> (codex_exec; 0.154.0)",
+      "chatgpt_account_id_header_present": false,
+      "body_model": "gpt-5.1-codex (the configured `model`)",
+      "body_leading_keys": ["model", "instructions"]
+    }
+  },
+  "exec_json": {
+    "argv_measured": ["codex", "--profile", "<profile>", "exec", "--json", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-C", "<dir>", "<prompt>"],
+    "stdin_rule": "With stdin a pipe, `codex exec` prints `Reading additional input from stdin...` and BLOCKS until EOF (observed: timeout 60 → exit 124). With stdin /dev/null it runs immediately. The worker adapter spawns with stdin null.",
+    "exit_code_on_success": 0,
+    "events_observed_in_order": [
+      {"type": "thread.started", "keys": ["type", "thread_id"]},
+      {"type": "item.completed", "item_type": "error", "keys": ["type", "item{id,type,message}"], "example_message": "Model metadata for `gpt-5.1-codex` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.", "fatal": false},
+      {"type": "turn.started", "keys": ["type"]},
+      {"type": "item.completed", "item_type": "agent_message", "keys": ["type", "item{id,type,text}"]},
+      {"type": "turn.completed", "keys": ["type", "usage{input_tokens,cached_input_tokens,cache_write_input_tokens,output_tokens,reasoning_output_tokens}"]}
+    ],
+    "usage_keys": ["input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens", "reasoning_output_tokens"],
+    "flags_present_0_154_0": ["--json", "--output-last-message", "--output-schema", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--strict-config", "--color", "-C/--cd", "-s/--sandbox", "-m/--model", "-p/--profile", "-c/--config", "--enable/--disable", "--approve-for-me", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--worktree", "--add-dir", "--thread-source", "-i/--image", "--oss", "--local-provider"]
+  },
+  "changes_since_0_147_0": [
+    "`codex queue` joined the `--profile` applicability list (the list is otherwise identical).",
+    "`codex exec` gained `--strict-config`, `--ignore-user-config`, `--ignore-rules`, `--approve-for-me`, `--dangerously-bypass-hook-trust`, `--worktree`, `--add-dir` and `--thread-source` (help text of 0.154.0); the flags the adapter uses (`--json`, `--skip-git-repo-check`, `--ephemeral`, `--color`, `-C`, root `--profile`) are present on both generations.",
+    "A fresh CODEX_HOME under a temporary directory warns about PATH aliases on 0.154.0 (see profile_v2.home_side_effects_on_0_154_0); no such warning was recorded in the 0.147.0 capture.",
+    "The npm distribution is a Node shim plus a platform package with the native ELF; the version line, the profile-v2 suffix, the root `--profile` placement and the silent-missing-profile rule are unchanged.",
+    "The `exec --json` event stream (`thread.started`, `turn.started`, `item.completed{agent_message|error}`, `turn.completed{usage}`) and the `env_key` provider auth were measured for the first time in this capture; there is no 0.147.0 baseline for them in this fixture."
+  ],
+  "resume": {
+    "argv": ["codex", "resume", "<full-uuid>"],
+    "session_id_is_positional": true,
+    "help_usage_line": "Usage: codex resume [OPTIONS] [SESSION_ID] [PROMPT]"
+  }
+}

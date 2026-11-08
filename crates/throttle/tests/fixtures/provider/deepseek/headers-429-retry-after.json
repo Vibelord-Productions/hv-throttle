@@ -1,0 +1,33 @@
+{
+  "provenance": {
+    "provider": "deepseek",
+    "fidelity": "shaped",
+    "capture": "SHAPED generic 429 (transient) — no raw DeepSeek response bytes exist in-repo; real upstream capture requires a funded DeepSeek key — operator ask O-DS (docs/plans/deepseek-integration.md). Header names are the vendored dsh adapter's own failure surface: providerRetryAfterMs reads `retry-after` and requestId reads `x-request-id`/`x-deepseek-request-id` (packages/llm/llm-deepseek/src/adapter.ts). A 429 whose body carries NO quota wording is RATE_LIMIT — transient, retry with Retry-After honored — per the measured taxonomy (packages/llm/llm-deepseek/README.md httpErrorCode); DeepSeek documents no rate-limit meter headers, so there is no x-ratelimit-* name here to parse. Values self-consistent synthetic.",
+    "derivation": "vendors/deepseek-harness@dsh-v0.1.0-rc.8 packages/llm/llm-deepseek/src/adapter.ts (providerRetryAfterMs, requestId, httpErrorCode) + packages/llm/llm-deepseek/README.md error taxonomy + tests/fixtures/rc/deepseek/pinned-cli-facts.json headless.error_taxonomy",
+    "needs_operator_capture": true
+  },
+  "kind": "headers",
+  "gate": {
+    "now_ms": 1755640000000
+  },
+  "headers": [
+    {
+      "name": "retry-after",
+      "value": "30",
+      "role": "transport",
+      "note": "read by the dsh adapter (providerRetryAfterMs -> LlmError.providerRetryAfterMs) and honored by the deepseek 429 cooldown in src/proxy.rs; no src/provider ratelimit parser reads it"
+    },
+    {
+      "name": "x-request-id",
+      "value": "shaped-not-captured",
+      "role": "transport",
+      "note": "retained by the dsh failure surface on non-2xx (adapter.ts requestId); nothing in src/provider reads it"
+    },
+    {
+      "name": "content-type",
+      "value": "application/json",
+      "role": "transport",
+      "note": "transport framing only; nothing in src/provider reads it"
+    }
+  ]
+}

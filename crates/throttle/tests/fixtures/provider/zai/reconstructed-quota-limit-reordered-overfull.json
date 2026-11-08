@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "zai",
+    "fidelity": "reconstructed",
+    "capture": "RECONSTRUCTED quota-limit body exercising the structural matcher: limits[] reordered (TIME_LIMIT first, weekly before 5-hour), a team-plan CREDIT_LIMIT 5-hour entry beside a TOKENS_LIMIT 5-hour entry (the higher utilization must win), an over-100 percentage (130 -> clamps to 1.0, exhausted), a weekly entry with no percentage (currentValue/usage fallback, 600/2000 = 0.3), and an unknown window (unit 3, number 1) that must be ignored. No live capture has shown these shapes; the operator must capture one before this is trusted.",
+    "derivation": "Field names and envelope copied from tests/fixtures/provider/zai/quota-limit-success.body.json; CREDIT_LIMIT equivalence from zai-org/ZCode packages/ui/src/lib/codingPlanQuotaPresentation.ts TOKEN_LIMIT_TYPES; usage/currentValue fields from bigmodelUsageQuotaMapper.ts BigModelUsageQuotaLimitPayload; over-100 percentage mirrors kimi/reconstructed-overfull-nonstandard-limit (used > limit) and ZCode normalizeQuotaPercentage clamping 0..100.",
+    "needs_operator_capture": true
+  },
+  "kind": "body",
+  "body_file": "reconstructed-quota-limit-reordered-overfull.body.json"
+}

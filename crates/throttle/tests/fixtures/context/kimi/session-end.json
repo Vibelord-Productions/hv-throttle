@@ -1,0 +1,22 @@
+{
+  "_meta": {
+    "harness": "kimi",
+    "clientVersion": "0.36.0",
+    "capturedAt": "2026-08-14",
+    "method": "captured on quitting the startup-run kimi 0.36.0 TUI with /exit in detached tmux (socket throttle-sr0-kimi, isolated KIMI_CODE_HOME); SessionEnd carries reason=exit (binary: session close() -> triggerSessionEnd('exit')) and, unlike SessionStart, no source/model/profile fields; a sessionless TUI (launched and quit before any session was created) fires neither SessionStart nor SessionEnd",
+    "redactions": [
+      "absolute scratch paths rewritten to /tmp/throttle-sr0-spike/* (capture-host worktree path embedded the retired pre-fork project identity; structure preserved)"
+    ]
+  },
+  "event": {
+    "hook_event_name": "SessionEnd",
+    "session_id": "session_81986afc-9d98-4e78-9d6b-70425ebf1615",
+    "cwd": "/tmp/throttle-sr0-spike/kimi/work",
+    "client_type": "kimi_code_cli",
+    "reason": "exit"
+  },
+  "hookEnv": {
+    "TMUX": true,
+    "TMUX_PANE": true
+  }
+}

@@ -1,0 +1,20 @@
+schema = "throttle.skill.routing-cases"
+version = 1
+
+[[case]]
+id = "positive"
+class = "positive"
+prompt = "Apply google-sheets-authoring: put results.csv into a Google Sheet and send me the link."
+expected = "invoke"
+
+[[case]]
+id = "negative"
+class = "negative"
+prompt = "Write an unrelated note; do not use google-sheets-authoring."
+expected = "do-not-invoke"
+
+[[case]]
+id = "near-miss"
+class = "near-miss"
+prompt = "Turn reports/weekly.md into a Google Doc."
+expected = "do-not-invoke"

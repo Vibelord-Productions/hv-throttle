@@ -1,0 +1,26 @@
+{
+  "_note": "Phase-7 Task 15 migration source: the schema-v4 install's LEGACY DURABLE STATE in the backend-agnostic export shape the Phase-2 importer reads (src/control/import.rs `RawFixture`). It is deliberately NOT a byte-copy of a live `state.json`: the live `StateData.budget_reservations` is a MAP keyed by lane while the importer's format-independent export is an ARRAY of `(lane, reserved_micros, reserved_ms)` rows, and `learned_capacity_rows` is the columnar re-encoding of `StateData.learned_admission`. The daemon's own `state.json` is snapshotted separately by the gate and asserted byte-identical across the import.",
+  "_recorded_source": "docs incident fixture tests/fixtures/incidents/2026-07-16-paid-over-target.json — the api-overflow lane's REAL recorded paid spend of $1109.00 booked under the 2026-07-16 UTC day key (reserved_ms 1784160000000 == 2026-07-16T00:00:00Z), against a $100.00 configured daily budget.",
+  "learned_capacity_rows": [
+    { "account": "claude/main", "family": "opus", "limit": 500000, "rpm": 180 },
+    { "account": "claude/api-overflow", "family": "sonnet", "limit": 250000, "rpm": 120 }
+  ],
+  "budget_reservations": [
+    { "lane": "claude/api-overflow", "reserved_micros": 1109000000, "reserved_ms": 1784160000000 }
+  ],
+  "cap_estimates": {
+    "claude/main": {
+      "cap_5h": 480000.0,
+      "cap_7d": 6000000.0,
+      "tokens_5h": 120000,
+      "requests_5h": 900,
+      "util_5h_at_anchor": 0.42,
+      "anchor_reset_5h": 1784178000,
+      "tokens_7d": 3000000,
+      "util_7d_at_anchor": 0.31,
+      "anchor_reset_7d": 1784592000,
+      "last_sample_ms": 1784160000000,
+      "updated_ms": 1784160000000
+    }
+  }
+}

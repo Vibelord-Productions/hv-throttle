@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "kimi",
+    "fidelity": "reconstructed",
+    "capture": "Identity negative control: a /usages 200 body whose user object is absent (provider omitted the identity field).",
+    "derivation": "Subtractive derivation of tests/fixtures/provider/kimi/usages-2026-07-29.body.json (real-bytes): the whole `user` object removed, every remaining byte unchanged.",
+    "needs_operator_capture": true
+  },
+  "kind": "body",
+  "body_file": "kimi-usages-user-omitted.body.json"
+}

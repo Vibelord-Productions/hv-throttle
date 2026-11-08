@@ -1,0 +1,23 @@
+{
+  "_meta": {
+    "harness": "claude",
+    "clientVersion": "2.1.232",
+    "capturedAt": "2026-08-14",
+    "method": "claude 2.1.232 TUI launched in a detached tmux pane (socket throttle-sr0-claude) with an isolated CLAUDE_CONFIG_DIR whose settings.json SessionStart/SessionEnd hooks append stdin JSON + TMUX env presence to jsonl capture files; no prompt typed, no model request made; run 3: claude --resume <uuid> --fork-session (source=fork, new session_id; session_title inherited)",
+    "redactions": [
+      "absolute scratch paths rewritten to /tmp/throttle-sr0-spike/* (capture-host worktree path embedded the retired pre-fork project identity; structure preserved)"
+    ]
+  },
+  "event": {
+    "session_id": "ca4b6d3e-8d4f-49d0-9137-12def4e02013",
+    "transcript_path": "/tmp/throttle-sr0-spike/claude/config/projects/-tmp-throttle-sr0-spike-claude-project/ca4b6d3e-8d4f-49d0-9137-12def4e02013.jsonl",
+    "cwd": "/tmp/throttle-sr0-spike/claude/project",
+    "hook_event_name": "SessionStart",
+    "source": "fork",
+    "session_title": "spike-alias-test"
+  },
+  "hookEnv": {
+    "TMUX": true,
+    "TMUX_PANE": true
+  }
+}

@@ -1,0 +1,20 @@
+schema = "throttle.skill.routing-cases"
+version = 1
+
+[[case]]
+id = "positive"
+class = "positive"
+prompt = "Apply google-slides-authoring: turn the deck I built as deck.pptx into Google Slides and share the link."
+expected = "invoke"
+
+[[case]]
+id = "negative"
+class = "negative"
+prompt = "Write an unrelated note; do not use google-slides-authoring."
+expected = "do-not-invoke"
+
+[[case]]
+id = "near-miss"
+class = "near-miss"
+prompt = "Turn reports/weekly.md into a Google Doc."
+expected = "do-not-invoke"

@@ -1,0 +1,26 @@
+== map_model ==
+"gpt-4o" => claude-opus-4-8
+"gpt-4.5" => claude-opus-4-8
+"o1" => claude-opus-4-8
+"o1-pro" => claude-opus-4-8
+"o3" => claude-opus-4-8
+"o3-pro" => claude-opus-4-8
+"gpt-5" => claude-opus-4-8
+"gpt-5.5" => claude-opus-4-8
+"gpt-4o-mini" => claude-haiku-4-5-20251001
+"gpt-4o-mini-2024-07-18" => claude-haiku-4-5-20251001
+"o1-mini" => claude-haiku-4-5-20251001
+"o3-mini" => claude-haiku-4-5-20251001
+"claude-opus-4-8" => claude-opus-4-8
+"claude-3-5-sonnet" => claude-3-5-sonnet
+"gpt-4-turbo" => claude-sonnet-4-6
+"totally-unknown" => claude-sonnet-4-6
+"" => claude-sonnet-4-6
+
+== map_model_to_chatgpt ==
+"claude-opus-4-8" => gpt-4o
+"claude-haiku-4-5-20251001" => gpt-4o-mini
+"claude-sonnet-4-6" => gpt-4o
+"some-opus-thing" => gpt-4o
+"a-haiku-model" => gpt-4o-mini
+"random" => gpt-4o

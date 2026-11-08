@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "kimi",
+    "fidelity": "reconstructed",
+    "capture": "SEC-01 Q01 Kimi raw-evidence shape: a /usages body whose weekly usage exceeds its limit (used 150 > limit 100) and whose limits[] carries a non-300-minute window (1 minute) that is also over its limit (12 > 10), ahead of the ordinary 300-minute window. Every string count, the membership level and every limits[] entry must survive capture; the normalized record must clamp to 1.0 and keep matching the 5-hour window structurally, exactly as before.",
+    "derivation": "Field names, string-typed counts, RFC 3339 resetTime values and the 300-minute entry copied from the real capture kimi/usages-2026-07-29.body.json (userId and parallel session ids omitted); the over-limit pair from src/provider/kimi_usage.rs used_above_limit_clamps_rather_than_exceeding_one ({\"limit\":\"100\",\"used\":\"150\"}); the extra 1-minute window ({\"limit\":\"10\"}) from an_extra_or_reordered_window_does_not_misassign, its used count raised from 9 to 12 so a non-300-minute window is over its limit.",
+    "needs_operator_capture": true
+  },
+  "kind": "body",
+  "body_file": "reconstructed-overfull-nonstandard-limit.body.json"
+}

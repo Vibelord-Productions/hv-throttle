@@ -1,0 +1,35 @@
+{
+  "_meta": {
+    "harness": "terminals-extension",
+    "clientVersion": "fabiospampinato.vscode-terminals 2.1.2",
+    "capturedAt": "2026-08-14",
+    "method": "Static analysis of the installed extension bundle (dist/index.js, minified; symbols quoted verbatim), its package.json contributions, and its resources/terminals-schema.json; no live editor run needed because the runtime normalizer is a pure whitelist projection.",
+    "redactions": []
+  },
+  "extension": {
+    "id": "fabiospampinato.vscode-terminals",
+    "version": "2.1.2",
+    "sourcePath": "/home/coder/.cursor-server/extensions/fabiospampinato.vscode-terminals-2.1.2-universal",
+    "host": "Cursor remote server (~/.cursor-server); only extension on this host whose source references terminals.json",
+    "otherConsumers": "none — grep over ~/.cursor-server/extensions (excluding this extension) and all Cursor builtin extension dirs found zero other references; ~/.vscode-server, ~/.vscode-insiders-server, and ~/.local/share/code-server contain no extensions at all"
+  },
+  "rootUnknownKey": "tolerated",
+  "terminalUnknownKey": "lint-only",
+  "evidence": [
+    "dist/index.js:$t (root config normalizer) — '$t=(t,e)=>{if(!I(t))return;...' then reads ONLY t.env, t.autorun, t.autokill, t.multiplexer, t.shellPath, t.shellArgs, t.terminals with per-field type guards (e.g. 'm=l(t.autorun)?t.autorun:!1') and returns a freshly built object; an unknown root key like \"throttle\" is never inspected and cannot fail — runtime-tolerated.",
+    "dist/index.js:Fe (per-terminal normalizer) — 'Fe=(t,e)=>{if(!I(t))return;...' plucks only known keys (cwd, env, autorun, autokill, name, description, icon, color, persistent, split, target, dynamicTitle, execute, focus, open, recycle, onlyAPI, onlySingle, onlyMultiple, multiplexer, shellPath, shellArgs, command, commands) and ends 'if(P)return{autorun:h,autokill:k,name:P,description:d,icon:N,color:y,workspace:n,cwd:c,commands:te,...' — a per-terminal \"throttle\" key is never read; runtime-tolerated. A terminal without a string name is silently dropped via 'P=M(t.terminals)?t.terminals.map(d=>Fe(d,k)).filter(Ee):[]' with 'Ee=t=>!!t'.",
+    "dist/index.js:yt + Rt (file load path / parse-failure behavior) — 'yt=t=>{let e=t??x(),n=V(t),o=Rt(()=>n&&Gt.default.readFileSync(n,\"utf8\")),r=Rt(()=>o&&Mt.parse(o)),s=$t(r,e);return s?[s]:[]}' with 'Rt=t=>{try{return t()}catch{return}}' — if terminals.json fails to parse, the WHOLE file is silently discarded (empty config, no error message, no partial parse).",
+    "dist/index.js:Mt/xe (tiny-jsonc) — 'parse:t=>{t=String(t);try{return JSON.parse(t)}catch{return JSON.parse(t.replace(Te,\"$1\").replace(Pe,\"$1\"))}}' — strict JSON first, then a comment- and trailing-comma-stripped retry; the runtime parser accepts JSONC.",
+    "package.json:contributes.jsonValidation — '{\"fileMatch\":[\"terminals.json\"],\"url\":\"./resources/terminals-schema.json\"}' — editor-side schema association only; the runtime never evaluates this schema. package.json:contributes.configurationDefaults also maps 'terminals.json' to the jsonc language.",
+    "resources/terminals-schema.json:root — root object declares 'type: object' with 'properties' but NO additionalProperties:false at the root, so a root-level \"throttle\" key produces no editor diagnostic (JSON Schema defaults additionalProperties to true).",
+    "resources/terminals-schema.json:terminals.items (line 45) — '\"items\": {\"type\": \"object\", \"additionalProperties\": false, ...}' — a per-terminal \"throttle\" key IS flagged by the editor's JSON language service ('Property throttle is not allowed.', Warning severity). Editor lint only; runtime ignores it (see Fe evidence).",
+    "dist/index.js:be/q (second config source) — 'be=()=>{let t=x(),e=lt(\"terminals\"),n=$t(e,t);...' — the same whitelist normalizer also consumes the 'terminals' object from VS Code settings and merges it with every workspace folder's .vscode/terminals.json ('q=()=>[...t,...e]'); tolerance conclusions apply to both sources."
+  ],
+  "understoodFields": {
+    "root": ["autorun", "autokill", "env", "multiplexer", "shellPath", "shellArgs", "terminals"],
+    "terminal": ["autorun", "autokill", "name", "description", "icon", "color", "cwd", "command", "commands", "persistent", "split", "target", "dynamicTitle", "execute", "focus", "open", "recycle", "onlyAPI", "onlySingle", "onlyMultiple", "env", "multiplexer", "shellPath", "shellArgs"],
+    "note": "Matches the observed manifests exactly (autorun, autokill, env, terminals[].name/description/icon/color/focus/command...); name is the identity key — target/split reference terminals by name and live terminals are looked up by name (dist/index.js:Wt)."
+  },
+  "recommendation": "in-place",
+  "rationale": "The real runtime parser is a pure whitelist projection at BOTH levels: unknown keys are never read and can never break launching, so an in-place namespaced \"throttle\" object is safe root-level and per-terminal. Root-level \"throttle\" is additionally lint-clean in the editor. Per-terminal \"throttle\" draws a non-breaking 'Property throttle is not allowed' editor warning (schema additionalProperties:false on terminals items); to stay lint-clean, prefer hanging per-terminal metadata off the root-level \"throttle\" object keyed by terminal name — still one file, and name is already the extension's own identity key. A sidecar buys nothing at runtime (the extension never opens other files; the schema fileMatch 'terminals.json' would not attach to throttle-terminals.json) and costs a cross-file join. Two write-discipline caveats for the annotator: (1) a malformed write makes the extension silently drop the ENTIRE file (all terminals stop launching, zero error surfaced), so writes must be validated before replace; (2) the file is jsonc-associated and tiny-jsonc accepts comments/trailing commas, so the annotator must parse JSONC-tolerantly and should edit surgically (or accept destroying user comments on rewrite)."
+}

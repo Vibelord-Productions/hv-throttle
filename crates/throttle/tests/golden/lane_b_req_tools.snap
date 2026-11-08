@@ -1,0 +1,48 @@
+{
+  "max_tokens": 8096,
+  "messages": [
+    {
+      "content": "x",
+      "role": "user"
+    }
+  ],
+  "model": "m",
+  "stream": false,
+  "tools": [
+    {
+      "function": {
+        "description": "d1",
+        "name": "t1",
+        "parameters": {
+          "properties": {
+            "a": {}
+          },
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "",
+        "name": "t2",
+        "parameters": {
+          "properties": {},
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "noname",
+        "name": "",
+        "parameters": {
+          "properties": {},
+          "type": "object"
+        }
+      },
+      "type": "function"
+    }
+  ]
+}

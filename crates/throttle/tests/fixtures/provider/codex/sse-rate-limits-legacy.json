@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "codex",
+    "fidelity": "reconstructed",
+    "capture": "Legacy codex.rate_limits event shape (reset_at absolute field). Bytes moved verbatim from the src/quota.rs characterization literal; no capture receipt exists for the original literal.",
+    "derivation": "src/quota.rs responses_sse_usage_and_rate_limits_are_tapped_without_changing_bytes literal; field names from upstream openai/codex parse_rate_limit_event",
+    "needs_operator_capture": true
+  },
+  "kind": "sse",
+  "sse_file": "sse-rate-limits-legacy.sse"
+}

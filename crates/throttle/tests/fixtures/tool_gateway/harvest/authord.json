@@ -1,0 +1,741 @@
+{
+  "initialize": {
+    "protocolVersion": "2024-11-05",
+    "capabilities": {
+      "tools": {}
+    },
+    "serverInfo": {
+      "name": "authord",
+      "version": "0.5.0"
+    }
+  },
+  "tools": [
+    {
+      "name": "authord__check_mergeability",
+      "title": "Check mergeability",
+      "description": "Read platform operation CheckMergeability. Dispatched as platform.checkWorkblockBranchMergeability.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "base_branch": {
+            "description": "The base branch to merge into",
+            "type": "string"
+          },
+          "compute_file_merges": {
+            "description": "Whether to compute per-file 3-way merge data for conflicting files. Expensive; only request when rendering the merge editor.",
+            "type": "boolean"
+          },
+          "head_branch": {
+            "description": "The head branch to merge from",
+            "type": "string"
+          },
+          "include_patch": {
+            "description": "Whether to include the patch in the response",
+            "type": "boolean"
+          },
+          "workblock_id": {
+            "description": "The ID of the workblock",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workblock_id",
+          "base_branch",
+          "head_branch"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__create_workblock",
+      "title": "Create workblock",
+      "description": "Write platform operation CreateWorkblock. Dispatched as platform.createWorkblock.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "clone": {
+            "description": "When true with workblock, deep-clones the provided workblock with new IDs. Not needed with clone_from, which always clones.",
+            "type": "boolean"
+          },
+          "clone_from": {
+            "description": "Clone an existing workblock by ID (deep copy with new UUIDs, no upstream link). Mutually exclusive with title and workblock.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "create_stream_branch": {
+            "description": "When true, the new workspace gets its own per-conversation work branch (features/<name>@stream/<id>) forked from the feature branch.",
+            "type": "boolean"
+          },
+          "feature_branch": {
+            "description": "Feature branch name (defaults to 'initial-version').",
+            "type": "string"
+          },
+          "initial_message": {
+            "description": "(nested shape omitted from the advertised schema; call authord__describe for the full definition)"
+          },
+          "initial_message_thread_id": {
+            "description": "The thread the initial message should be sent to.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": {
+            "description": "Create a new empty workblock with this title. Mutually exclusive with clone_from and workblock.",
+            "type": "string"
+          },
+          "workblock": {
+            "description": "(nested shape omitted from the advertised schema; call authord__describe for the full definition)"
+          },
+          "workspace_name": {
+            "description": "Name for the workspace (defaults to workblock name).",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__create_workblock_version",
+      "title": "Create workblock version",
+      "description": "Write platform operation CreateWorkblockVersion. Dispatched as platform.createWorkblockVersion.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "create_stream_branch": {
+            "description": "When true, the new workspace gets its own per-conversation work branch (features/<name>@stream/<id>) forked from the new feature branch. Mutually exclusive with create_user_branch.",
+            "type": "boolean"
+          },
+          "create_user_branch": {
+            "description": "When true, also create a per-user work branch and attach the workspace to it. Default false ⇒ workspace attaches directly to the feature branch.",
+            "type": "boolean"
+          },
+          "feature_branch": {
+            "description": "Feature branch name (e.g. 'my-feature', will be prefixed with features/ if not already).",
+            "type": "string"
+          },
+          "initial_message": {
+            "description": "(nested shape omitted from the advertised schema; call authord__describe for the full definition)"
+          },
+          "initial_message_thread_id": {
+            "description": "The thread the initial message should be sent to.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "workblock_id": {
+            "description": "The ID of the workblock to create a feature for",
+            "format": "uuid",
+            "type": "string"
+          },
+          "workspace_id": {
+            "description": "Optional: attach this existing workspace instead of creating a new one.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "workspace_name": {
+            "description": "Optional: name for the new workspace (only used when workspace_id is not provided).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workblock_id",
+          "feature_branch"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__deploy_workblock_version",
+      "title": "Deploy workblock version",
+      "description": "Execute platform operation DeployWorkblockVersion. Requires operator authority. Returns an op handle; poll or tail it. Dispatched as platform.deployWorkblockVersion.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "commit_message": {
+            "description": "Optional commit message for the merge",
+            "type": "string"
+          },
+          "feature_branch": {
+            "description": "The feature branch to deploy to main",
+            "type": "string"
+          },
+          "workblock_id": {
+            "description": "The ID of the workblock",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workblock_id",
+          "feature_branch"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__get_installed_workblock",
+      "title": "Get installed workblock",
+      "description": "Read platform operation GetInstalledWorkblock. Dispatched as platform.getInstalledWorkblock.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "workblock_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workblock_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__get_replay_test_run_state",
+      "title": "Get replay test run state",
+      "description": "Read platform operation GetReplayTestRunState. Dispatched as platform.getReplayTestRunState.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "workflow_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workflow_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__get_workblock_branch_info",
+      "title": "Get workblock branch info",
+      "description": "Read platform operation GetWorkblockBranchInfo. Dispatched as platform.getWorkblockBranchInfo.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "branch_name": {
+            "description": "Exact name of the branch to look up.",
+            "type": "string"
+          },
+          "include_contributors": {
+            "description": "When true, include the list of contributors on the branch.",
+            "type": "boolean"
+          },
+          "workblock_id": {
+            "description": "The ID of the workblock",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workblock_id",
+          "branch_name"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__get_workblock_commit_log",
+      "title": "Get workblock commit log",
+      "description": "Read platform operation GetWorkblockCommitLog. Dispatched as platform.getWorkblockCommitLog.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "first_parent": {
+            "description": "When true, follow only the first parent of merge commits (git log --first-parent). On main this returns one entry per deploy instead of every feature-branch commit a deploy brought in.",
+            "type": "boolean"
+          },
+          "max_count": {
+            "description": "Maximum number of log entries to return. Defaults to 50.",
+            "type": "integer"
+          },
+          "path": {
+            "description": "Optional path filter. When set, only commits that touched this file/directory are returned.",
+            "type": "string"
+          },
+          "ref": {
+            "description": "Branch or commit ref to start from. Defaults to main.",
+            "type": "string"
+          },
+          "workblock_id": {
+            "description": "The ID of the workblock",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workblock_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__get_workblock_file_content",
+      "title": "Get workblock file content",
+      "description": "Read platform operation GetWorkblockFileContent. Dispatched as platform.getWorkblockFileContent.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "File path within the workblock repository",
+            "type": "string"
+          },
+          "ref": {
+            "description": "Git ref (branch name, tag, or commit hash) to read from",
+            "type": "string"
+          },
+          "workblock_id": {
+            "description": "The ID of the workblock",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workblock_id",
+          "ref",
+          "path"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__get_workblock_run_result",
+      "title": "Get workblock run result",
+      "description": "Read platform operation GetWorkblockRunResult. Dispatched as platform.getWorkblockRunResult.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "run_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__registry_install",
+      "title": "Registry install",
+      "description": "Write platform operation RegistryInstall. Dispatched as platform.installWorkblock.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "installed_version": {
+            "pattern": "^\\d+\\.\\d+\\.\\d+$",
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          },
+          "workblock_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workblock_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__list_workblock_branches",
+      "title": "List workblock branches",
+      "description": "Read platform operation ListWorkblockBranches. Dispatched as platform.listWorkblockBranches.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "prefix": {
+            "description": "Optional prefix filter, e.g. 'features/' to list only feature branches",
+            "type": "string"
+          },
+          "workblock_id": {
+            "description": "The ID of the workblock to list branches for",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workblock_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__list_workblock_versions",
+      "title": "List workblock versions",
+      "description": "Read platform operation ListWorkblockVersions. Dispatched as platform.listWorkblockVersions.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "before": {
+            "description": "If provided, only returns versions before the given timestamp",
+            "format": "date-time",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Maximum number of versions to return (default 25)",
+            "type": "integer"
+          },
+          "stream_id": {
+            "description": "If provided, merges stream events with stored versions for complete version history",
+            "format": "uuid",
+            "type": "string"
+          },
+          "workblock_id": {
+            "description": "The ID of the workblock to list versions for",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workblock_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__merge_workblock_branch",
+      "title": "Merge workblock branch",
+      "description": "Write platform operation MergeWorkblockBranch. Dispatched as platform.mergeWorkblockBranch.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "base_branch": {
+            "description": "The base branch to merge into",
+            "type": "string"
+          },
+          "commit_message": {
+            "description": "Optional commit message for the merge",
+            "type": "string"
+          },
+          "head_branch": {
+            "description": "The head branch to merge from",
+            "type": "string"
+          },
+          "workblock_id": {
+            "description": "The ID of the workblock",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workblock_id",
+          "base_branch",
+          "head_branch"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__query_workblock_run_data",
+      "title": "Query workblock run data",
+      "description": "Read platform operation QueryWorkblockRunData. Dispatched as platform.queryWorkblockRunData.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "after_time": {
+            "description": "If provided, only data after this time will be available to the query.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "args": {
+            "description": "Optional query arguments to parameterize the SQL query. These are named args, use :arg in the query string.",
+            "type": "object"
+          },
+          "before_time": {
+            "description": "If provided, only data before this time will be available to the query.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "cached_session": {
+            "description": "If true, keep the session open until it's either closed or it times out.",
+            "type": "boolean"
+          },
+          "modules": {
+            "description": "List of modules to query. Each module can specify an output name, alias, and onlyLatestRun flag.",
+            "items": {
+              "description": "(nested shape omitted from the advertised schema; call authord__describe for the full definition)"
+            },
+            "type": "array"
+          },
+          "query": {
+            "description": "The DuckDB SQL query string to execute against the workblock run data.",
+            "type": "string"
+          },
+          "workblock_id": {
+            "description": "The ID of the workblock to query data from.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workblock_id",
+          "modules",
+          "query"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__registry_search",
+      "title": "Registry search",
+      "description": "Read platform operation RegistrySearch. Dispatched as platform.registrySearch.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "k": {
+            "description": "Number of results to return. Defaults to 5.",
+            "type": "integer"
+          },
+          "query": {
+            "description": "Query to use for searching workblocks. Can be a sentence, a block of code, or a mix.",
+            "type": "string"
+          },
+          "search_mode": {
+            "description": "Search mode. Defaults to semantic vector search. Use text for exact source text matching. (nested shape omitted from the advertised schema; call authord__describe for the full definition)"
+          },
+          "source_types": {
+            "description": "Filter by source types. If empty, returns all types.",
+            "items": {
+              "description": "(nested shape omitted from the advertised schema; call authord__describe for the full definition)"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__run_task",
+      "title": "Run task",
+      "description": "Execute platform operation RunTask. Returns an op handle; poll or tail it. Dispatched as platform.runTask.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "inputs": {
+            "type": "object"
+          },
+          "run_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "task_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "task_id",
+          "inputs"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__run_workblock_replay_tests",
+      "title": "Run workblock replay tests",
+      "description": "Execute platform operation RunWorkblockReplayTests. Returns an op handle; poll or tail it. Dispatched as platform.runWorkblockReplayTests.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "parent_stream_id": {
+            "description": "Stream ID of the parent stream that owns the workblock. Used by child agents to resolve the workblock from the correct stream.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "task_def_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "test_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "workblock_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workblock_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__run_test",
+      "title": "Run test",
+      "description": "Execute platform operation RunTest. Returns an op handle; poll or tail it. Dispatched as platform.wbRunTest.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "module_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "parent_stream_id": {
+            "description": "Stream ID of the parent stream that owns the workblock. Used by child agents to resolve the workblock from the correct stream.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "workblock_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "module_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "authord__push",
+      "title": "Push the bound checkout",
+      "description": "Push the workblock checkout this server runs in — the directory bound by .authord/workblock.json — to its bound branch, exactly as `author push` does: the marker’s base commit is the compare-and-swap fence (a conflict refuses and changes nothing), an oversized document is refused before any mutation, main is never written, and the marker is rebound to the new commit on success. Dispatched as sync.push. Prefer this over authord__set_workblock whenever the cwd is a checkout.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "check": {
+            "type": "boolean",
+            "description": "Run the local check before writing. true requires an execution port; false skips it; omitted runs one when a port is registered."
+          },
+          "checkArgs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Extra arguments for the local check."
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "Assemble, check and report the change set without writing to the platform."
+          },
+          "newVersion": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Push onto a NEW version branch (a bare name is prefixed features/) and move the checkout marker to it. The way off main."
+          },
+          "force": {
+            "type": "boolean",
+            "description": "Push WITHOUT the compare-and-swap fence — deliberate last-write-wins. Never the default; use only after explicit user acceptance."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "authord__author_sandbox_doctor",
+      "title": "Author Sandbox doctor",
+      "description": "Inspect the Author-owned isolated sandbox through control@3. Results retain explicit blocked, inconclusive, and not-checked states; runtime identities and host paths remain private. Advertised by default.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "authord__author_sandbox_sessions",
+      "title": "Author Sandbox sessions",
+      "description": "Inspect the Author-owned isolated sandbox through control@3. Results retain explicit blocked, inconclusive, and not-checked states; runtime identities and host paths remain private. Advertised by default.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "Maximum records to return."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "authord__search",
+      "title": "Search Author tools",
+      "description": "Search every platform operation this daemon exposes, named and discoverable alike, by name or description. Returns canonical names ranked by match, bounded to 50 results. Start here when no advertised tool fits.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Words to match against tool names and descriptions."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "Maximum results. Defaults to 10."
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    },
+    {
+      "name": "authord__describe",
+      "title": "Describe Author tools",
+      "description": "Return the complete definition — effect class, authority, whether it is long-running, and the fully inlined JSON Schema for its arguments — of up to 20 canonical tool names from authord__search.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 20,
+            "description": "Canonical tool names (authord__x) or platform operation names (X)."
+          }
+        },
+        "required": [
+          "names"
+        ]
+      }
+    },
+    {
+      "name": "authord__invoke",
+      "title": "Invoke an Author tool",
+      "description": "Invoke one canonical platform operation by name, through the same policy, limit and op-handle path a named tool uses. Long-running operations return an opId immediately; tail or wait on it rather than blocking.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Canonical tool name or platform operation name."
+          },
+          "args": {
+            "type": "object",
+            "description": "Arguments, matching the described input schema."
+          }
+        },
+        "required": [
+          "name"
+        ]
+      }
+    }
+  ]
+}

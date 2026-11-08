@@ -1,0 +1,18 @@
+{
+  "incident": "2026-07-16-stale-readiness",
+  "accounts": 4,
+  "roots": 0,
+  "request_deadline_ms": 0,
+  "upstream_script": [
+    {
+      "match": "all",
+      "status": 429,
+      "retry_after_s": 2,
+      "body": "json_error"
+    }
+  ],
+  "expected_shape": {
+    "client_error_status": 429,
+    "note": "a 429 cools only the (account, family) bucket, never the account-level cooldown apparent_free reads, so /status reports apparent_free > 0 while every request for that family fails"
+  }
+}

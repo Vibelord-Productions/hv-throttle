@@ -1,0 +1,38 @@
+{
+  "_meta": {
+    "harness": "opencode",
+    "clientVersion": "1.2.27",
+    "capturedAt": "2026-08-14",
+    "method": "Drop-in plugin at $XDG_CONFIG_HOME/opencode/plugin/throttle-spike.ts (exported async fn returning { event } hook); 'opencode serve --port 4517 --hostname 127.0.0.1' under isolated XDG_CONFIG_HOME/XDG_DATA_HOME with OPENCODE_DISABLE_DEFAULT_PLUGINS=1; then POST /session?directory=<work> with {\"title\":\"throttle-sr0-spike\"}; plugin appended every bus event with type prefix 'session.' as JSONL. No provider auth configured, zero model requests.",
+    "redactions": [
+      "absolute scratch paths rewritten to /tmp/throttle-sr0-spike/* (capture-host worktree path embedded the retired pre-fork project identity; structure preserved)"
+    ]
+  },
+  "hookEnv": {
+    "TMUX": true,
+    "TMUX_PANE": true
+  },
+  "event": {
+    "type": "session.created",
+    "properties": {
+      "info": {
+        "id": "ses_ffeaa737cffeEfu7I1zYvLhy2P",
+        "slug": "jolly-cactus",
+        "version": "1.2.27",
+        "projectID": "global",
+        "directory": "/tmp/throttle-sr0-spike/opencode/work",
+        "title": "throttle-sr0-spike",
+        "time": {
+          "created": 1786728778883,
+          "updated": 1786728778883
+        }
+      }
+    }
+  },
+  "notes": {
+    "payloadShape": "session.created properties carry {info: SessionInfo} only; there is no separate top-level sessionID field at 1.2.27 - the id lives at properties.info.id",
+    "hookSignature": "plugin hook is called as hooks.event({event: {type, properties}}); Bus.subscribeAll drives it for every event",
+    "pluginInit": "plugin init observed a second time when the root TUI ('opencode --session <id>') bootstrapped its embedded server, confirming the same drop-in path loads for TUI runs",
+    "followUpEvent": "a session.updated event with identical info fired immediately after session.created"
+  }
+}

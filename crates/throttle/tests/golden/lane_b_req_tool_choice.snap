@@ -1,0 +1,5 @@
+any => {"type":"required"}
+tool => {"function":{"name":"pick"},"type":"function"}
+auto => "auto"
+none => "auto"
+absent => ABSENT

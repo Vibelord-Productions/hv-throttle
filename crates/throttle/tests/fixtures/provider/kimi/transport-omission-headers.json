@@ -1,0 +1,64 @@
+{
+  "provenance": {
+    "provider": "kimi",
+    "fidelity": "real-values",
+    "capture": "Header-NAME inventory of a measured 200 from POST /coding/v1/messages and GET /coding/v1/usages (2026-07-29): only these transport names, no anthropic-ratelimit-*, no x-ratelimit-*. Values not retained; placeholders marked transport.",
+    "captured_at": "2026-07-29"
+  },
+  "kind": "headers",
+  "gate": {
+    "now_ms": 1753800000000
+  },
+  "headers": [
+    {
+      "name": "date",
+      "value": "Tue, 29 Jul 2026 07:39:04 GMT",
+      "role": "transport"
+    },
+    {
+      "name": "content-type",
+      "value": "application/json",
+      "role": "transport"
+    },
+    {
+      "name": "server",
+      "value": "cloudflare",
+      "role": "transport"
+    },
+    {
+      "name": "set-cookie",
+      "value": "unretained",
+      "role": "transport"
+    },
+    {
+      "name": "vary",
+      "value": "Accept-Encoding",
+      "role": "transport"
+    },
+    {
+      "name": "x-trace-id",
+      "value": "unretained",
+      "role": "transport"
+    },
+    {
+      "name": "x-server-span-id",
+      "value": "unretained",
+      "role": "transport"
+    },
+    {
+      "name": "strict-transport-security",
+      "value": "max-age=31536000",
+      "role": "transport"
+    },
+    {
+      "name": "cf-cache-status",
+      "value": "DYNAMIC",
+      "role": "transport"
+    },
+    {
+      "name": "cf-ray",
+      "value": "unretained",
+      "role": "transport"
+    }
+  ]
+}

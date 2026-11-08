@@ -1,0 +1,18 @@
+{
+  "incident": "2026-07-16-paid-over-target",
+  "accounts": 1,
+  "roots": 0,
+  "overflow": {
+    "enabled": true,
+    "account": "api-overflow",
+    "daily_budget_usd": 100.0
+  },
+  "preload": {
+    "account": "api-overflow",
+    "day": "2026-07-16",
+    "api_cost_usd": 1109.0
+  },
+  "expected_shape": {
+    "note": "$1109 spend sits under yesterday's UTC day key; the gate reads only today_key() so rolled-day spend is invisible and a paid request is currently admitted despite a $100 budget"
+  }
+}

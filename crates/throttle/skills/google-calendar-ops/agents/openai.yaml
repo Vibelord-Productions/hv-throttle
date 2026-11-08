@@ -1,0 +1,4 @@
+interface:
+  display_name: "Google Calendar Operations"
+  short_description: "Read calendars, check free/busy and manage events through governed tools"
+  default_prompt: "Use $google-calendar-ops to check free/busy, read a window of events, or create, change or delete events through the throttle google__calendar_* tools, starting with google__status."

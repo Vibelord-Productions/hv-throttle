@@ -1,0 +1,9 @@
+{
+  "incident": "2026-07-16-restart",
+  "accounts": 1,
+  "roots": 0,
+  "harness": "daemon_lifecycle",
+  "expected_shape": {
+    "note": "restart-integrity shape: a SIGKILL/respawn cycle must restore the same build identity and persisted state dir. Exercised by tests/daemon_lifecycle.rs (real-binary spawn harness), NOT by the in-process incident_replay suite — recorded here so the corpus is complete and the restart evidence has a home."
+  }
+}

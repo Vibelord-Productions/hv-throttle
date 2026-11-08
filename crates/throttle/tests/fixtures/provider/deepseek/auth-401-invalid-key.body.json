@@ -1,0 +1,7 @@
+{
+  "error": {
+    "message": "Authentication Fails, Your api key: sk-shaped-not-captured is invalid",
+    "type": "authentication_error",
+    "code": "invalid_request_error"
+  }
+}

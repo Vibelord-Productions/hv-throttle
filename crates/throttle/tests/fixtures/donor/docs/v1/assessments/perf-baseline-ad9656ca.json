@@ -1,0 +1,753 @@
+{
+  "schema": "throttle-v1/perf-baseline@1",
+  "sha": "ad9656ca6356a05fcca46b6eafe58db0e8fe9667",
+  "recorded_at": "2026-08-16T01:25:50Z",
+  "host": {
+    "os": "Linux (Ubuntu, x86_64-unknown-linux-gnu)",
+    "kernel": "6.8.0-106-generic",
+    "cores": 64,
+    "glibc": "2.39",
+    "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+    "cargo": "cargo 1.97.1 (c980f4866 2026-06-30)",
+    "worktree": "/home/coder/bw-tools-worktrees/rc-phase1-integration",
+    "note": "toolchain identity from the promoted envelope-register provenance measured at 32d13d36 (whose register bytes are the ones committed at ad9656ca); the drive's own rustc -V / cargo -V receipts live in the step logs; measured HEAD confirmed by sha.txt in the log dir"
+  },
+  "status": {
+    "evidence_scope": "linux-shaped-loopback-debug-harness",
+    "real_cli_measured": false,
+    "release_binary_measured": false,
+    "qualifier_defects": ["DEF-265", "DEF-266", "DEF-273"]
+  },
+  "figures": [
+    {
+      "id": "char.serve_loop_tests_passed",
+      "value": 31,
+      "unit": "pass-count",
+      "source_run": "step1-char.log (sha256 789932f2…, provenance.log_digests): serve_loop_characterization 31 passed / 0 failed / 0 ignored",
+      "label": "measured",
+      "command": "cargo test --no-fail-fast --test serve_loop_characterization --test wire_dispatch_characterization --test proxy_anthropic_characterization --test characterization_codex --test compat_ingress_characterization --test forward_once_characterization --test state_durability_characterization",
+      "workload": "characterization pins on BASE_SHA; sibling suites in the same run also green (codex 12, compat ingress 3, forward-once 3, proxy-anthropic 7) — 71/71 total",
+      "prior": { "value": null, "source": "31 fn char_* present at ad9656ca (fn inventory, not a run receipt)", "note": "first frozen run figure; inventory and run agree" }
+    },
+    {
+      "id": "char.wire_dispatch_tests_passed",
+      "value": 19,
+      "unit": "pass-count",
+      "source_run": "step1-char.log (sha256 789932f2…): wire_dispatch_characterization 19 passed / 0 failed",
+      "label": "measured",
+      "command": "cargo test --no-fail-fast --test wire_dispatch_characterization",
+      "prior": { "value": null, "source": "suite green in nightly durable battery 31900143677 on 8df3f5e2", "note": "no committed numeric prior" }
+    },
+    {
+      "id": "char.durability_tests_passed",
+      "value": 6,
+      "unit": "pass-count",
+      "source_run": "step1-char.log (sha256 789932f2…): state_durability_characterization 6 passed / 0 failed",
+      "label": "measured",
+      "command": "cargo test --no-fail-fast --test state_durability_characterization",
+      "prior": { "value": null, "source": "suite green in nightly durable battery 31900143677 on 8df3f5e2", "note": "no committed numeric prior" }
+    },
+    {
+      "id": "parser.real_headers_tests_passed",
+      "value": 7,
+      "unit": "pass-count",
+      "source_run": "step2a-realheaders.log (sha256 cf2ab912…): 7 passed / 0 failed",
+      "label": "measured",
+      "command": "cargo test --features sqlite --test v2_calibration_real_headers",
+      "prior": { "value": null, "source": "suite exists because a fixture-more-capable-than-reality header set hid a dead calibrator for five phases (file header)", "note": "first frozen run figure" }
+    },
+    {
+      "id": "parser.incident_replays_passed",
+      "value": 8,
+      "unit": "pass-count",
+      "source_run": "step2b-incidents.log (sha256 5213ab1c…): 8 passed / 0 failed",
+      "label": "measured",
+      "command": "cargo test --test incident_replay",
+      "workload": "9 real 2026-07-16 incident fixture files (tests/fixtures/incidents/, present at ad9656ca); 8 replay tests over them",
+      "prior": { "value": null, "source": "9 fixtures at ad9656ca", "note": "first frozen run figure" }
+    },
+    {
+      "id": "unit.tests_passed",
+      "value": 2422,
+      "unit": "count",
+      "source_run": "step2c-unit.log (sha256 9f703f6e…): per-binary sum, 2 ignored",
+      "label": "measured",
+      "command": "cargo test --workspace --features sqlite --lib --bins --no-fail-fast",
+      "workload": "per-binary: root lib 1839 (+2 ignored), throttle bin 5, throttle_base 43, throttle_core 135, throttle_providers 70, throttle_review_loop 311, review_loop bin 19; self-respawned single-test child processes (1 passed; N filtered out) not double-counted",
+      "prior": { "value": 785, "source": "AGENTS.md §5.1, PR unit lane (~785)", "note": "approximate prior; the PR lane runs a subset" }
+    },
+    {
+      "id": "money.conservation_suites_passed",
+      "value": 92,
+      "unit": "pass-count",
+      "source_run": "step3a-money.log (37241c3e…), step3a-money-sqlite.log (90309dec…), step3a2-nosqlite.log (326fb275…), step3b-heavy-durable.log (e99e55f0…), step3c-reserved-svc.log (e0885a4e…), step3d-reserved-mon.log (f9d02802…): 92/92 across 10 suite runs",
+      "label": "measured",
+      "command": "cargo test --no-fail-fast --test reserve_never_oversubscribes_proptest --test reserve_single_account_budget --test no_cross_provider_spill_proptest --test v2_three_ledgers_nonfungible && cargo test --features sqlite --test reserve_never_oversubscribes_proptest --test reserve_single_account_budget --test v2_three_ledgers_nonfungible && cargo test --test reserved_capacity_no_sqlite_v1 && cargo test --features sqlite,heavy --test integration --test reserved_capacity_daemon_v1 && cargo test --features sqlite,monitor --test reserved_capacity_monitor_v1 --test reserved_capacity_proxy_v1 && cargo test --features sqlite --test reserved_capacity_service_v1",
+      "suites": {
+        "no_cross_provider_spill_proptest (default)": "1/1",
+        "reserve_never_oversubscribes_proptest (default)": "0 tests — sqlite-gated cohort compiles out",
+        "reserve_single_account_budget (default)": "0 tests — sqlite-gated cohort compiles out",
+        "v2_three_ledgers_nonfungible (default)": "0 tests — sqlite-gated cohort compiles out",
+        "reserve_never_oversubscribes_proptest (sqlite)": "4/4",
+        "reserve_single_account_budget (sqlite)": "3/3",
+        "v2_three_ledgers_nonfungible (sqlite)": "14/14",
+        "reserved_capacity_no_sqlite_v1 (no sqlite)": "1/1",
+        "integration (sqlite,heavy)": "45/45",
+        "reserved_capacity_daemon_v1 (sqlite,heavy)": "3/3",
+        "reserved_capacity_service_v1 (sqlite)": "9/9",
+        "reserved_capacity_monitor_v1 (sqlite,monitor)": "1/1",
+        "reserved_capacity_proxy_v1 (sqlite,monitor)": "11/11"
+      },
+      "note": "HONEST: on default features the three sqlite-gated money suites run 0 tests; the default-tier run proves only no_cross_provider_spill_proptest (1/1); the sqlite re-run carries the other three",
+      "prior": { "value": null, "source": "durable heavy cohort green in nightly 31900143677 on 8df3f5e2", "note": "no committed numeric prior — first frozen figure" }
+    },
+    {
+      "id": "money.shadow_scenario_conservation_gate",
+      "value": 1,
+      "unit": "pass-count",
+      "source_run": "shadow-battery.yml run 31918599173 on ad9656ca — conclusion success; gate_scenario_accounting_reconciles ... ok in the run log (six sibling scenario gates also ok)",
+      "label": "measured",
+      "command": "workflow_dispatch shadow-battery.yml @ ad9656ca (gate_scenario_accounting_reconciles in v2_scenario_gates; sqlite,heavy shadow cohort — never run locally, tiered-authority rule)",
+      "note": "gate_scenario_* suite ran green locally 8/8 during the DEF-575 verification (local-verification receipt, not the freeze receipt); the CI run is authoritative",
+      "prior": { "value": null, "source": "shadow battery 31900125479 green on 8df3f5e2", "note": "no committed numeric prior" }
+    },
+    {
+      "id": "attach.doctor_readiness_status",
+      "value": 6,
+      "unit": "pass-count",
+      "source_run": "step4-attachment.log (sha256 19439369…): 6 passed / 0 failed — green 6/6",
+      "label": "measured",
+      "command": "cargo test --features sqlite,heavy --test v2_p7_doctor_readiness",
+      "note": "R-015 (DEF-534/539/540/541) qualifier kept: rows open; the historical red set (nightly 31608327408) did not reproduce at this tree; any residual fix stays owned by R-015 / 0.3.2",
+      "prior": { "value": null, "source": "nightly 31608327408 reds (historical R-015 set); local GREEN at 208d8478", "note": "status figure, not a latency figure" }
+    },
+    {
+      "id": "resume.argv_pins_passed",
+      "value": 9,
+      "unit": "pass-count",
+      "source_run": "step5-sessionargv.log (sha256 9e6fa69a…): 9 passed / 0 failed",
+      "label": "measured",
+      "command": "cargo test --features sqlite --test context_cli",
+      "prior": { "value": null, "source": "literal argv vector pinned in tests/fixtures/context/opencode/resume-attach.json", "note": "first frozen run figure" }
+    },
+    {
+      "id": "serve.i_p50_ms",
+      "value": 5693,
+      "unit": "ms",
+      "source_run": "step6-load.log (sha256 4b106d81…): interactive latency ms: p50=5693 p95=39803 p99=39853 (n=21, errors=0)",
+      "label": "measured",
+      "command": "cargo test --test load_harness -- --ignored --nocapture",
+      "workload": "load_harness interactive cohort, default LOAD_HARNESS_SECS (20 s injection, 6 s warmup, 65.3 s full-drain window), shaped loopback; the optional 1800 s soak was not run — quick-gate operating point, mid-AIMD-ramp",
+      "prior": { "value": null, "source": "docs/evidence/decision-envelopes.json @ ad9656ca (b9ac4a00…, source 32d13d36): nearest committed comparator, different harness — steady p50/p95/p99 12,889/36,766/43,813 ms, ok=130, client_errors=0", "note": "no committed prior for the load_harness cohorts — first frozen figure" }
+    },
+    {
+      "id": "serve.i_p95_ms",
+      "value": 39803,
+      "unit": "ms",
+      "source_run": "step6-load.log (sha256 4b106d81…): interactive p95 (n=21)",
+      "label": "measured",
+      "command": "cargo test --test load_harness -- --ignored --nocapture",
+      "workload": "load_harness interactive cohort, default LOAD_HARNESS_SECS (65.3 s full-drain window)",
+      "prior": { "value": null, "source": "docs/evidence/decision-envelopes.json @ ad9656ca (b9ac4a00…, source 32d13d36): nearest committed comparator, different harness", "note": "first frozen figure" }
+    },
+    {
+      "id": "serve.i_p99_ms",
+      "value": 39853,
+      "unit": "ms",
+      "source_run": "step6-load.log (sha256 4b106d81…): interactive p99 (n=21)",
+      "label": "measured",
+      "command": "cargo test --test load_harness -- --ignored --nocapture",
+      "workload": "load_harness interactive cohort, default LOAD_HARNESS_SECS (65.3 s full-drain window)",
+      "prior": { "value": null, "source": "docs/evidence/decision-envelopes.json @ ad9656ca (b9ac4a00…, source 32d13d36): nearest committed comparator, different harness", "note": "first frozen figure" }
+    },
+    {
+      "id": "serve.i_errors",
+      "value": 0,
+      "unit": "count",
+      "source_run": "step6-load.log (sha256 4b106d81…): interactive errors=0 (n=21)",
+      "label": "measured",
+      "command": "cargo test --test load_harness -- --ignored --nocapture",
+      "workload": "load_harness interactive cohort; goodput gate: must be 0 at target load — holds",
+      "prior": { "value": 0, "source": "register comparator client_errors=0 (b9ac4a00… @ ad9656ca)", "note": "different harness" }
+    },
+    {
+      "id": "serve.s_p50_ms",
+      "value": 40916,
+      "unit": "ms",
+      "source_run": "step6-load.log (sha256 4b106d81…): swarm latency ms: p50=40916 p95=48116 (n=24, errors=0)",
+      "label": "measured",
+      "command": "cargo test --test load_harness -- --ignored --nocapture",
+      "workload": "load_harness swarm cohort, default LOAD_HARNESS_SECS",
+      "prior": { "value": null, "source": "—", "note": "first frozen figure" }
+    },
+    {
+      "id": "serve.s_p95_ms",
+      "value": 48116,
+      "unit": "ms",
+      "source_run": "step6-load.log (sha256 4b106d81…): swarm p95 (n=24)",
+      "label": "measured",
+      "command": "cargo test --test load_harness -- --ignored --nocapture",
+      "workload": "load_harness swarm cohort; fair-share invariant i_p95 < s_p95: 39,803 < 48,116 — holds",
+      "prior": { "value": null, "source": "—", "note": "first frozen figure" }
+    },
+    {
+      "id": "serve.throughput_rps",
+      "value": 4.4,
+      "unit": "req/s",
+      "source_run": "step6-load.log (sha256 4b106d81…): requests: completed=114 errors=0 throughput=4.4 req/s upstream_max_concurrent=8",
+      "label": "measured",
+      "command": "cargo test --test load_harness -- --ignored --nocapture",
+      "workload": "load_harness, default LOAD_HARNESS_SECS (65.3 s full-drain window)",
+      "prior": { "value": null, "source": "—", "note": "first frozen figure" }
+    },
+    {
+      "id": "serve.upstream_429s",
+      "value": 16,
+      "unit": "count",
+      "source_run": "step6-load.log (sha256 4b106d81…): upstream: ok=114 throttled(429)=16",
+      "label": "measured",
+      "command": "cargo test --test load_harness -- --ignored --nocapture",
+      "workload": "loopback-fixture-shaped upstream throttles",
+      "prior": { "value": null, "source": "—", "note": "first frozen figure" }
+    },
+    {
+      "id": "serve.rss_warm_mb",
+      "value": 33,
+      "unit": "MB",
+      "source_run": "step6-load.log (sha256 4b106d81…): memory: rss_warm=33MB rss_end=34MB growth=0.6MB",
+      "label": "measured",
+      "command": "cargo test --test load_harness -- --ignored --nocapture",
+      "prior": { "value": null, "source": "RSS plateaus, not leaks: table-size-proportional plateau (~1.95GB@10.6k rows, ~14GB@129k) — memory ledger, different workload", "note": "first frozen load_harness figure" }
+    },
+    {
+      "id": "serve.rss_end_mb",
+      "value": 34,
+      "unit": "MB",
+      "source_run": "step6-load.log (sha256 4b106d81…): rss_end=34MB",
+      "label": "measured",
+      "command": "cargo test --test load_harness -- --ignored --nocapture",
+      "prior": { "value": null, "source": "—", "note": "first frozen figure" }
+    },
+    {
+      "id": "serve.rss_growth_mb",
+      "value": 0.6,
+      "unit": "MB",
+      "source_run": "step6-load.log (sha256 4b106d81…): growth=0.6MB",
+      "label": "measured",
+      "command": "cargo test --test load_harness -- --ignored --nocapture",
+      "prior": { "value": null, "source": "—", "note": "first frozen figure" }
+    },
+    {
+      "id": "serve.write_rate_per_s",
+      "value": 3.4,
+      "unit": "writes/s",
+      "source_run": "step6-load.log (sha256 4b106d81…): state-store: physical_writes=220 over 65.3s => 3.4 writes/s",
+      "label": "measured",
+      "command": "cargo test --test load_harness -- --ignored --nocapture",
+      "workload": "invariant: ≤10 writes/s — holds",
+      "prior": { "value": null, "source": "—", "note": "first frozen figure" }
+    },
+    {
+      "id": "serve.write_amp_per_req",
+      "value": 1.9298,
+      "unit": "writes/req",
+      "source_run": "step6-load.log (sha256 4b106d81…): 1.9298 writes/req",
+      "label": "measured",
+      "command": "cargo test --test load_harness -- --ignored --nocapture",
+      "prior": { "value": null, "source": "—", "note": "first frozen figure" }
+    },
+    {
+      "id": "serve.account_spread_under_load",
+      "value": null,
+      "unit": "",
+      "source_run": "",
+      "label": "omitted",
+      "gap_owner": "DL4 (harness build); 0.3.1/R-006 production comparison (operator-gated)",
+      "note": "G2: the 9-account load_harness fixture exists but per-account served-count reporting does not",
+      "prior": { "value": null, "source": "—", "note": "no harness" }
+    },
+    {
+      "id": "route.acquire_dispatch_p99",
+      "value": 10,
+      "unit": "ms-bound-held",
+      "source_run": "step7-p99.log (sha256 c068feb9…): acquire_dispatch_p99_under_10ms ... ok (3.66 s suite wall)",
+      "label": "measured",
+      "command": "bash scripts/verify.sh p99  # = cargo test --features sqlite --test ledger_dispatch_p99 -- --ignored",
+      "note": "the lane asserts p99 < 10 ms and prints no numeric; the figure is the held bound",
+      "prior": { "value": null, "source": "lane green in CI; no committed numeric prior", "note": "first frozen figure" }
+    },
+    {
+      "id": "route.decision_step_bound",
+      "value": null,
+      "unit": "",
+      "source_run": "",
+      "label": "omitted",
+      "gap_owner": "DL4",
+      "note": "G6: design-§8 query-VM step/instruction bound on the decision path not landed; only wall-time p99 exists",
+      "prior": { "value": null, "source": "—", "note": "no harness" }
+    },
+    {
+      "id": "monitor.snapshot_cold_build_ms",
+      "value": 830.4,
+      "unit": "ms",
+      "source_run": "step8-monitor-cost.log (sha256 68d33a26…): cold build: 830.4 ms",
+      "label": "measured",
+      "command": "cargo test --features sqlite --test v2_monitor_snapshot_cost -- --ignored --nocapture",
+      "workload": "DEF-576 production-shaped census (#150): 61,855 pending intents / 9,321 goal conditions / 4,660 controller actions / 67,520 settlements / 62,853 reservations / 3 receipts",
+      "prior": { "value": 12009, "source": "docs/plans/reconciler-performance-and-continuity-2026-08-12.md §2.2 (523,215 observation rows, pre-DEF-576 census); register item 3", "note": "prior measured on a different 523k-row census — not row-for-row comparable; 0.3 compares against this frozen census" }
+    },
+    {
+      "id": "monitor.snapshot_warm_build_ms",
+      "value": 825.6,
+      "unit": "ms",
+      "source_run": "step8-monitor-cost.log (sha256 68d33a26…): warm build: 825.6 ms",
+      "label": "measured",
+      "command": "cargo test --features sqlite --test v2_monitor_snapshot_cost -- --ignored --nocapture",
+      "workload": "same DEF-576 production-shaped census",
+      "prior": { "value": 28, "source": "docs/plans/reconciler-performance-and-continuity-2026-08-12.md §2.2; against a 15-s client timeout", "note": "prior measured on the different 523k-row census — not row-for-row comparable" }
+    },
+    {
+      "id": "monitor.snapshot_serialize_ms",
+      "value": 10.0,
+      "unit": "ms",
+      "source_run": "step8-monitor-cost.log (sha256 68d33a26…): serialize: 10.0 ms",
+      "label": "measured",
+      "command": "cargo test --features sqlite --test v2_monitor_snapshot_cost -- --ignored --nocapture",
+      "prior": { "value": null, "source": "—", "note": "first frozen figure" }
+    },
+    {
+      "id": "monitor.body_bytes_total",
+      "value": 176547,
+      "unit": "bytes",
+      "source_run": "step8-monitor-cost.log (sha256 68d33a26…): reconciler body 176547 bytes (/goals 80000 for 500 of 9321; /work 94943 for 500 of 61855; /value_receipts 94; /budgets 217; /fable 95; /events 2)",
+      "label": "measured",
+      "command": "cargo test --features sqlite --test v2_monitor_snapshot_cost -- --ignored --nocapture",
+      "note": "legacy-vs-slim comparison line (same fixture): legacy body ≈ 13,184,278 bytes vs slim 176,547 bytes; legacy panel reads 2,951.5 ms vs warm build 825.6 ms",
+      "prior": { "value": null, "source": "slim-panel contract asserted in the probe", "note": "first frozen numeric figure" }
+    },
+    {
+      "id": "residency.rss_trajectory_per_10k_rows",
+      "value": "+585,688 KB RSS over 360k processed rows ≈ 16,269 KB per 10k rows; delta identical to the KB at MALLOC_ARENA_MAX unset/2/1",
+      "unit": "KB-per-10k-rows",
+      "source_run": "step9-residency-default.log (b846aeaf…), step9-residency-arena2.log (7695c562…), step9-residency-arena1.log (bb25b226…): stage-1 parse trajectory; identical shapes across the three arena settings",
+      "label": "measured",
+      "command": "MALLOC_ARENA_MAX={unset|2|1} THROTTLE_RESIDENCY_DB=/tmp/claude-1000/-home-coder-bw-tools/27141854-1afe-478a-8a82-60edbdda2f50/scratchpad/ledger-snapshot/work/ledger.sqlite cargo test --features sqlite --test residency_probe -- --ignored --nocapture --test-threads=1",
+      "workload": "passive production-ledger snapshot (2.4 GB, copied 2026-08-15T22:22Z, production mtimes unchanged, last written 2026-08-14): raw read 362,145 payload rows / 796,672,301 bytes in 1,795/1,820/1,300 ms (arena default/2/1), rss_after_raw_read 806,856/807,228/807,120 KB; parse DONE retained=337,707 in 27,335/27,036/27,465 ms, ~4,182–4,184 B RSS per retained row, 1.8x amplification vs payload; stage-2 rss_before_reconciler 796,228/796,596/796,488 KB (mean 796,437)",
+      "series": [
+        { "rows_processed": 0, "rss_kb": 806856, "note": "after raw read, arena default" },
+        { "rows_processed": 10000, "rss_kb": 824700 },
+        { "rows_processed": 50000, "rss_kb": 886480 },
+        { "rows_processed": 100000, "rss_kb": 965228 },
+        { "rows_processed": 150000, "rss_kb": 1045296 },
+        { "rows_processed": 200000, "rss_kb": 1132404 },
+        { "rows_processed": 250000, "rss_kb": 1209792 },
+        { "rows_processed": 300000, "rss_kb": 1295144 },
+        { "rows_processed": 350000, "rss_kb": 1378544 },
+        { "rows_processed": 360000, "rss_kb": 1392544, "note": "arena 2: 1,392,916; arena 1: 1,392,808; mean 1,392,756" }
+      ],
+      "prior": { "value": null, "source": "25–54 KB RSS per ~1.2 KB observation row (~45×) — probe header (H2)", "note": "different probe stage; not directly comparable" }
+    },
+    {
+      "id": "residency.steady_tick_ms",
+      "value": null,
+      "unit": "ms",
+      "source_run": "step9-residency-{default,arena2,arena1}.log: recompute #1 refused, second (cursored O(new)) recompute unreachable",
+      "label": "omitted",
+      "gap_owner": "operator (DEF-003 adoption gate)",
+      "note": "fold refused by DESIGN, not by accident: the production snapshot carries pre-adoption legacy-unclaimed quota domains and the reconciler fold refuses with DomainNamespaceCollision { claimed_by: \"<legacy-unclaimed>\", … }; namespace adoption is operator-gated per DEF-003; all three arena runs refused identically (rc=101)",
+      "prior": { "value": null, "source": "second recompute; cursored O(new)", "note": "first freeze attempt; no figure until the operator adopts the namespace" }
+    },
+    {
+      "id": "cpu.serve_pct",
+      "value": 23.4,
+      "unit": "pct",
+      "source_run": "step6-cpu-samples.log (sha256 91e7dca3…): manual ps (pid/%cpu/rss/comm) sampling at ~2 s cadence during the S6 window; peak %cpu of the in-process load_harness test binary over 31 samples",
+      "label": "inferred",
+      "note": "G4: no CPU harness exists; peak-of-samples of the whole test process (hosts both harness and served app); sampling method inferred, not a harnessed figure",
+      "prior": { "value": null, "source": "—", "note": "first sampled figure" }
+    },
+    {
+      "id": "cpu.tick_pct",
+      "value": null,
+      "unit": "pct",
+      "source_run": "step6-cpu-samples.log (sha256 91e7dca3…): whole-process %cpu only",
+      "label": "omitted",
+      "gap_owner": "0.3.5 item 4 (G4 CPU harness)",
+      "note": "the sampler records whole-process %cpu; the in-process harness exposes no isolated tick thread/process to sample — no tick figure exists at this freeze",
+      "prior": { "value": null, "source": "—", "note": "no harness" }
+    },
+    {
+      "id": "p7.nine_shape_lane_secs",
+      "value": 346.19,
+      "unit": "s",
+      "source_run": "shadow-battery run 31918599173 on ad9656ca, load-phase7 job log: v2_load_shapes test result: ok. 9 passed ... finished in 346.19s",
+      "label": "measured",
+      "command": "workflow_dispatch shadow-battery.yml @ ad9656ca (= verify.sh phase7-ignored lane: v2_load_shapes -- --ignored, --test-threads=1)",
+      "prior": { "value": 360.28, "source": "serialized on quiet-host source 1ac950e5 (DEF-551, performance plan §P1.10)" }
+    },
+    {
+      "id": "p7.gc_growth_gate",
+      "value": 1,
+      "unit": "pass-count",
+      "source_run": "shadow-battery run 31918599173, load-phase7 job log: gate_a6_incident_window_growth_bounded_with_gc_ran_and_deleted ... ok (suite wall 305.17 s)",
+      "label": "measured",
+      "command": "workflow_dispatch shadow-battery.yml @ ad9656ca (v2_p7_gc_envelopes gate_a6_incident_window_growth_bounded)",
+      "prior": { "value": null, "source": "shadow battery 31900125479 green on 8df3f5e2" }
+    },
+    {
+      "id": "p7.equality_gates",
+      "value": 3,
+      "unit": "pass-count",
+      "source_run": "shadow-battery run 31918599173, load-phase7 job log: v2_equality_under_load 3 passed (incl. gate_equality_survives_kill9_restart) finished in 130.97s",
+      "label": "measured",
+      "command": "workflow_dispatch shadow-battery.yml @ ad9656ca (v2_equality_under_load, 3 gates incl. kill9 restart)",
+      "prior": { "value": null, "source": "shadow battery 31900125479 green on 8df3f5e2" }
+    },
+    {
+      "id": "p7.restart_behavior_pinned",
+      "value": "pass",
+      "unit": "verdict",
+      "source_run": "shadow-battery run 31918599173: gate_equality_survives_kill9_restart ... ok and shape_restart_under_load_survives_kill9_with_ttl_takeover_and_restores_state ... ok",
+      "label": "measured",
+      "command": "workflow_dispatch shadow-battery.yml @ ad9656ca (restored superset)",
+      "prior": { "value": null, "source": "shadow battery 31900125479 green on 8df3f5e2" }
+    },
+    {
+      "id": "p7.restart_catchup_duration",
+      "value": null,
+      "unit": "",
+      "source_run": "",
+      "label": "omitted",
+      "gap_owner": "DL4",
+      "note": "G5: restart behavior is pinned (restored superset); catch-up duration/watermark timing has no harness (design §8 restart catch-up bounded by suffix)",
+      "prior": { "value": null, "source": "—", "note": "no harness" }
+    },
+    {
+      "id": "latency.event_to_decision_p99",
+      "value": null,
+      "unit": "",
+      "source_run": "",
+      "label": "omitted",
+      "gap_owner": "DL4",
+      "note": "G1: event-to-decision latency p99 under frozen Phase-7 shapes has no harness (durable-legacy plan Wave DL4; design §8)",
+      "prior": { "value": null, "source": "—", "note": "no harness" }
+    },
+    {
+      "id": "shadow.none_parity_gates_passed",
+      "value": 5,
+      "unit": "pass-count",
+      "source_run": "step11-reconciler-mode.log (sha256 a4dc1e35…): 5 passed / 0 failed",
+      "label": "measured",
+      "command": "cargo test --features sqlite,heavy --test v2_reconciler_mode",
+      "prior": { "value": null, "source": "--reconciler none serves, hosts no plane components, per-request status parity none-vs-shadow", "note": "first frozen run figure" }
+    },
+    {
+      "id": "shadow.none_vs_shadow_perf_delta",
+      "value": null,
+      "unit": "",
+      "source_run": "",
+      "label": "omitted",
+      "gap_owner": "0.3.5 item 4 (G3)",
+      "prior": { "value": null, "source": "—", "note": "no timed A/B harness exists; v2_reconciler_mode proves status parity only. Production is parked at none." }
+    },
+    {
+      "id": "envelope.first_token_p95_ms",
+      "value": 36765,
+      "unit": "ms",
+      "source_run": "scripts/measure-decision-envelopes.sh run at 32d13d36; register sha256 b9ac4a00…",
+      "label": "measured",
+      "command": "bash scripts/measure-decision-envelopes.sh",
+      "workload": "W6 shaped-loopback fixture, LOAD_HARNESS_SECS=120; steady total-latency p50/p95/p99 12,889/36,766/43,813 ms, ok=130, client_errors=0",
+      "prior": { "value": 38251, "source": "docs/evidence/decision-envelopes.json @ 6a8b94a5 (throttle-v2/envelopes@4, source cff8557d, recorded 2026-08-15T21:17:55Z, sha256 a31ade9b…)" }
+    },
+    {
+      "id": "envelope.queue_p95_ms",
+      "value": 36760,
+      "unit": "ms",
+      "source_run": "scripts/measure-decision-envelopes.sh run at 32d13d36; register sha256 b9ac4a00…",
+      "label": "measured",
+      "command": "bash scripts/measure-decision-envelopes.sh",
+      "prior": { "value": 38246, "source": "docs/evidence/decision-envelopes.json @ 6a8b94a5 (source cff8557d, sha256 a31ade9b…)" }
+    },
+    {
+      "id": "envelope.attempt_conservation",
+      "value": "27 <= 35 over 61182 ms (holds; no-cooldown comparator 260)",
+      "unit": "attempts/window",
+      "source_run": "scripts/measure-decision-envelopes.sh run at 32d13d36; register sha256 b9ac4a00…",
+      "label": "measured",
+      "command": "bash scripts/measure-decision-envelopes.sh",
+      "prior": { "value": "26 <= 35 over 61426 ms (holds; comparator 260)", "source": "docs/evidence/decision-envelopes.json @ 6a8b94a5 (source cff8557d, sha256 a31ade9b…)" }
+    },
+    {
+      "id": "envelope.full_drain_conservation",
+      "value": "31 attempts = 31 emissions, 13 client terminals, 91141 ms window",
+      "unit": "attempts=emissions",
+      "source_run": "scripts/measure-decision-envelopes.sh run at 32d13d36; register sha256 b9ac4a00…",
+      "label": "measured",
+      "command": "bash scripts/measure-decision-envelopes.sh",
+      "prior": { "value": "31 = 31, 13 terminals, 91187 ms", "source": "docs/evidence/decision-envelopes.json @ 6a8b94a5 (source cff8557d, sha256 a31ade9b…)" }
+    },
+    {
+      "id": "envelope.retry_after_upstream_ms",
+      "value": 3000,
+      "unit": "ms",
+      "source_run": "scripts/measure-decision-envelopes.sh run at 32d13d36; register sha256 b9ac4a00…",
+      "label": "measured",
+      "command": "bash scripts/measure-decision-envelopes.sh",
+      "note": "register d3_retry_after.measured_upstream_retry_after_ms",
+      "prior": { "value": 3000, "source": "docs/evidence/decision-envelopes.json @ 6a8b94a5 (source cff8557d, sha256 a31ade9b…)" }
+    },
+    {
+      "id": "envelope.retry_after_client_ms",
+      "value": 5000,
+      "unit": "ms",
+      "source_run": "scripts/measure-decision-envelopes.sh run at 32d13d36; register sha256 b9ac4a00…",
+      "label": "measured",
+      "command": "bash scripts/measure-decision-envelopes.sh",
+      "note": "register d3_retry_after.measured_client_retry_after_ms; all 13 client 429s carried Retry-After",
+      "prior": { "value": 5000, "source": "docs/evidence/decision-envelopes.json @ 6a8b94a5 (source cff8557d, sha256 a31ade9b…)" }
+    },
+    {
+      "id": "envelope.artifact_identity",
+      "value": "19613 B, sha256 b9ac4a005c7d282057b3364f6f16db2c8936de08da191e358fa75fab0efc1690, source 32d13d367f154e78af26fab73fa08bf6afb577d3, recorded 2026-08-16T00:14:32Z, throttle-v2/envelopes@4, promoted",
+      "unit": "id",
+      "source_run": "scripts/measure-decision-envelopes.sh run at 32d13d36; register sha256 b9ac4a00…; identical bytes verified on disk at ad9656ca (docs/evidence/decision-envelopes.json: 19,613 B, sha256 matches)",
+      "label": "measured",
+      "command": "bash scripts/measure-decision-envelopes.sh",
+      "note": "subject 39c185f7813b0b4f9d35f0fba076789d6ed896e9, harness 95e3ff2b, profile e25e849f, equal executable endpoints 177c94ed4a0783eb; promoted via PR #149; register item 1: the 0.3 non-regression floor",
+      "prior": { "value": "19614 B, a31ade9bd279de68d7058524d276ed4adc08a4173c1ffef53c7adad43eda1e11, source cff8557d, 2026-08-15T21:17:55Z", "source": "docs/evidence/decision-envelopes.json @ 6a8b94a5; 28,000-ms guidance defaults set by the PR #99 28,947/28,942 measurement (register item 1)" }
+    },
+    {
+      "id": "tier.nightly_run_id",
+      "value": "31918598134",
+      "unit": "id",
+      "source_run": "GitHub Actions nightly.yml run 31918598134 dispatched on ad9656ca — behavioral lanes all green (quality/default/sqlite/heavy/p99/review-loop); static-gates red SOLELY on the governance-ledger fingerprint (non-behavioral; cause: the #150 bump was computed in a worktree carrying then-untracked baseline drafts — the fingerprint includes untracked files; cure: this artifact's own commit tracks those files and re-bumps)",
+      "label": "measured",
+      "command": "workflow_dispatch nightly.yml @ ad9656ca",
+      "prior": { "value": "31900143677", "source": "0.2-D precedent on 8df3f5e2" }
+    },
+    {
+      "id": "tier.shadow_battery_run_id",
+      "value": "31918599173",
+      "unit": "id",
+      "source_run": "GitHub Actions shadow-battery.yml run 31918599173 dispatched on ad9656ca — conclusion success",
+      "label": "measured",
+      "command": "workflow_dispatch shadow-battery.yml @ ad9656ca",
+      "prior": { "value": "31900125479", "source": "0.2-D precedent on 8df3f5e2" }
+    },
+    {
+      "id": "tier.sqlite_secs",
+      "value": 618,
+      "unit": "s",
+      "source_run": "nightly run 31918598134 sqlite-tier job wall 01:01:06Z→01:11:24Z (nightly-jobs.txt in the log dir); job wall includes runner setup/cache/build",
+      "label": "measured",
+      "command": "workflow_dispatch nightly.yml @ ad9656ca",
+      "prior": { "value": 1008, "source": "nightly 31087971825, 2026-08-06 — six daemon-spawning suites 77% (v2_scenario_gates 262 s, shadow_recorder_replay 235 s, v2_phase7_exit_acceptance 110 s, integration 99 s, v2_reconciler_mode 67 s, shadow_scheduler_host 64 s); dated", "note": "not row-for-row comparable: the #142 battery split moved the shadow-reconciler proving suites into the shadow battery" }
+    },
+    {
+      "id": "tier.per_suite_secs",
+      "value": "nightly job walls: sqlite-tier 618 s, quality 361 s, static-gates 352 s, default-tier 327 s, heavy-tier 280 s, load-p99 150 s, review-loop 141 s; shadow battery: load-phase7 939 s, shadow-heavy 1,005 s (job wall includes runner setup/cache/build)",
+      "unit": "s",
+      "source_run": "runs 31918598134 / 31918599173 job timestamps (nightly-jobs.txt / shadow-jobs.txt in the log dir); per-suite walls from the run logs",
+      "label": "measured",
+      "command": "workflow_dispatch nightly.yml + shadow-battery.yml @ ad9656ca",
+      "series": [
+        { "job": "nightly/sqlite-tier", "secs": 618, "biggest_suites": "root unit lib 57.58 s; v2_fable_waterfall 25.99 s; incident_replay 16.10 s; shadow_recorder_rotation 13.58 s" },
+        { "job": "nightly/quality", "secs": 361 },
+        { "job": "nightly/static-gates", "secs": 352 },
+        { "job": "nightly/default-tier", "secs": 327 },
+        { "job": "nightly/heavy-tier", "secs": 280 },
+        { "job": "nightly/load-p99", "secs": 150 },
+        { "job": "nightly/review-loop", "secs": 141 },
+        { "job": "shadow/load-phase7", "secs": 939, "biggest_suites": "v2_load_shapes 346.19 s; v2_p7_gc_envelopes 305.17 s; v2_equality_under_load 130.97 s" },
+        { "job": "shadow/shadow-heavy", "secs": 1005 }
+      ],
+      "prior": { "value": null, "source": "nightly 31087971825 breakdown (2026-08-06) is the dated comparator", "note": "first frozen per-suite table on this SHA" }
+    },
+    {
+      "id": "prod.codex_local_429s_2026_08_15",
+      "value": 424,
+      "unit": "count",
+      "source_run": "proxy.log.2026-08-15 via defect-ledger DEF-565/566 rows + docs/design/honest-capacity-and-affinity-yield.md §2",
+      "label": "measured",
+      "carried_forward": true,
+      "command": "production log analysis of proxy.log.2026-08-15 (DEF-565/566 investigation; production v0.6.34, 00:00–13:30 UTC)",
+      "note": "413 concentrated 04:00–06:00; codex successes 05:00–06:00 = 0",
+      "prior": { "value": null, "source": "—", "note": "baseline itself; 0.3.1 R-006 compares against it" }
+    },
+    {
+      "id": "prod.upstream_429s_2026_08_15",
+      "value": 0,
+      "unit": "count",
+      "source_run": "proxy.log.2026-08-15 via defect-ledger DEF-565/566 rows + docs/design/honest-capacity-and-affinity-yield.md §2",
+      "label": "measured",
+      "carried_forward": true,
+      "command": "production log analysis of proxy.log.2026-08-15 (DEF-565/566 investigation)",
+      "note": "zero upstream OpenAI 429s; exactly one upstream non-2xx (a 400) all day",
+      "prior": { "value": null, "source": "—", "note": "baseline itself; 0.3.1 R-006 compares against it" }
+    },
+    {
+      "id": "prod.codex_zero_request_accounts_2026_08_15",
+      "value": "5 of 11",
+      "unit": "count",
+      "source_run": "proxy.log.2026-08-15 via defect-ledger DEF-565/566 rows + docs/design/honest-capacity-and-affinity-yield.md §2",
+      "label": "measured",
+      "carried_forward": true,
+      "command": "production log analysis of proxy.log.2026-08-15 (DEF-565/566 investigation)",
+      "note": "codex subscription accounts at zero requests",
+      "prior": { "value": null, "source": "—", "note": "baseline itself; 0.3.1 R-006 compares against it" }
+    },
+    {
+      "id": "prod.codex_top2_share_2026_08_15",
+      "value": "~74% of ~25.1k codex 200s across two accounts",
+      "unit": "pct",
+      "source_run": "proxy.log.2026-08-15 via defect-ledger DEF-565/566 rows + docs/design/honest-capacity-and-affinity-yield.md §2",
+      "label": "measured",
+      "carried_forward": true,
+      "command": "production log analysis of proxy.log.2026-08-15 (DEF-565/566 investigation)",
+      "prior": { "value": null, "source": "—", "note": "baseline itself; 0.3.1 R-006 compares against it" }
+    },
+    {
+      "id": "prod.session_single_account_share_2026_08_15",
+      "value": "93–99% single-account across the four busiest sessions",
+      "unit": "pct",
+      "source_run": "proxy.log.2026-08-15 via defect-ledger DEF-565/566 rows + docs/design/honest-capacity-and-affinity-yield.md §2",
+      "label": "measured",
+      "carried_forward": true,
+      "command": "production log analysis of proxy.log.2026-08-15 (DEF-565/566 investigation)",
+      "prior": { "value": null, "source": "—", "note": "baseline itself; 0.3.1 R-006 compares against it" }
+    },
+    {
+      "id": "obs.terminal_observations_2026_08_12",
+      "value": "5554 attempted = 859 persisted + 4695 byte-cap drops",
+      "unit": "count",
+      "source_run": "performance plan §2.4/§2.5 (docs/plans/reconciler-performance-and-continuity-2026-08-12.md); register item 3",
+      "label": "measured",
+      "carried_forward": true,
+      "command": "production observation-loss counter inspection, 2026-08-12 ~11:59 UTC (DEF-537 investigation)",
+      "note": "67,060,591 / 67,108,864 permit bytes retained",
+      "prior": { "value": null, "source": "—", "note": "baseline for R-022/R-024/R-025" }
+    },
+    {
+      "id": "obs.work_intents_2026_08_12",
+      "value": "6164 = 2188 persisted + 3976 dropped",
+      "unit": "count",
+      "source_run": "performance plan §2.4/§2.5 (docs/plans/reconciler-performance-and-continuity-2026-08-12.md); register item 3",
+      "label": "measured",
+      "carried_forward": true,
+      "command": "production observation-loss counter inspection, 2026-08-12 ~11:59 UTC (DEF-537 investigation)",
+      "prior": { "value": null, "source": "—", "note": "baseline for R-022/R-024/R-025" }
+    },
+    {
+      "id": "obs.terminal_observations_2026_08_13",
+      "value": "4596 = 672 persisted + 3924 dropped",
+      "unit": "count",
+      "source_run": "performance plan §2.4/§2.5 (docs/plans/reconciler-performance-and-continuity-2026-08-12.md); register item 3",
+      "label": "measured",
+      "carried_forward": true,
+      "command": "production observation-loss counter inspection on deployed v0.6.31, 2026-08-13 (DEF-537 recurrence)",
+      "prior": { "value": null, "source": "—", "note": "baseline for R-022/R-024/R-025" }
+    },
+    {
+      "id": "obs.retained_permit_bytes_2026_08_13",
+      "value": "67006087 / 67108864",
+      "unit": "bytes",
+      "source_run": "performance plan §2.4/§2.5 (docs/plans/reconciler-performance-and-continuity-2026-08-12.md); register item 3",
+      "label": "measured",
+      "carried_forward": true,
+      "command": "production observation-loss counter inspection on deployed v0.6.31, 2026-08-13 (DEF-537 recurrence)",
+      "note": "retained bytes pinned at the cap",
+      "prior": { "value": null, "source": "—", "note": "baseline for R-022/R-024/R-025" }
+    },
+    {
+      "id": "obs.event_cursor_stall_2026_08_13",
+      "value": 692401,
+      "unit": "count",
+      "source_run": "performance plan §2.4/§2.5 (and §2.2 for the monitor cold/warm pair); register item 3",
+      "label": "measured",
+      "carried_forward": true,
+      "command": "production observation-loss counter inspection on deployed v0.6.31, 2026-08-13 (DEF-537 recurrence)",
+      "note": "event cursor stalled; monitor snapshot cold 12,009 ms vs 28 ms warm against a 15-second client timeout (the S8 priors)",
+      "prior": { "value": null, "source": "—", "note": "baseline for R-022/R-024/R-025" }
+    }
+  ],
+  "gaps": [
+    { "id": "G1", "title": "Event-to-decision latency p99 under frozen Phase-7 shapes", "owner": "DL4 (durable-legacy plan Wave DL4 — performance gates; design §8)", "status": "omitted", "figure": "latency.event_to_decision_p99" },
+    { "id": "G2", "title": "Account spread under load (per-account served counts from the 9-account load_harness fixture)", "owner": "harness build: DL4; production top-2-share comparison: 0.3.1 / R-006 (operator-gated)", "status": "omitted", "figure": "serve.account_spread_under_load" },
+    { "id": "G3", "title": "Shadow-none performance delta (timed none-vs-shadow A/B)", "owner": "0.3.5 item 4 (shadow statistically indistinguishable from none)", "status": "omitted", "figure": "shadow.none_vs_shadow_perf_delta" },
+    { "id": "G4", "title": "CPU harness (manual ps sampling only)", "owner": "0.3.5 item 4 (CPU/RSS frozen budgets)", "status": "cpu.serve_pct inferred; cpu.tick_pct omitted", "figure": "cpu.serve_pct, cpu.tick_pct" },
+    { "id": "G5", "title": "Restart catch-up duration / watermark receipt (behavior is pinned; timing is not)", "owner": "DL4 (design §8 restart catch-up bounded by suffix)", "status": "omitted", "figure": "p7.restart_catchup_duration" },
+    { "id": "G6", "title": "Routing decision cost as an O(eligible-candidates) instruction/step bound (only wall-time p99 exists)", "owner": "DL4", "status": "wall-time only", "figure": "route.decision_step_bound" },
+    { "id": "G7", "title": "Baseline artifact schema (perf-baseline-*.md + companion did not exist)", "owner": "0.2-C (this lane)", "status": "closed by this artifact" }
+  ],
+  "provenance": {
+    "base_sha": "ad9656ca6356a05fcca46b6eafe58db0e8fe9667",
+    "pr_lineage": [
+      "#150 — DEF-575 amend (bounded typed-starvation rehearsal acceptance) + DEF-576 monitor-cost census repair",
+      "#149 — DEF-574 reserved-store WAL dead-man-switch custody + DEF-575 typed-loss shadow gate hardening; also promoted the decision-envelope register",
+      "#146 — DEF-573 strict-turn park wait bound",
+      "#145 — Phase 1 execution prompt doc",
+      "#141 — DEF-569–572 + v0.6.37",
+      "#144 — Phase 0.1/0.2 receipts, register, battery split",
+      "#143 — Phase 0.1/0.2 receipts, register, battery split",
+      "#142 — Phase 0.1/0.2 receipts, register, battery split",
+      "#139/#140 — Phase 0.1/0.2 receipts, register, battery split"
+    ],
+    "battery_runs": {
+      "nightly_run_id": "31918598134",
+      "nightly_verdict": "behavioral lanes all green (quality/default/sqlite/heavy/p99/review-loop); static-gates red SOLELY on the governance-ledger fingerprint (non-behavioral; cause: the #150 bump was computed in a worktree carrying then-untracked baseline drafts — the fingerprint includes untracked files; cure: this artifact's own commit tracks those files and re-bumps)",
+      "shadow_battery_run_id": "31918599173",
+      "shadow_battery_verdict": "success",
+      "note": "the final same-SHA green pair for the exit SHA is dispatched post-merge and recorded in the 0.2 exit receipt"
+    },
+    "quiet_host_receipts": "session scratchpad /tmp/claude-1000/-home-coder-bw-tools/27141854-1afe-478a-8a82-60edbdda2f50/scratchpad/baseline/ad9656ca/quiet-receipts.txt — before/after receipts for each timing-sensitive step (S6, S7, S8, each S9 arena run): pgrep -x cargo empty, pgrep -x rustc empty; the count/pass steps record rc + wall secs in summary.txt",
+    "log_convention": "session scratchpad /tmp/claude-1000/-home-coder-bw-tools/27141854-1afe-478a-8a82-60edbdda2f50/scratchpad/baseline/ad9656ca/step<N><letter>-<name>.log (e.g. step1-char.log, step3a-money-sqlite.log) — NOT target/perf-baseline/; logs uncommitted; per-log sha256 digests recorded here in log_digests; manifest file MANIFEST.sha256 in the log dir",
+    "log_digests": {
+      "quiet-receipts.txt": "f2c05b659f713cef48d198ca188caf4ce8fba590487160c67a5d3f76e8d8ef30",
+      "step1-char.log": "789932f23dbcda9de47beacf53968270a7b9d6f9503df75fa3290b7d60e7b981",
+      "step11-reconciler-mode.log": "a4dc1e354fd7529cb5e91fe5ef83a8c79fe14de430a93229c6182c8ca23366de",
+      "step2a-realheaders.log": "cf2ab912341d9d87fc6327dd94bd0ea41782e35c4bdcf6e383e3252b0abed4c4",
+      "step2b-incidents.log": "5213ab1cb60a6cdd2805e722a46a61270b7eca82fd5d396a87c2c9fe72c202da",
+      "step2c-unit.log": "9f703f6e925e1c84ba7508c08a69dfde24d4aca01d3148f2998d6f380adde945",
+      "step3a-money-sqlite.log": "90309decff69035bc5a0bb70f9cbd13cf260143c5c2ba8ba1635bf6f215a9727",
+      "step3a-money.log": "37241c3eed07b8797895ae31b57afa9b74687441218be47328c9ab556a0038aa",
+      "step3a2-nosqlite.log": "326fb27584de1b9efab436a3d81d91a21dc87f3544a1b8a02da3d29f650ce064",
+      "step3b-heavy-durable.log": "e99e55f0ce73bc55853731065e804f1f987e84111d4238051f36748a7ef32d2e",
+      "step3c-reserved-svc.log": "e0885a4eb8b2510431cd0333fb2ff971ebc7b66a730c96075e6bcb5698f7e4a0",
+      "step3d-reserved-mon.log": "f9d0280265d1a8196db518e83011d62333b7f385228498cc7b61d11aedba8f53",
+      "step4-attachment.log": "19439369c3cb2edd80f7b7abf3085294322a40c5083fc9d1ff9e588e047c65da",
+      "step5-sessionargv.log": "9e6fa69ae0c46b4625d7b264444c11c7fb741b8703bb6989fad0a6053c851767",
+      "step6-cpu-samples.log": "91e7dca360c7e79340fb3df10a2ef8b59ba28952c83923891c860e8a2e608b6d",
+      "step6-load.log": "4b106d81b6eab7f44963c2491f51d32ece1277714d32f656a641c0bfb5bcce14",
+      "step7-p99.log": "c068feb9fe6d4b79a1fed2a10b291b57817ea222fefcbad10b7874e41be0343b",
+      "step8-monitor-cost.log": "68d33a2651ca7a082c01e86b72afccf296008b37b8b794bf0150ae8668da3a94",
+      "step9-residency-arena1.log": "bb25b226d9c18e7bfb7a6f77437385e45f0564d20959333802c7f80c74d950ad",
+      "step9-residency-arena2.log": "7695c56275740286cdcab1efabfc08f0bf30511acbbad6978ff42ecfaafc5fee",
+      "step9-residency-default.log": "b846aeaf23264fc675ae0fe10249c01a8c0c686eca03f635906e3eeea38122db",
+      "summary.txt": "1c219e5fda397d2e6034e24617e3a1a0f0efab40046e65a696d398b0de614176"
+    },
+    "log_manifest_sha256": "8530f76fa6cf6bd44cede89c4f633c2f6f73739811443126bc18f65a4030949e",
+    "ledger_snapshot": {
+      "dir": "/tmp/claude-1000/-home-coder-bw-tools/27141854-1afe-478a-8a82-60edbdda2f50/scratchpad/ledger-snapshot",
+      "provenance": "passive copy of the production ledger (2.4 GB ledger.sqlite + wal) taken 2026-08-15T22:22Z; production file mtimes unchanged by the copy; production ledger last written 2026-08-14; the S9 fold wrote only to the work/ledger.sqlite scratch copy"
+    },
+    "envelope_register": {
+      "bytes": 19613,
+      "sha256": "b9ac4a005c7d282057b3364f6f16db2c8936de08da191e358fa75fab0efc1690",
+      "source_commit": "32d13d367f154e78af26fab73fa08bf6afb577d3",
+      "recorded_at": "2026-08-16T00:14:32Z",
+      "promoted": true,
+      "schema": "throttle-v2/envelopes@4",
+      "subject_rev": "39c185f7813b0b4f9d35f0fba076789d6ed896e9",
+      "harness_files_rev": "95e3ff2bf0b1d11fed003f45b79f27bb0cc1dac4",
+      "profile_rev": "e25e849f27ec707305c9b4193e964ba4fa2b248a",
+      "executable_sha256_prefix": "177c94ed4a0783eb",
+      "note": "identical bytes verified on disk at ad9656ca (docs/evidence/decision-envelopes.json)"
+    },
+    "worktree": {
+      "path": "/home/coder/bw-tools-worktrees/rc-phase1-integration",
+      "created": "2026-08-15T21:31Z",
+      "reclaimed": "retained: this worktree continues as the Phase 0.3 orchestrator (reclamation recorded at program close per the wave contract)"
+    }
+  }
+}

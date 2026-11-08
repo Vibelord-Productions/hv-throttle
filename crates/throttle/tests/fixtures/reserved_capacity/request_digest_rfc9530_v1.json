@@ -1,0 +1,10 @@
+{
+  "schema_version": "seta.throttle-request-digest-fixture/v1",
+  "operation": "create_capacity_booking",
+  "request_schema": "throttle.capacity-booking.v1",
+  "algorithm": "sha-256",
+  "exact_body_base64": "eyJzY2hlbWEiOiJ0aHJvdHRsZS5jYXBhY2l0eS1ib29raW5nLnYxIiwicHJvdmlkZXIiOiJhbnRocm9waWMiLCJtb2RlbCI6ImNsYXVkZS1zb25uZXQtNSIsImVwb2NoX3N0YXJ0IjoiMjAyNS0wOC0xMFQxMjowMDowMC4wMDBaIiwiaG9sZF9taWNyb3MiOjEwMDAsImNvbmN1cnJlbmN5X3Nsb3RzIjoxLCJzdGFydHMiOjJ9",
+  "exact_body_length": 183,
+  "sha256_hex": "8bfc46ffb43f12e25056f02b528881ad4c3b173301653cf94713dc63dfe9f448",
+  "content_digest": "sha-256=:i/xG/7Q/EuJQVvArUoiBrUw7FzMBZTz5RxPcY9/p9Eg=:"
+}

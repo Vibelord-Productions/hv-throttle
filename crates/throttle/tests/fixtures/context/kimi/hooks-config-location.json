@@ -1,0 +1,11 @@
+{
+  "_meta": {
+    "harness": "kimi",
+    "clientVersion": "0.36.0",
+    "capturedAt": "2026-08-14",
+    "method": "three-way proof: (1) binary string evidence from /home/coder/.kimi-code/bin/kimi: resolveKimiHome = 'homeDir ?? process.env[\"KIMI_CODE_HOME\"] ?? join(homedir(), \".kimi-code\")' and configPath = join(resolveKimiHome(), 'config.toml'); (2) live run with isolated KIMI_CODE_HOME fired the hooks defined only in that home's config.toml (the real ~/.kimi-code/config.toml has no hooks) and 'kimi doctor' validated exactly $KIMI_CODE_HOME/config.toml; (3) control run with HOME=fakehome containing both .kimi-code/config.toml (probe hook) and .kimi/config.toml (decoy hook) and KIMI_CODE_HOME unset: the .kimi-code probe fired, the .kimi decoy never fired, and the TUI instead surfaced 'Migrate from kimi-cli - Found an existing kimi-cli installation: config.toml', proving ~/.kimi is treated as legacy kimi-cli data for one-time migration (kimi migrate), never as live config",
+    "redactions": []
+  },
+  "readsFrom": "$KIMI_CODE_HOME/config.toml when KIMI_CODE_HOME is set, else ~/.kimi-code/config.toml; ~/.kimi/config.toml is never read as live config by kimi-code 0.36.0 (legacy kimi-cli location, migration-source only, so the vendor hooks doc's ~/.kimi/config.toml reference is stale for this generation)",
+  "evidence": "SessionStart/SessionEnd hooks appended to config.toml under an isolated KIMI_CODE_HOME fired in tmux with zero model requests (capture.jsonl: startup 17:31:14Z, exit 17:32:29Z, resume 17:32:44Z, exit 17:33:06Z, all session_81986afc-9d98-4e78-9d6b-70425ebf1615); fake-HOME control: capture-runC-kimicode.jsonl got startup+exit for session_d6ee268f-c912-4713-9cd3-714a936599d9 while capture-runC-decoy-dotkimi.jsonl was never created; 'kimi doctor' printed 'OK config.toml <KIMI_CODE_HOME path>/config.toml' with the [[hooks]] entries accepted; hook schema in-binary: HookDefSchema = {event: enum(...16 events incl SessionStart/SessionEnd), matcher?: string (regex on matcherValue; SessionStart matcherValue=source, SessionEnd matcherValue=reason; empty matches all), command: string, timeout?: int 1..600}.strict(), spawned via shell with the snake_cased payload JSON written to stdin, default timeout 30s, exit code 2 = block"
+}

@@ -1,0 +1,29 @@
+{
+  "max_tokens": 8096,
+  "messages": [
+    {
+      "content": "x",
+      "role": "user"
+    }
+  ],
+  "model": "claude-opus-4-8",
+  "stream": false,
+  "tools": [
+    {
+      "description": "",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "valid"
+    },
+    {
+      "description": "",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "nodesc"
+    }
+  ]
+}

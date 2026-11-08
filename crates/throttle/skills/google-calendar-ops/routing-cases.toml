@@ -1,0 +1,20 @@
+schema = "throttle.skill.routing-cases"
+version = 1
+
+[[case]]
+id = "positive"
+class = "positive"
+prompt = "Apply google-calendar-ops: find a free slot across several people, list a week of events, book a meeting with a Meet link, move one, or cancel a recurring occurrence, through the google__calendar_* tools."
+expected = "invoke"
+
+[[case]]
+id = "negative"
+class = "negative"
+prompt = "Add a due date to a local project plan file; no calendar and no google__* tool is involved."
+expected = "do-not-invoke"
+
+[[case]]
+id = "near-miss"
+class = "near-miss"
+prompt = "Draft a mail asking colleagues when they are free next week, without reading or writing any calendar."
+expected = "do-not-invoke"

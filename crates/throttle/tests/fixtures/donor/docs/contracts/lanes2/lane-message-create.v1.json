@@ -1,0 +1,115 @@
+{
+  "schema": "throttle.lanes2-contract",
+  "contract": "lane-message.create",
+  "version": 1,
+  "status": "frozen by lanes2 D2 (Throttle classic custody, INT-07, TI §6); adopted verbatim by lanes-protocol contracts::message (final contract decision FC-D8: the only logical-message digest) and pinned by both sides: src/lane_bus/lookup.rs the_exported_contract_fixture_matches_the_code and crates/lanes-protocol/tests/message_contract.rs (Linear BEY-6988)",
+  "routes": {
+    "create": "PUT /v1/lanes/message-operations/<operation_id>",
+    "create_body_fields": [
+      "to",
+      "from",
+      "text",
+      "ttl_s",
+      "payload_digest"
+    ],
+    "lookup": "GET /v1/lanes/message-operations/<operation_id>?from=<from trace>"
+  },
+  "operation_id": {
+    "grammar": "UUIDv7 (RFC 9562), canonical lowercase hyphenated form only",
+    "regex": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+    "issue_time": "the first 48 bits (the first 12 hex digits) are the issue time in Unix milliseconds",
+    "example": {
+      "issued_ms": 1800000000000,
+      "entropy_hex": "0123456789abcdef0123456789abcdef",
+      "operation_id": "01a3185c-5000-7def-8123-456789abcdef"
+    }
+  },
+  "scope": "<principal>|lane-message.create|<from trace>; principal = <pool>@<install authority> of the managed client token (never server.remote_key)",
+  "canonical_form": {
+    "prefix": "lane-message.create/v1\n",
+    "layout": "prefix, then <byte length of from>:<from>\\n, <byte length of to>:<to>\\n, <ttl_s in decimal>\\n, <byte length of text>:<text>\\n; lengths are decimal UTF-8 byte counts; no normalisation, no trimming",
+    "ttl_s": "the effective TTL: 3600 when the body omits ttl_s; 1..=86400",
+    "digest": "sha256:<64 lowercase hex> over the canonical bytes"
+  },
+  "default_ttl_s": 3600,
+  "max_ttl_s": 86400,
+  "retry_horizon_ms": 86400000,
+  "max_future_skew_ms": 300000,
+  "tombstone_retention_ms": 604800000,
+  "receipt_fields": [
+    "operation_id",
+    "operation_kind",
+    "payload_digest",
+    "owner",
+    "owner_operation_ref",
+    "custody",
+    "certainty",
+    "retained",
+    "source_revision",
+    "committed_at",
+    "retry_until",
+    "lookup"
+  ],
+  "create_receipt_extra_fields": [
+    "replayed"
+  ],
+  "refusals": [
+    {
+      "status": 400,
+      "code": "lane_operation_invalid",
+      "custody": "refused"
+    },
+    {
+      "status": 404,
+      "code": "lane_operation_unknown",
+      "custody": "unknown_operation"
+    },
+    {
+      "status": 409,
+      "code": "lane_operation_conflict",
+      "custody": "conflict"
+    },
+    {
+      "status": 410,
+      "code": "lane_operation_expired",
+      "custody": "expired"
+    },
+    {
+      "status": 503,
+      "code": "lane_operation_owner_unavailable",
+      "custody": "owner_unavailable"
+    },
+    {
+      "status": 409,
+      "code": "lane_inbox_full",
+      "custody": "owner_unavailable"
+    }
+  ],
+  "refusals_note": "Throttle's registered custody refusals, unchanged, with the lanes-protocol CustodyCode class each maps to through CustodyCode::from_owner_refusal (FC-O1): any other 503 with a lane_* code and any 429 are owner_unavailable, any other 4xx is refused (code kept), any other 5xx is unknown. The first five are src/lane_bus/lookup.rs REFUSALS; lane_inbox_full is src/lane_bus/inbox.rs's.",
+  "vectors": [
+    {
+      "from": "lanes/bw-tools/bw-tools--a",
+      "to": "lanes/bw-tools/bw-tools--b",
+      "ttl_s": 3600,
+      "text": "build is green: é",
+      "canonical_hex": "6c616e652d6d6573736167652e6372656174652f76310a32363a6c616e65732f62772d746f6f6c732f62772d746f6f6c732d2d610a32363a6c616e65732f62772d746f6f6c732f62772d746f6f6c732d2d620a333630300a31383a6275696c6420697320677265656e3a20c3a90a",
+      "payload_digest": "sha256:373878dacf5ae8e91c79db648c01976787a39fe69e919825a6533ea8149001c6"
+    },
+    {
+      "from": "lanes/ws_1/lane.x-2",
+      "to": "lanes/ws_1/coordinator",
+      "ttl_s": 1,
+      "text": "line 1\nzwei: Größe 漢字 🚀\n12:not-a-field\n",
+      "canonical_hex": "6c616e652d6d6573736167652e6372656174652f76310a31393a6c616e65732f77735f312f6c616e652e782d320a32323a6c616e65732f77735f312f636f6f7264696e61746f720a310a34383a6c696e6520310a7a7765693a204772c3b6c39f6520e6bca2e5ad9720f09f9a800a31323a6e6f742d612d6669656c640a0a",
+      "payload_digest": "sha256:f9e4dcd94d24102b0143aaddd12832dc86144749d321147b1288e895735e4b62"
+    },
+    {
+      "from": "lanes/a/b",
+      "to": "lanes/a/c",
+      "ttl_s": 86400,
+      "text": " ",
+      "canonical_hex": "6c616e652d6d6573736167652e6372656174652f76310a393a6c616e65732f612f620a393a6c616e65732f612f630a38363430300a313a200a",
+      "payload_digest": "sha256:33d48d4586e7962a8417d5f9a7e7cf43209000c1abba32c2a65268321b4c513c"
+    }
+  ]
+}

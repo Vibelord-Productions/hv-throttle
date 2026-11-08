@@ -1,0 +1,18 @@
+{
+  "incident": "2026-07-16-hard-rejection",
+  "accounts": 2,
+  "roots": 0,
+  "burst_recovery_ms": 20000,
+  "upstream_script": [
+    {
+      "match": "all",
+      "status": 429,
+      "body": "json_error",
+      "retry_after_s": 86400
+    }
+  ],
+  "expected_shape": {
+    "client_error_status": 429,
+    "note": "N5: a codex 429 carrying retry-after:86400 must NOT park the account 24h. compute_429_cooldown_ms classifies burst-vs-exhausted and clamps the burst cooldown to <=15s (+bounded jitter to stagger simultaneous wakes), so every account re-enters rotation within the burst window instead of being lost for a day."
+  }
+}

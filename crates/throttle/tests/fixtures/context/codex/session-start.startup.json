@@ -1,0 +1,24 @@
+{
+  "_meta": {
+    "harness": "codex",
+    "clientVersion": "0.147.0",
+    "capturedAt": "2026-08-14",
+    "method": "SessionStart command hook (trusted via computed [hooks.state] trusted_hash, no bypass flag) in isolated CODEX_HOME appended stdin JSON during `codex exec --json 'reply ok'` inside tmux; SessionStart dispatches lazily at the first turn, so a prompt-free TUI startup never fires it.",
+    "redactions": [
+      "absolute scratch paths rewritten to /tmp/throttle-sr0-spike/* (capture-host worktree path embedded the retired pre-fork project identity; structure preserved)"
+    ]
+  },
+  "hookEnv": {
+    "TMUX": true,
+    "TMUX_PANE": true
+  },
+  "event": {
+    "session_id": "01a00156-01fb-7cf1-8d29-035b01be4423",
+    "transcript_path": "/tmp/throttle-sr0-spike/codex/codex-home/sessions/2026/08/14/rollout-2026-08-14T17-33-28-01a00156-01fb-7cf1-8d29-035b01be4423.jsonl",
+    "cwd": "/tmp/throttle-sr0-spike/codex/work",
+    "hook_event_name": "SessionStart",
+    "model": "gpt-5.6-sol",
+    "permission_mode": "bypassPermissions",
+    "source": "startup"
+  }
+}

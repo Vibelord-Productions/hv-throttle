@@ -1,0 +1,11 @@
+{
+  "provenance": {
+    "provider": "codex",
+    "fidelity": "reconstructed",
+    "capture": "Resource-poll usage inventory (UsagePayload): exhausted primary with limit_reached and one reset credit available. Shape from the serde contract + the codex_resources characterization builder; no raw poll JSON exists in-repo.",
+    "derivation": "src/codex_resources.rs tests::usage() builder + UsagePayload/UsageWindow serde types",
+    "needs_operator_capture": true
+  },
+  "kind": "body",
+  "body_file": "resource-poll-exhausted.body.json"
+}

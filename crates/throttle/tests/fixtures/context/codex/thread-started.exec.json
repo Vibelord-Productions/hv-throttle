@@ -1,0 +1,17 @@
+{
+  "_meta": {
+    "harness": "codex",
+    "clientVersion": "0.147.0",
+    "capturedAt": "2026-08-14",
+    "method": "First stdout JSONL line of `codex exec --json 'reply ok'` (the single permitted model request, run inside tmux with isolated CODEX_HOME); hookEnv here records the exec process's tmux env, which hook subprocesses inherit; thread_id equals the SessionStart hook's session_id.",
+    "redactions": []
+  },
+  "hookEnv": {
+    "TMUX": true,
+    "TMUX_PANE": true
+  },
+  "event": {
+    "type": "thread.started",
+    "thread_id": "01a00156-01fb-7cf1-8d29-035b01be4423"
+  }
+}

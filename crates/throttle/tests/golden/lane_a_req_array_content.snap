@@ -1,0 +1,15 @@
+{
+  "max_tokens": 8096,
+  "messages": [
+    {
+      "content": "",
+      "role": "user"
+    },
+    {
+      "content": "",
+      "role": "user"
+    }
+  ],
+  "model": "claude-opus-4-8",
+  "stream": false
+}

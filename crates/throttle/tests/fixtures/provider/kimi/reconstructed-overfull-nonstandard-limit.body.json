@@ -1,0 +1,30 @@
+{
+  "user": {
+    "region": "REGION_OVERSEA",
+    "membership": { "level": "LEVEL_STANDARD" }
+  },
+  "usage": {
+    "limit": "100", "used": "150", "remaining": "0",
+    "resetTime": "2026-07-30T19:39:04Z"
+  },
+  "limits": [
+    {
+      "window": { "duration": 1, "timeUnit": "TIME_UNIT_MINUTE" },
+      "detail": {
+        "limit": "10", "used": "12", "remaining": "0",
+        "resetTime": "2026-07-29T07:40:04Z"
+      }
+    },
+    {
+      "window": { "duration": 300, "timeUnit": "TIME_UNIT_MINUTE" },
+      "detail": {
+        "limit": "100", "used": "1", "remaining": "99",
+        "resetTime": "2026-07-29T07:39:04Z"
+      }
+    }
+  ],
+  "parallel": {
+    "limit": "30",
+    "details": []
+  }
+}

@@ -1,0 +1,6 @@
+event: codex.rate_limits
+data: {"type":"codex.rate_limits","rate_limits":{"primary":{"used_percent":25.0,"reset_at":123},"secondary":{"used_percent":50.0,"reset_at":456}}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"model":"gpt-5-codex","usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":3},"output_tokens":4}}}
+
