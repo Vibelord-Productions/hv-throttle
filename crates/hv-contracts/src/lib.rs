@@ -21,6 +21,9 @@
 //!   shares (the lanes2 bounds and alphabets);
 //! * [`model`], model references, engine kinds, request classes and the other
 //!   contract enums the ports and protocols name;
+//! * [`installation`], the installation contracts (HV-INST-01): release set,
+//!   trust policy, installation policy, local installation, bootstrap
+//!   bindings, activation receipt, `doctor/1` and the setup outcome;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
@@ -34,6 +37,7 @@ pub mod account_identity;
 pub mod command;
 pub mod conversation;
 pub mod ident;
+pub mod installation;
 pub mod model;
 pub mod money;
 pub mod ports;
