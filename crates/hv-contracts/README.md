@@ -3,13 +3,31 @@
 Hypervibe's shared contracts. The crate depends on no other Hypervibe crate
 and does no I/O. It holds the settings descriptor model (`settings`), the
 command descriptors and handler port (`command`), the money types and
-arithmetic over supplied rates (`money`), the `QuotaObservation` v1 usage
-observation types (`usage`) and the physical-account keys they name
-(`account_identity`), bounded wire values (`ident`),
-model references and contract enums (`model`), the transport-neutral ports
-the Rocket! engine drives (`ports`: work, inference and policy), and the
+arithmetic over supplied rates (`money`), the usage observation types and
+the physical-account keys they name (`usage`, `account_identity`), the
+refusal codes and document (`refusal`), the admitted-attempt carrier header
+(`attempt`), the installation contracts (`installation`), bounded wire
+values (`ident`), model references and contract enums (`model`), the
 Rocket! conversation body protocol `rocket.app/1`
-(`conversation::rocket_app`).
+(`conversation::rocket_app`), the small ports the Rocket! engine drives
+(`ports`), and the types an extension package may contribute to the engine
+(`contribution`).
+
+## Ports and contributions
+
+`ports` holds feature-free, synchronous traits and the plain values that
+cross them: work, inference and the Throttle-facing request and receipt
+types, the model catalog, policy, capabilities and tool descriptors, the
+generic inbox, session identity, the context store, settings reads and
+instruction documents. No port carries provider windows, paid overflow or
+other subscription economics. `contribution` holds the tier table and the
+contribution types only; manifests, signing, hosts and activation belong to
+other owners. `docs/architecture/rocket-interfaces.md` indexes every Rocket!
+interface, its owner and its state.
+
+The drift tests compare serde field and variant names with
+`tests/fixtures/rocket-contract-values.json`, a verbatim copy of the Rocket!
+settings registry's contract values at bw-tools `3f5742997d`.
 
 ## The `conv-rocket-app` feature
 

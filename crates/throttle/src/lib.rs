@@ -160,6 +160,9 @@ pub mod supervisor;
 pub mod sync;
 pub mod telemetry;
 pub mod term;
+/// Support shared by the unit-test modules (one test install identity).
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod throughput;
 /// Shared read-mostly tmux topology surface (plan §7.3): monitor pane
 /// enumeration, bounded self-observation, best-effort pane-option

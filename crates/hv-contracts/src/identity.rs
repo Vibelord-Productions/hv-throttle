@@ -26,7 +26,16 @@
 //! organizations has two references. A personal installation has one
 //! personal organization, created with its owner.
 //!
-//! The type is pure: no clock reads, no I/O and no lookup.
+//! A [`GrantSubject`] says who a grant is for: one principal, or a team or a
+//! workspace (coordinator, 8 November 2026, for sharing a Lanes page or an
+//! artifact). A team or a workspace is an audience, not a principal: it never
+//! acts, so it is not a [`PrincipalKind`]. The service expands a group subject
+//! at check time, every time: a team to its current members, and a workspace
+//! to the principals it currently admits. A membership change therefore
+//! applies at the next check, and nothing snapshots a member list into a
+//! grant.
+//!
+//! The types are pure: no clock reads, no I/O and no lookup.
 
 use std::fmt;
 
@@ -109,6 +118,152 @@ impl PrincipalRef {
 }
 
 impl fmt::Display for PrincipalRef {
+    /// `<kind>:<id>@<org>`, for logs and refusal details. It is not a wire
+    /// spelling and nothing parses it.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}:{}@{}",
+            self.kind,
+            self.id.as_str(),
+            self.org.as_str()
+        )
+    }
+}
+
+/// What kind of subject a [`GrantSubject`] names: one of the four principal
+/// kinds, or a group the service expands at check time. The wire spelling is
+/// snake case and extends [`PrincipalKind`]'s: `person`, `device`, `machine`,
+/// `lane_agent`, `team`, `workspace`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubjectKind {
+    /// A human account.
+    Person,
+    /// A paired device connection.
+    Device,
+    /// A machine principal.
+    Machine,
+    /// An agent running in a lane.
+    LaneAgent,
+    /// A team of one organization, expanded to its current members.
+    Team,
+    /// A workspace, expanded to the principals it currently admits.
+    Workspace,
+}
+
+impl SubjectKind {
+    /// Every kind, in wire order.
+    pub const ALL: [SubjectKind; 6] = [
+        SubjectKind::Person,
+        SubjectKind::Device,
+        SubjectKind::Machine,
+        SubjectKind::LaneAgent,
+        SubjectKind::Team,
+        SubjectKind::Workspace,
+    ];
+
+    /// The wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SubjectKind::Person => "person",
+            SubjectKind::Device => "device",
+            SubjectKind::Machine => "machine",
+            SubjectKind::LaneAgent => "lane_agent",
+            SubjectKind::Team => "team",
+            SubjectKind::Workspace => "workspace",
+        }
+    }
+
+    /// Whether the service expands this kind at check time.
+    pub fn is_group(self) -> bool {
+        matches!(self, SubjectKind::Team | SubjectKind::Workspace)
+    }
+
+    /// The principal kind this subject kind is, or `None` for a group.
+    pub fn principal(self) -> Option<PrincipalKind> {
+        match self {
+            SubjectKind::Person => Some(PrincipalKind::Person),
+            SubjectKind::Device => Some(PrincipalKind::Device),
+            SubjectKind::Machine => Some(PrincipalKind::Machine),
+            SubjectKind::LaneAgent => Some(PrincipalKind::LaneAgent),
+            SubjectKind::Team | SubjectKind::Workspace => None,
+        }
+    }
+}
+
+impl From<PrincipalKind> for SubjectKind {
+    fn from(kind: PrincipalKind) -> Self {
+        match kind {
+            PrincipalKind::Person => SubjectKind::Person,
+            PrincipalKind::Device => SubjectKind::Device,
+            PrincipalKind::Machine => SubjectKind::Machine,
+            PrincipalKind::LaneAgent => SubjectKind::LaneAgent,
+        }
+    }
+}
+
+impl fmt::Display for SubjectKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Who a grant is for, inside one organization.
+///
+/// The wire form is `{"kind": …, "id": …, "org": …}`, the same shape as a
+/// [`PrincipalRef`], so every principal reference is also a valid subject.
+/// Unknown members are refused, and `id` and `org` are bounded [`Id`]
+/// tokens. A subject is not a credential either: naming a team in a grant
+/// grants each member only what the grant says, checked at use.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantSubject {
+    /// What kind of subject this is.
+    pub kind: SubjectKind,
+    /// The principal's id, or the team's or workspace's id.
+    pub id: Id,
+    /// The organization the subject belongs to.
+    pub org: Id,
+}
+
+impl GrantSubject {
+    /// A subject from its parts, refusing an out-of-bound `id` or `org`.
+    pub fn new(kind: SubjectKind, id: &str, org: &str) -> Result<Self, BoundError> {
+        Ok(Self {
+            kind,
+            id: Id::new(id)?,
+            org: Id::new(org)?,
+        })
+    }
+
+    /// The principal this subject names, or `None` for a team or a
+    /// workspace.
+    pub fn principal(&self) -> Option<PrincipalRef> {
+        self.kind.principal().map(|kind| PrincipalRef {
+            kind,
+            id: self.id.clone(),
+            org: self.org.clone(),
+        })
+    }
+
+    /// Whether the service expands this subject at check time.
+    pub fn is_group(&self) -> bool {
+        self.kind.is_group()
+    }
+}
+
+impl From<PrincipalRef> for GrantSubject {
+    fn from(principal: PrincipalRef) -> Self {
+        Self {
+            kind: principal.kind.into(),
+            id: principal.id,
+            org: principal.org,
+        }
+    }
+}
+
+impl fmt::Display for GrantSubject {
     /// `<kind>:<id>@<org>`, for logs and refusal details. It is not a wire
     /// spelling and nothing parses it.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
