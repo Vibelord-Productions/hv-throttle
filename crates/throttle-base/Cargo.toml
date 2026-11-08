@@ -3,7 +3,7 @@ name = "throttle-base"
 version = "0.6.0"
 edition = "2021"
 authors = ["Beyond Work"]
-description = "Leaf primitives shared across throttle crates: app identity, path helpers, client-token derivation, routing strategy, injectable clock time-source, and website route constants (no intra-workspace deps)"
+description = "Leaf primitives shared across throttle crates: app identity, path helpers, client-token derivation, routing strategy, injectable clock time-source, and website route constants (one workspace dependency: the hv-sys OS-primitive leaf)"
 license = "MIT"
 publish = false
 
@@ -14,6 +14,9 @@ workspace = true
 anyhow = "1"
 dirs = "5"
 hex = "0.4.3"
+# The OS primitives under the RC11 constructors and the system clock
+# (docs/implementation/port-architecture/throttle-base.md, section 4.1).
+hv-sys = { path = "../hv-sys" }
 libc = "0.2"
 sha2 = "0.10"
 tokio = { version = "1", features = ["process", "rt"] }
