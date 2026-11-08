@@ -10,15 +10,19 @@
 //! * [`work`] submits, controls and reads one attempt (decision A21: one Work
 //!   port joins Reactor and node execution, registered in `hv-contracts`);
 //! * [`inference`] starts one model call through Throttle and reads its
-//!   events (PRD RKT-TH-0: inference goes through Throttle only);
+//!   events (PRD RKT-TH-0: inference goes through Throttle only), with the
+//!   message parts, request controls, controls receipt, typed refusals and
+//!   catalogue controls of Rocket!'s inference contract;
 //! * [`policy`] admits one tool request over a supplied policy snapshot
 //!   (PRD RKT-SF-1; decision A11: the effect owner rechecks before dispatch).
 //!
 //! The ports are feature-free and synchronous: a node or control build can
 //! name them without the `conv-rocket-app` body protocol, and they need no
 //! async runtime. They reuse the feature-free [`crate::ident`] and
-//! [`crate::model`] values. Their own strings are plain `String`s; the
-//! engine bounds and validates whatever it puts on the `rocket.app/1` wire.
+//! [`crate::model`] values. The inference port's message parts, request
+//! controls, controls receipt and catalogue controls are bounded wire values;
+//! the ports' other strings are plain `String`s, and the engine bounds and
+//! validates whatever it puts on the `rocket.app/1` wire.
 
 pub mod inference;
 pub mod policy;

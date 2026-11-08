@@ -10,11 +10,114 @@
 //!
 //! A started call is an [`InferenceStream`] the engine pulls one event at a
 //! time, so the engine stays sans-IO: it never waits on a socket.
+//!
+//! # Message parts and the one-text shortcut
+//!
+//! A [`PromptMessage`] is a role and one to [`PROMPT_PARTS_MAX`] [`Part`]s:
+//! text, an opaque reasoning block by reference, a tool use, a tool result
+//! or an attachment by reference. Every value in a part is a bounded wire
+//! value ([`crate::ident`]).
+//!
+//! Request digests depend on bytes, so every message has exactly one
+//! encoding. A message whose parts are exactly one text part is spelled
+//! `{"role", "text"}`, the shape the port had before parts; every other
+//! message is spelled `{"role", "parts"}`. Decoding refuses `parts` holding
+//! exactly one text part, a message carrying both `text` and `parts`, a
+//! message carrying neither, and a message with no parts.
+//!
+//! # Reasoning by reference
+//!
+//! Readable and summary reasoning arrive as
+//! [`InferenceEvent::ReasoningDelta`] text. An opaque block (thinking with
+//! its signature, redacted thinking, an encrypted reasoning item, a thought
+//! signature) stays in Throttle's custody under T12: Throttle reports it as
+//! [`InferenceEvent::OpaqueReasoning`] with a `block_ref` it issues, and the
+//! engine journals the reference, never the bytes, so a fork or a rewind
+//! copies references. A later request presents the block as a
+//! [`Part::Reasoning`] with that reference. Throttle replays the bytes only
+//! when the served model, the engine kind, the scope and the principal and
+//! session attribution that produced the block all match the request.
+//! Anything else, including a reference presented from another session or
+//! principal, is refused with
+//! [`InferenceRefusal::ReasoningBlockUnavailable`], which never says whether
+//! the block exists. A fork within one session tree keeps the session
+//! attribution, so a fork replays.
+//!
+//! # Controls and their receipt
+//!
+//! [`RequestControls`] carries what the engine's registry keys set. Throttle
+//! never fills in an unset control: it reaches the provider as absent, it is
+//! listed as absent on Throttle's request record, and nothing is defaulted
+//! silently. The outcome's [`ControlsReceipt`] says what Throttle did with
+//! each control and each reasoning part. A control or a reasoning part the
+//! receipt does not name reads as unknown, never as forwarded, and an
+//! outcome without a receipt reads as all unknown.
+//!
+//! # Catalogue controls
+//!
+//! [`ModelControls`] is the `controls` member of a model's entry in the
+//! qualified catalogue that `hv-inference` serves through the catalogue read
+//! port, read with that document's revision ([`CatalogRevision`]). It is not
+//! an [`InferencePort`] method: there is one source and no second read path.
+//! The engine validates a request's controls against the revision it read,
+//! and the request names that revision.
+//!
+//! # Refusals
+//!
+//! [`InferenceRefusal`] is this port's closed refusal set, carried typed in
+//! [`InferenceError::Refused`], in a receipt and in a reasoning disposition.
+//! It is not the attempt taxonomy of [`crate::refusal`]. Each row is
+//! registered in Throttle's refusal-site registry when the daemon emits it.
+//!
+//! # Size
+//!
+//! A message is bounded by its parts: at most [`PROMPT_MESSAGE_MAX_BYTES`]
+//! encoded. The other new documents ([`RequestControls`],
+//! [`ControlsReceipt`], [`ModelControls`]) are bounded member by member, and
+//! `tests/ports_inference.rs` encodes the largest legal one of each. The
+//! request's message and tool lists are the conversation itself; the
+//! transport bounds a request as a whole.
 
+use std::fmt;
+
+use serde::de::{self, Deserializer, MapAccess, Visitor};
+use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
-use crate::ident::OperationId;
-use crate::model::{ModelRef, ReasoningForm, RequestClass};
+use crate::ident::{
+    BoundError, BoundedVec, CONTENT_MAX_BYTES, Content, Id, LIST_MAX, Name, Opaque, OperationId,
+    ShortText,
+};
+use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, wire_enum};
+
+/// Largest number of parts in one [`PromptMessage`]. A message is bounded by
+/// its parts: [`LIST_MAX`], the lanes2 small-list bound, holds an assistant
+/// message's reasoning blocks, text and parallel tool calls, or a user
+/// message's tool results and attachments.
+pub const PROMPT_PARTS_MAX: usize = LIST_MAX;
+/// Largest encoded [`Part`], in bytes: one content chunk with every byte
+/// escaped (two bytes each), plus 1,024 bytes for its tag, ids and names.
+pub const PROMPT_PART_MAX_BYTES: usize = 2 * CONTENT_MAX_BYTES + 1024;
+/// Largest encoded [`PromptMessage`], in bytes: [`PROMPT_PARTS_MAX`] parts of
+/// [`PROMPT_PART_MAX_BYTES`] plus 1,024 bytes for the role and framing,
+/// 21,038,080 bytes. One message can exceed a conversation body, so the
+/// transport frames a request on a bound of its own.
+pub const PROMPT_MESSAGE_MAX_BYTES: usize = PROMPT_PARTS_MAX * PROMPT_PART_MAX_BYTES + 1024;
+/// Largest number of stop sequences in [`RequestControls::stop`].
+pub const STOP_MAX: usize = 8;
+/// Largest number of betas in [`RequestControls::betas`].
+pub const BETAS_MAX: usize = 16;
+/// Largest number of family options in a request or a catalogue entry.
+pub const FAMILY_OPTIONS_MAX: usize = 16;
+/// Largest number of choices one family option declares.
+pub const FAMILY_OPTION_CHOICES_MAX: usize = 16;
+/// Largest number of entries in each control list of a [`ControlsReceipt`]
+/// and in [`ModelControls::supported`].
+pub const CONTROLS_MAX: usize = 32;
+/// Largest number of reasoning dispositions in one [`ControlsReceipt`].
+pub const REASONING_DISPOSITIONS_MAX: usize = LIST_MAX;
+/// Largest number of reasoning forms or effort levels in a [`ModelControls`].
+pub const CATALOG_LEVELS_MAX: usize = 8;
 
 /// One model call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,16 +135,252 @@ pub struct InferenceRequest {
     pub messages: Vec<PromptMessage>,
     /// The tools the model may call.
     pub tools: Vec<ToolSpec>,
+    /// The controls the engine's registry keys set. Throttle never fills in
+    /// an unset one.
+    pub controls: RequestControls,
+    /// The catalogue revision the engine validated `controls` against.
+    /// Throttle refuses a request that sets a control and names a revision
+    /// other than its current one with
+    /// [`InferenceRefusal::ControlUnsupportedByModel`], and the engine reads
+    /// the catalogue and validates again. A request that sets no control is
+    /// not refused for its revision.
+    pub catalog_revision: CatalogRevision,
 }
 
-/// One message of a model call's conversation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// One message of a model call's conversation: a role and one to
+/// [`PROMPT_PARTS_MAX`] parts.
+///
+/// A message of exactly one text part is spelled `{"role", "text"}`, and only
+/// that way; every other message is spelled `{"role", "parts"}` (see the
+/// module documentation).
+///
+/// ```
+/// use hv_contracts::ident::{BoundedVec, Content};
+/// use hv_contracts::ports::inference::{PromptMessage, PromptRole};
+///
+/// let message = PromptMessage::from_text(PromptRole::User, Content::new("go").unwrap());
+/// let json = serde_json::to_string(&message).unwrap();
+/// assert_eq!(json, r#"{"role":"user","text":"go"}"#);
+///
+/// // One text part spelled as `parts` would be a second encoding: refused.
+/// let long_form = r#"{"role":"user","parts":[{"text":{"text":"go"}}]}"#;
+/// assert!(serde_json::from_str::<PromptMessage>(long_form).is_err());
+///
+/// // A message with no parts is refused when built and when decoded.
+/// assert!(PromptMessage::new(PromptRole::User, BoundedVec::empty()).is_err());
+/// assert!(serde_json::from_str::<PromptMessage>(r#"{"role":"user","parts":[]}"#).is_err());
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptMessage {
     /// Who wrote it.
     pub role: PromptRole,
-    /// Its text.
-    pub text: String,
+    /// Its parts, never empty: private, so every message holds a part.
+    parts: BoundedVec<Part, PROMPT_PARTS_MAX>,
+}
+
+impl PromptMessage {
+    /// A message of `parts`. An empty list is refused ([`BoundError::Empty`]).
+    pub fn new(
+        role: PromptRole,
+        parts: BoundedVec<Part, PROMPT_PARTS_MAX>,
+    ) -> Result<Self, BoundError> {
+        if parts.is_empty() {
+            return Err(BoundError::Empty);
+        }
+        Ok(Self { role, parts })
+    }
+
+    /// A message of one text part, which encodes as `{"role", "text"}`.
+    pub fn from_text(role: PromptRole, text: Content) -> Self {
+        let parts = BoundedVec::new(vec![Part::Text { text }])
+            .expect("one part is within PROMPT_PARTS_MAX");
+        Self { role, parts }
+    }
+
+    /// The parts, in order.
+    pub fn parts(&self) -> &[Part] {
+        &self.parts
+    }
+
+    /// The parts, unwrapped.
+    pub fn into_parts(self) -> BoundedVec<Part, PROMPT_PARTS_MAX> {
+        self.parts
+    }
+
+    /// The text of a message of exactly one text part, the shortcut form;
+    /// `None` for every other message.
+    pub fn text(&self) -> Option<&Content> {
+        match self.parts.as_slice() {
+            [Part::Text { text }] => Some(text),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for PromptMessage {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("PromptMessage", 2)?;
+        state.serialize_field("role", &self.role)?;
+        match self.text() {
+            Some(text) => state.serialize_field("text", text)?,
+            None => state.serialize_field("parts", &self.parts)?,
+        }
+        state.end()
+    }
+}
+
+/// The members a [`PromptMessage`] may carry.
+const PROMPT_MESSAGE_MEMBERS: &[&str] = &["role", "text", "parts"];
+
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum PromptMessageMember {
+    Role,
+    Text,
+    Parts,
+}
+
+struct PromptMessageVisitor;
+
+impl<'de> Visitor<'de> for PromptMessageVisitor {
+    type Value = PromptMessage;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a prompt message: `role` and either `text` or `parts`")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<PromptMessage, A::Error> {
+        let mut role: Option<PromptRole> = None;
+        let mut text: Option<Content> = None;
+        let mut parts: Option<BoundedVec<Part, PROMPT_PARTS_MAX>> = None;
+        while let Some(member) = map.next_key::<PromptMessageMember>()? {
+            match member {
+                PromptMessageMember::Role => {
+                    if role.is_some() {
+                        return Err(de::Error::duplicate_field("role"));
+                    }
+                    role = Some(map.next_value()?);
+                }
+                PromptMessageMember::Text => {
+                    if text.is_some() {
+                        return Err(de::Error::duplicate_field("text"));
+                    }
+                    text = Some(map.next_value()?);
+                }
+                PromptMessageMember::Parts => {
+                    if parts.is_some() {
+                        return Err(de::Error::duplicate_field("parts"));
+                    }
+                    parts = Some(map.next_value()?);
+                }
+            }
+        }
+        let role = role.ok_or_else(|| de::Error::missing_field("role"))?;
+        match (text, parts) {
+            (Some(text), None) => Ok(PromptMessage::from_text(role, text)),
+            (None, Some(parts)) => {
+                if parts.is_empty() {
+                    return Err(de::Error::custom("a prompt message has no parts"));
+                }
+                if matches!(parts.as_slice(), [Part::Text { .. }]) {
+                    return Err(de::Error::custom(
+                        "a prompt message of one text part is spelled `{role, text}`",
+                    ));
+                }
+                Ok(PromptMessage { role, parts })
+            }
+            (Some(_), Some(_)) => Err(de::Error::custom(
+                "a prompt message carries both `text` and `parts`",
+            )),
+            (None, None) => Err(de::Error::custom(
+                "a prompt message carries neither `text` nor `parts`",
+            )),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PromptMessage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_struct(
+            "PromptMessage",
+            PROMPT_MESSAGE_MEMBERS,
+            PromptMessageVisitor,
+        )
+    }
+}
+
+/// One part of a [`PromptMessage`]. No provider payload crosses the port:
+/// reasoning and attachments travel by reference.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Part {
+    /// Text.
+    Text {
+        /// The text.
+        text: Content,
+    },
+    /// An opaque reasoning block, by reference. The block stays in
+    /// Throttle's custody (T12); Throttle replays its bytes only for the
+    /// same served model, engine kind, scope, principal and session
+    /// attribution, and refuses anything else with
+    /// [`InferenceRefusal::ReasoningBlockUnavailable`].
+    Reasoning {
+        /// The form the block was produced in.
+        form: ReasoningForm,
+        /// The model and engine that produced it: replay keys.
+        origin: ReasoningOrigin,
+        /// Throttle's reasoning scope token (T12) the block is valid in,
+        /// when it gave one.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        scope: Option<Name>,
+        /// Throttle's reference to the block, from
+        /// [`InferenceEvent::OpaqueReasoning`].
+        block_ref: Id,
+        /// The block's size, in bytes, as Throttle reported it.
+        bytes: u64,
+    },
+    /// A tool call the model made.
+    ToolUse {
+        /// The model's call id.
+        call_id: Id,
+        /// The tool.
+        tool: Name,
+        /// The arguments, as the model gave them.
+        arguments: Content,
+    },
+    /// The result of a tool call.
+    ToolResult {
+        /// The call id the result answers.
+        call_id: Id,
+        /// The result.
+        content: Content,
+    },
+    /// An attachment, by reference; its bytes never cross the port.
+    Attachment {
+        /// What it is, such as a media type token.
+        kind: Name,
+        /// The attachment's reference in its store.
+        reference: Id,
+        /// Its size, in bytes.
+        bytes: u64,
+    },
+}
+
+/// Which model and engine produced an opaque reasoning block. Throttle
+/// replays a block only for the same served model and engine kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReasoningOrigin {
+    /// The model Throttle served the block's call with.
+    pub served_model: ModelRef,
+    /// The model family, as Throttle names it.
+    pub family: Name,
+    /// The engine kind, never an engine instance or generation, so a block
+    /// replays after a restart or a crash recovery.
+    pub engine: Engine,
+    /// The provider's response id, when it gave one.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub response_id: Option<Opaque>,
 }
 
 /// Who wrote a [`PromptMessage`].
@@ -57,7 +396,7 @@ pub enum PromptRole {
     /// The result of the tool call `call_id`.
     Tool {
         /// The model's call id the result answers.
-        call_id: String,
+        call_id: Id,
     },
 }
 
@@ -69,6 +408,213 @@ pub struct ToolSpec {
     pub name: String,
     /// What it does, for the model.
     pub description: String,
+}
+
+/// The controls of one model call. Every field comes from a registry key on
+/// the engine side. `None`, or an empty list, means the key set nothing:
+/// Throttle never fills it in, sends the control to the provider as absent,
+/// lists it as absent on its request record and defaults nothing silently.
+/// The engine validates the controls against the catalogue's
+/// [`ModelControls`] before it sends them.
+///
+/// ```
+/// use hv_contracts::ports::inference::RequestControls;
+///
+/// let unset = RequestControls::default();
+/// assert_eq!(unset.effort, None);
+/// assert!(unset.stop.is_empty());
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestControls {
+    /// The reasoning effort.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub effort: Option<Effort>,
+    /// The reasoning budget, in tokens.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub thinking_budget: Option<u64>,
+    /// Whether and how the provider summarises its reasoning.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub reasoning_summary: Option<ReasoningSummary>,
+    /// How long the answer is.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub verbosity: Option<Verbosity>,
+    /// The sampling temperature, in thousandths: no float on the wire.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub temperature_milli: Option<u32>,
+    /// The nucleus sampling mass, in thousandths.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub top_p_milli: Option<u32>,
+    /// The top-k sampling bound.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub top_k: Option<u32>,
+    /// The output limit, in tokens.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub max_output_tokens: Option<u64>,
+    /// The stop sequences.
+    pub stop: BoundedVec<ShortText, STOP_MAX>,
+    /// Which tool the model must or may call.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub tool_choice: Option<ToolChoice>,
+    /// Whether the model may call tools in parallel.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub parallel_tool_calls: Option<bool>,
+    /// The answer's format.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub response_format: Option<ResponseFormat>,
+    /// The service tier asked for: a preference, since Throttle chooses the
+    /// tier (T9).
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub service_tier: Option<ServiceTier>,
+    /// The provider betas asked for.
+    pub betas: BoundedVec<Name, BETAS_MAX>,
+    /// Family-specific options, each name at most once, validated against
+    /// the options [`ModelControls::family_options`] declares. A repeated or
+    /// undeclared name, or a value outside its declaration, is refused with
+    /// [`InferenceRefusal::FamilyOptionsInvalid`]. Never a generic value.
+    pub family_options: BoundedVec<(Name, OptionScalar), FAMILY_OPTIONS_MAX>,
+}
+
+wire_enum! {
+    /// A reasoning effort. The concrete levels are Throttle's effort ladder;
+    /// `hyperthink` asks for the family's maximum, the level an
+    /// [`EffortLevel`] marks `family_max`.
+    pub enum Effort {
+        /// Low.
+        Low = "low",
+        /// Medium.
+        Medium = "medium",
+        /// High.
+        High = "high",
+        /// Extra high.
+        Xhigh = "xhigh",
+        /// The provider level named `max`.
+        Max = "max",
+        /// The family's maximum, whichever level that is.
+        Hyperthink = "hyperthink",
+    }
+}
+
+wire_enum! {
+    /// Whether and how the provider summarises its reasoning.
+    pub enum ReasoningSummary {
+        /// No summary.
+        None = "none",
+        /// The provider's choice.
+        Auto = "auto",
+        /// A short summary.
+        Concise = "concise",
+        /// A detailed summary.
+        Detailed = "detailed",
+    }
+}
+
+wire_enum! {
+    /// How long an answer is.
+    pub enum Verbosity {
+        /// Short.
+        Low = "low",
+        /// Medium.
+        Medium = "medium",
+        /// Long.
+        High = "high",
+    }
+}
+
+wire_enum! {
+    /// A service tier preference. Throttle chooses the tier it uses (T9).
+    pub enum ServiceTier {
+        /// The provider's default choice.
+        Auto = "auto",
+        /// The standard tier.
+        Standard = "standard",
+        /// The priority tier, faster and dearer.
+        Priority = "priority",
+        /// The flexible tier, slower and cheaper.
+        Flex = "flex",
+    }
+}
+
+/// Which tool the model must or may call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ToolChoice {
+    /// The model decides.
+    Auto,
+    /// No tool.
+    None,
+    /// Some tool.
+    Required,
+    /// This tool.
+    Named {
+        /// The tool.
+        tool: Name,
+    },
+}
+
+/// The format of an answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ResponseFormat {
+    /// Text.
+    Text,
+    /// JSON that meets a schema.
+    JsonSchema {
+        /// The schema, as JSON text. The port never decodes it into a
+        /// generic value.
+        schema: Content,
+    },
+}
+
+/// The value of one family option: a closed set of scalars, never a generic
+/// value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum OptionScalar {
+    /// A switch.
+    Bool(bool),
+    /// An integer.
+    Integer(i64),
+    /// A fixed-point number, in thousandths.
+    Milli(u32),
+    /// One of the option's declared choices.
+    Name(Name),
+}
+
+wire_enum! {
+    /// One control of [`RequestControls`], spelled as its field is named.
+    pub enum Control {
+        /// [`RequestControls::effort`].
+        Effort = "effort",
+        /// [`RequestControls::thinking_budget`].
+        ThinkingBudget = "thinking_budget",
+        /// [`RequestControls::reasoning_summary`].
+        ReasoningSummary = "reasoning_summary",
+        /// [`RequestControls::verbosity`].
+        Verbosity = "verbosity",
+        /// [`RequestControls::temperature_milli`].
+        TemperatureMilli = "temperature_milli",
+        /// [`RequestControls::top_p_milli`].
+        TopPMilli = "top_p_milli",
+        /// [`RequestControls::top_k`].
+        TopK = "top_k",
+        /// [`RequestControls::max_output_tokens`].
+        MaxOutputTokens = "max_output_tokens",
+        /// [`RequestControls::stop`].
+        Stop = "stop",
+        /// [`RequestControls::tool_choice`].
+        ToolChoice = "tool_choice",
+        /// [`RequestControls::parallel_tool_calls`].
+        ParallelToolCalls = "parallel_tool_calls",
+        /// [`RequestControls::response_format`].
+        ResponseFormat = "response_format",
+        /// [`RequestControls::service_tier`].
+        ServiceTier = "service_tier",
+        /// [`RequestControls::betas`].
+        Betas = "betas",
+        /// [`RequestControls::family_options`].
+        FamilyOptions = "family_options",
+    }
 }
 
 /// One event of a model call.
@@ -84,13 +630,23 @@ pub enum InferenceEvent {
         /// The chunk.
         text: String,
     },
-    /// An opaque reasoning block. Only its size and scope cross this port;
-    /// the block stays with Throttle (PRD RKT-CM-6).
+    /// An opaque reasoning block. Only its size, scope and reference cross
+    /// this port; the block stays with Throttle (PRD RKT-CM-6, T12).
+    /// Throttle replays it for a later [`Part::Reasoning`] that presents
+    /// `block_ref` only when the served model, the engine kind, the scope
+    /// and the principal and session attribution all match. Any other
+    /// presentation, including one from another session or principal, is
+    /// refused with [`InferenceRefusal::ReasoningBlockUnavailable`] and never
+    /// reveals whether the block exists. A fork within one session tree keeps
+    /// the session attribution, so it replays.
     OpaqueReasoning {
         /// The stored block's size, in bytes.
         bytes: u64,
         /// Throttle's reasoning scope token (T12), when it gives one.
         reasoning_scope: Option<String>,
+        /// Throttle's reference to the block: stable, bounded and opaque to
+        /// the engine, which journals it instead of the bytes.
+        block_ref: Id,
     },
     /// The model calls a tool.
     ToolCall {
@@ -131,7 +687,135 @@ pub struct InferenceOutcome {
     pub usage: Usage,
     /// Throttle's request id, the join key for its accounting (PRD section
     /// 5B.6).
-    pub request_id: Option<String>,
+    pub request_id: Option<Id>,
+    /// What Throttle did with each control and reasoning part. An outcome
+    /// without this member decodes to an empty receipt, which reads as all
+    /// unknown.
+    #[serde(default)]
+    pub controls: ControlsReceipt,
+}
+
+/// What Throttle did with a request's controls and reasoning parts.
+///
+/// A control the request set is named in `forwarded`, `refused` or
+/// `stripped`. A list control (`stop`, `betas`, `family_options`) is in
+/// `forwarded` when Throttle forwarded any of its items; an item named in
+/// `refused` or `stripped` was not forwarded. A control the request set that
+/// no list names, and a reasoning part with no disposition, read as
+/// unknown: the engine never assumes a control was forwarded. A missing
+/// receipt is an empty one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlsReceipt {
+    /// The controls Throttle sent to the provider.
+    pub forwarded: BoundedVec<Control, CONTROLS_MAX>,
+    /// The controls Throttle refused. A call Throttle refuses to start ends
+    /// in [`InferenceError::Refused`] instead, and its receipt stays on
+    /// Throttle's request record.
+    pub refused: BoundedVec<RefusedControl, CONTROLS_MAX>,
+    /// The controls Throttle withheld from the provider, each with the
+    /// policy that withheld it.
+    pub stripped: BoundedVec<StrippedControl, CONTROLS_MAX>,
+    /// One disposition per reasoning part, in request order.
+    pub reasoning: BoundedVec<ReasoningDisposition, REASONING_DISPOSITIONS_MAX>,
+}
+
+/// A control Throttle refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefusedControl {
+    /// The control.
+    pub control: Control,
+    /// The beta or the family option, for one item of a list control;
+    /// `None` for the control as a whole.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub item: Option<Name>,
+    /// Why.
+    pub reason: InferenceRefusal,
+}
+
+/// A control Throttle withheld from the provider, forwarding the request
+/// without it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StrippedControl {
+    /// The control.
+    pub control: Control,
+    /// The beta or the family option, for one item of a list control;
+    /// `None` for the control as a whole.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub item: Option<Name>,
+    /// Why.
+    pub reason: StripReason,
+    /// The local flag or table row that withheld it.
+    pub policy: Name,
+}
+
+wire_enum! {
+    /// Why Throttle withheld a control.
+    pub enum StripReason {
+        /// The served model does not take it.
+        UnsupportedByModel = "unsupported_by_model",
+        /// The route Throttle used does not carry it.
+        UnsupportedByRoute = "unsupported_by_route",
+        /// A local policy withholds it.
+        LocalPolicy = "local_policy",
+        /// The catalogue does not know the control for this model. It is
+        /// never defaulted.
+        CatalogueUnknown = "catalogue_unknown",
+    }
+}
+
+/// What Throttle did with one [`Part::Reasoning`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReasoningDisposition {
+    /// Replayed byte for byte.
+    ForwardedVerbatim {
+        /// The block.
+        block_ref: Id,
+    },
+    /// Replayed inside Throttle's foreign-signature envelope (F1).
+    Wrapped {
+        /// The block.
+        block_ref: Id,
+    },
+    /// Not replayed: nothing was forwarded for the part. The engine lowers
+    /// it to an omission and the turn continues.
+    Refused {
+        /// The block.
+        block_ref: Id,
+        /// Why.
+        reason: InferenceRefusal,
+    },
+}
+
+wire_enum! {
+    /// Why Throttle refused a call, a control or a reasoning part: this
+    /// port's closed refusal set. It is not a row set of
+    /// [`crate::refusal::RefusalCode`]. Each row is registered in Throttle's
+    /// refusal-site registry when the daemon emits it; unification with the
+    /// other taxonomies is a reviewed follow-up.
+    pub enum InferenceRefusal {
+        /// The call carries reasoning parts or a reasoning control, and the
+        /// family has only a translated route that would drop the
+        /// reasoning.
+        ReasoningRouteUnavailable = "reasoning_route_unavailable",
+        /// Throttle holds no replayable block for the reference: it expired,
+        /// or its served model, engine kind, scope, principal or session
+        /// attribution does not match. The row never says which.
+        ReasoningBlockUnavailable = "reasoning_block_unavailable",
+        /// The served model does not take a control the request set, or the
+        /// request names a stale catalogue revision.
+        ControlUnsupportedByModel = "control_unsupported_by_model",
+        /// The route does not carry a control the request set.
+        ControlUnsupportedByRoute = "control_unsupported_by_route",
+        /// A family option is repeated, undeclared or out of range.
+        FamilyOptionsInvalid = "family_options_invalid",
+        /// The pool refused the call: the meaning `Refused` had before these
+        /// rows, which `rocket exec` reports as `pool_refused`.
+        PoolRefused = "pool_refused",
+    }
 }
 
 /// Token counts of one call. `None` means unknown, never zero (settings
@@ -168,11 +852,11 @@ pub enum InferenceError {
     /// Throttle cannot be reached. There is no fallback route.
     #[error("throttle unreachable")]
     Unreachable,
-    /// The pool refused the call.
-    #[error("pool refused: {reason}")]
+    /// Throttle refused the call, with a typed reason.
+    #[error("refused: {reason}")]
     Refused {
-        /// Why, for a person.
-        reason: String,
+        /// Why: a row of this port's closed refusal set.
+        reason: InferenceRefusal,
         /// When to retry, in milliseconds, when Throttle says.
         retry_after_ms: Option<u64>,
     },
@@ -203,4 +887,133 @@ pub trait InferencePort {
         &mut self,
         request: InferenceRequest,
     ) -> Result<Box<dyn InferenceStream>, InferenceError>;
+}
+
+/// The revision of the catalogue document `hv-inference` serves through the
+/// catalogue read port: its T2 capability epoch. A request names the
+/// revision its controls were validated against.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct CatalogRevision(pub u64);
+
+/// What a model takes, as its catalogue entry declares: the entry's
+/// `controls` member, read with the catalogue's [`CatalogRevision`]. The data
+/// is Throttle's, sourced from discovery and the provider corpora and never
+/// guessed. A control the entry does not list is stripped as
+/// [`StripReason::CatalogueUnknown`], never defaulted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelControls {
+    /// The controls the model takes.
+    pub supported: BoundedVec<Control, CONTROLS_MAX>,
+    /// The reasoning forms the model produces.
+    pub reasoning_forms: BoundedVec<ReasoningForm, CATALOG_LEVELS_MAX>,
+    /// The effort levels the model takes, lowest first. `hyperthink` is not
+    /// listed: it asks for the level marked `family_max`.
+    pub effort_levels: BoundedVec<EffortLevel, CATALOG_LEVELS_MAX>,
+    /// The ranges of the numeric controls.
+    pub ranges: ControlRanges,
+    /// The family options the model takes.
+    pub family_options: BoundedVec<FamilyOptionSpec, FAMILY_OPTIONS_MAX>,
+    /// Where these facts come from.
+    pub source: CatalogSource,
+}
+
+/// One effort level a model takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffortLevel {
+    /// The level.
+    pub level: Effort,
+    /// Whether it is the family's maximum, the level `hyperthink` asks for.
+    pub family_max: bool,
+}
+
+/// The ranges of the numeric controls. `None` means the catalogue declares
+/// no range for the control.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlRanges {
+    /// [`RequestControls::thinking_budget`], in tokens.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub thinking_budget: Option<ControlRange<u64>>,
+    /// [`RequestControls::temperature_milli`], in thousandths.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub temperature_milli: Option<ControlRange<u32>>,
+    /// [`RequestControls::top_p_milli`], in thousandths.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub top_p_milli: Option<ControlRange<u32>>,
+    /// [`RequestControls::top_k`].
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub top_k: Option<ControlRange<u32>>,
+    /// [`RequestControls::max_output_tokens`], in tokens.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub max_output_tokens: Option<ControlRange<u64>>,
+}
+
+/// An inclusive range of one numeric control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlRange<T> {
+    /// The smallest value the model takes.
+    pub min: T,
+    /// The largest value the model takes.
+    pub max: T,
+}
+
+/// One family option a model takes: its name, its kind and the values it
+/// admits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FamilyOptionSpec {
+    /// The option's name.
+    pub name: Name,
+    /// The kind of scalar it takes.
+    pub kind: OptionKind,
+    /// The smallest value, for an `integer` or `milli` option.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub min: Option<i64>,
+    /// The largest value, for an `integer` or `milli` option.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub max: Option<i64>,
+    /// The admitted values, for a `name` option.
+    pub choices: BoundedVec<Name, FAMILY_OPTION_CHOICES_MAX>,
+}
+
+wire_enum! {
+    /// The kind of [`OptionScalar`] a family option takes.
+    pub enum OptionKind {
+        /// [`OptionScalar::Bool`].
+        Bool = "bool",
+        /// [`OptionScalar::Integer`].
+        Integer = "integer",
+        /// [`OptionScalar::Milli`].
+        Milli = "milli",
+        /// [`OptionScalar::Name`].
+        Name = "name",
+    }
+}
+
+/// Where a [`ModelControls`] comes from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogSource {
+    /// The kind of source.
+    pub kind: CatalogSourceKind,
+    /// Which discovery arm, or which revision of the provider corpus.
+    pub reference: Id,
+    /// When the source was read, milliseconds since the Unix epoch.
+    pub as_of_unix_ms: u64,
+}
+
+wire_enum! {
+    /// The kind of source a [`ModelControls`] comes from.
+    pub enum CatalogSourceKind {
+        /// A discovery arm read the provider's model list.
+        Discovery = "discovery",
+        /// The provider's documentation corpus.
+        ProviderCorpus = "provider_corpus",
+    }
 }

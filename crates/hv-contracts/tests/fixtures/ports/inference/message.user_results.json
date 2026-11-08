@@ -1,0 +1,1 @@
+{"role":"user","parts":[{"tool_result":{"call_id":"toolu_01","content":"14 passed\nexit code 0"}},{"attachment":{"kind":"image/png","reference":"att-1","bytes":20480}},{"text":{"text":"Now the docs."}}]}
