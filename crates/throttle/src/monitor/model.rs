@@ -549,6 +549,11 @@ impl AccountWindowLeft {
 /// [`CapacityReturnsView::blocked_unknown`] and Failed in
 /// [`CapacityReturnsView::excluded`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Rule (coordinator decision on #69, 8 November): `Cooling` requires a
+/// known reset time; an account blocked without one is `Unavailable`, which
+/// is exactly the returns curve's `blocked_unknown` (a burst cooldown with
+/// no retry-after included). If burst cooldowns later carry a retry-after,
+/// they move to `Cooling { reset }` in the curve and the rows together.
 pub enum AccountAvailability {
     /// The daemon's `available` verdict: usable right now.
     Available,
