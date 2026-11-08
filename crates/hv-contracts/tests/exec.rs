@@ -44,8 +44,8 @@ const TABLE: &[Row] = &[
     // Proposed.
     (ExitReason::UnresolvedEffects, 77, Axis::Effects),
     (ExitReason::SessionNameTaken, 77, Axis::Execution),
-    (ExitReason::OutputSchemaUnmet, 1, Axis::Validation),
     (ExitReason::InferenceRefused, 77, Axis::Execution),
+    (ExitReason::OutputSchemaUnmet, 1, Axis::Validation),
 ];
 
 /// The reasons whose code is proposed, not registered.
