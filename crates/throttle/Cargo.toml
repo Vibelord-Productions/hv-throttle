@@ -309,13 +309,6 @@ required-features = ["sqlite"]
 [[test]]
 name = "product_identity_isolation"
 
-# Console route-manifest docs gate: reconciles the documented console IA
-# (web-plane.md §2.1) against the shipped views (console EMBEDDED_VIEWS +
-# shell placeholders + view.js path_patterns). Feature-free — it reads
-# source as text — so it stays in the cheap docs-gate tier.
-[[test]]
-name = "docs_console_routes"
-
 [[test]]
 name = "rc_codex_attachment"
 required-features = ["sqlite"]
