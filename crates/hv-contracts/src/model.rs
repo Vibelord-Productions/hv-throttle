@@ -1,0 +1,229 @@
+//! Model references, engine kinds and other contract enums.
+//!
+//! Feature-free, so a node or control build can name a request class or a
+//! model reference without the `rocket.app/1` body module (spec decision
+//! 3.6). Every enum here is a [`WireEnum`]: a unit enum with one frozen wire
+//! spelling per variant, taken from the PRD or from a contract value of the
+//! Rocket! settings registry (`docs/contracts/rocket/settings-registry.json`
+//! at bw-tools `3f5742997d`).
+
+use std::fmt;
+use std::marker::PhantomData;
+
+use serde::de::{self, Deserializer, Visitor};
+use serde::{Deserialize, Serialize};
+
+use crate::ident::Name;
+
+/// A unit enum with an explicit, frozen wire spelling for every variant (the
+/// lanes2 `WireEnum`, `lanes-protocol` `schema/mod.rs`). Serde reads and
+/// writes exactly [`WireEnum::wire`], from the one table the `wire_enum`
+/// macro generates both from.
+pub trait WireEnum: Sized + Copy + PartialEq + 'static {
+    /// Every variant, in schema order.
+    const ALL: &'static [Self];
+
+    /// The variant's wire spelling.
+    fn wire(self) -> &'static str;
+
+    /// The variant spelled `text`, if any.
+    fn from_wire(text: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|variant| variant.wire() == text)
+    }
+}
+
+/// The wire spellings of `E`, quoted and comma-separated, for error text.
+fn wire_list<E: WireEnum>() -> String {
+    E::ALL
+        .iter()
+        .map(|variant| format!("`{}`", variant.wire()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+struct WireEnumVisitor<E>(PhantomData<E>);
+
+impl<E: WireEnum> Visitor<'_> for WireEnumVisitor<E> {
+    type Value = E;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "one of {}", wire_list::<E>())
+    }
+
+    fn visit_str<Er: de::Error>(self, value: &str) -> Result<E, Er> {
+        E::from_wire(value).ok_or_else(|| {
+            Er::custom(format_args!(
+                "unknown variant `{value}`, expected one of {}",
+                wire_list::<E>()
+            ))
+        })
+    }
+}
+
+/// Deserialize a [`WireEnum`] from its string spelling only. An unknown
+/// spelling fails with serde's `unknown variant` text, which the
+/// `rocket.app/1` codec reports as `DecodeError::Enum`.
+pub(crate) fn deserialize_wire_enum<'de, D, E>(deserializer: D) -> Result<E, D::Error>
+where
+    D: Deserializer<'de>,
+    E: WireEnum,
+{
+    deserializer.deserialize_str(WireEnumVisitor::<E>(PhantomData))
+}
+
+/// Define a [`WireEnum`] with its serde impls and its `Display` (the wire
+/// spelling). Its exported schema is listed in `rocket_app::schema`.
+macro_rules! wire_enum {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $(
+                $(#[$variant_meta:meta])*
+                $variant:ident = $wire:literal,
+            )+
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum $name {
+            $(
+                $(#[$variant_meta])*
+                $variant,
+            )+
+        }
+
+        impl $crate::model::WireEnum for $name {
+            const ALL: &'static [Self] = &[$(Self::$variant,)+];
+
+            fn wire(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $wire,)+
+                }
+            }
+        }
+
+        impl ::std::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.write_str($crate::model::WireEnum::wire(*self))
+            }
+        }
+
+        impl ::serde::Serialize for $name {
+            fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str($crate::model::WireEnum::wire(*self))
+            }
+        }
+
+        impl<'de> ::serde::Deserialize<'de> for $name {
+            fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                $crate::model::deserialize_wire_enum(deserializer)
+            }
+        }
+    };
+}
+#[cfg(feature = "conv-rocket-app")]
+pub(crate) use wire_enum;
+
+/// A model reference: a pool, a model and an optional effort (PRD section
+/// 5B.19, "(model, service tier, effort)"). It names a pool, never an account
+/// or a capacity class (PRD RKT-RT-6, RKT-TH-0): only Throttle selects those.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelRef {
+    /// The Throttle pool.
+    pub pool: Name,
+    /// The model within the pool.
+    pub model: Name,
+    /// The reasoning effort, when the model has one.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub effort: Option<Name>,
+}
+
+wire_enum! {
+    /// The engine that produced an item (Rocket! plan section 5 "Engines";
+    /// PRD section 5B.6: every item records its engine).
+    pub enum Engine {
+        /// Rocket!'s own agent loop.
+        Native = "native",
+        /// Claude Code driven as a compatibility child.
+        ClaudeCode = "claude-code",
+        /// The Codex app-server driven as a compatibility child.
+        Codex = "codex",
+        /// An ACP agent, live driving only.
+        Acp = "acp",
+        /// A PTY pass-through, observe-only.
+        Pty = "pty",
+    }
+}
+
+wire_enum! {
+    /// Why a model call is made: the contract value `request_class` of the
+    /// Rocket! settings registry (PRD RKT-CE-1), spelled exactly as listed.
+    pub enum RequestClass {
+        /// The main conversation turn.
+        Main = "main",
+        /// A delegated subagent.
+        Subagent = "subagent",
+        /// A workflow stage.
+        Workflow = "workflow",
+        /// A slash command.
+        Command = "command",
+        /// Context compaction.
+        Compaction = "compaction",
+        /// A classifier call.
+        Classifier = "classifier",
+        /// Memory upkeep.
+        Memory = "memory",
+        /// A thread title.
+        Title = "title",
+        /// A summary.
+        Summary = "summary",
+        /// A side question.
+        SideQuestion = "side_question",
+        /// A suggestion.
+        Suggestion = "suggestion",
+        /// A recap.
+        Recap = "recap",
+        /// A web fetch.
+        Webfetch = "webfetch",
+        /// A capability probe.
+        Probe = "probe",
+        /// A profile call.
+        Profile = "profile",
+    }
+}
+
+wire_enum! {
+    /// How reasoning reaches a client (PRD section 5B.19, RKT-CM-6): readable
+    /// text, a provider summary, or an opaque block that never crosses the
+    /// wire.
+    pub enum ReasoningForm {
+        /// Readable reasoning text.
+        Readable = "readable",
+        /// A provider-written summary.
+        Summary = "summary",
+        /// An opaque block; only its size crosses the wire.
+        Opaque = "opaque",
+    }
+}
+
+wire_enum! {
+    /// A risk an approval shows beside its command (PRD RKT-UX-6).
+    pub enum RiskFlag {
+        /// Reaches the network.
+        Network = "network",
+        /// Runs with elevated privileges.
+        Sudo = "sudo",
+        /// Pipes a download into a shell.
+        PipeDownloadToShell = "pipe_download_to_shell",
+        /// Writes outside the workspace.
+        WritesOutsideWorkspace = "writes_outside_workspace",
+        /// Touches a protected path.
+        ProtectedPath = "protected_path",
+        /// Destroys data.
+        Destructive = "destructive",
+    }
+}

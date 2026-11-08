@@ -1,0 +1,183 @@
+{
+  "$id": "answer.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "body": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "enum": [
+                "allow_once",
+                "allow_always",
+                "deny",
+                "edit",
+                "cancel"
+              ],
+              "type": "string"
+            },
+            "kind": {
+              "const": "approval"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "choice": {
+                  "oneOf": [
+                    {
+                      "maximum": 4294967295,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "text": {
+                  "oneOf": [
+                    {
+                      "maxLength": 4096,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "text",
+                      "x-lanes-max-bytes": 4096
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "choice",
+                "text"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "input"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {
+                "values": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "name": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-lanes-alphabet": "token",
+                        "x-lanes-max-bytes": 64
+                      },
+                      "value": {
+                        "maxLength": 4096,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-lanes-alphabet": "text",
+                        "x-lanes-max-bytes": 4096
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 64,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "values"
+              ],
+              "type": "object"
+            },
+            "kind": {
+              "const": "elicitation"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "additionalProperties": false,
+              "properties": {},
+              "required": [],
+              "type": "object"
+            },
+            "kind": {
+              "const": "cancel"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "expected_generation": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "operation_id": {
+      "maxLength": 36,
+      "minLength": 36,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 36
+    },
+    "request": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
+    },
+    "revision": {
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "request",
+    "revision",
+    "operation_id",
+    "expected_generation",
+    "body"
+  ],
+  "title": "Answer rocket.app/1 (PRD 5B.12)",
+  "type": "object"
+}

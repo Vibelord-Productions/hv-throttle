@@ -1,0 +1,34 @@
+{
+  "$id": "withdrawal.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "reason": {
+      "enum": [
+        "answered",
+        "cancelled",
+        "generation_ended",
+        "expired"
+      ],
+      "type": "string"
+    },
+    "request": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
+    },
+    "revision": {
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "request",
+    "revision",
+    "reason"
+  ],
+  "title": "Withdrawal rocket.app/1 (PRD 5B.12)",
+  "type": "object"
+}
