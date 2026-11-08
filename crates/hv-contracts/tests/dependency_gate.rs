@@ -45,12 +45,11 @@ fn package_name(manifest: &str) -> Option<String> {
             in_package = line == "[package]";
             continue;
         }
-        if in_package {
-            if let Some((key, value)) = line.split_once('=') {
-                if key.trim() == "name" {
-                    return Some(unquote(value.trim()).to_owned());
-                }
-            }
+        if in_package
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "name"
+        {
+            return Some(unquote(value.trim()).to_owned());
         }
     }
     None
@@ -174,10 +173,10 @@ pub fn violations(manifests: &[(String, String)]) -> Vec<String> {
             }
             if line.starts_with('[') && depth_change(line) == 0 && !line.contains('=') {
                 table = line.to_owned();
-                if let Some(dependency) = dependency_table_name(&table) {
-                    if BODY_CRATES.contains(&dependency.as_str()) {
-                        found.push(format!("{name}: {table}: {table}"));
-                    }
+                if let Some(dependency) = dependency_table_name(&table)
+                    && BODY_CRATES.contains(&dependency.as_str())
+                {
+                    found.push(format!("{name}: {table}: {table}"));
                 }
                 continue;
             }

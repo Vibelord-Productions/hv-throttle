@@ -95,10 +95,8 @@ fn subset_violations(schema: &Value, path: &str, out: &mut Vec<String>) {
                 None => {}
             }
         }
-        Some("array") => {
-            if !map.contains_key("maxItems") {
-                out.push(format!("{path}: array without maxItems"));
-            }
+        Some("array") if !map.contains_key("maxItems") => {
+            out.push(format!("{path}: array without maxItems"));
         }
         _ => {}
     }
@@ -271,36 +269,36 @@ fn validate(schema: &Value, instance: &Value, path: &str, errors: &mut Vec<Strin
             return;
         }
     }
-    if let Some(constant) = map.get("const") {
-        if constant != instance {
-            errors.push(format!("{path}: expected constant {constant}"));
-        }
+    if let Some(constant) = map.get("const")
+        && constant != instance
+    {
+        errors.push(format!("{path}: expected constant {constant}"));
     }
-    if let Some(Value::Array(options)) = map.get("enum") {
-        if !options.contains(instance) {
-            errors.push(format!("{path}: {instance} is not enumerated"));
-        }
+    if let Some(Value::Array(options)) = map.get("enum")
+        && !options.contains(instance)
+    {
+        errors.push(format!("{path}: {instance} is not enumerated"));
     }
     if let Some(text) = instance.as_str() {
         check_string(map, text, path, errors);
     }
     if let Some(number) = integer(instance) {
-        if let Some(minimum) = map.get("minimum").and_then(integer) {
-            if number < minimum {
-                errors.push(format!("{path}: {number} is below {minimum}"));
-            }
+        if let Some(minimum) = map.get("minimum").and_then(integer)
+            && number < minimum
+        {
+            errors.push(format!("{path}: {number} is below {minimum}"));
         }
-        if let Some(maximum) = map.get("maximum").and_then(integer) {
-            if number > maximum {
-                errors.push(format!("{path}: {number} is above {maximum}"));
-            }
+        if let Some(maximum) = map.get("maximum").and_then(integer)
+            && number > maximum
+        {
+            errors.push(format!("{path}: {number} is above {maximum}"));
         }
     }
     if let Some(items) = instance.as_array() {
-        if let Some(max) = map.get("maxItems").and_then(Value::as_u64) {
-            if items.len() as u64 > max {
-                errors.push(format!("{path}: more than {max} items"));
-            }
+        if let Some(max) = map.get("maxItems").and_then(Value::as_u64)
+            && items.len() as u64 > max
+        {
+            errors.push(format!("{path}: more than {max} items"));
         }
         if let Some(item_schema) = map.get("items") {
             for (index, item) in items.iter().enumerate() {
@@ -358,20 +356,20 @@ fn check_string(
     errors: &mut Vec<String>,
 ) {
     let chars = text.chars().count() as u64;
-    if let Some(min) = map.get("minLength").and_then(Value::as_u64) {
-        if chars < min {
-            errors.push(format!("{path}: shorter than {min}"));
-        }
+    if let Some(min) = map.get("minLength").and_then(Value::as_u64)
+        && chars < min
+    {
+        errors.push(format!("{path}: shorter than {min}"));
     }
-    if let Some(max) = map.get("maxLength").and_then(Value::as_u64) {
-        if chars > max {
-            errors.push(format!("{path}: longer than {max}"));
-        }
+    if let Some(max) = map.get("maxLength").and_then(Value::as_u64)
+        && chars > max
+    {
+        errors.push(format!("{path}: longer than {max}"));
     }
-    if let Some(max) = map.get("x-lanes-max-bytes").and_then(Value::as_u64) {
-        if text.len() as u64 > max {
-            errors.push(format!("{path}: more than {max} bytes"));
-        }
+    if let Some(max) = map.get("x-lanes-max-bytes").and_then(Value::as_u64)
+        && text.len() as u64 > max
+    {
+        errors.push(format!("{path}: more than {max} bytes"));
     }
     let accepted = match map.get("x-lanes-alphabet").and_then(Value::as_str) {
         None => true,
@@ -403,13 +401,13 @@ fn union_of(options: &[Value]) -> Option<String> {
 
 /// Every tagged alternative `instance` takes, recorded as `union#tag`.
 fn cover(schema: &Value, instance: &Value, out: &mut BTreeSet<String>) {
-    if let Some(options) = schema.get("oneOf").and_then(Value::as_array) {
-        if let Some(option) = options.iter().find(|option| valid(option, instance)) {
-            if let (Some(union), Some(tag)) = (union_of(options), tag_of(option)) {
-                out.insert(format!("{union}#{tag}"));
-            }
-            cover(option, instance, out);
+    if let Some(options) = schema.get("oneOf").and_then(Value::as_array)
+        && let Some(option) = options.iter().find(|option| valid(option, instance))
+    {
+        if let (Some(union), Some(tag)) = (union_of(options), tag_of(option)) {
+            out.insert(format!("{union}#{tag}"));
         }
+        cover(option, instance, out);
     }
     if let (Some(properties), Some(object)) = (
         schema.get("properties").and_then(Value::as_object),
@@ -432,12 +430,12 @@ fn cover(schema: &Value, instance: &Value, out: &mut BTreeSet<String>) {
 fn alternatives(schema: &Value, out: &mut BTreeSet<String>) {
     match schema {
         Value::Object(map) => {
-            if let Some(options) = map.get("oneOf").and_then(Value::as_array) {
-                if let Some(union) = union_of(options) {
-                    for option in options {
-                        if let Some(tag) = tag_of(option) {
-                            out.insert(format!("{union}#{tag}"));
-                        }
+            if let Some(options) = map.get("oneOf").and_then(Value::as_array)
+                && let Some(union) = union_of(options)
+            {
+                for option in options {
+                    if let Some(tag) = tag_of(option) {
+                        out.insert(format!("{union}#{tag}"));
                     }
                 }
             }
