@@ -250,9 +250,9 @@ pub const MODEL_CAPS_VERSION: &str = "2026-11-08";
 /// One variant per row of the prefix table, named after the row's model-id
 /// prefix. The table is keyed by it, so a new row is a new variant, and every
 /// exhaustive `match` over `CapsRow` ([`effort_ladder`],
-/// [`forced_tool_choice_allowed`], and the catalogue's `ModelControls` builder
-/// when it lands) fails to compile until it covers that row (BEY-7522 plan,
-/// graft 8).
+/// [`forced_tool_choice_allowed`], [`row_caps`], and the catalogue's
+/// `ModelControls` builder, [`super::controls::row_cells`]) fails to compile
+/// until it covers that row (BEY-7522 plan, graft 8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CapsRow {
     /// `claude-opus-5`: dated variants and, by longest prefix, `claude-opus-5-5`.
@@ -327,6 +327,23 @@ pub fn model_caps(model: &str) -> ModelCaps {
 /// a catalogue source.
 pub fn caps_row(model: &str) -> Option<CapsRow> {
     resolve(model).map(|(row, _, _)| *row)
+}
+
+/// The cells of `row`: the same [`ModelCaps`] the prefix table keys by `row`.
+/// An exhaustive `match`, so a new [`CapsRow`] fails to compile here until it
+/// names its cells; `row_caps_agree_with_the_table` holds every arm equal to
+/// the table row it keys. The catalogue's `ModelControls` builder reads a
+/// row's cells through it.
+pub const fn row_caps(row: CapsRow) -> ModelCaps {
+    match row {
+        CapsRow::Opus5 => OPUS_5,
+        CapsRow::Opus4_8 => OPUS_4_8,
+        CapsRow::Opus4_7 => GEN_4_7,
+        CapsRow::Opus4 | CapsRow::Sonnet4 | CapsRow::Claude3 => LEGACY_4_6,
+        CapsRow::Sonnet5 => SONNET_5,
+        CapsRow::Fable5_1 | CapsRow::Fable5 | CapsRow::Mythos5 => ALWAYS_ON_5,
+        CapsRow::Haiku | CapsRow::Claude3_5Haiku | CapsRow::Claude3Haiku => HAIKU,
+    }
 }
 
 /// The ≤4.6 ladder and Opus 5's: `xhigh` is absent (see [`effort_ladder`]).
@@ -1395,6 +1412,13 @@ mod tests {
         // The permissive default is no row.
         for model in ["claude-opus-6", "claude-nova-1", "gpt-9", ""] {
             assert_eq!(caps_row(model), None, "{model}");
+        }
+    }
+
+    #[test]
+    fn row_caps_agree_with_the_table() {
+        for (row, prefix, caps) in TABLE {
+            assert_eq!(row_caps(*row), *caps, "{prefix}");
         }
     }
 
