@@ -13,6 +13,11 @@
 //!   events (PRD RKT-TH-0: inference goes through Throttle only);
 //! * [`policy`] admits one tool request over a supplied policy snapshot
 //!   (PRD RKT-SF-1; decision A11: the effect owner rechecks before dispatch).
+//! * [`checkout`] reads and changes one repository file through the
+//!   node-side checkout owner, with a compare-and-set on the head and the
+//!   file's blob (contract section 5.1; the document writer in
+//!   `hv-control::workspace::documents` drives it, `hv-node-runtime`
+//!   implements it).
 //!
 //! The ports are feature-free and synchronous: a node or control build can
 //! name them without the `conv-rocket-app` body protocol, and they need no
@@ -20,6 +25,7 @@
 //! [`crate::model`] values. Their own strings are plain `String`s; the
 //! engine bounds and validates whatever it puts on the `rocket.app/1` wire.
 
+pub mod checkout;
 pub mod inference;
 pub mod policy;
 pub mod work;
