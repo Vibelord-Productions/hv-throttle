@@ -29,6 +29,11 @@ use super::rollup::{
 };
 use super::{now_ms, require_uuid, MigrationRefusal, Refusal, StoreError};
 
+// The team usage read (team wave PR 8): the snapshot, the audit row, the
+// quota readings and the economics ledger read, in their own file.
+mod team_usage;
+pub use team_usage::ECONOMICS_READER_ROLE;
+
 /// The fold of one organization-day: `$1` organization, `$2` the day,
 /// `$3`/`$4` its `[start, end)` in microseconds since the epoch.
 pub const REFRESH_REQUEST_CLASS_DAILY: &str = concat!(

@@ -275,6 +275,8 @@ fn snapshot() -> UsageSnapshot {
                 },
             },
         ],
+        requests_over_pin: false,
+        allocation_incomplete: false,
     }
 }
 

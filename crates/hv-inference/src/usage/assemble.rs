@@ -134,6 +134,13 @@ pub struct UsageSnapshot {
     pub meter_readings: Vec<MeterReading>,
     /// The fee period's subscription uses.
     pub period_uses: Vec<SubscriptionUse>,
+    /// The window holds more requests than the store reads for one document:
+    /// the read refuses rather than serve a partial one.
+    pub requests_over_pin: bool,
+    /// The period's uses or readings could not be read whole (more than the
+    /// store reads, or uses of more than one pool): every allocated share is
+    /// unknown rather than computed from part of the period.
+    pub allocation_incomplete: bool,
 }
 
 /// What Throttle's economics ledger gives the allocation.
@@ -377,6 +384,12 @@ pub fn assemble(
         })
         .collect();
 
+    if snapshot.requests_over_pin {
+        return Err(LinesExceeded {
+            lines: snapshot.requests.len() as u64,
+        });
+    }
+
     // The member rows the reader sees, and the line bound over them.
     let mut members: BTreeMap<&PrincipalRef, Vec<&Joined<'_>>> = BTreeMap::new();
     for item in &joined {
@@ -397,7 +410,10 @@ pub fn assemble(
     }
 
     let allocation: Allocation = allocate(AllocationInputs {
-        period: economics.period.as_ref(),
+        period: economics
+            .period
+            .as_ref()
+            .filter(|_| !snapshot.allocation_incomplete),
         readings: &snapshot.meter_readings,
         uses: &snapshot.period_uses,
         segments: &economics.segments,

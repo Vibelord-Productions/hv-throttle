@@ -172,6 +172,7 @@ pub mod fact;
 pub mod migrations;
 pub mod registration;
 pub mod rollup;
+pub mod usage_rows;
 pub mod vocab;
 
 #[cfg(any(test, feature = "sqlite"))]
@@ -182,6 +183,9 @@ pub mod postgres;
 
 #[cfg(test)]
 mod parity;
+
+#[cfg(test)]
+mod economics_gate;
 
 pub use migrations::{Dialect, WRITER_SCHEMA};
 
