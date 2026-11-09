@@ -24,7 +24,7 @@ use tokio_postgres::Client;
 use super::catalogue::{key_columns, Catalogue, ColumnShape, TableShape};
 use super::fact::{validate_uuids, FactDimensions, FactRow, Value};
 use super::migrations::{self, Dialect, JournalRow, WRITER_SCHEMA};
-use super::request::{IntrospectionVerdictRow, RequestRow};
+use super::request::{AdmissionRow, IntrospectionVerdictRow, RequestRow};
 use super::rollup::{
     day_bounds_us, limit_for, GrainCounts, RequestClassDailyRow, RequestClassRead, ROW_PIN,
 };
@@ -481,10 +481,14 @@ impl PgStore {
         &mut self,
         request: &RequestRow,
         verdict: Option<&IntrospectionVerdictRow>,
+        admission: Option<&AdmissionRow>,
     ) -> Result<(), StoreError> {
         request.validate()?;
         if let Some(verdict) = verdict {
             verdict.validate(request)?;
+        }
+        if let Some(admission) = admission {
+            admission.validate(request)?;
         }
         let tx = self
             .scoped_transaction(request.organization_id.as_deref())
@@ -498,8 +502,46 @@ impl PgStore {
             )
             .await?;
         }
+        if let Some(admission) = admission {
+            insert_row(&tx, "hv_inference.admissions", &admission.columns()).await?;
+        }
         tx.commit().await.map_err(map_err)?;
         Ok(())
+    }
+
+    /// One request's admission row, when the per-person cap decided it.
+    pub async fn admission(
+        &mut self,
+        organization_id: &str,
+        request_id: &str,
+    ) -> Result<Option<AdmissionRow>, StoreError> {
+        require_uuid("request", request_id)?;
+        let tx = self.scoped_transaction(Some(organization_id)).await?;
+        let row = tx
+            .query_opt(
+                "SELECT request_id::text, organization_id::text, principal_id,
+                        in_flight_before, cap, cap_source, verdict, cause, scope, detail,
+                        retry_after_ms
+                   FROM hv_inference.admissions
+                  WHERE request_id = $1::text::uuid",
+                &[&request_id],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(row.map(|row| AdmissionRow {
+            request_id: row.get(0),
+            organization_id: row.get(1),
+            principal_id: row.get(2),
+            in_flight_before: row.get(3),
+            cap: row.get(4),
+            cap_source: row.get(5),
+            verdict: row.get(6),
+            cause: row.get(7),
+            scope: row.get(8),
+            detail: row.get(9),
+            retry_after_ms: row.get(10),
+        }))
     }
 
     /// One request record of `organization_id` (`None`: a record refused

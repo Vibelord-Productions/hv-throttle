@@ -287,8 +287,24 @@ const INTROSPECTION_VERDICT_COLUMNS: &[ColumnSpec] = &[
     col("answered_ms", Int64, false, 5),
 ];
 
+// 0005 too: the per-person cap's admission rows (DM-HVI-ADMISSION); PR 6
+// adds the budget domain's columns.
+const ADMISSION_COLUMNS: &[ColumnSpec] = &[
+    col("request_id", Uuid, false, 5),
+    col("organization_id", Uuid, false, 5),
+    col("principal_id", Text, false, 5),
+    col("in_flight_before", Int32, true, 5),
+    col("cap", Int32, true, 5),
+    col("cap_source", Text, true, 5),
+    col("verdict", Text, false, 5),
+    col("cause", Text, true, 5),
+    col("scope", Text, true, 5),
+    col("detail", Text, true, 5),
+    col("retry_after_ms", Int64, true, 5),
+];
+
 /// Every table of the store at [`super::WRITER_SCHEMA`].
-pub const TABLES: [TableSpec; 6] = [
+pub const TABLES: [TableSpec; 7] = [
     TableSpec {
         name: "schema_migrations",
         since: 1,
@@ -426,6 +442,29 @@ pub const TABLES: [TableSpec; 6] = [
         checks: &[
             ("introspection_verdicts_verdict_check", 5),
             ("introspection_verdicts_answered_ms_check", 5),
+        ],
+    },
+    TableSpec {
+        name: "admissions",
+        since: 5,
+        columns: ADMISSION_COLUMNS,
+        primary_key: Some(("admissions_pkey", &["request_id"])),
+        uniques: &[],
+        indexes: &[(
+            "admissions_organization_principal_ix",
+            &["organization_id", "principal_id"],
+        )],
+        checks: &[
+            ("admissions_in_flight_before_check", 5),
+            ("admissions_cap_check", 5),
+            ("admissions_cap_source_check", 5),
+            ("admissions_verdict_check", 5),
+            ("admissions_cause_check", 5),
+            ("admissions_scope_check", 5),
+            ("admissions_detail_check", 5),
+            ("admissions_retry_after_ms_check", 5),
+            ("admissions_refusal_check", 5),
+            ("admissions_detail_pair_check", 5),
         ],
     },
 ];
@@ -669,7 +708,9 @@ mod tests {
             );
             assert!(!four.tables.contains_key("requests"));
             let five = expected(dialect, 5);
-            assert_eq!(five.tables.len(), 6);
+            assert_eq!(five.tables.len(), 7);
+            assert_eq!(five.tables["admissions"].columns.len(), 11);
+            assert_eq!(five.tables["admissions"].checks.len(), 10);
             assert_eq!(five.tables["requests"].columns.len(), 20);
             assert_eq!(five.tables["requests"].checks.len(), 13);
             assert_eq!(

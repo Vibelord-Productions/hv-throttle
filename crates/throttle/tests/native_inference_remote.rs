@@ -34,7 +34,7 @@ use hv_contracts::ports::inference::{
     InferenceRequest,
 };
 use hv_inference::admission::identity::LeaseActorIdentity;
-use hv_inference::store::request::{IntrospectionVerdictRow, RequestRow};
+use hv_inference::store::request::{AdmissionRow, IntrospectionVerdictRow, RequestRow};
 use throttle::config::{AccountConfig, Config, ServerConfig};
 use throttle::credential::Credential;
 use throttle::model_catalog::{Modality, ModelCapabilities, ModelDeclaration, ModelLimits};
@@ -153,6 +153,7 @@ fn live_stamp() -> RemoteStamp {
         actor: Some(LeaseActorIdentity::human(PERSON.to_owned())),
         settings_revision: Some(7),
         introspection: Some(("live".to_owned(), 2)),
+        ..RemoteStamp::default()
     }
 }
 
@@ -170,6 +171,7 @@ struct Double {
     in_flight: Arc<AtomicUsize>,
     peak: AtomicUsize,
     records: Mutex<Vec<(RequestRow, Option<IntrospectionVerdictRow>)>>,
+    admissions: Mutex<Vec<AdmissionRow>>,
 }
 
 impl Double {
@@ -234,8 +236,14 @@ impl RemoteAdmission for Double {
         })
     }
 
-    fn record(&self, request: RequestRow, verdict: Option<IntrospectionVerdictRow>) {
+    fn record(
+        &self,
+        request: RequestRow,
+        verdict: Option<IntrospectionVerdictRow>,
+        admission: Option<AdmissionRow>,
+    ) {
         self.records.lock().unwrap().push((request, verdict));
+        self.admissions.lock().unwrap().extend(admission);
     }
 }
 
@@ -719,6 +727,13 @@ async fn the_person_s_cap_is_503_capacity_with_its_retry_after_never_429() {
     assert_eq!(row.refusal.as_deref(), Some("concurrency"));
     assert_eq!(row.capacity_cause.as_deref(), Some("concurrency"));
     assert_eq!(row.capacity_scope.as_deref(), Some("person"));
+    // The cap's refusal also has its admission row (DM-HVI-ADMISSION).
+    let admissions = daemon.double.admissions.lock().unwrap().clone();
+    assert_eq!(admissions.len(), 1);
+    assert_eq!(admissions[0].request_id, row.request_id);
+    assert_eq!(admissions[0].verdict, "refused_cap");
+    assert_eq!(admissions[0].principal_id, PERSON);
+    assert_eq!(admissions[0].retry_after_ms, Some(1_500));
     assert_eq!(daemon.upstream.len(), 0);
 }
 

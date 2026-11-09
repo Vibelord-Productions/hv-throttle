@@ -73,7 +73,7 @@ use hv_contracts::ident::{OperationId, ShortText};
 use hv_contracts::model::WireEnum as _;
 use hv_contracts::ports::inference::{Attribution, CapacityCause, CapacityScope, InferenceError};
 use hv_inference::admission::identity::{LeaseActorIdentity, LeaseActorKind};
-use hv_inference::store::request::{IntrospectionVerdictRow, RequestRow};
+use hv_inference::store::request::{AdmissionRow, IntrospectionVerdictRow, RequestRow};
 use tokio::io::AsyncWriteExt as _;
 use tokio_util::sync::CancellationToken;
 
@@ -300,6 +300,15 @@ pub struct RemoteStamp {
     /// The introspection's verdict and how long it took, milliseconds, when
     /// the socket was asked.
     pub introspection: Option<(String, i64)>,
+    /// The person's calls in flight when the cap decided this one.
+    pub in_flight_before: Option<u32>,
+    /// The cap at the team settings revision, when one applied.
+    pub cap: Option<u32>,
+    /// Where the cap came from: `default` (the registered default) or
+    /// `team:<revision>`.
+    pub cap_source: Option<String>,
+    /// When to retry, milliseconds, only when the admission knows.
+    pub retry_after_ms: Option<u64>,
 }
 
 /// An admitted request.
@@ -349,10 +358,16 @@ pub trait RemoteAdmission: Send + Sync + 'static {
     /// Decide `call`.
     fn admit(&self, call: RemoteCall) -> AdmitFuture<'_>;
 
-    /// Write one request record, and its introspection verdict when the
-    /// socket was asked. Called once per request, served or refused, off the
+    /// Write one request record, its introspection verdict when the socket
+    /// was asked, and its admission row when the per-person cap refused it
+    /// (DM-HVI-ADMISSION). Called once per request, served or refused, off the
     /// runtime's worker threads.
-    fn record(&self, request: RequestRow, verdict: Option<IntrospectionVerdictRow>);
+    fn record(
+        &self,
+        request: RequestRow,
+        verdict: Option<IntrospectionVerdictRow>,
+        admission: Option<AdmissionRow>,
+    );
 }
 
 /// What a remote listener's mount needs: the bound socket, who may forward
@@ -557,6 +572,42 @@ impl Pending {
                 });
         (row, verdict)
     }
+
+    /// The per-person cap's admission row (DM-HVI-ADMISSION) of a request
+    /// the cap (`concurrency`) or a missing settings revision
+    /// (`settings_revision_missing`) refused; `None` for every other
+    /// request. PR 5 owns the limiter and writes these refusal rows.
+    pub fn admission(&self, stamp: &RemoteStamp, route: &RemoteRoute) -> Option<AdmissionRow> {
+        let RemoteRoute::Refused { code, capacity } = route else {
+            return None;
+        };
+        let (verdict, detail) = match code.as_str() {
+            "concurrency" => ("refused_cap", None),
+            "settings_revision_missing" => (
+                "refused_unknown_revision",
+                Some("settings_revision_missing".to_owned()),
+            ),
+            _ => return None,
+        };
+        let (cause, scope) = capacity.map(|(cause, scope)| (cause.to_owned(), scope.to_owned()))?;
+        Some(AdmissionRow {
+            request_id: self.request_id.clone(),
+            organization_id: stamp.organization_id.clone()?,
+            principal_id: stamp.principal_id.clone()?,
+            in_flight_before: stamp
+                .in_flight_before
+                .map(|count| i32::try_from(count).unwrap_or(i32::MAX)),
+            cap: stamp.cap.map(|cap| i32::try_from(cap).unwrap_or(i32::MAX)),
+            cap_source: stamp.cap_source.clone(),
+            verdict: verdict.to_owned(),
+            cause: Some(cause),
+            scope: Some(scope),
+            detail,
+            retry_after_ms: stamp
+                .retry_after_ms
+                .map(|ms| i64::try_from(ms).unwrap_or(i64::MAX)),
+        })
+    }
 }
 
 /// A remote-admission refusal as a response: its registered status, the
@@ -593,9 +644,10 @@ impl Gate {
     /// Write the record off the runtime's workers, and wait for it.
     async fn record(&self, pending: &Pending, stamp: &RemoteStamp, route: &RemoteRoute) {
         let (row, verdict) = pending.complete(stamp, route);
+        let refusal = pending.admission(stamp, route);
         let admission = self.admission.clone();
         if let Err(error) =
-            tokio::task::spawn_blocking(move || admission.record(row, verdict)).await
+            tokio::task::spawn_blocking(move || admission.record(row, verdict, refusal)).await
         {
             tracing::warn!(%error, "the remote request record writer failed");
         }
@@ -619,6 +671,8 @@ impl Gate {
 
     /// Refuse with one of the remote admission's rows, recorded.
     async fn refuse(&self, pending: &Pending, refused: &RemoteRefused) -> Response {
+        let mut stamp = refused.stamp.clone();
+        stamp.retry_after_ms = refused.retry_after_ms;
         let route = RemoteRoute::Refused {
             code: refused.refusal.code().to_owned(),
             capacity: refused
@@ -626,7 +680,7 @@ impl Gate {
                 .capacity()
                 .map(|(cause, scope)| (cause.wire(), scope.wire())),
         };
-        self.record(pending, &refused.stamp, &route).await;
+        self.record(pending, &stamp, &route).await;
         remote_refusal_response(refused)
     }
 }
@@ -1098,6 +1152,7 @@ mod tests {
             actor: Some(LeaseActorIdentity::human("oidc-ana".to_owned())),
             settings_revision: Some(3),
             introspection: Some(("live".to_owned(), 4)),
+            ..RemoteStamp::default()
         };
         let (row, verdict) = pending.complete(&stamp, &RemoteRoute::Served);
         assert_eq!(row.route, "served");
@@ -1124,6 +1179,12 @@ mod tests {
         let (row, _) = pending.complete(&stamp, &route);
         assert_eq!(row.capacity_cause.as_deref(), Some("concurrency"));
         assert_eq!(row.capacity_scope.as_deref(), Some("person"));
+        let admission = pending
+            .admission(&stamp, &route)
+            .expect("the cap's refusal has its admission row");
+        assert_eq!(admission.verdict, "refused_cap");
+        assert_eq!(admission.principal_id, "oidc-ana");
+        assert_eq!(pending.admission(&stamp, &RemoteRoute::Served), None);
         let response = remote_refusal_response(&refused);
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert!(response.headers().get(header::RETRY_AFTER).is_none());

@@ -83,8 +83,8 @@ impl StoreRegistration {
     /// What each step does to old readers. Every pair only adds: 0001 creates
     /// the store, 0002 adds nullable columns with no default, 0003 adds a
     /// table, 0004 adds the store-assigned `fact_seq` and its cursor table,
-    /// 0005 adds the remote path's request record and introspection verdict
-    /// tables (team wave PR 5).
+    /// 0005 adds the remote path's request record, introspection verdict and
+    /// per-person admission tables (team wave PR 5).
     /// None rewrites or removes what an older reader needs. 0004's column is
     /// NOT NULL, so a build older than 0004 cannot write a store at 0004; it
     /// already refuses a store ahead of its writer schema, and marking the

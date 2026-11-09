@@ -28,11 +28,12 @@
 //!   inside the insert transaction (the team wave spec's R5 join; PR 6's
 //!   `team_budget_burn` and `policy_applications` follow on top of this
 //!   chain).
-//! - 0005: the remote path's request record, `hv_inference.requests`, and its
-//!   introspection verdict, `hv_inference.introspection_verdicts` (team wave
-//!   PR 5; [`request`]): one row per request the team server's remote
-//!   listener received, keyed by Throttle's `request_id` and joined by the
-//!   engine's `operation_id`.
+//! - 0005: the remote path's request record, `hv_inference.requests`, its
+//!   introspection verdict, `hv_inference.introspection_verdicts`, and the
+//!   per-person cap's admission rows, `hv_inference.admissions` (team wave
+//!   PR 5; [`request`]): one request row per request the team server's
+//!   remote listener received, keyed by Throttle's `request_id` and joined
+//!   by the engine's `operation_id`.
 //!
 //! The logical schema both dialects must produce is pinned once, in
 //! [`catalogue`]; [`parity`](self) (the test module) migrates both stores,

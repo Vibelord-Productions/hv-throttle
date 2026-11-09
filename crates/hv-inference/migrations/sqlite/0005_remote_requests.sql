@@ -67,3 +67,34 @@ CREATE TABLE hv_inference_introspection_verdicts (
     CONSTRAINT introspection_verdicts_answered_ms_check CHECK (answered_ms >= 0),
   CONSTRAINT introspection_verdicts_pkey PRIMARY KEY (request_id)
 ) STRICT;
+
+CREATE TABLE hv_inference_admissions (
+  request_id        TEXT    NOT NULL CHECK (length(request_id) = 36 AND request_id NOT GLOB '*[^0-9a-f-]*'),
+  organization_id   TEXT    NOT NULL CHECK (length(organization_id) = 36 AND organization_id NOT GLOB '*[^0-9a-f-]*'),
+  principal_id      TEXT    NOT NULL,
+  in_flight_before  INTEGER
+    CONSTRAINT admissions_in_flight_before_check CHECK (in_flight_before >= 0),
+  cap               INTEGER
+    CONSTRAINT admissions_cap_check CHECK (cap >= 1),
+  cap_source        TEXT
+    CONSTRAINT admissions_cap_source_check CHECK (cap_source = 'default' OR cap_source LIKE 'team:%'),
+  verdict           TEXT    NOT NULL
+    CONSTRAINT admissions_verdict_check
+    CHECK (verdict IN ('admitted', 'refused_cap', 'refused_budget', 'refused_unknown_revision')),
+  cause             TEXT
+    CONSTRAINT admissions_cause_check CHECK (cause IN ('pool', 'concurrency', 'budget')),
+  scope             TEXT
+    CONSTRAINT admissions_scope_check CHECK (scope IN ('team', 'person')),
+  detail            TEXT
+    CONSTRAINT admissions_detail_check CHECK (detail IN ('settings_revision_missing')),
+  retry_after_ms    INTEGER
+    CONSTRAINT admissions_retry_after_ms_check CHECK (retry_after_ms >= 0),
+  CONSTRAINT admissions_pkey PRIMARY KEY (request_id),
+  CONSTRAINT admissions_refusal_check
+    CHECK ((verdict = 'admitted') = (cause IS NULL) AND (cause IS NULL) = (scope IS NULL)),
+  CONSTRAINT admissions_detail_pair_check
+    CHECK ((verdict = 'refused_unknown_revision') = (detail IS NOT NULL))
+) STRICT;
+
+CREATE INDEX admissions_organization_principal_ix
+  ON hv_inference_admissions (organization_id, principal_id);

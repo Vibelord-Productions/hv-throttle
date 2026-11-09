@@ -30,7 +30,7 @@
 use super::catalogue::{expected, Catalogue};
 use super::fact::{FactDimensions, FactRow};
 use super::migrations::{Dialect, JournalRow, MIGRATIONS, WRITER_SCHEMA};
-use super::request::{IntrospectionVerdictRow, RequestRow};
+use super::request::{AdmissionRow, IntrospectionVerdictRow, RequestRow};
 use super::rollup::{day_bounds_us, GrainCounts, RequestClassDailyRow, RequestClassRead};
 use super::sqlite::SqliteStore;
 use super::{Refusal, StoreError};
@@ -632,7 +632,58 @@ fn verdict(n: u32, organization_id: Option<&str>, verdict: &str) -> Introspectio
     }
 }
 
-type RequestCase = (String, RequestRow, Option<IntrospectionVerdictRow>, Verdict);
+/// The per-person cap's refusal row for request `n` of `ORG`.
+fn cap_refusal(n: u32) -> AdmissionRow {
+    AdmissionRow {
+        request_id: uuid(n),
+        organization_id: ORG.to_owned(),
+        principal_id: PERSON.to_owned(),
+        in_flight_before: Some(2),
+        cap: Some(2),
+        cap_source: some("team:7"),
+        verdict: "refused_cap".to_owned(),
+        cause: some("concurrency"),
+        scope: some("person"),
+        detail: None,
+        retry_after_ms: None,
+    }
+}
+
+/// The missing-revision refusal row for request `n` of `ORG`.
+fn revision_refusal(n: u32) -> AdmissionRow {
+    AdmissionRow {
+        request_id: uuid(n),
+        organization_id: ORG.to_owned(),
+        principal_id: PERSON.to_owned(),
+        in_flight_before: None,
+        cap: None,
+        cap_source: None,
+        verdict: "refused_unknown_revision".to_owned(),
+        cause: some("pool"),
+        scope: some("team"),
+        detail: some("settings_revision_missing"),
+        retry_after_ms: None,
+    }
+}
+
+/// A request of `ORG`'s person refused by the cap or the settings read.
+fn admission_refused_request(n: u32, refusal: &str, cause: &str, scope: &str) -> RequestRow {
+    let mut row = served_request(n);
+    row.operation_id = some(OTHER_OPERATION);
+    row.route = "refused".to_owned();
+    row.refusal = some(refusal);
+    row.capacity_cause = some(cause);
+    row.capacity_scope = some(scope);
+    row
+}
+
+type RequestCase = (
+    String,
+    RequestRow,
+    Option<IntrospectionVerdictRow>,
+    Option<AdmissionRow>,
+    Verdict,
+);
 
 /// The 0005 fixture: every row with the verdict both stores must reach.
 /// Each refused row breaks exactly one constraint; rows apply in order (the
@@ -641,7 +692,16 @@ fn request_cases() -> Vec<RequestCase> {
     let case = |label: &str,
                 row: RequestRow,
                 answer: Option<IntrospectionVerdictRow>,
-                want: Verdict| (label.to_owned(), row, answer, want);
+                want: Verdict| (label.to_owned(), row, answer, None, want);
+    let admitted = |label: &str, row: RequestRow, admission: AdmissionRow, want: Verdict| {
+        let answer = IntrospectionVerdictRow {
+            request_id: row.request_id.clone(),
+            organization_id: some(ORG),
+            verdict: "live".to_owned(),
+            answered_ms: 3,
+        };
+        (label.to_owned(), row, Some(answer), Some(admission), want)
+    };
     let mut capacity = served_request(0x505);
     capacity.operation_id = some(OTHER_OPERATION);
     capacity.route = "refused".to_owned();
@@ -693,11 +753,45 @@ fn request_cases() -> Vec<RequestCase> {
             Some(verdict(0x504, None, "not_live")),
             Verdict::Accepted,
         ),
-        case(
-            "a capacity refusal carries its cause and scope",
+        admitted(
+            "a capacity refusal carries its cause, scope and admission row",
             capacity,
-            Some(verdict(0x505, Some(ORG), "live")),
+            cap_refusal(0x505),
             Verdict::Accepted,
+        ),
+        admitted(
+            "a missing settings revision carries its admission row",
+            admission_refused_request(0x50f, "settings_revision_missing", "pool", "team"),
+            revision_refusal(0x50f),
+            Verdict::Accepted,
+        ),
+        admitted(
+            "an admission verdict outside the set refuses its request too",
+            admission_refused_request(0x510, "concurrency", "concurrency", "person"),
+            AdmissionRow {
+                verdict: "maybe".to_owned(),
+                ..cap_refusal(0x510)
+            },
+            check("admissions_verdict_check"),
+        ),
+        admitted(
+            "a refused admission without its cause",
+            admission_refused_request(0x511, "concurrency", "concurrency", "person"),
+            AdmissionRow {
+                cause: None,
+                scope: None,
+                ..cap_refusal(0x511)
+            },
+            check("admissions_refusal_check"),
+        ),
+        admitted(
+            "an unknown revision without its closed detail",
+            admission_refused_request(0x512, "settings_revision_missing", "pool", "team"),
+            AdmissionRow {
+                detail: None,
+                ..revision_refusal(0x512)
+            },
+            check("admissions_detail_pair_check"),
         ),
         case(
             "an ingress outside the set",
@@ -778,6 +872,10 @@ struct RequestBehaviour {
     unscoped: Option<RequestRow>,
     /// The request whose verdict was refused: rolled back with it.
     rolled_back: Option<RequestRow>,
+    /// The cap's refusal row, read back.
+    stored_admission: Option<AdmissionRow>,
+    /// The request whose admission row was refused: rolled back with it.
+    admission_rolled_back: Option<RequestRow>,
 }
 
 /// What a store did with the fixture set, comparable across dialects.
@@ -837,8 +935,8 @@ fn observe_sqlite() -> Result<Observation, StoreError> {
         .collect();
     let check_cursor = store.fact_seq_cursor(ORG)?;
     let mut request_verdicts = Vec::new();
-    for (label, row, answer, _) in request_cases() {
-        let result = store.insert_request(&row, answer.as_ref());
+    for (label, row, answer, admission, _) in request_cases() {
+        let result = store.insert_request(&row, answer.as_ref(), admission.as_ref());
         request_verdicts.push((label, Verdict::from(result)));
     }
     let requests = RequestBehaviour {
@@ -849,6 +947,8 @@ fn observe_sqlite() -> Result<Observation, StoreError> {
         unscoped_as_org: store.request(Some(ORG), &uuid(0x503))?,
         unscoped: store.request(None, &uuid(0x503))?,
         rolled_back: store.request(None, &uuid(0x50e))?,
+        stored_admission: store.admission(ORG, &uuid(0x505))?,
+        admission_rolled_back: store.request(Some(ORG), &uuid(0x510))?,
     };
 
     let mut store = SqliteStore::open_in_memory()?;
@@ -926,8 +1026,10 @@ async fn observe_postgres(
         .collect();
     let check_cursor = checks.fact_seq_cursor(ORG).await?;
     let mut request_verdicts = Vec::new();
-    for (label, row, answer, _) in request_cases() {
-        let result = checks.insert_request(&row, answer.as_ref()).await;
+    for (label, row, answer, admission, _) in request_cases() {
+        let result = checks
+            .insert_request(&row, answer.as_ref(), admission.as_ref())
+            .await;
         request_verdicts.push((label, Verdict::from(result)));
     }
     let requests = RequestBehaviour {
@@ -940,6 +1042,8 @@ async fn observe_postgres(
         unscoped_as_org: checks.request(Some(ORG), &uuid(0x503)).await?,
         unscoped: checks.request(None, &uuid(0x503)).await?,
         rolled_back: checks.request(None, &uuid(0x50e)).await?,
+        stored_admission: checks.admission(ORG, &uuid(0x505)).await?,
+        admission_rolled_back: checks.request(Some(ORG), &uuid(0x510)).await?,
     };
 
     store.migrate().await?;
@@ -1164,7 +1268,7 @@ fn assert_requests(behaviour: &Behaviour, dialect: Dialect) {
     let requests = &behaviour.requests;
     let cases = request_cases();
     assert_eq!(requests.verdicts.len(), cases.len());
-    for ((label, verdict), (_, _, _, want)) in requests.verdicts.iter().zip(&cases) {
+    for ((label, verdict), (_, _, _, _, want)) in requests.verdicts.iter().zip(&cases) {
         assert_eq!(verdict, want, "{dialect:?}: {label}");
     }
     assert_eq!(
@@ -1194,6 +1298,15 @@ fn assert_requests(behaviour: &Behaviour, dialect: Dialect) {
     assert_eq!(
         requests.rolled_back, None,
         "{dialect:?}: a refused verdict rolls its request back"
+    );
+    assert_eq!(
+        requests.stored_admission,
+        Some(cap_refusal(0x505)),
+        "{dialect:?}: the cap's refusal row reads back as written"
+    );
+    assert_eq!(
+        requests.admission_rolled_back, None,
+        "{dialect:?}: a refused admission row rolls its request back"
     );
 }
 

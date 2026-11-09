@@ -44,6 +44,16 @@ pub const CAPACITY_CAUSES: [&str; 3] = ["pool", "concurrency", "budget"];
 /// `capacity_scope`: the closed scope of a `Capacity` refusal.
 pub const CAPACITY_SCOPES: [&str; 2] = ["team", "person"];
 
+/// `admissions.verdict`: the closed admission verdicts (DM-HVI-ADMISSION).
+/// PR 5 writes the per-person cap's refusals, `refused_cap` and
+/// `refused_unknown_revision`.
+pub const ADMISSION_VERDICTS: [&str; 4] = [
+    "admitted",
+    "refused_cap",
+    "refused_budget",
+    "refused_unknown_revision",
+];
+
 /// One request record. `None` is "not known for this request": SQL NULL.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RequestRow {
@@ -183,6 +193,80 @@ impl IntrospectionVerdictRow {
     }
 }
 
+/// One admission row of the per-person cap (DM-HVI-ADMISSION, 0005's
+/// columns; PR 6 adds the budget domain's).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AdmissionRow {
+    /// The request record it belongs to.
+    pub request_id: String,
+    /// The team (a canonical uuid).
+    pub organization_id: String,
+    /// The person the cap is keyed on.
+    pub principal_id: String,
+    /// The person's calls in flight when this one was decided.
+    pub in_flight_before: Option<i32>,
+    /// The cap at the revision; `None` when no revision applied.
+    pub cap: Option<i32>,
+    /// `default` (the registered default) or `team:<revision>`.
+    pub cap_source: Option<String>,
+    /// One of [`ADMISSION_VERDICTS`].
+    pub verdict: String,
+    /// One of [`CAPACITY_CAUSES`], on a refusal.
+    pub cause: Option<String>,
+    /// One of [`CAPACITY_SCOPES`], on a refusal.
+    pub scope: Option<String>,
+    /// `settings_revision_missing` on `refused_unknown_revision`.
+    pub detail: Option<String>,
+    /// When to retry, milliseconds, only when known.
+    pub retry_after_ms: Option<i64>,
+}
+
+impl AdmissionRow {
+    /// Every column with its value, in the table's column order.
+    pub fn columns(&self) -> Vec<(&'static str, Value<'_>)> {
+        fn text(v: &Option<String>) -> Value<'_> {
+            Value::Text(v.as_deref())
+        }
+        vec![
+            ("request_id", Value::Uuid(Some(self.request_id.as_str()))),
+            (
+                "organization_id",
+                Value::Uuid(Some(self.organization_id.as_str())),
+            ),
+            (
+                "principal_id",
+                Value::Text(Some(self.principal_id.as_str())),
+            ),
+            ("in_flight_before", Value::Int32(self.in_flight_before)),
+            ("cap", Value::Int32(self.cap)),
+            ("cap_source", text(&self.cap_source)),
+            ("verdict", Value::Text(Some(self.verdict.as_str()))),
+            ("cause", text(&self.cause)),
+            ("scope", text(&self.scope)),
+            ("detail", text(&self.detail)),
+            ("retry_after_ms", Value::Int64(self.retry_after_ms)),
+        ]
+    }
+
+    /// Refuse a non-canonical uuid, and a row for another request or
+    /// another organization than its request record's.
+    pub fn validate(&self, request: &RequestRow) -> Result<(), StoreError> {
+        for (name, value) in self.columns() {
+            if let Value::Uuid(Some(text)) = value {
+                require_uuid(name, text)?;
+            }
+        }
+        if self.request_id != request.request_id
+            || request.organization_id.as_deref() != Some(self.organization_id.as_str())
+        {
+            return Err(StoreError::InvalidInput(
+                "an admission row belongs to its own request record and organization".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// The column list of a request read, in [`RequestRow::columns`] order.
 pub(crate) fn request_column_names() -> Vec<&'static str> {
     RequestRow::default()
@@ -218,6 +302,18 @@ mod tests {
             .map(|column| column.name)
             .collect();
         assert_eq!(verdict, pinned_verdict);
+        let admission: Vec<&str> = AdmissionRow::default()
+            .columns()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        let pinned_admission: Vec<&str> = table("admissions")
+            .expect("pinned")
+            .columns
+            .iter()
+            .map(|column| column.name)
+            .collect();
+        assert_eq!(admission, pinned_admission);
     }
 
     #[test]
@@ -232,6 +328,9 @@ mod tests {
                 ("requests_capacity_cause_check", &CAPACITY_CAUSES[..]),
                 ("requests_capacity_scope_check", &CAPACITY_SCOPES[..]),
                 ("introspection_verdicts_verdict_check", &VERDICTS[..]),
+                ("admissions_verdict_check", &ADMISSION_VERDICTS[..]),
+                ("admissions_cause_check", &CAPACITY_CAUSES[..]),
+                ("admissions_scope_check", &CAPACITY_SCOPES[..]),
             ] {
                 let listed = in_list_after(sql, constraint)
                     .unwrap_or_else(|| panic!("{dialect:?}: {constraint} lists no values"));

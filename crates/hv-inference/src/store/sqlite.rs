@@ -21,7 +21,7 @@ use rusqlite::{
 use super::catalogue::{named_checks_in_sql, Catalogue, ColumnShape, TableShape};
 use super::fact::{validate_uuids, FactDimensions, FactRow, Value};
 use super::migrations::{self, Dialect, JournalRow, WRITER_SCHEMA};
-use super::request::{request_column_names, IntrospectionVerdictRow, RequestRow};
+use super::request::{request_column_names, AdmissionRow, IntrospectionVerdictRow, RequestRow};
 use super::rollup::{
     day_bounds_us, limit_for, GrainCounts, RequestClassDailyRow, RequestClassRead, ROW_PIN,
 };
@@ -415,16 +415,21 @@ impl SqliteStore {
             .map_err(map_err)
     }
 
-    /// Record one request, and its introspection verdict when it asked the
-    /// socket, in one IMMEDIATE transaction (0005): both land, or neither.
+    /// Record one request, its introspection verdict when it asked the
+    /// socket and its admission row when the per-person cap decided it, in
+    /// one IMMEDIATE transaction (0005): all land, or none.
     pub fn insert_request(
         &mut self,
         request: &RequestRow,
         verdict: Option<&IntrospectionVerdictRow>,
+        admission: Option<&AdmissionRow>,
     ) -> Result<(), StoreError> {
         request.validate()?;
         if let Some(verdict) = verdict {
             verdict.validate(request)?;
+        }
+        if let Some(admission) = admission {
+            admission.validate(request)?;
         }
         let tx = self
             .conn
@@ -438,8 +443,46 @@ impl SqliteStore {
                 &verdict.columns(),
             )?;
         }
+        if let Some(admission) = admission {
+            insert_row(&tx, "hv_inference_admissions", &admission.columns())?;
+        }
         tx.commit().map_err(map_err)?;
         Ok(())
+    }
+
+    /// One request's admission row, when the per-person cap decided it.
+    pub fn admission(
+        &self,
+        organization_id: &str,
+        request_id: &str,
+    ) -> Result<Option<AdmissionRow>, StoreError> {
+        require_uuid("organization", organization_id)?;
+        require_uuid("request", request_id)?;
+        self.conn
+            .query_row(
+                "SELECT request_id, organization_id, principal_id, in_flight_before, cap,
+                        cap_source, verdict, cause, scope, detail, retry_after_ms
+                   FROM hv_inference_admissions
+                  WHERE request_id = ?1 AND organization_id = ?2",
+                params![request_id, organization_id],
+                |row| {
+                    Ok(AdmissionRow {
+                        request_id: row.get(0)?,
+                        organization_id: row.get(1)?,
+                        principal_id: row.get(2)?,
+                        in_flight_before: row.get(3)?,
+                        cap: row.get(4)?,
+                        cap_source: row.get(5)?,
+                        verdict: row.get(6)?,
+                        cause: row.get(7)?,
+                        scope: row.get(8)?,
+                        detail: row.get(9)?,
+                        retry_after_ms: row.get(10)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(map_err)
     }
 
     /// One request record of `organization_id` (`None`: a record refused
