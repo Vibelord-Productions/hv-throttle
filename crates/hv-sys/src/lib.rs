@@ -7,8 +7,24 @@
 //! session, the parent-death signal and liveness-descriptor inheritance), the
 //! in-process process-group kill and same-UID process-state hardening
 //! ([`process`]), the monotonic and wall-clock readings behind a system
-//! clock ([`clock`]), and, on unix, the bind and peer-credential read of a
-//! local stream socket (`local_socket`), which decides no admission.
+//! clock ([`clock`]), on unix, a `poll(2)` wait for one input
+//! descriptor or a wake descriptor another thread makes readable (an
+//! eventfd on Linux and Android, a pipe pair elsewhere) with the input's
+//! reads ([`poll_wake`]), and, on unix, the bind and peer-credential read of
+//! a local stream socket ([`local_socket`]), which decides no admission. The
+//! poll and wake primitives are what the pausable terminal reader's input is
+//! built on (HVQ-145); hv-terminal's `PausableInput` and `InputWake` traits
+//! are implemented over them in hv-terminal's `input::sys`, behind its `sys`
+//! feature (hv-terminal's optional dependency on this crate), never here:
+//! this crate depends on no workspace crate.
+//!
+//! A25 addendum (Lanes, 8 November 2026): besides the pre-exec primitives,
+//! process-group kill, process-hardening wrappers and clock readings that
+//! A25 lists, this crate holds the poll and wake primitives of
+//! [`poll_wake`]; the A25 row in `docs/architecture/decisions.md` and
+//! `docs/architecture/cargo-and-reuse.md` does not name them yet. The same
+//! holds for [`local_socket`] (Throttle, BEY-7522 wave 1 PR 3; the one-bus
+//! local-socket convention), whose A25 amendment Integration carries.
 //!
 //! OS primitives only. The crate depends on no workspace crate, chooses no
 //! async runtime and carries no policy: it never constructs a child command,
@@ -26,4 +42,6 @@
 pub mod clock;
 #[cfg(unix)]
 pub mod local_socket;
+#[cfg(unix)]
+pub mod poll_wake;
 pub mod process;
