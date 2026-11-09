@@ -355,6 +355,21 @@ fn declared(kind: ItemKind) -> Declared {
             actions: vec![ACTION_ITEM_EXPAND, ACTION_ITEM_COPY, ACTION_ARTIFACT_OPEN],
             pageable: &[P::Content],
         },
+        // J8 (agreed with Lanes on 8 November): the Result card of a Work
+        // result, answered accept or reject; its diff is read in pages.
+        ItemKind::Result => Declared {
+            compact: "result.verdict_candidate",
+            body_kinds: &[B::ApprovalPrompt, B::DiffRef],
+            statuses: &[
+                S::AwaitingApproval,
+                S::Completed,
+                S::Refused,
+                S::Interrupted,
+            ],
+            risk_flags: false,
+            actions: vec![ACTION_ITEM_EXPAND, ACTION_ITEM_COPY, ACTION_APPROVAL_ANSWER],
+            pageable: &[P::Content],
+        },
     }
 }
 

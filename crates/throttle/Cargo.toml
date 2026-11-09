@@ -197,6 +197,12 @@ required-features = ["sqlite"]
 name = "lane_bus_delivery"
 required-features = ["sqlite"]
 
+# hv.inference/1, the native inference route end to end over its local socket
+# against a mock upstream (BEY-7522 wave 1 PR 3): reasoning custody is SQLite.
+[[test]]
+name = "native_inference_route"
+required-features = ["sqlite"]
+
 # lanes2 Round 1 D2 (INT-07): idempotent custody on the state engine.
 [[test]]
 name = "lane_bus_custody"
@@ -205,6 +211,13 @@ required-features = ["sqlite"]
 # lanes2 Round 1 D7 (INT-08): delivery evidence on the turn-delivery path.
 [[test]]
 name = "lane_bus_delivery_evidence"
+required-features = ["sqlite"]
+
+# BEY-7562 (HV-RB-12): pre-dispatch durability, process-loss tier. A real
+# SIGKILL of the test binary re-executed as the writer child; no daemon
+# binary, so it is not a heavy target.
+[[test]]
+name = "pre_dispatch_durability"
 required-features = ["sqlite"]
 
 # Independent Reserved Capacity V1 contracts.

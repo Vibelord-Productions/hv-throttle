@@ -3,7 +3,7 @@ name = "hv-sys"
 version.workspace = true
 edition = "2021"
 authors = ["Beyond Work"]
-description = "Hypervibe OS-primitive leaf: child pre-exec primitives (new session, parent-death signal, liveness-descriptor inheritance), process-group kill, process-state hardening and system clock readings (no policy, no async runtime, no workspace dependency)"
+description = "Hypervibe OS-primitive leaf: child pre-exec primitives (new session, parent-death signal, liveness-descriptor inheritance), process-group kill, process-state hardening, system clock readings, a poll(2) wait for an input descriptor or an eventfd/pipe wake, and a private local socket bind with peer credentials (no policy, no async runtime, no workspace dependency)"
 license = "MIT"
 publish = false
 

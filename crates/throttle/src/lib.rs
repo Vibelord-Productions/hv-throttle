@@ -99,13 +99,18 @@ pub mod logging;
 /// source of truth the override injector, the final body sanitizer, the
 /// classifier side-call builder, and the beta-header gating consult so the
 /// proxy never emits an illegal `(model, thinking, effort, speed)` combination.
-pub mod model_caps;
+/// Moved to `hv_inference::catalog::anthropic_caps` (BEY-7522); re-exported
+/// here so every `crate::model_caps::` reader keeps its path.
+pub use hv_inference::catalog::anthropic_caps as model_caps;
 /// Explicit, credential-backed local model discovery; pricing is a read-only
 /// membership input, never routing or money authority; independent of
 /// upstream entitlements, account health, and the request actuator.
 pub mod model_catalog;
 #[cfg(feature = "monitor")]
 pub mod monitor;
+/// `hv.inference/1`, Throttle's native inference route on the local socket
+/// (BEY-7522 wave 1 PR 3): validator, render, SSE tap, socket admission seam.
+pub mod native_inference;
 pub mod notify;
 pub use throttle_providers::oauth;
 pub mod inference_outcome;
@@ -133,6 +138,9 @@ pub mod quota;
 /// platform-free `QuotaObservationSink`). Deliberately ungated; INERT in E1 —
 /// no production sink is attached (driver: E2's RC `compose_boot`).
 pub mod quota_observation;
+/// Reasoning custody for the native route: opaque blocks by reference, the
+/// full match rule, retention (BEY-7522 wave 1 PR 3).
+pub mod reasoning_custody;
 pub(crate) mod refusal_taxonomy;
 pub mod request_lifecycle;
 pub mod request_timing;
@@ -149,6 +157,9 @@ pub mod state;
 /// (`state_engine::host`): decision reads serve from its committed projection
 /// with the legacy fold retained as the comparable differential twin.
 pub mod state_engine;
+/// No strip without a receipt: the serve loop's strip sites, their counters
+/// and the native route's per-request ledger (BEY-7522 wave 1 PR 3).
+pub mod strip_ledger;
 /// Socket-owning supervisor for listener-retaining upgrades (Phase Z2a): binds
 /// the listen sockets and hands them to stop-first replacement daemon children
 /// via systemd socket activation (LISTEN_FDS/LISTEN_FDNAMES); SIGUSR1 triggers
@@ -158,6 +169,9 @@ pub mod supervisor;
 pub mod sync;
 pub mod telemetry;
 pub mod term;
+/// Support shared by the unit-test modules (one test install identity).
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod throughput;
 /// Shared read-mostly tmux topology surface (plan §7.3): monitor pane
 /// enumeration, bounded self-observation, best-effort pane-option

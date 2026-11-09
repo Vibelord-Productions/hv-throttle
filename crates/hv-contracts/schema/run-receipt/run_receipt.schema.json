@@ -1,0 +1,1543 @@
+{
+  "$id": "run_receipt.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "attempts": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 128
+          },
+          "lines": {
+            "items": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cost": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "micros": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "state": {
+                              "const": "settled"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "micros"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "basis": {
+                              "enum": [
+                                "list_price",
+                                "resource_rate"
+                              ],
+                              "type": "string"
+                            },
+                            "micros": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "state": {
+                              "const": "estimated"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "micros",
+                            "basis"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "reason": {
+                              "enum": [
+                                "no_usage_fact",
+                                "pending_fact",
+                                "not_priced",
+                                "no_job_receipt",
+                                "not_rated",
+                                "pending"
+                              ],
+                              "type": "string"
+                            },
+                            "state": {
+                              "const": "unknown"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "reason"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "fact_seq": {
+                      "oneOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "kind": {
+                      "const": "inference"
+                    },
+                    "model": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "operation_id": {
+                      "oneOf": [
+                        {
+                          "maxLength": 36,
+                          "minLength": 36,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 36
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "request_class": {
+                      "oneOf": [
+                        {
+                          "enum": [
+                            "main",
+                            "subagent",
+                            "workflow",
+                            "command",
+                            "compaction",
+                            "classifier",
+                            "memory",
+                            "title",
+                            "summary",
+                            "side_question",
+                            "suggestion",
+                            "recap",
+                            "webfetch",
+                            "probe",
+                            "profile"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "request_id": {
+                      "oneOf": [
+                        {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 128
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sent": {
+                      "oneOf": [
+                        {
+                          "enum": [
+                            "in_flight",
+                            "completed",
+                            "failed",
+                            "interrupted",
+                            "refused"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "tokens": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "cache_read_tokens": {
+                          "oneOf": [
+                            {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "cache_write_tokens": {
+                          "oneOf": [
+                            {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "input_tokens": {
+                          "oneOf": [
+                            {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "output_tokens": {
+                          "oneOf": [
+                            {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reasoning_tokens": {
+                          "oneOf": [
+                            {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "input_tokens",
+                        "output_tokens",
+                        "cache_read_tokens",
+                        "cache_write_tokens",
+                        "reasoning_tokens"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "operation_id",
+                    "request_id",
+                    "fact_seq",
+                    "sent",
+                    "request_class",
+                    "model",
+                    "tokens",
+                    "cost"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cost": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "micros": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "state": {
+                              "const": "settled"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "micros"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "basis": {
+                              "enum": [
+                                "list_price",
+                                "resource_rate"
+                              ],
+                              "type": "string"
+                            },
+                            "micros": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "state": {
+                              "const": "estimated"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "micros",
+                            "basis"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "reason": {
+                              "enum": [
+                                "no_usage_fact",
+                                "pending_fact",
+                                "not_priced",
+                                "no_job_receipt",
+                                "not_rated",
+                                "pending"
+                              ],
+                              "type": "string"
+                            },
+                            "state": {
+                              "const": "unknown"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "reason"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "job": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "kind": {
+                      "const": "job"
+                    },
+                    "outcome": {
+                      "oneOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "error_cause": {
+                              "oneOf": [
+                                {
+                                  "enum": [
+                                    "image_unavailable",
+                                    "source_restore_failed",
+                                    "container_create_failed",
+                                    "gpu_unavailable",
+                                    "prepare_timeout",
+                                    "exec_timeout",
+                                    "test_failure",
+                                    "oom",
+                                    "credential_helper_failed",
+                                    "build_failure",
+                                    "infra_download",
+                                    "placement_unacknowledged",
+                                    "worker_internal"
+                                  ],
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "error_class": {
+                              "oneOf": [
+                                {
+                                  "enum": [
+                                    "dead_start",
+                                    "timeout",
+                                    "exit",
+                                    "lost",
+                                    "infra"
+                                  ],
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "exit_code": {
+                              "oneOf": [
+                                {
+                                  "maximum": 9223372036854775807,
+                                  "minimum": -9223372036854775808,
+                                  "type": "integer"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "memory_events": {
+                              "oneOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "high": {
+                                      "oneOf": [
+                                        {
+                                          "minimum": 0,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "low": {
+                                      "oneOf": [
+                                        {
+                                          "minimum": 0,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "max": {
+                                      "oneOf": [
+                                        {
+                                          "minimum": 0,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "oom": {
+                                      "oneOf": [
+                                        {
+                                          "minimum": 0,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "oom_group_kill": {
+                                      "oneOf": [
+                                        {
+                                          "minimum": 0,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "oom_kill": {
+                                      "oneOf": [
+                                        {
+                                          "minimum": 0,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "low",
+                                    "high",
+                                    "max",
+                                    "oom",
+                                    "oom_kill",
+                                    "oom_group_kill"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "oom_killed": {
+                              "oneOf": [
+                                {
+                                  "type": "boolean"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "state": {
+                              "enum": [
+                                "pending",
+                                "passed",
+                                "failed",
+                                "timeout",
+                                "cancelled",
+                                "lost",
+                                "rejected"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "exit_code",
+                            "oom_killed",
+                            "memory_events",
+                            "error_class",
+                            "error_cause"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "purpose": {
+                      "oneOf": [
+                        {
+                          "enum": [
+                            "build",
+                            "verification"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "job",
+                    "purpose",
+                    "outcome",
+                    "cost"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "maxItems": 4096,
+            "type": "array"
+          },
+          "number": {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "operation_id": {
+            "maxLength": 36,
+            "minLength": 36,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 36
+          },
+          "operations": {
+            "items": {
+              "maxLength": 36,
+              "minLength": 36,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 36
+            },
+            "maxItems": 4096,
+            "type": "array"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "totals": {
+            "additionalProperties": false,
+            "properties": {
+              "complete": {
+                "type": "boolean"
+              },
+              "estimated_lines": {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "estimated_micros": {
+                "oneOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "settled_lines": {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "settled_micros": {
+                "oneOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "unknown_lines": {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "settled_micros",
+              "settled_lines",
+              "estimated_micros",
+              "estimated_lines",
+              "unknown_lines",
+              "complete"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "attempt",
+          "operation_id",
+          "number",
+          "state",
+          "operations",
+          "lines",
+          "totals"
+        ],
+        "type": "object"
+      },
+      "maxItems": 500,
+      "type": "array"
+    },
+    "base_revision": {
+      "oneOf": [
+        {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 64
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "candidate_revision": {
+      "oneOf": [
+        {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 64
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "disposition": {
+      "oneOf": [
+        {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "candidate": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                },
+                "decision": {
+                  "const": "accepted"
+                },
+                "receiver": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "kind": {
+                      "enum": [
+                        "person",
+                        "device",
+                        "machine",
+                        "lane_agent"
+                      ],
+                      "type": "string"
+                    },
+                    "org": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id",
+                    "org"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "decision",
+                "receiver",
+                "candidate"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "candidate": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                },
+                "decision": {
+                  "const": "rejected"
+                },
+                "reason": {
+                  "enum": [
+                    "needs_revision",
+                    "incorrect",
+                    "wrong_target",
+                    "insufficient_evidence",
+                    "not_needed",
+                    "other"
+                  ],
+                  "type": "string"
+                },
+                "receiver": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "kind": {
+                      "enum": [
+                        "person",
+                        "device",
+                        "machine",
+                        "lane_agent"
+                      ],
+                      "type": "string"
+                    },
+                    "org": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id",
+                    "org"
+                  ],
+                  "type": "object"
+                },
+                "text": {
+                  "oneOf": [
+                    {
+                      "maxLength": 4096,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "text",
+                      "x-lanes-max-bytes": 4096
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "decision",
+                "receiver",
+                "candidate",
+                "reason",
+                "text"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "facts_through": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "orphans": {
+      "items": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "cost": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "micros": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "state": {
+                        "const": "settled"
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "micros"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "basis": {
+                        "enum": [
+                          "list_price",
+                          "resource_rate"
+                        ],
+                        "type": "string"
+                      },
+                      "micros": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "state": {
+                        "const": "estimated"
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "micros",
+                      "basis"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "reason": {
+                        "enum": [
+                          "no_usage_fact",
+                          "pending_fact",
+                          "not_priced",
+                          "no_job_receipt",
+                          "not_rated",
+                          "pending"
+                        ],
+                        "type": "string"
+                      },
+                      "state": {
+                        "const": "unknown"
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "reason"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "fact_seq": {
+                "oneOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "kind": {
+                "const": "inference"
+              },
+              "model": {
+                "oneOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 64
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "operation_id": {
+                "oneOf": [
+                  {
+                    "maxLength": 36,
+                    "minLength": 36,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 36
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "request_class": {
+                "oneOf": [
+                  {
+                    "enum": [
+                      "main",
+                      "subagent",
+                      "workflow",
+                      "command",
+                      "compaction",
+                      "classifier",
+                      "memory",
+                      "title",
+                      "summary",
+                      "side_question",
+                      "suggestion",
+                      "recap",
+                      "webfetch",
+                      "probe",
+                      "profile"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "request_id": {
+                "oneOf": [
+                  {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 128
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "sent": {
+                "oneOf": [
+                  {
+                    "enum": [
+                      "in_flight",
+                      "completed",
+                      "failed",
+                      "interrupted",
+                      "refused"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "tokens": {
+                "additionalProperties": false,
+                "properties": {
+                  "cache_read_tokens": {
+                    "oneOf": [
+                      {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "cache_write_tokens": {
+                    "oneOf": [
+                      {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "input_tokens": {
+                    "oneOf": [
+                      {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "output_tokens": {
+                    "oneOf": [
+                      {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "reasoning_tokens": {
+                    "oneOf": [
+                      {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "input_tokens",
+                  "output_tokens",
+                  "cache_read_tokens",
+                  "cache_write_tokens",
+                  "reasoning_tokens"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "kind",
+              "operation_id",
+              "request_id",
+              "fact_seq",
+              "sent",
+              "request_class",
+              "model",
+              "tokens",
+              "cost"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "cost": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "micros": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "state": {
+                        "const": "settled"
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "micros"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "basis": {
+                        "enum": [
+                          "list_price",
+                          "resource_rate"
+                        ],
+                        "type": "string"
+                      },
+                      "micros": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "state": {
+                        "const": "estimated"
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "micros",
+                      "basis"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "reason": {
+                        "enum": [
+                          "no_usage_fact",
+                          "pending_fact",
+                          "not_priced",
+                          "no_job_receipt",
+                          "not_rated",
+                          "pending"
+                        ],
+                        "type": "string"
+                      },
+                      "state": {
+                        "const": "unknown"
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "reason"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "job": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string",
+                "x-lanes-alphabet": "token",
+                "x-lanes-max-bytes": 128
+              },
+              "kind": {
+                "const": "job"
+              },
+              "outcome": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "error_cause": {
+                        "oneOf": [
+                          {
+                            "enum": [
+                              "image_unavailable",
+                              "source_restore_failed",
+                              "container_create_failed",
+                              "gpu_unavailable",
+                              "prepare_timeout",
+                              "exec_timeout",
+                              "test_failure",
+                              "oom",
+                              "credential_helper_failed",
+                              "build_failure",
+                              "infra_download",
+                              "placement_unacknowledged",
+                              "worker_internal"
+                            ],
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "error_class": {
+                        "oneOf": [
+                          {
+                            "enum": [
+                              "dead_start",
+                              "timeout",
+                              "exit",
+                              "lost",
+                              "infra"
+                            ],
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "exit_code": {
+                        "oneOf": [
+                          {
+                            "maximum": 9223372036854775807,
+                            "minimum": -9223372036854775808,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "memory_events": {
+                        "oneOf": [
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "high": {
+                                "oneOf": [
+                                  {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "low": {
+                                "oneOf": [
+                                  {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "max": {
+                                "oneOf": [
+                                  {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "oom": {
+                                "oneOf": [
+                                  {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "oom_group_kill": {
+                                "oneOf": [
+                                  {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "oom_kill": {
+                                "oneOf": [
+                                  {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "low",
+                              "high",
+                              "max",
+                              "oom",
+                              "oom_kill",
+                              "oom_group_kill"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "oom_killed": {
+                        "oneOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "state": {
+                        "enum": [
+                          "pending",
+                          "passed",
+                          "failed",
+                          "timeout",
+                          "cancelled",
+                          "lost",
+                          "rejected"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "exit_code",
+                      "oom_killed",
+                      "memory_events",
+                      "error_class",
+                      "error_cause"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "purpose": {
+                "oneOf": [
+                  {
+                    "enum": [
+                      "build",
+                      "verification"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "job",
+              "purpose",
+              "outcome",
+              "cost"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "maxItems": 4096,
+      "type": "array"
+    },
+    "run": {
+      "additionalProperties": false,
+      "properties": {
+        "operation_id": {
+          "maxLength": 36,
+          "minLength": 36,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 36
+        },
+        "run": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 128
+        },
+        "task": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 128
+        }
+      },
+      "required": [
+        "task",
+        "run",
+        "operation_id"
+      ],
+      "type": "object"
+    },
+    "schema": {
+      "const": "hypervibe.run-receipt/1"
+    },
+    "totals": {
+      "additionalProperties": false,
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "estimated_lines": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "estimated_micros": {
+          "oneOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "settled_lines": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "settled_micros": {
+          "oneOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unknown_lines": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "settled_micros",
+        "settled_lines",
+        "estimated_micros",
+        "estimated_lines",
+        "unknown_lines",
+        "complete"
+      ],
+      "type": "object"
+    },
+    "unverified_reason": {
+      "oneOf": [
+        {
+          "enum": [
+            "no_candidate",
+            "not_verified"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "verdict": {
+      "oneOf": [
+        {
+          "enum": [
+            "pass",
+            "fail",
+            "inconclusive",
+            "error"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "run",
+    "base_revision",
+    "candidate_revision",
+    "verdict",
+    "unverified_reason",
+    "disposition",
+    "facts_through",
+    "attempts",
+    "orphans",
+    "totals"
+  ],
+  "title": "Run receipt hypervibe.run-receipt/1 (BEY-7611)",
+  "type": "object"
+}

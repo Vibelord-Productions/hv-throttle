@@ -25,7 +25,7 @@ fn every_kind_has_exactly_one_declaration_in_kind_order() {
     let declaration = presentation();
     let kinds: Vec<ItemKind> = declaration.kinds.iter().map(|kind| kind.kind).collect();
     assert_eq!(kinds, ItemKind::ALL.to_vec());
-    assert_eq!(kinds.len(), 17);
+    assert_eq!(kinds.len(), 18);
     for kind in ItemKind::ALL {
         let found = declaration
             .kinds
@@ -40,7 +40,7 @@ fn every_kind_has_exactly_one_declaration_in_kind_order() {
         .iter()
         .map(|declared| declared.compact.as_str())
         .collect();
-    assert_eq!(compacts.len(), 17, "every compact form id is distinct");
+    assert_eq!(compacts.len(), 18, "every compact form id is distinct");
     for declared in &declaration.kinds {
         let prefix = format!("{}.", declared.kind.wire());
         assert!(
@@ -112,6 +112,7 @@ fn page_parts(body: &ItemBody) -> Vec<PagePart> {
         ItemBody::ContextEdit(edit) => edit.replacement.iter().collect(),
         ItemBody::BranchSummary(summary) => vec![&summary.summary],
         ItemBody::Artifact(artifact) => artifact.content.iter().collect(),
+        ItemBody::Result(card) => card.result.diff.iter().collect(),
         _ => Vec::new(),
     };
     refs.into_iter().map(|content| content.part).collect()
@@ -146,7 +147,7 @@ fn every_fixture_item_stays_inside_its_kind_declaration() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 23);
+    assert_eq!(checked, 24);
 }
 
 #[test]

@@ -1,0 +1,302 @@
+//! The JSON Schema of `hypervibe.run-receipt/1`, in the lanes2 schema subset
+//! the `rocket.app/1` export uses (draft 2020-12; every object strict and
+//! every member required, a member that may be empty is `oneOf [<schema>,
+//! {"type": "null"}]`, every string with an alphabet and a byte bound, every
+//! array with `maxItems`).
+//!
+//! Hand-written beside the types, as the `rocket.app/1` export is. The export
+//! is checked in at `crates/hv-contracts/schema/run-receipt/` and
+//! `tests/run_receipt_export.rs` regenerates and compares it, and validates
+//! the golden receipts against it.
+
+use serde_json::{Map, Value, json};
+
+use super::{
+    AttemptState, ErrorCause, ErrorClass, EstimateBasis, JobPurpose, JobState,
+    RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, RejectionReason,
+    SentOutcome, UnknownReason, UnverifiedReason,
+};
+use crate::eval::Outcome;
+use crate::ident::{
+    ALPHABET_TEXT, ALPHABET_TOKEN, ID_MAX_BYTES, NAME_MAX_BYTES, OPERATION_ID_BYTES, TEXT_MAX_BYTES,
+};
+use crate::identity::PrincipalKind;
+use crate::model::{RequestClass, WireEnum};
+
+/// The JSON Schema dialect the export declares.
+pub const DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
+/// The export's file name.
+pub const FILE_NAME: &str = "run_receipt.schema.json";
+/// The export's title.
+pub const TITLE: &str = "Run receipt hypervibe.run-receipt/1 (BEY-7611)";
+
+fn token(max: usize) -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": max,
+        "x-lanes-max-bytes": max,
+        "x-lanes-alphabet": ALPHABET_TOKEN
+    })
+}
+
+fn id() -> Value {
+    token(ID_MAX_BYTES)
+}
+
+fn name() -> Value {
+    token(NAME_MAX_BYTES)
+}
+
+fn short_text() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": TEXT_MAX_BYTES,
+        "x-lanes-max-bytes": TEXT_MAX_BYTES,
+        "x-lanes-alphabet": ALPHABET_TEXT
+    })
+}
+
+fn operation_id() -> Value {
+    json!({
+        "type": "string",
+        "minLength": OPERATION_ID_BYTES,
+        "maxLength": OPERATION_ID_BYTES,
+        "x-lanes-max-bytes": OPERATION_ID_BYTES,
+        "x-lanes-alphabet": ALPHABET_TOKEN
+    })
+}
+
+fn unsigned() -> Value {
+    json!({ "type": "integer", "minimum": 0 })
+}
+
+fn count() -> Value {
+    json!({ "type": "integer", "minimum": 0, "maximum": u32::MAX })
+}
+
+fn signed() -> Value {
+    json!({ "type": "integer", "minimum": i64::MIN, "maximum": i64::MAX })
+}
+
+fn boolean() -> Value {
+    json!({ "type": "boolean" })
+}
+
+fn constant(value: &str) -> Value {
+    json!({ "const": value })
+}
+
+fn nullable(schema: Value) -> Value {
+    json!({ "oneOf": [schema, { "type": "null" }] })
+}
+
+fn array(items: Value, max: usize) -> Value {
+    json!({ "type": "array", "items": items, "maxItems": max })
+}
+
+fn wire<E: WireEnum>() -> Value {
+    let names: Vec<Value> = E::ALL
+        .iter()
+        .map(|value| Value::from(value.wire()))
+        .collect();
+    json!({ "type": "string", "enum": names })
+}
+
+/// A strict object: every member required, unknown members refused.
+fn object(fields: Vec<(&str, Value)>) -> Value {
+    let mut properties = Map::new();
+    let mut required = Vec::new();
+    for (field, schema) in fields {
+        required.push(Value::from(field));
+        properties.insert(field.to_owned(), schema);
+    }
+    json!({
+        "type": "object",
+        "properties": Value::Object(properties),
+        "required": Value::Array(required),
+        "additionalProperties": false
+    })
+}
+
+fn outcome() -> Value {
+    let names: Vec<Value> = Outcome::ALL
+        .iter()
+        .map(|outcome| Value::from(outcome.as_str()))
+        .collect();
+    json!({ "type": "string", "enum": names })
+}
+
+fn principal() -> Value {
+    let kinds: Vec<Value> = PrincipalKind::ALL
+        .iter()
+        .map(|kind| Value::from(kind.as_str()))
+        .collect();
+    object(vec![
+        ("kind", json!({ "type": "string", "enum": kinds })),
+        ("id", id()),
+        ("org", id()),
+    ])
+}
+
+fn disposition() -> Value {
+    json!({ "oneOf": [
+        object(vec![
+            ("decision", constant("accepted")),
+            ("receiver", principal()),
+            ("candidate", name()),
+        ]),
+        object(vec![
+            ("decision", constant("rejected")),
+            ("receiver", principal()),
+            ("candidate", name()),
+            ("reason", wire::<RejectionReason>()),
+            ("text", nullable(short_text())),
+        ]),
+    ]})
+}
+
+fn tokens() -> Value {
+    object(vec![
+        ("input_tokens", nullable(unsigned())),
+        ("output_tokens", nullable(unsigned())),
+        ("cache_read_tokens", nullable(unsigned())),
+        ("cache_write_tokens", nullable(unsigned())),
+        ("reasoning_tokens", nullable(unsigned())),
+    ])
+}
+
+fn line_cost() -> Value {
+    json!({ "oneOf": [
+        object(vec![("state", constant("settled")), ("micros", unsigned())]),
+        object(vec![
+            ("state", constant("estimated")),
+            ("micros", unsigned()),
+            ("basis", wire::<EstimateBasis>()),
+        ]),
+        object(vec![("state", constant("unknown")), ("reason", wire::<UnknownReason>())]),
+    ]})
+}
+
+fn memory_events() -> Value {
+    object(
+        ["low", "high", "max", "oom", "oom_kill", "oom_group_kill"]
+            .into_iter()
+            .map(|counter| (counter, nullable(unsigned())))
+            .collect(),
+    )
+}
+
+fn job_outcome() -> Value {
+    object(vec![
+        ("state", wire::<JobState>()),
+        ("exit_code", nullable(signed())),
+        ("oom_killed", nullable(boolean())),
+        ("memory_events", nullable(memory_events())),
+        ("error_class", nullable(wire::<ErrorClass>())),
+        ("error_cause", nullable(wire::<ErrorCause>())),
+    ])
+}
+
+fn cost_line() -> Value {
+    json!({ "oneOf": [
+        object(vec![
+            ("kind", constant("inference")),
+            ("operation_id", nullable(operation_id())),
+            ("request_id", nullable(id())),
+            ("fact_seq", nullable(unsigned())),
+            ("sent", nullable(wire::<SentOutcome>())),
+            ("request_class", nullable(wire::<RequestClass>())),
+            ("model", nullable(name())),
+            ("tokens", tokens()),
+            ("cost", line_cost()),
+        ]),
+        object(vec![
+            ("kind", constant("job")),
+            ("job", id()),
+            ("purpose", nullable(wire::<JobPurpose>())),
+            ("outcome", nullable(job_outcome())),
+            ("cost", line_cost()),
+        ]),
+    ]})
+}
+
+fn totals() -> Value {
+    object(vec![
+        ("settled_micros", nullable(unsigned())),
+        ("settled_lines", count()),
+        ("estimated_micros", nullable(unsigned())),
+        ("estimated_lines", count()),
+        ("unknown_lines", count()),
+        ("complete", boolean()),
+    ])
+}
+
+fn attempt() -> Value {
+    object(vec![
+        ("attempt", id()),
+        ("operation_id", operation_id()),
+        ("number", count()),
+        ("state", wire::<AttemptState>()),
+        ("operations", array(operation_id(), RUN_RECEIPT_LINES_MAX)),
+        ("lines", array(cost_line(), RUN_RECEIPT_LINES_MAX)),
+        ("totals", totals()),
+    ])
+}
+
+/// The receipt's schema, with the dialect, id and title.
+pub fn document() -> Value {
+    let mut schema = match object(vec![
+        ("schema", constant(RUN_RECEIPT_SCHEMA)),
+        (
+            "run",
+            object(vec![
+                ("task", id()),
+                ("run", id()),
+                ("operation_id", operation_id()),
+            ]),
+        ),
+        ("base_revision", nullable(name())),
+        ("candidate_revision", nullable(name())),
+        ("verdict", nullable(outcome())),
+        ("unverified_reason", nullable(wire::<UnverifiedReason>())),
+        ("disposition", nullable(disposition())),
+        ("facts_through", unsigned()),
+        ("attempts", array(attempt(), RUN_RECEIPT_ATTEMPTS_MAX)),
+        ("orphans", array(cost_line(), RUN_RECEIPT_LINES_MAX)),
+        ("totals", totals()),
+    ]) {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+    schema.insert("$schema".to_owned(), Value::from(DIALECT));
+    schema.insert("$id".to_owned(), Value::from(FILE_NAME));
+    schema.insert("title".to_owned(), Value::from(TITLE));
+    Value::Object(schema)
+}
+
+/// The checked-in text of a schema: pretty JSON with sorted keys and a final
+/// newline, whatever map order serde_json was built with.
+pub fn render(schema: &Value) -> String {
+    let mut text =
+        serde_json::to_string_pretty(&sorted(schema)).unwrap_or_else(|_| String::from("null"));
+    text.push('\n');
+    text
+}
+
+fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let mut out = Map::new();
+            for key in keys {
+                out.insert(key.clone(), sorted(&map[key]));
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+        other => other.clone(),
+    }
+}

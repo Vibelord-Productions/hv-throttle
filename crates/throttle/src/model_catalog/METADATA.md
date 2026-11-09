@@ -692,6 +692,95 @@ if __name__ == '__main__':
 PY
 ```
 
+## Controls provenance (BEY-7585)
+
+Since BEY-7522 wave 1 PR 2b, every `claude`-pool Messages row whose request
+model resolves to a row of the Claude capability table
+(`hv_inference::catalog::anthropic_caps`, re-exported as
+`throttle::model_caps`) carries a catalogue entry, the hv-contracts inference
+port's `ModelControls`, built by `hv_inference::catalog::controls::
+model_controls`. No other row has one; the engine reads such a model as
+catalogue-unknown and strips its controls as `catalogue_unknown`. The entry
+is data about what the model takes; it is not entitlement, routing or
+pricing authority, any more than this file is.
+
+Each cell has exactly one of three sources, and a cell none of them states is
+absent, never guessed (`uncited_controls` lists them, for BEY-7378):
+
+- **The capability table** at `MODEL_CAPS_VERSION`: thinking support and its
+  forms, the effort ladder (`effort_ladder`), the sampling parameters
+  (`sampling_params_allowed`), fast mode (`supports_fast`), and the forced
+  tool choice cell (`forced_tool_choice_allowed`). The table's own notes cite
+  each cell.
+- **The Anthropic Messages API reference**,
+  <https://platform.claude.com/docs/en/api/messages>, `POST /v1/messages`
+  request body, read **2026-11-08**: `max_tokens` ("minimum: 0"),
+  `ThinkingConfigEnabled.budget_tokens` ("Must be ≥1024 and less than
+  `max_tokens`"), `stop_sequences` ("Custom text sequences that will cause the
+  model to stop generating"), and the `auto` tool choice member
+  `disable_parallel_tool_use` ("If set to `true`, the model will output at
+  most one tool use"). None of these carries a model restriction there. The
+  request body listing read that day has no `temperature`, `top_p` or `top_k`
+  entry, so no range is declared for those three controls even on the rows
+  that take them.
+- **This file's limits**: an entry's `max_output_tokens` range is
+  `0..=limits.output` of its row, and a legacy row's thinking budget is
+  `1024..=limits.output - 1`.
+
+Per row (cells listed as taken; everything not listed is refused by a cited
+cell or uncited):
+
+| Rows | Taken | Reasoning forms | Effort levels |
+|---|---|---|---|
+| `Opus5` | `effort`, `max_output_tokens`, `stop`, `parallel_tool_calls`, `family_options` (`speed` = `fast`) | `opaque` | `low`, `medium`, `high`, `max` (family maximum); `xhigh` absent (measured upstream rejection) |
+| `Opus4_8` | `max_output_tokens`, `stop`, `parallel_tool_calls`, `family_options` (`speed` = `fast`) | `opaque` | uncited |
+| `Opus4_7`, `Sonnet5`, `Fable5_1`, `Fable5`, `Mythos5` | `max_output_tokens`, `stop`, `parallel_tool_calls` | `opaque` | uncited |
+| `Opus4`, `Sonnet4`, `Claude3` | `effort`, `thinking_budget`, `temperature_milli`, `top_p_milli`, `top_k`, `max_output_tokens`, `stop`, `parallel_tool_calls` | `opaque` | `low`, `medium`, `high`, `max` (family maximum) |
+| `Haiku`, `Claude3_5Haiku`, `Claude3Haiku` | `temperature_milli`, `top_p_milli`, `top_k`, `max_output_tokens`, `stop`, `parallel_tool_calls` | none | none |
+
+Uncited on every row: `reasoning_summary`, `verbosity`, `response_format`,
+`service_tier`, `betas` (the entry has no per-model beta list; fast mode is the
+`speed` option, whose beta the daemon adds) and `tool_choice` (the port's
+choice carries the forced modes, and no row's forced cell is cited). Uncited
+where listed: the effort ladder of `Opus4_8`, `Opus4_7`, `Sonnet5`, `Fable5_1`,
+`Fable5` and `Mythos5`; the `readable` and `summary` reasoning forms; the
+sampling ranges. The `Opus4`, `Sonnet4` and `Claude3` rows carry the ≤4.6
+semantics to every model their prefix covers; the table's notes say those
+models were not measured one by one.
+
+The entry's `source` is `provider_corpus` with the reference
+`caps@<MODEL_CAPS_VERSION>;messages-api@2026-11-08;<limits>`, where `<limits>`
+is `models.dev@<this file's revision>` for an automatic row whose id this file
+holds, `discovery` for an automatic row it does not hold, and `declaration`
+for an operator's `[[model_catalog.models]]` row. `as_of_unix_ms` is the
+oldest of the reads (2026-10-16 for a `models.dev` entry).
+
+The snapshot `revision` digests `MODEL_CAPS_VERSION` and every entry beside
+the public envelope, so a table or entry change is a new revision. The
+inference catalogue document (`model_catalog::catalog_document`, the
+hv-contracts `CatalogDocument`) carries it as a `CatalogRevision`: the leading
+52 bits of that digest, never 0 (0 means no snapshot). It is an opaque content
+revision, compared only for equality, never for order. Each document model is
+an enabled row with an entry, named by its pool and catalogue id; a row the
+daemon cannot dispatch (no credential-backed listener, operator-disabled or
+excluded) is never listed. Its other members say only what the daemon knows:
+`efforts` spells the entry's cited levels (empty where the ladder is uncited;
+`hyperthink` is never listed), `context_window` is the row's `limits.context`,
+`output_reserve` is unknown, `aliases` is empty, and `admitted` is the answer
+dispatch gives: `true` today, since no dispatch site emits
+`client_not_admitted` (a test reads the dispatch sources and holds the two
+equal, with `dispatch_admits_client` the one decision site), and T9's answer
+later with no schema change. `admitted` answers T9, the client class, and
+never peer admission: the native socket refuses a peer, a credential, a
+media type or an invalid or oversized request (and PR 5 a session) with the
+port's not-admitted error before any model is chosen, and none of those
+changes a model's `admitted`.
+A request that sets a control under any other revision is refused with
+`control_unsupported_by_model` (`model_catalog::controls_revision_matches`): a
+mismatch means validate again, never older or newer. The classic `/v1/model-catalog`
+body does not carry the entries and keeps its members exactly: its OpenCode
+reader rejects the whole document on an unknown row member.
+
 ## Licensing and attribution
 
 The model facts are a filtered, renamed-field projection of Models.dev data.

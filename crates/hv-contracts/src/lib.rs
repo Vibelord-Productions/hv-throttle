@@ -9,6 +9,8 @@
 //!   only writer will be `hv-control::profile` (HVT-DUP-02);
 //! * [`command`], the typed command descriptors generated from the registry
 //!   and the handler port that connects an ActionId to its owner (A03);
+//! * [`contribution`], what an extension package may contribute to the
+//!   Rocket! engine by tier, as types only (PRD section 5B.13);
 //! * [`money`], the money types and arithmetic over supplied integer rates
 //!   (HVT-EDGE-03), whose rate source is the inference domain's price table;
 //! * [`usage`], the `QuotaObservation` v1 usage observation types: the raw
@@ -24,13 +26,40 @@
 //!   edge reads (contracts §4), where the attempt descriptor arrives later;
 //! * [`ident`], bounded wire strings, lists and the identities every contract
 //!   shares (the lanes2 bounds and alphabets);
+//! * [`identity`], the [`identity::PrincipalRef`] that names a person,
+//!   device, machine or lane agent acting inside one organization, as the
+//!   service's `identity` module records it, and the [`identity::GrantSubject`]
+//!   a grant is for: a principal, a team or a workspace (hypervibe-service);
 //! * [`model`], model references, engine kinds, request classes and the other
 //!   contract enums the ports and protocols name;
+//! * [`eval`], the evaluation contracts for one candidate: the
+//!   [`eval::EvalCase`] pinned before the check, the [`eval::EvalRun`] that
+//!   executed it and the independent [`eval::Verdict`] bound to the candidate
+//!   digest and the base, with the pure checks that refuse a mismatched
+//!   source revision, a rewritten candidate and a self-verifying producer
+//!   (BEY-7593; Reactor owns them since 8 November 2026), the bounded
+//!   reason a rejection carries ([`eval::RejectReason`], C-10), and the one
+//!   definition of the receiver's [`eval::Disposition`] (ruling C-10), which
+//!   the service records;
 //! * [`installation`], the installation contracts (HV-INST-01): release set,
 //!   trust policy, installation policy, local installation, bootstrap
-//!   bindings, activation receipt, `doctor/1` and the setup outcome;
-//! * [`ports`], the small transport-neutral ports the Rocket! engine drives
-//!   (work, inference and policy), feature-free and synchronous;
+//!   bindings, activation receipt, `doctor/1` and the setup outcome, plus
+//!   the owner migration contract (`hypervibe.migration/1`, installer
+//!   gate 3) in [`installation::migration`];
+//! * [`run_receipt`], the run receipt `hypervibe.run-receipt/1`: one
+//!   commissioned run's full cost, joined from the service store,
+//!   hv-inference's usage store and Reactor's job receipts by a pure
+//!   [`run_receipt::assemble`], where an unknown cost is never zero (HV-06,
+//!   BEY-7611);
+//! * [`ports`], the small transport-neutral ports the Rocket! engine drives,
+//!   each a trait plus the plain values that cross it (A21, Rocket! plan
+//!   section 4): work, inference and the model catalog, policy,
+//!   capabilities, the generic inbox, session identity, the context store,
+//!   settings reads, instruction documents, the checkout owner and the
+//!   control store; the inference port carries message parts with inline
+//!   attachments, opaque reasoning by reference, request controls with their
+//!   receipt and typed inference refusals, and its one catalogue read port
+//!   serves the catalogue document;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
@@ -43,12 +72,16 @@
 pub mod account_identity;
 pub mod attempt;
 pub mod command;
+pub mod contribution;
 pub mod conversation;
+pub mod eval;
 pub mod ident;
+pub mod identity;
 pub mod installation;
 pub mod model;
 pub mod money;
 pub mod ports;
 pub mod refusal;
+pub mod run_receipt;
 pub mod settings;
 pub mod usage;
