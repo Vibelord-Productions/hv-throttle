@@ -14,6 +14,12 @@
 //! in. `max_output_tokens` included: the provider then answers its own
 //! `max_tokens` error, which reaches the engine as `failed`. The model is
 //! the catalogue entry's provider id when the catalogue serves the model.
+//!
+//! Each tool carries its descriptor's JSON Schema (`ToolSpec.input_schema`):
+//! every member and value kept; member order and number text normalized
+//! deterministically. A tool whose descriptor has no schema takes any
+//! object; schema text that is not a JSON object refuses the request before
+//! dispatch.
 
 use base64::Engine as _;
 use hv_contracts::ports::inference::{
@@ -102,8 +108,12 @@ fn tool_input(arguments: &str) -> Result<Value, RenderError> {
 }
 
 /// A tool's `input_schema`: the JSON Schema text of its descriptor, parsed
-/// and forwarded as written (every member and value; nested schemas, `$ref`,
-/// `required`, `additionalProperties`, enums). A schema text that does not
+/// and re-encoded with every member and value kept (nested schemas, `$ref`,
+/// `required`, `additionalProperties`, enums); member order and number text
+/// normalized deterministically. With serde_json's default features the
+/// re-encode sorts members, normalizes number text and turns an integer
+/// wider than 64 bits into a float; the deterministic bytes keep the prompt
+/// cache stable. A schema text that does not
 /// parse, or parses to anything but a JSON object, refuses the request
 /// before dispatch: it is never replaced with a permissive schema.
 ///
@@ -725,7 +735,7 @@ mod tests {
     fn native_inference_render_schema_check_catches_a_permissive_fallback() {
         // Sabotage twin: a renderer that dropped a declared schema for the
         // permissive `{"type":"object"}` is caught by the same check the
-        // verbatim test passes.
+        // round-trip test passes.
         let tools = vec![tool("edit", Some(NESTED_SCHEMA)), tool("shell", None)];
         let mut fallen_back = render_tools(tools.clone()).unwrap();
         fallen_back["tools"][0]["input_schema"] = json!({"type": "object"});
