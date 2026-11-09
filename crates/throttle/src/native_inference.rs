@@ -409,8 +409,9 @@ impl std::fmt::Debug for NativeInferenceMount {
     }
 }
 
-/// One attempt the serve loop recorded for a native-route request.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One attempt the serve loop recorded for a native-route request. Its
+/// utilisation readings are floats, so it is `PartialEq` only.
+#[derive(Clone, Debug, PartialEq)]
 pub struct NativeAttempt {
     /// The serve loop's request id.
     pub request_id: String,
