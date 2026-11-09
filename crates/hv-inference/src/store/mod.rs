@@ -28,6 +28,11 @@
 //!   inside the insert transaction (the team wave spec's R5 join; PR 6's
 //!   `team_budget_burn` and `policy_applications` follow on top of this
 //!   chain).
+//! - 0005: the two machine-local rows of a `remote-client` machine (the team
+//!   wave spec's PR 7): `hv_inference.sign_audit` (DM-HVI-SIGN), one row per
+//!   answer of hv-inferenced's signer and per refused forwarded frame, and
+//!   `hv_inference.request_journal` (DM-HVI-CLIENT-JOURNAL), one row per
+//!   forwarded `infer` frame ([`client`]). No money and no usage.
 //!
 //! The logical schema both dialects must produce is pinned once, in
 //! [`catalogue`]; [`parity`](self) (the test module) migrates both stores,
@@ -168,6 +173,7 @@ macro_rules! request_class_read_columns {
 }
 
 pub mod catalogue;
+pub mod client;
 pub mod fact;
 pub mod migrations;
 pub mod registration;

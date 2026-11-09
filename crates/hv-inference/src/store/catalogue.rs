@@ -255,8 +255,39 @@ const REQUEST_CLASS_DAILY_COLUMNS: &[ColumnSpec] = &[
     col("last_fact_watermark", Int64, false, 3),
 ];
 
+/// `hv_inference.sign_audit` (DM-HVI-SIGN, 0005): the signer's audit record
+/// on a `remote-client` machine.
+const SIGN_AUDIT_COLUMNS: &[ColumnSpec] = &[
+    col("at", Timestamp, false, 5),
+    col("op", Text, false, 5),
+    col("purpose", Text, false, 5),
+    col("server", Text, false, 5),
+    col("htm", Text, true, 5),
+    col("route", Text, true, 5),
+    col("peer_uid", Int64, false, 5),
+    col("identified_by", Text, true, 5),
+    col("artifact_id", Text, true, 5),
+    col("artifact_digest", Text, true, 5),
+    col("executable_path", Text, true, 5),
+    col("release_id", Text, true, 5),
+    col("outcome", Text, false, 5),
+    col("lease_expires_at", Timestamp, true, 5),
+];
+
+/// `hv_inference.request_journal` (DM-HVI-CLIENT-JOURNAL, 0005): the client
+/// journal of forwarded `infer` frames on a `remote-client` machine.
+const REQUEST_JOURNAL_COLUMNS: &[ColumnSpec] = &[
+    col("operation_id", Text, false, 5),
+    col("request_id", Text, true, 5),
+    col("server", Text, false, 5),
+    col("started_at", Timestamp, false, 5),
+    col("ended_at", Timestamp, true, 5),
+    col("outcome", Text, true, 5),
+    col("settings_revision_seen", Int64, true, 5),
+];
+
 /// Every table of the store at [`super::WRITER_SCHEMA`].
-pub const TABLES: [TableSpec; 4] = [
+pub const TABLES: [TableSpec; 6] = [
     TableSpec {
         name: "schema_migrations",
         since: 1,
@@ -354,6 +385,43 @@ pub const TABLES: [TableSpec; 4] = [
         uniques: &[],
         indexes: &[],
         checks: &[("fact_seq_cursors_next_seq_check", 4)],
+    },
+    TableSpec {
+        name: "sign_audit",
+        since: 5,
+        columns: SIGN_AUDIT_COLUMNS,
+        primary_key: None,
+        uniques: &[],
+        indexes: &[("sign_audit_at_ix", &["at"])],
+        checks: &[
+            ("sign_audit_op_check", 5),
+            ("sign_audit_purpose_check", 5),
+            ("sign_audit_server_check", 5),
+            ("sign_audit_peer_uid_check", 5),
+            ("sign_audit_identified_by_check", 5),
+            ("sign_audit_artifact_digest_check", 5),
+            ("sign_audit_outcome_check", 5),
+            ("sign_audit_path_beside_digest_check", 5),
+            ("sign_audit_route_check", 5),
+            ("sign_audit_admitted_check", 5),
+            ("sign_audit_lease_check", 5),
+        ],
+    },
+    TableSpec {
+        name: "request_journal",
+        since: 5,
+        columns: REQUEST_JOURNAL_COLUMNS,
+        primary_key: Some(("request_journal_pkey", &["operation_id", "started_at"])),
+        uniques: &[],
+        indexes: &[("request_journal_started_ix", &["started_at"])],
+        checks: &[
+            ("request_journal_operation_id_check", 5),
+            ("request_journal_request_id_check", 5),
+            ("request_journal_server_check", 5),
+            ("request_journal_outcome_check", 5),
+            ("request_journal_settings_revision_check", 5),
+            ("request_journal_ended_check", 5),
+        ],
     },
 ];
 
@@ -594,6 +662,19 @@ mod tests {
                 four.tables["fact_seq_cursors"].primary_key,
                 vec!["organization_id".to_owned()]
             );
+            assert!(!four.tables.contains_key("sign_audit"));
+            let five = expected(dialect, 5);
+            assert_eq!(five.tables.len(), 6);
+            assert_eq!(five.tables["sign_audit"].columns.len(), 14);
+            assert_eq!(five.tables["sign_audit"].checks.len(), 11);
+            assert!(five.tables["sign_audit"].primary_key.is_empty());
+            assert_eq!(five.tables["request_journal"].columns.len(), 7);
+            assert_eq!(
+                five.tables["request_journal"].primary_key,
+                vec!["operation_id".to_owned(), "started_at".to_owned()]
+            );
+            // 0005 adds tables only: the fact is unchanged.
+            assert_eq!(five.tables["usage_facts"], four.tables["usage_facts"]);
         }
         assert_eq!(
             expected(Dialect::Postgres, crate::store::WRITER_SCHEMA)

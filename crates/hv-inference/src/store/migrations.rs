@@ -86,7 +86,7 @@ impl Migration {
 }
 
 /// Every pair, in order.
-pub const MIGRATIONS: [Migration; 4] = [
+pub const MIGRATIONS: [Migration; 5] = [
     Migration {
         version: 1,
         slug: "usage_facts_baseline",
@@ -113,12 +113,20 @@ pub const MIGRATIONS: [Migration; 4] = [
         sqlite: include_str!("../../migrations/sqlite/0004_fact_seq.sql"),
         postgres: include_str!("../../migrations/postgres/0004_fact_seq.sql"),
     },
+    Migration {
+        version: 5,
+        slug: "signer_audit_and_client_journal",
+        sqlite: include_str!("../../migrations/sqlite/0005_signer_audit_and_client_journal.sql"),
+        postgres: include_str!(
+            "../../migrations/postgres/0005_signer_audit_and_client_journal.sql"
+        ),
+    },
 ];
 
 /// The writer schema this build moves a store to: the highest pair.
 pub const WRITER_SCHEMA: u64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
-const _: () = assert!(WRITER_SCHEMA == 4, "0001..0004 set the writer schema to 4");
+const _: () = assert!(WRITER_SCHEMA == 5, "0001..0005 set the writer schema to 5");
 
 /// One journal row as an adapter read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -258,13 +266,13 @@ mod tests {
             let all = pending(dialect, &[], WRITER_SCHEMA).expect("plan");
             assert_eq!(
                 all.iter().map(|m| m.version).collect::<Vec<_>>(),
-                vec![1, 2, 3, 4]
+                vec![1, 2, 3, 4, 5]
             );
-            let journal: Vec<JournalRow> = (1..=4).map(|v| row(v, dialect)).collect();
+            let journal: Vec<JournalRow> = (1..=5).map(|v| row(v, dialect)).collect();
             assert!(pending(dialect, &journal, WRITER_SCHEMA)
                 .expect("plan")
                 .is_empty());
-            assert_eq!(writer_schema(&journal), 4);
+            assert_eq!(writer_schema(&journal), 5);
             let partial = pending(dialect, &journal[..1], 2).expect("plan");
             assert_eq!(
                 partial.iter().map(|m| m.version).collect::<Vec<_>>(),
