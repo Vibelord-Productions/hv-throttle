@@ -15585,6 +15585,14 @@ async fn cmd_doctor(
         );
     }
 
+    // BEY-7522 wave 1 PR 3: the native inference route's settings. The route
+    // is served only by a composition that mounts its socket (hv-inferenced);
+    // this row reports the resolved table, read from config alone.
+    {
+        let (ok, detail) = crate::native_inference::doctor_verdict(config.inference());
+        check("inference.native-route", ok, detail);
+    }
+
     {
         // DEF-504: reserved credentials are file-custody. Doctor certifies the
         // strict custody file and flags presence-only env residue for enabled

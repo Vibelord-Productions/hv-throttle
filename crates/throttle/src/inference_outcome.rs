@@ -473,6 +473,14 @@ pub enum RouteReason {
     /// A last-resort reservation fixed the account. A carried dispatch pins
     /// only the model, so it is not `forced`.
     Forced,
+    /// The native route (`hv.inference/1`) refused the request before any
+    /// account was chosen; the row carries the receipt (BEY-7522 wave 1 PR 3).
+    Refused,
+    /// The native route's caller hung up before the response head: the serve
+    /// loop's work was abandoned and released, the call is not completed,
+    /// and its cost is unknown (no usage fact is minted). The row carries the
+    /// receipt as far as it got (BEY-7522 wave 1 PR 3, Rocket! wire review).
+    Interrupted,
     #[default]
     #[serde(other)]
     Unknown,
@@ -491,6 +499,8 @@ impl RouteReason {
             Self::Fallback => "fallback",
             Self::Pinned => "pinned",
             Self::Forced => "forced",
+            Self::Refused => "refused",
+            Self::Interrupted => "interrupted",
         }
     }
 }
@@ -699,6 +709,12 @@ pub struct RequestLineage {
     /// the attempt's own identity and no later attempt settles it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parked: bool,
+    /// The native route's controls receipt (`hv.inference/1`, BEY-7522 wave 1
+    /// PR 3): what Throttle forwarded, refused and stripped of the request's
+    /// controls, and each reasoning part's disposition. Absent on every
+    /// other route and on predecessor rows (read as unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controls: Option<hv_contracts::ports::inference::ControlsReceipt>,
 }
 
 impl RequestLineage {
@@ -1057,6 +1073,7 @@ impl ClientHints {
             settlement: settlement.status,
             settled_cost_micros: settlement.cost_micros,
             parked: settlement.parked,
+            controls: None,
         }
     }
 
@@ -2509,6 +2526,16 @@ mod tests {
         ),
         ("lineage: Some(meta.lineage(settlement)),", 1),
         ("log.lineage = Some(meta.lineage(", 1),
+        // The native route (BEY-7522 wave 1 PR 3): the completion record
+        // stamps the controls receipt on the row's lineage, and a refused
+        // native request writes its own lineage-bearing row. Both write
+        // attribution; neither feeds a decision.
+        ("if let Some(lineage) = log.lineage.as_mut() {", 1),
+        (
+            "lineage: Some(crate::inference_outcome::RequestLineage {",
+            1,
+        ),
+        ("route: crate::inference_outcome::RouteReason::Refused,", 1),
         (
             "crate::inference_outcome::SettlementObservation::observe(",
             1,
