@@ -2282,6 +2282,10 @@ hv_unit_test(
         "//crates/throttle/tests:all_files",
     ],
     bin_name = "throttle",
+    cargo_toolchain = True,
+    env = {
+        "THROTTLE_SQLCIPHER_OPENSSL_ROUTE": "bazel",
+    },
     size = "large",
 )
 
@@ -2386,5 +2390,9 @@ hv_unit_test(
         "src/model_catalog/metadata.json",
     ],
     data = ["//:repo_files"],
+    cargo_toolchain = True,
+    env = {
+        "THROTTLE_SQLCIPHER_OPENSSL_ROUTE": "bazel",
+    },
     size = "large",
 )
