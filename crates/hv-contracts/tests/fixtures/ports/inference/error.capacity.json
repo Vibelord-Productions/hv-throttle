@@ -1,1 +1,1 @@
-{"capacity":{"retry_after_ms":60000,"detail":"5h window full until 16:00 UTC"}}
+{"capacity":{"cause":"pool","scope":"person","retry_after_ms":60000,"detail":"5h window full until 16:00 UTC"}}
