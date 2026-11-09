@@ -72,7 +72,7 @@ crate. `tests/exec.rs` holds the table as data.
 and Swift renderers check semantically (PRD section 5B.22 rule 6): an
 `events.jsonl` of `rpc_notification` frames and an `expect.json`
 (`conversation::rocket_app::conformance::Expectation`) per stream, one
-stream per leg C1 to C9. `tests/conformance_fixtures.rs` builds them and
+stream per leg C1 to C10. `tests/conformance_fixtures.rs` builds them and
 fails on any difference. To regenerate both the schema export and the kit,
 run
 `HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR/schema HV_CONFORMANCE_BLESS=1 HV_CONFORMANCE_OUT=$BUILD_ARTIFACT_DIR/conformance cargo test -p hv-contracts --all-features --test schema_drift --test conformance_fixtures`
