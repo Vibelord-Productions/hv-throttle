@@ -1379,3 +1379,87 @@ fn every_new_document_fits_its_bound_at_its_worst() {
     decodes_back(&document);
     assert_eq!(size(&document), 13_290_544);
 }
+
+#[test]
+fn the_event_line_bound_is_the_one_bus_codec_line_cap() {
+    // One MiB, newline included; the request frame is the larger bound.
+    assert_eq!(INFERENCE_EVENT_LINE_MAX_BYTES, 1_048_576);
+    const { assert!(INFERENCE_EVENT_LINE_MAX_BYTES < INFERENCE_REQUEST_MAX_BYTES) };
+}
+
+#[test]
+fn an_attempt_reports_its_cost_basis_and_unknown_is_never_zero() {
+    agrees::<CostBasisKind>();
+    assert_eq!(
+        wires::<CostBasisKind>(),
+        ["subscription", "paid", "unknown"]
+    );
+    agrees::<QuotaWindow>();
+    assert_eq!(wires::<QuotaWindow>(), ["five_hour", "seven_day"]);
+    let basis = AttemptCostBasis {
+        basis: CostBasisKind::Subscription,
+        allocated_fee: None,
+        quota_movement: QuotaMovements::new(vec![
+            QuotaMovement::new(QuotaWindow::FiveHour, 120_000, 121_500).unwrap(),
+        ])
+        .unwrap(),
+    };
+    let json = serde_json::to_value(&basis).unwrap();
+    // Not computed reads as unknown: null, never 0.
+    assert_eq!(json["allocated_fee"], serde_json::Value::Null);
+    assert_eq!(json["quota_movement"][0]["window"], "five_hour");
+    assert_eq!(json["quota_movement"][0]["after_ppm"], 121_500);
+    assert_eq!(
+        serde_json::from_value::<AttemptCostBasis>(json).unwrap(),
+        basis
+    );
+    // An unset allocation is present as null, never left out.
+    let missing = r#"{"basis":"subscription","quota_movement":[]}"#;
+    let error = serde_json::from_str::<AttemptCostBasis>(missing).expect_err("missing");
+    assert!(
+        error.to_string().contains("missing field `allocated_fee`"),
+        "{error}"
+    );
+    // More windows than the bound are refused while decoding.
+    let window = r#"{"window":"five_hour","before_ppm":0,"after_ppm":1}"#;
+    let five = format!(
+        r#"{{"basis":"subscription","allocated_fee":null,"quota_movement":[{}]}}"#,
+        [window; QUOTA_WINDOWS_MAX + 1].join(",")
+    );
+    assert!(serde_json::from_str::<AttemptCostBasis>(&five).is_err());
+    // A reading is at most the whole window, on construction and on decode;
+    // the whole window itself is a reading.
+    assert_eq!(QUOTA_PPM_MAX, 1_000_000);
+    assert!(QuotaMovement::new(QuotaWindow::SevenDay, 0, QUOTA_PPM_MAX).is_ok());
+    assert_eq!(
+        QuotaMovement::new(QuotaWindow::SevenDay, QUOTA_PPM_MAX + 1, 0),
+        Err(BoundError::OutOfRange {
+            min: 0,
+            max: 1_000_000,
+            value: 1_000_001
+        })
+    );
+    let accepted: AttemptCostBasis = round_trip("cost_basis.subscription.json");
+    assert_eq!(accepted.quota_movement.len(), 2);
+    let over = refused::<AttemptCostBasis>("cost_basis.ppm_over_window.json");
+    assert!(over.contains("1000001 is outside 0..=1000000"), "{over}");
+    // At most one movement per window, on construction and on decode.
+    let five = QuotaMovement::new(QuotaWindow::FiveHour, 100_000, 110_000).unwrap();
+    let seven = QuotaMovement::new(QuotaWindow::SevenDay, 10_000, 10_500).unwrap();
+    assert!(QuotaMovements::new(vec![five, seven]).is_ok());
+    assert_eq!(
+        QuotaMovements::new(vec![five, seven, five]),
+        Err(QuotaMovementsError::RepeatedWindow(QuotaWindow::FiveHour))
+    );
+    let repeated = refused::<AttemptCostBasis>("cost_basis.repeated_window.json");
+    assert!(
+        repeated.contains("window five_hour is reported twice"),
+        "{repeated}"
+    );
+    // An attempt without a basis decodes, and reads as unknown.
+    let attempt: AttemptFact = serde_json::from_str(
+        r#"{"attempt":1,"served_model":null,"capacity_class":null,"terminal_reason":null,"started_unix_ms":null,"duration_ms":null,"settled_micros":null}"#,
+    )
+    .unwrap();
+    assert_eq!(attempt.cost_basis, None);
+}
