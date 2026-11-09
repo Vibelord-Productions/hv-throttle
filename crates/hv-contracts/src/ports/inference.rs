@@ -110,6 +110,12 @@
 //! ([`RequestControls`], [`ControlsReceipt`], [`ModelControls`],
 //! [`CatalogDocument`]) are bounded member by member, and
 //! `tests/ports_inference.rs` encodes the largest legal one of each.
+//!
+//! An event is one line of at most [`INFERENCE_EVENT_LINE_MAX_BYTES`]. A
+//! [`InferenceEvent::ToolCall`] is bounded member by member to fit it: its
+//! call id, tool and summary are [`Id`], [`Name`] and [`Label`], and its
+//! arguments are at most [`TOOL_CALL_ARGUMENTS_MAX_BYTES`] encoded, which
+//! leaves [`TOOL_CALL_RESERVE_BYTES`] for the rest of the line.
 
 use std::fmt;
 
@@ -120,7 +126,7 @@ use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
 use crate::ident::{
-    BoundError, BoundedVec, Content, Digest, Id, LIST_MAX, Name, Opaque, OperationId,
+    BoundError, BoundedVec, Content, Digest, Id, LIST_MAX, Label, Name, Opaque, OperationId,
     PAGE_MAX_ITEMS, ShortText,
 };
 use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, wire_enum};
@@ -171,6 +177,24 @@ pub const INFERENCE_REQUEST_MAX_BYTES: usize = PROMPT_MESSAGE_MAX_BYTES + 1024 *
 /// [`InferenceEvent::Failed`] rather than write a longer line of any other
 /// event; a client refuses a longer line as a framing error.
 pub const INFERENCE_EVENT_LINE_MAX_BYTES: usize = 1024 * 1024;
+/// Bytes of an [`InferenceEvent::ToolCall`] line kept for everything but
+/// its arguments: 1,024. They hold the tag, the member names, the call id
+/// (an [`Id`], at most [`crate::ident::ID_MAX_BYTES`]), the tool (a
+/// [`Name`]), the summary (a [`Label`], at most twice
+/// [`crate::ident::LABEL_MAX_BYTES`] once escaped), their quotes and the
+/// newline. The largest of those takes 769 bytes, which
+/// `tests/ports_inference.rs` measures.
+pub const TOOL_CALL_RESERVE_BYTES: usize = 1024;
+/// Largest encoded [`ToolCallArguments`], in bytes:
+/// [`INFERENCE_EVENT_LINE_MAX_BYTES`] less [`TOOL_CALL_RESERVE_BYTES`],
+/// 1,047,552 bytes. The encoded length is the length of the arguments' JSON
+/// string as this crate writes it, quotes and escapes included, so a tool
+/// call within every bound is one event line. Longer arguments are refused
+/// when built and when decoded; a stream whose model writes them ends with
+/// a terminal [`InferenceEvent::Failed`] instead (the exit reason
+/// `tool_call_too_large`, PRD RKT-OD-38).
+pub const TOOL_CALL_ARGUMENTS_MAX_BYTES: usize =
+    INFERENCE_EVENT_LINE_MAX_BYTES - TOOL_CALL_RESERVE_BYTES;
 /// Largest number of stop sequences in [`RequestControls::stop`].
 pub const STOP_MAX: usize = 8;
 /// Largest number of betas in [`RequestControls::betas`].
@@ -1390,13 +1414,17 @@ pub enum InferenceEvent {
     /// The model calls a tool.
     ToolCall {
         /// The model's call id.
-        call_id: String,
-        /// The tool.
-        tool: String,
-        /// The arguments, as the model gave them.
-        arguments: String,
+        call_id: Id,
+        /// The tool. The call id and the tool are bounded as
+        /// [`Part::ToolUse`] carries them back.
+        tool: Name,
+        /// The arguments, as the model gave them: at most
+        /// [`TOOL_CALL_ARGUMENTS_MAX_BYTES`] encoded, so the event, every
+        /// member at its bound, is one line within
+        /// [`INFERENCE_EVENT_LINE_MAX_BYTES`].
+        arguments: ToolCallArguments,
         /// A one-line form of the call, for a person.
-        summary: String,
+        summary: Label,
     },
     /// The model Throttle serves this call with (PRD section 5B.19: the
     /// served model is reported, never copied from the requested one).
@@ -1422,6 +1450,137 @@ pub enum InferenceEvent {
     /// The served route, when Throttle reports it before the call completes
     /// (T3).
     ServedRoute(ServedRoute),
+}
+
+/// The arguments of a model's tool call, as the model gave them: text whose
+/// JSON encoding, quotes and escapes included, is at most
+/// [`TOOL_CALL_ARGUMENTS_MAX_BYTES`]. The bound is on the encoding because
+/// the encoding is what the event line carries: a quote or a backslash takes
+/// two bytes, a control character up to six. [`ToolCallArguments::new`] and
+/// decoding refuse longer arguments with [`BoundError::TooLong`], whose
+/// `len` is the encoded length. They are otherwise as the model wrote them,
+/// and may be empty.
+///
+/// ```
+/// use hv_contracts::ident::BoundError;
+/// use hv_contracts::ports::inference::{TOOL_CALL_ARGUMENTS_MAX_BYTES, ToolCallArguments};
+///
+/// let arguments = ToolCallArguments::new(r#"{"cmd":"ls"}"#).unwrap();
+/// // Twelve bytes of text; each quote is escaped, and the string is quoted.
+/// assert_eq!(arguments.encoded_len(), 18);
+///
+/// let past = "x".repeat(TOOL_CALL_ARGUMENTS_MAX_BYTES - 1);
+/// assert_eq!(
+///     ToolCallArguments::new(past),
+///     Err(BoundError::TooLong {
+///         max: TOOL_CALL_ARGUMENTS_MAX_BYTES,
+///         len: TOOL_CALL_ARGUMENTS_MAX_BYTES + 1,
+///     })
+/// );
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolCallArguments(String);
+
+impl ToolCallArguments {
+    /// Check and wrap `text`: refused with [`BoundError::TooLong`] when its
+    /// encoding passes [`TOOL_CALL_ARGUMENTS_MAX_BYTES`].
+    pub fn new(text: impl Into<String>) -> Result<Self, BoundError> {
+        let text = text.into();
+        check_tool_call_arguments(&text)?;
+        Ok(Self(text))
+    }
+
+    /// The arguments' text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The arguments' text, unwrapped.
+    pub fn into_string(self) -> String {
+        self.0
+    }
+
+    /// The length of the arguments' JSON encoding, in bytes, quotes and
+    /// escapes included: at most [`TOOL_CALL_ARGUMENTS_MAX_BYTES`].
+    pub fn encoded_len(&self) -> usize {
+        json_string_len(&self.0)
+    }
+}
+
+impl AsRef<str> for ToolCallArguments {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The length of `text`'s JSON string encoding as this crate writes it
+/// (`serde_json`'s), quotes and escapes included, counted without keeping
+/// the bytes.
+fn json_string_len(text: &str) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(bytes.len());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    match serde_json::to_writer(&mut count, text) {
+        Ok(()) => count.0,
+        Err(_) => usize::MAX,
+    }
+}
+
+/// Refuse `text` when its encoding passes [`TOOL_CALL_ARGUMENTS_MAX_BYTES`].
+fn check_tool_call_arguments(text: &str) -> Result<(), BoundError> {
+    let len = json_string_len(text);
+    if len > TOOL_CALL_ARGUMENTS_MAX_BYTES {
+        return Err(BoundError::TooLong {
+            max: TOOL_CALL_ARGUMENTS_MAX_BYTES,
+            len,
+        });
+    }
+    Ok(())
+}
+
+impl Serialize for ToolCallArguments {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+/// Decodes [`ToolCallArguments`] from a borrowed `&str`, so arguments past
+/// the bound are refused before they are copied.
+struct ToolCallArgumentsVisitor;
+
+impl Visitor<'_> for ToolCallArgumentsVisitor {
+    type Value = ToolCallArguments;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "a string of at most {TOOL_CALL_ARGUMENTS_MAX_BYTES} bytes encoded"
+        )
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<ToolCallArguments, E> {
+        check_tool_call_arguments(value).map_err(E::custom)?;
+        Ok(ToolCallArguments(value.to_owned()))
+    }
+
+    fn visit_string<E: de::Error>(self, value: String) -> Result<ToolCallArguments, E> {
+        ToolCallArguments::new(value).map_err(E::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for ToolCallArguments {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_str(ToolCallArgumentsVisitor)
+    }
 }
 
 /// How a call finished.
