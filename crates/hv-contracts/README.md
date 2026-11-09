@@ -55,6 +55,24 @@ drift from them. `tests/ports_work_ext.rs` proves each refusal and the
 repeat on a reference ledger and shows each probe going red on a ledger
 that drops its rule.
 
+Work also holds each commission's run attempts, numbered tries of its run
+whose number is Work's and crosses no port (the E1b follow-up).
+`WorkPort::record_inference` lists a model call's operation id on the
+current run attempt before the engine sends the call, and
+`WorkPort::begin_run_attempt` starts the next run attempt when the engine
+recovers under the commission, before any new model call. Both carry ids
+only and are idempotent by operation id: an identical repeat answers `Ok`
+and records nothing. Each operation id is listed in exactly one run attempt,
+so the same id under another commission, or one that names another Work
+operation, is `WorkError::Conflicting`, and re-recording a tool attempt's own
+id is a no-op. An unknown or foreign commission, and an operation id another
+scope holds, are `NotFound`. A commission that is not admitted, or is
+finished, is `WorkError::Commission` with `commission_not_admitted` or
+`commission_closed` (`CommissionRefusal`). Both FAIL CLOSED: the engine never
+sends a model call whose record failed. `tests/ports_work_ext.rs` proves each
+rule on the reference ledger and shows each probe going red on a ledger that
+drops it.
+
 The inference port's documents are the ones the Throttle adapter and the
 engine exchange. A message of one text part is spelled `{role, text,
 provenance}` and only that way, so every message has one encoding, and a
