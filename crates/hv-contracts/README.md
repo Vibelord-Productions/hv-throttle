@@ -86,6 +86,20 @@ the registered contract values `exec.exit_codes` and `exec.outcome_exits`.
 It opens no stream and spawns nothing; the `rocket` binary is not in this
 crate. `tests/exec.rs` holds the table as data.
 
+## The environment scrub
+
+`env_scrub` holds `tools.env.scrub_keys`, the proposed contract prohibition
+of PRD RKT-SF-8 ("The scrub", BEY-7555): the variable names no process an
+agent starts may receive, in six classes (provider credentials, Throttle
+credentials, socket paths, device-pairing material, grant tokens and other
+secrets), as glob words with `*` only at either end, and `scrub_class`, the
+one matcher every executor shares (`hv-agent`'s spawn path, and Reactor's
+executor under `ExecutionPort`). It is a fixed value with no settable scope.
+The settings registry does not carry the key yet; `tests/env_scrub.rs` goes
+red when a re-pinned registry copy does, so the lists are then compared.
+The rule that removes a variable whose value names a protected path stays
+with the process root that knows its paths (`hv_agent::child_env`).
+
 ## The conformance kit
 
 `conformance/rocket.app/<stream>/` holds the golden item streams that web

@@ -60,6 +60,11 @@
 //!   attachments, opaque reasoning by reference, request controls with their
 //!   receipt and typed inference refusals, and its one catalogue read port
 //!   serves the catalogue document;
+//! * [`env_scrub`], the proposed contract prohibition `tools.env.scrub_keys`:
+//!   the variable names (provider and Throttle credentials, socket paths,
+//!   device-pairing material, grant tokens and other secrets) no process an
+//!   agent starts may receive, with the one matcher every executor shares
+//!   (PRD RKT-SF-8, RKT-SF-2; BEY-7555);
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
@@ -74,6 +79,7 @@ pub mod attempt;
 pub mod command;
 pub mod contribution;
 pub mod conversation;
+pub mod env_scrub;
 pub mod eval;
 pub mod ident;
 pub mod identity;
