@@ -6,8 +6,21 @@
 //! should reimplement: the pre-exec primitives of a child command (a new
 //! session, the parent-death signal and liveness-descriptor inheritance), the
 //! in-process process-group kill and same-UID process-state hardening
-//! ([`process`]), and the monotonic and wall-clock readings behind a system
-//! clock ([`clock`]).
+//! ([`process`]), the monotonic and wall-clock readings behind a system
+//! clock ([`clock`]), and, on unix, a `poll(2)` wait for one input
+//! descriptor or a wake descriptor another thread makes readable (an
+//! eventfd on Linux and Android, a pipe pair elsewhere) with the input's
+//! reads ([`poll_wake`]). The last is what the pausable terminal reader's
+//! input is built on (HVQ-145); hv-terminal's `PausableInput` and
+//! `InputWake` traits are implemented over it in hv-terminal's `input::sys`,
+//! behind its `sys` feature (hv-terminal's optional dependency on this
+//! crate), never here: this crate depends on no workspace crate.
+//!
+//! A25 addendum (Lanes, 8 November 2026): besides the pre-exec primitives,
+//! process-group kill, process-hardening wrappers and clock readings that
+//! A25 lists, this crate holds the poll and wake primitives of
+//! [`poll_wake`]; the A25 row in `docs/architecture/decisions.md` and
+//! `docs/architecture/cargo-and-reuse.md` does not name them yet.
 //!
 //! OS primitives only. The crate depends on no workspace crate, chooses no
 //! async runtime and carries no policy: it never constructs a child command,
@@ -23,4 +36,6 @@
 //! RC11 boundary constructors in `throttle-base` remain the only ones.
 
 pub mod clock;
+#[cfg(unix)]
+pub mod poll_wake;
 pub mod process;

@@ -5,11 +5,12 @@
 //! records its parent. Every item records its engine, its requested and
 //! served model reference, the request class of the call that produced it,
 //! its observed token usage and its timing (PRD RKT-RT-7, section 5B.6).
-//! There are seventeen item kinds (PRD section 5B.6, section 5B.22 rule 2):
+//! There are eighteen item kinds (PRD section 5B.6, section 5B.22 rule 2):
 //! message, reasoning, tool, file change, approval and error; an inline
 //! terminal block; a delegated agent's card, a workflow stage and a plan
-//! card; and the context tree's checkpoint, compaction, context edit, label,
-//! branch summary, reasoning omission and durable artifact handle.
+//! card; the context tree's checkpoint, compaction, context edit, label,
+//! branch summary, reasoning omission and durable artifact handle; and the
+//! Result card of a Work result (J8, agreed with Lanes on 8 November).
 //!
 //! Large content lives in the engine and is read in pages (section 5B.22
 //! rule 4). [`BodyKind`] names the expandable body kinds of rule 2,
@@ -23,6 +24,7 @@ use super::agent::AgentCard;
 use super::ids::{ItemId, RequestId, ThreadId, TurnId};
 use super::input::BackgroundOwnerState;
 use super::request::{DecisionKind, OptionRole};
+use super::result::ResultCard;
 use super::telemetry::TokenUsage;
 use super::workflow::{PlanBody, WorkflowStageBody};
 use crate::ident::{
@@ -210,6 +212,9 @@ wire_enum! {
         Omission = "omission",
         /// A durable handle to a spill or an artifact.
         Artifact = "artifact",
+        /// A Work result to accept or reject: the item form of a
+        /// `work/result` request.
+        Result = "result",
     }
 }
 
@@ -228,7 +233,8 @@ wire_enum! {
 wire_enum! {
     /// What an approval item asks about. The approval item is the item form
     /// of every server request (PRD section 5B.12, "Server requests"),
-    /// including `input/request` and `mcp/elicitation`.
+    /// including `input/request` and `mcp/elicitation`, except `work/result`,
+    /// whose item form is the Result card ([`ResultCard`]).
     pub enum ApprovalKind {
         /// Running a command.
         Command = "command",
@@ -288,6 +294,12 @@ impl ApprovalDecision {
             ApprovalDecision::Deny => OptionRole::Reject,
             ApprovalDecision::Edit => OptionRole::Custom,
         }
+    }
+
+    /// The option's id: the wire spelling. A key binds to an option by this
+    /// id, never by its role.
+    pub fn option_id(self) -> Name {
+        super::request::option_id(crate::model::WireEnum::wire(self))
     }
 }
 
@@ -412,6 +424,8 @@ pub enum ItemBody {
     Omission(OmissionBody),
     /// An artifact handle.
     Artifact(ArtifactBody),
+    /// A Result card.
+    Result(ResultCard),
 }
 
 impl ItemBody {
@@ -435,6 +449,7 @@ impl ItemBody {
             ItemBody::BranchSummary(_) => ItemKind::BranchSummary,
             ItemBody::Omission(_) => ItemKind::Omission,
             ItemBody::Artifact(_) => ItemKind::Artifact,
+            ItemBody::Result(_) => ItemKind::Result,
         }
     }
 }

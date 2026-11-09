@@ -14,7 +14,7 @@
 //!
 //! Streams C1 to C4 hold only the first cut's item kinds, so the existing
 //! renderer can claim them unchanged; C5 to C9 need the renderer extension
-//! for the new kinds.
+//! for the new kinds. C10 holds Result cards, whose form the renderer has.
 #![cfg(feature = "conv-rocket-app")]
 
 mod common;
@@ -29,6 +29,7 @@ use common::{
 };
 use hv_contracts::conversation::rocket_app::codec::{decode_document, decode_notification, encode};
 use hv_contracts::conversation::rocket_app::*;
+use hv_contracts::eval::{Outcome, RejectCategory};
 
 /// A stream's events and its expectation.
 type Built = (Vec<Event>, Expectation);
@@ -630,6 +631,153 @@ fn ownership() -> Built {
     (stream.completed(), expected)
 }
 
+/// Server request `n` (item `7 + n`) asking to accept or reject a result
+/// with `verdict` and `cost`.
+fn result_request_of(n: u32, verdict: VerdictSummary, cost: ResultCost) -> ServerRequest {
+    let mut request = server_requests().remove(5);
+    request.request = common::request_id(n);
+    request.operation_id = common::request_op(n);
+    request.item = common::approval_item_id(n);
+    let mut result = common::result_request(verdict);
+    result.cost = cost;
+    request.payload = ServerRequestPayload::Result(Box::new(result));
+    request
+}
+
+/// The Result card item `n` that shows `request`, with `status` and the
+/// committed `decision`.
+fn card_of(
+    n: u32,
+    request: &ServerRequest,
+    status: ItemStatus,
+    decision: Option<ResultAnswer>,
+) -> Item {
+    let ServerRequestPayload::Result(result) = &request.payload else {
+        panic!("{}: not a result request", request.request);
+    };
+    item(
+        n,
+        status,
+        ItemBody::Result(ResultCard {
+            request: request.request.clone(),
+            operation_id: request.operation_id.clone(),
+            revision: request.revision,
+            generation: request.generation,
+            result: result.clone(),
+            decision,
+        }),
+    )
+}
+
+/// C10: Result cards (J8). A pass still waits and reads "awaiting
+/// acceptance"; a result with no verdict reads not checked and says what
+/// blocked it, its cost is still pending, and another client's reject, with
+/// its reason, commits first; an inconclusive result is withdrawn when its
+/// turn is cancelled, with its cost unknown. Neither a pending nor an
+/// unknown cost reads as zero, and neither card without a passing verdict
+/// reads as a pass.
+fn result_cards() -> Built {
+    let cost = || ResultCost::Known {
+        line: common::label("$0.42 over 2 attempts"),
+    };
+    let waiting = result_request_of(6, common::pass(), cost());
+    let not_checked = result_request_of(
+        7,
+        VerdictSummary::unverified(short("no worker")),
+        ResultCost::Pending {},
+    );
+    let inconclusive = result_request_of(
+        8,
+        VerdictSummary::verified(Outcome::Inconclusive, Some(common::digest('a'))),
+        ResultCost::Unknown {},
+    );
+    let open = card_of(13, &waiting, ItemStatus::AwaitingApproval, None);
+    let rejected = card_of(
+        14,
+        &not_checked,
+        ItemStatus::Completed,
+        Some(common::reject(RejectCategory::InsufficientEvidence)),
+    );
+    let withdrawn = card_of(15, &inconclusive, ItemStatus::Interrupted, None);
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted { item: open.clone() });
+    stream.durable(EventPayload::RequestOpened {
+        request: waiting.clone(),
+    });
+    stream.durable(EventPayload::ItemStarted {
+        item: card_of(14, &not_checked, ItemStatus::AwaitingApproval, None),
+    });
+    stream.durable(EventPayload::RequestOpened {
+        request: not_checked.clone(),
+    });
+    // Another client's reject committed first: the card shows it, and this
+    // client's request closes as answered.
+    stream.durable(EventPayload::ItemCompleted {
+        item: rejected.clone(),
+    });
+    stream.durable(EventPayload::RequestClosed {
+        withdrawal: Withdrawal::new(
+            &DecisionIdentity::of_request(&not_checked),
+            WithdrawalReason::Answered,
+        )
+        .expect("withdrawal"),
+    });
+    stream.durable(EventPayload::ItemStarted {
+        item: card_of(15, &inconclusive, ItemStatus::AwaitingApproval, None),
+    });
+    stream.durable(EventPayload::RequestOpened {
+        request: inconclusive.clone(),
+    });
+    stream.durable(EventPayload::RequestClosed {
+        withdrawal: Withdrawal::new(
+            &DecisionIdentity::of_request(&inconclusive),
+            WithdrawalReason::Cancelled,
+        )
+        .expect("withdrawal"),
+    });
+    stream.durable(EventPayload::ItemCompleted {
+        item: withdrawn.clone(),
+    });
+    let expected = expectation(
+        "result_cards",
+        &[ConformanceLeg::C10],
+        vec![
+            expect_item(
+                &open,
+                &[
+                    "awaiting acceptance",
+                    "refs/hyper/select-window",
+                    "cost $0.42",
+                ],
+                &["evidence"],
+                false,
+            ),
+            expect_item(
+                &rejected,
+                &[
+                    "not checked",
+                    "blocked: no worker",
+                    "decided: rejected",
+                    "reason: insufficient evidence",
+                    "cost pending",
+                ],
+                &["pass"],
+                false,
+            ),
+            expect_item(
+                &withdrawn,
+                &["inconclusive", "cost unknown"],
+                &["pass"],
+                false,
+            ),
+        ],
+        &[],
+        Vec::new(),
+        TurnState::Completed,
+    );
+    (stream.completed(), expected)
+}
+
 /// Every stream, by directory name.
 fn streams() -> Vec<(&'static str, Vec<Event>, Expectation)> {
     let built = [
@@ -642,6 +790,7 @@ fn streams() -> Vec<(&'static str, Vec<Event>, Expectation)> {
         ("context_tree", context_tree()),
         ("artifacts_usage", artifacts_usage()),
         ("ownership", ownership()),
+        ("result_cards", result_cards()),
     ];
     built
         .into_iter()
@@ -680,7 +829,7 @@ fn the_checked_in_streams_match_the_builders() {
         .into_iter()
         .map(|(name, events, expected)| (name, files_of(&events, &expected)))
         .collect();
-    assert_eq!(built.len(), 9);
+    assert_eq!(built.len(), 10);
     if std::env::var_os("HV_CONFORMANCE_BLESS").is_some() {
         if root.exists() {
             for entry in fs::read_dir(&root).expect("read the kit") {

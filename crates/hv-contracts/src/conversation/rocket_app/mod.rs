@@ -12,11 +12,12 @@
 //! (`model/*`), run usage (`usage/read`) and the extension views
 //! (`skills/list`, `mcp/status`, `hooks/list`) are added by name, each
 //! needing a capability a client negotiates at `initialize`. The engine
-//! sends five server requests (`approval/command`, `approval/fileChange`,
-//! `approval/permissions`, `input/request`, `mcp/elicitation`) and streams
-//! the item log as `event` notifications. Every item carries its engine,
-//! requested and served model reference, request class, usage, timing and
-//! parent (PRD RKT-RT-7, section 5B.6). There are seventeen item kinds,
+//! sends six server requests (`approval/command`, `approval/fileChange`,
+//! `approval/permissions`, `input/request`, `mcp/elicitation`, and
+//! `work/result`, the [`result`] card) and streams the item log as `event`
+//! notifications. Every item carries its engine, requested and served model
+//! reference, request class, usage, timing and parent (PRD RKT-RT-7,
+//! section 5B.6). There are eighteen item kinds,
 //! and [`presentation`](mod@presentation) declares each kind's compact
 //! form, body kinds, statuses, risk flags, action ids and pageable content
 //! (PRD section 5B.22 rule 2). The types define the wire; the engine serves
@@ -51,6 +52,7 @@ pub mod outcome;
 pub mod presentation;
 pub mod registration;
 pub mod request;
+pub mod result;
 pub mod rpc;
 pub mod schema;
 mod strict;
@@ -72,6 +74,7 @@ pub use method::*;
 pub use outcome::*;
 pub use presentation::*;
 pub use request::*;
+pub use result::*;
 pub use rpc::*;
 pub use telemetry::*;
 pub use thread::*;
