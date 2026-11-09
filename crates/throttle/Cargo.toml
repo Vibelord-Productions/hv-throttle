@@ -207,6 +207,13 @@ required-features = ["sqlite"]
 name = "lane_bus_delivery_evidence"
 required-features = ["sqlite"]
 
+# BEY-7562 (HV-RB-12): pre-dispatch durability, process-loss tier. A real
+# SIGKILL of the test binary re-executed as the writer child; no daemon
+# binary, so it is not a heavy target.
+[[test]]
+name = "pre_dispatch_durability"
+required-features = ["sqlite"]
+
 # Independent Reserved Capacity V1 contracts.
 [[test]]
 name = "reserved_capacity_service_v1"
