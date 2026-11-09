@@ -14,8 +14,10 @@
 //!   it durably before any effect and is idempotent by attempt id. Its types
 //!   are re-exported from [`work`];
 //! * [`inference`] starts one model call through Throttle and reads its
-//!   events, and reads the qualified model catalog (PRD RKT-TH-0: inference
-//!   goes through Throttle only);
+//!   events, and reads the qualified model catalog through its one catalogue
+//!   read port (PRD RKT-TH-0: inference goes through Throttle only), with the
+//!   message parts, request controls, controls receipt and typed refusals of
+//!   Rocket!'s inference contract;
 //! * [`policy`] admits one tool request over a supplied policy snapshot
 //!   (PRD RKT-SF-1; decision A11: the effect owner rechecks before dispatch);
 //! * [`capability`] carries the versioned tool descriptors and runs bounded
@@ -49,7 +51,9 @@
 //! engine bounds and validates whatever it puts on the `rocket.app/1` wire.
 //! The exceptions are identities with a registered grammar (a lane address
 //! and the session identities), which are newtypes that refuse a wrong
-//! spelling when they are parsed or decoded.
+//! spelling when they are parsed or decoded, and the inference port's
+//! message parts, request controls, controls receipt and catalogue document,
+//! which are bounded wire values.
 //!
 //! No port here carries provider windows, paid overflow, Fleet capacity or
 //! any other subscription economics: those stay in Lanes (hypervibe PR #50).

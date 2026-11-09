@@ -15,7 +15,7 @@
 //! `error`), or none: then the card carries the unverified reason, why no
 //! verdict exists. "Not checked" is presentation only, never a wire state
 //! (one-bus design, F8): a client shows a card with no verdict as "not
-//! checked · blocked: <unverified reason>".
+//! checked · blocked: \<unverified reason\>".
 //!
 //! The decision offers exactly two options, `accept` (role approve) and
 //! `reject` (role reject), in that order. Cancel is never an option, and no
