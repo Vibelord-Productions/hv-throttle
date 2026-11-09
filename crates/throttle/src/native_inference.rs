@@ -1953,9 +1953,10 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let registry = hv_contracts::settings::Registry::from_json(&text)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        // PR 3's six, PR 5's eleven `inference.remote.*` keys and the three
-        // `inference.team.*` descriptors PR 5 publishes as the team settings
-        // reader (the scope split).
+        // PR 3's six, the three team keys, `inference.team.*`, that
+        // hv-control's team layer stores and its tests pin (HVS-FR-16;
+        // published by #334, which PR 5's limiter and settings read consume),
+        // and PR 5's eleven `inference.remote.*` keys.
         assert_eq!(registry.len(), 20);
         let defaults = crate::config::InferenceConfig::default();
         let descriptor = |key: &str| {
@@ -1973,7 +1974,14 @@ mod tests {
             serde_json::json!(defaults.allowed_peer_uids)
         );
         let integer = |key: &str| match &descriptor(key).value_type {
-            hv_contracts::settings::ValueType::Integer { min, max } => (*min, *max),
+            // Static ranges only: none of Throttle's keys declares a cross-key
+            // bound (settings model v3), so a bound here fails the pin.
+            hv_contracts::settings::ValueType::Integer {
+                min,
+                max,
+                lower_from: None,
+                upper_from: None,
+            } => (*min, *max),
             other => panic!("{key} is {other:?}"),
         };
         let widen =
