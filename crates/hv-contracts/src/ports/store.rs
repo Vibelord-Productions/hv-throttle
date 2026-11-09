@@ -11,7 +11,43 @@
 //!   [`Write::Delete`]);
 //! - **operation records**, written in the same transaction as the unit's
 //!   writes, so a retry of the same [`OperationId`] answers the original
-//!   commit (contract section 4, "Idempotency and writes").
+//!   commit (contract section 4, "Idempotency and writes");
+//! - **outbox facts**, one outbox per store ([`Write::Fact`]): a fact is
+//!   written in the same unit as the records it describes, so it exists only
+//!   if that unit committed (HVS-FR-75, L23).
+//!
+//! # The outbox and the store feed
+//!
+//! Each fact is a [`Digest`] `fact_id` and an opaque body (the canonical bytes
+//! of GraphLake's `GraphFact` envelope; the store never parses it). A fact
+//! is stored once: a later unit that repeats its id with the same body
+//! writes the rest of the unit and adds no entry, and with another body it
+//! is refused [`StoreError::FactConflict`]. [`StorePort::read_outbox`] reads
+//! the facts in commit order after an opaque [`OutboxCursor`]; every
+//! [`OutboxPage`] names the store's [`StoreIdentity`], and says
+//! `resync_required` when the facts after the cursor are no longer all
+//! there: retention passed the cursor, or the store was restored (a new
+//! incarnation). A read writes nothing and never waits for a commit.
+//!
+//! # Owner epochs and fencing
+//!
+//! A store holds one owner-epoch record (lock Q3; Reactor's Q4: the one
+//! epoch of the fencing token). A writer opens with the store's epoch;
+//! [`StorePort::take_over`] moves the record to the next epoch, which is
+//! never reused, and makes the caller its holder. Every write checks the
+//! epoch its writer holds against the record, and a writer whose epoch is
+//! older is refused [`StoreError::Fenced`] and writes nothing.
+//!
+//! # Owner-released retention
+//!
+//! Nothing is pruned by age (HVS-FR-76). An owner writes a monotone
+//! low-water mark per stream in its own unit ([`Write::Release`]): every
+//! operation through that stream revision is settled and never retried.
+//! [`StorePort::prune`] then removes the records of operations whose every
+//! append is at or below its stream's mark, and the bodies of outbox facts
+//! at or below every consumer's released mark ([`Write::ReleaseFacts`], the
+//! projector's checkpoint). A pruned operation never reads as unrecorded:
+//! [`StorePort::operation`] and a retry answer [`StoreError::Pruned`].
 //!
 //! # Witnesses
 //!
@@ -24,6 +60,11 @@
 //! storage when it answers may say [`Persistence::Durable`]; the embedded
 //! SQLite adapter does after `COMMIT` returned under `synchronous=FULL`, and
 //! the in-memory adapter always says [`Persistence::Volatile`].
+//!
+//! Each witness also carries the adapter's declared failure model
+//! ([`DurabilityCovers`], L16): which losses a commit survives. An adapter
+//! declares it; it is never inferred, and `Durable` never claims more than
+//! it lists ([`DurabilityCovers::admits`]).
 //!
 //! # Refusals
 //!
@@ -53,6 +94,7 @@
 //! - `store.unit_max_writes = 256`
 //! - `store.list_limit = 1000`
 //! - `store.page_max_bytes = 16777216`
+//! - `store.outbox.fact_max_bytes = 65536`
 //!
 //! Stream ids, collections and keys are tokens of at most
 //! [`ID_MAX_BYTES`] bytes of visible ASCII other
@@ -84,6 +126,12 @@ pub const UNIT_MAX_WRITES_DEFAULT: usize = 256;
 pub const LIST_LIMIT_DEFAULT: u32 = 1000;
 /// `store.page_max_bytes = 16777216`.
 pub const PAGE_MAX_BYTES_DEFAULT: usize = 16_777_216;
+/// The setting key of [`StoreBounds::fact_max_bytes`].
+pub const FACT_MAX_BYTES_KEY: &str = "store.outbox.fact_max_bytes";
+/// `store.outbox.fact_max_bytes = 65536`.
+pub const FACT_MAX_BYTES_DEFAULT: usize = 65_536;
+/// The longest [`OutboxCursor`], in bytes.
+pub const OUTBOX_CURSOR_MAX_BYTES: usize = 1024;
 
 macro_rules! store_name {
     ($(#[$doc:meta])* $name:ident) => {
@@ -137,6 +185,12 @@ store_name!(
     /// A document's key within its collection. Keys order by their bytes.
     Key
 );
+store_name!(
+    /// One consumer of a store's outbox feed, such as the GraphLake
+    /// projector. Its released mark ([`Write::ReleaseFacts`]) is its
+    /// checkpoint.
+    ConsumerId
+);
 
 /// A store's incarnation. A new store starts at [`Generation::FIRST`], and
 /// each restore moves to the [successor](Generation::successor), so a
@@ -152,6 +206,30 @@ impl Generation {
     /// The generation after this one.
     pub fn successor(self) -> Generation {
         Generation(self.0.saturating_add(1))
+    }
+}
+
+/// A store's owner epoch: the one epoch of the fencing token (lock Q3,
+/// Reactor's Q4). A new store starts at [`OwnerEpoch::FIRST`]; each
+/// takeover moves the store's record to the
+/// [successor](OwnerEpoch::successor), so an epoch is never reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct OwnerEpoch(pub u64);
+
+impl OwnerEpoch {
+    /// The epoch of a newly created store.
+    pub const FIRST: OwnerEpoch = OwnerEpoch(1);
+
+    /// The epoch after this one.
+    pub fn successor(self) -> OwnerEpoch {
+        OwnerEpoch(self.0.saturating_add(1))
+    }
+}
+
+impl fmt::Display for OwnerEpoch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
     }
 }
 
@@ -184,6 +262,42 @@ pub enum Persistence {
     Volatile,
 }
 
+/// The losses a committed unit survives: the adapter's declared failure
+/// model (L16, agreed with Rocket!). An adapter declares it and every
+/// witness carries it; nothing infers it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DurabilityCovers {
+    /// The writing process is killed: the commit is there after a restart.
+    pub process_loss: bool,
+    /// The machine loses power or crashes: the commit is there after a
+    /// reboot.
+    pub power_loss: bool,
+    /// The storage holding the store is lost: the commit is there on other
+    /// storage.
+    pub storage_loss: bool,
+}
+
+impl DurabilityCovers {
+    /// Survives no loss: a store held in process memory.
+    pub const NONE: DurabilityCovers = DurabilityCovers {
+        process_loss: false,
+        power_loss: false,
+        storage_loss: false,
+    };
+
+    /// Whether these covers admit `persistence`. [`Persistence::Durable`]
+    /// says the commit is on stable storage and survives a process kill and
+    /// a restart, so it needs process and power loss covered; it never
+    /// claims storage loss. [`Persistence::Volatile`] claims nothing.
+    pub fn admits(&self, persistence: Persistence) -> bool {
+        match persistence {
+            Persistence::Durable => self.process_loss && self.power_loss,
+            Persistence::Volatile => true,
+        }
+    }
+}
+
 /// The persistence witness of one commit (BEY-7552 J6: the committed
 /// journal revision).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -197,6 +311,9 @@ pub struct Witness {
     pub commit: Revision,
     /// How far the commit got.
     pub persistence: Persistence,
+    /// The losses the commit survives, as the adapter declares them. It
+    /// always [admits](DurabilityCovers::admits) `persistence`.
+    pub covers: DurabilityCovers,
 }
 
 impl Witness {
@@ -216,6 +333,94 @@ pub struct StoreHead {
     pub generation: Generation,
     /// Its last commit, or [`Revision::EMPTY`].
     pub commit: Revision,
+}
+
+/// Which store, which incarnation and which owner: named on every outbox
+/// page, so a reader can tell a restored or taken-over store from the one
+/// it read before.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreIdentity {
+    /// The store.
+    pub store_id: StoreId,
+    /// Its incarnation: the store [`Generation`], which a restore moves on.
+    pub incarnation: Generation,
+    /// The store's owner-epoch record.
+    pub owner_epoch: OwnerEpoch,
+}
+
+/// A position in one store's outbox feed: opaque, at most
+/// [`OUTBOX_CURSOR_MAX_BYTES`] bytes of visible ASCII. Its encoding is the
+/// adapter's; a later fact always has a later position.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct OutboxCursor(Token<OUTBOX_CURSOR_MAX_BYTES>);
+
+impl OutboxCursor {
+    /// Validate and wrap `value`.
+    pub fn new(value: &str) -> Result<Self, BoundError> {
+        Token::new(value).map(Self)
+    }
+
+    /// The cursor's text.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl fmt::Display for OutboxCursor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One fact of the outbox feed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutboxFact {
+    /// The fact's identity: a redelivery is the same fact.
+    pub fact_id: Digest,
+    /// The fact's position: pass it as `after` to read on from it, or
+    /// release through it ([`Write::ReleaseFacts`]).
+    pub cursor: OutboxCursor,
+    /// The commit that wrote it.
+    pub commit: Revision,
+    /// The opaque body, as written.
+    pub body: Vec<u8>,
+}
+
+/// One page of the outbox feed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutboxPage {
+    /// The facts after the cursor, in order. Empty when the reader is at
+    /// the head, and when `resync_required`.
+    pub facts: Vec<OutboxFact>,
+    /// Where the next read starts: the last fact's cursor, the cursor read
+    /// after when there is none, or, when `resync_required`, the oldest
+    /// position the store still holds every fact after.
+    pub next: OutboxCursor,
+    /// The position of the store's last fact. A reader whose `next` is the
+    /// head has read everything.
+    pub head: OutboxCursor,
+    /// The store the page was read from.
+    pub store: StoreIdentity,
+    /// The facts after the cursor are not all there: retention passed it,
+    /// or it names another incarnation or a position past the head. The
+    /// reader rebuilds from the owner's records, then reads on from `next`.
+    pub resync_required: bool,
+}
+
+/// What one [`StorePort::prune`] removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PruneReport {
+    /// Operation records removed.
+    pub operations: u64,
+    /// Outbox fact bodies removed.
+    pub facts: u64,
+    /// Whether released records remain: another prune removes more.
+    pub more: bool,
 }
 
 /// One write of a unit.
@@ -252,15 +457,49 @@ pub enum Write {
         /// The document's current revision.
         expected: u64,
     },
+    /// Publish a fact in the store's outbox, in this unit: it exists only if
+    /// the unit commits. A fact already stored under `fact_id` with the same
+    /// body adds no entry; with another body the unit is refused
+    /// [`StoreError::FactConflict`].
+    Fact {
+        /// The fact's identity.
+        fact_id: Digest,
+        /// The opaque body (GraphLake's canonical `GraphFact` bytes); at
+        /// most `store.outbox.fact_max_bytes`.
+        body: Vec<u8>,
+    },
+    /// Move `stream`'s low-water mark to `through`: every operation through
+    /// that stream revision is settled and is never retried (HVS-FR-76). A
+    /// mark only moves up, and only to a revision the stream held before
+    /// this unit.
+    Release {
+        /// The stream.
+        stream: StreamId,
+        /// The new mark, a stream revision of at least 1.
+        through: u64,
+    },
+    /// Move `consumer`'s released mark in the outbox to `through`: the
+    /// consumer has every fact through it (the projector's checkpoint). A
+    /// mark only moves up, and only to a fact stored before this unit.
+    ReleaseFacts {
+        /// The consumer.
+        consumer: ConsumerId,
+        /// A cursor this store's feed answered in its current incarnation.
+        through: OutboxCursor,
+    },
 }
 
 impl Write {
     /// How many writes this counts as against `store.unit_max_writes`: one
-    /// per appended record, one per put or delete.
+    /// per appended record, one per any other write.
     pub fn count(&self) -> usize {
         match self {
             Write::Append { records, .. } => records.len(),
-            Write::Put { .. } | Write::Delete { .. } => 1,
+            Write::Put { .. }
+            | Write::Delete { .. }
+            | Write::Fact { .. }
+            | Write::Release { .. }
+            | Write::ReleaseFacts { .. } => 1,
         }
     }
 }
@@ -311,10 +550,12 @@ impl UnitOfWork {
     /// Check the unit's shape and bounds before anything is written. Every
     /// adapter calls this first, so every adapter refuses the same units:
     /// - a unit with no write and no operation record, an append with no
-    ///   record, and a unit that names one stream or one document twice are
-    ///   [`StoreError::Invalid`];
-    /// - more writes than `store.unit_max_writes`, and a record, body or
-    ///   operation result longer than `store.record_max_bytes`, are
+    ///   record, and a unit that appends to one stream, writes one document,
+    ///   publishes one fact, or releases one stream or one consumer twice are
+    ///   [`StoreError::Invalid`], as is a release through revision 0;
+    /// - more writes than `store.unit_max_writes`, a record, body or
+    ///   operation result longer than `store.record_max_bytes`, and a fact
+    ///   body longer than `store.outbox.fact_max_bytes`, are
     ///   [`StoreError::TooLarge`].
     pub fn check(&self, bounds: &StoreBounds) -> Result<(), StoreError> {
         if self.writes.is_empty() && self.operation.is_none() {
@@ -332,6 +573,9 @@ impl UnitOfWork {
         }
         let mut streams = BTreeSet::new();
         let mut documents = BTreeSet::new();
+        let mut facts = BTreeSet::new();
+        let mut released = BTreeSet::new();
+        let mut consumers = BTreeSet::new();
         for write in &self.writes {
             match write {
                 Write::Append {
@@ -370,6 +614,33 @@ impl UnitOfWork {
                     if !documents.insert((collection, key)) {
                         return Err(StoreError::Invalid {
                             reason: format!("the unit writes document {collection}/{key} twice"),
+                        });
+                    }
+                }
+                Write::Fact { fact_id, body } => {
+                    if !facts.insert(fact_id) {
+                        return Err(StoreError::Invalid {
+                            reason: format!("the unit publishes fact {fact_id} twice"),
+                        });
+                    }
+                    bounds.check_fact(body.len())?;
+                }
+                Write::Release { stream, through } => {
+                    if *through == 0 {
+                        return Err(StoreError::Invalid {
+                            reason: format!("a release of stream {stream} names revision 0"),
+                        });
+                    }
+                    if !released.insert(stream) {
+                        return Err(StoreError::Invalid {
+                            reason: format!("the unit releases stream {stream} twice"),
+                        });
+                    }
+                }
+                Write::ReleaseFacts { consumer, .. } => {
+                    if !consumers.insert(consumer) {
+                        return Err(StoreError::Invalid {
+                            reason: format!("the unit releases consumer {consumer} twice"),
                         });
                     }
                 }
@@ -485,6 +756,9 @@ pub struct StoreBounds {
     /// that would pass it, but always holds at least one entry.
     /// `store.page_max_bytes = 16777216`.
     pub page_max_bytes: usize,
+    /// The longest outbox fact body, in bytes. A fact carries pointers,
+    /// never content. `store.outbox.fact_max_bytes = 65536`.
+    pub fact_max_bytes: usize,
 }
 
 impl Default for StoreBounds {
@@ -494,6 +768,7 @@ impl Default for StoreBounds {
             unit_max_writes: UNIT_MAX_WRITES_DEFAULT,
             list_limit: LIST_LIMIT_DEFAULT,
             page_max_bytes: PAGE_MAX_BYTES_DEFAULT,
+            fact_max_bytes: FACT_MAX_BYTES_DEFAULT,
         }
     }
 }
@@ -505,6 +780,18 @@ impl StoreBounds {
             return Err(StoreError::too_large(
                 RECORD_MAX_BYTES_KEY,
                 self.record_max_bytes,
+                len,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuse a fact body longer than `store.outbox.fact_max_bytes`.
+    pub fn check_fact(&self, len: usize) -> Result<(), StoreError> {
+        if len > self.fact_max_bytes {
+            return Err(StoreError::too_large(
+                FACT_MAX_BYTES_KEY,
+                self.fact_max_bytes,
                 len,
             ));
         }
@@ -623,6 +910,28 @@ pub enum StoreError {
         /// Why.
         reason: String,
     },
+    /// The writer's owner epoch is older than the store's record: another
+    /// writer took the store over. Nothing was written; only a takeover
+    /// ([`StorePort::take_over`]) lets this handle write again.
+    #[error("the store is owned at epoch {epoch}, after this writer's; nothing was written")]
+    Fenced {
+        /// The store's owner epoch.
+        epoch: OwnerEpoch,
+    },
+    /// The fact is stored with another body; nothing was written.
+    #[error("fact {fact_id} is stored with another body; nothing was written")]
+    FactConflict {
+        /// The fact.
+        fact_id: Digest,
+    },
+    /// The operation was recorded, then pruned after its owner released it:
+    /// it is settled, never unrecorded, and must not be retried. Nothing
+    /// was written.
+    #[error("operation {id} was released and pruned; nothing was written")]
+    Pruned {
+        /// The operation.
+        id: OperationId,
+    },
 }
 
 impl StoreError {
@@ -680,8 +989,43 @@ pub trait StorePort {
     ) -> Result<Page, StoreError>;
 
     /// The commit that recorded `id`, answered as a replay (`replayed:
-    /// true`), or `None` when no commit recorded it.
+    /// true`), or `None` when no commit recorded it. An operation whose
+    /// record was pruned answers [`StoreError::Pruned`], never `None`.
     fn operation(&self, id: &OperationId) -> Result<Option<Committed>, StoreError>;
+
+    /// The losses this adapter's commits survive, as it declares them; the
+    /// same covers every witness carries.
+    fn covers(&self) -> DurabilityCovers;
+
+    /// The store's identity, incarnation and owner-epoch record.
+    fn identity(&self) -> Result<StoreIdentity, StoreError>;
+
+    /// The owner epoch this writer holds: the one it opened with, or its
+    /// last takeover's. A write is fenced when the store's record is later.
+    fn owner_epoch(&self) -> OwnerEpoch;
+
+    /// Take the store over: move its owner-epoch record to the next epoch
+    /// and hold it. Every writer holding an earlier epoch is fenced from
+    /// now on. Answers the new epoch.
+    fn take_over(&mut self) -> Result<OwnerEpoch, StoreError>;
+
+    /// Up to `limit` outbox facts after `after` (`None`: from the start), in
+    /// order. A page also stops at `store.page_max_bytes`. A read writes
+    /// nothing and never waits for a commit. A cursor of another store is
+    /// [`StoreError::Invalid`].
+    fn read_outbox(
+        &self,
+        after: Option<&OutboxCursor>,
+        limit: u32,
+    ) -> Result<OutboxPage, StoreError>;
+
+    /// Remove up to `limit` released records: the records of operations
+    /// whose every append is at or below its stream's low-water mark (an
+    /// operation that appended to no stream is never pruned), and the bodies
+    /// of outbox facts at or below every consumer's released mark (none
+    /// while no consumer has released). Nothing is removed by age. A fenced
+    /// writer prunes nothing.
+    fn prune(&mut self, limit: u32) -> Result<PruneReport, StoreError>;
 }
 
 #[cfg(test)]
@@ -707,6 +1051,7 @@ mod tests {
         assert_eq!(bounds.unit_max_writes, 256);
         assert_eq!(bounds.list_limit, 1000);
         assert_eq!(bounds.page_max_bytes, 16_777_216);
+        assert_eq!(bounds.fact_max_bytes, 65_536);
     }
 
     #[test]
@@ -782,6 +1127,7 @@ mod tests {
             unit_max_writes: 2,
             list_limit: 10,
             page_max_bytes: 100,
+            fact_max_bytes: 3,
         };
         let big = UnitOfWork::new(vec![Write::Append {
             stream: stream("s"),
@@ -812,6 +1158,102 @@ mod tests {
         assert!(bounds.check_limit(0).is_err());
         assert!(bounds.check_limit(10).is_ok());
         assert!(bounds.check_limit(11).is_err());
+        let fact = UnitOfWork::new(vec![Write::Fact {
+            fact_id: fact_id(1),
+            body: vec![0; 4],
+        }]);
+        assert_eq!(
+            fact.check(&bounds),
+            Err(StoreError::TooLarge {
+                bound: FACT_MAX_BYTES_KEY.to_owned(),
+                max: 3,
+                len: 4,
+            })
+        );
+    }
+
+    fn fact_id(byte: u8) -> Digest {
+        Digest::new(&format!("sha256:{}", format!("{byte:02x}").repeat(32))).expect("a digest")
+    }
+
+    #[test]
+    fn check_refuses_repeated_facts_and_releases() {
+        let bounds = StoreBounds::default();
+        let fact = |byte| Write::Fact {
+            fact_id: fact_id(byte),
+            body: vec![byte],
+        };
+        let release = |through| Write::Release {
+            stream: stream("s"),
+            through,
+        };
+        let cursor = OutboxCursor::new("c").expect("a cursor");
+        let consumer = ConsumerId::new("projector").expect("a consumer");
+        let release_facts = || Write::ReleaseFacts {
+            consumer: consumer.clone(),
+            through: cursor.clone(),
+        };
+        let invalid = |writes: Vec<Write>| {
+            matches!(
+                UnitOfWork::new(writes).check(&bounds),
+                Err(StoreError::Invalid { .. })
+            )
+        };
+        assert!(invalid(vec![fact(1), fact(1)]));
+        assert!(invalid(vec![release(1), release(2)]));
+        assert!(invalid(vec![release(0)]));
+        assert!(invalid(vec![release_facts(), release_facts()]));
+        let fine = UnitOfWork::new(vec![
+            fact(1),
+            fact(2),
+            release(3),
+            release_facts(),
+            Write::Append {
+                stream: stream("s"),
+                expected: 3,
+                records: vec![vec![1]],
+            },
+        ]);
+        assert_eq!(fine.check(&bounds), Ok(()));
+        assert_eq!(fine.write_count(), 5);
+    }
+
+    #[test]
+    fn durable_never_claims_more_than_its_covers() {
+        let disk = DurabilityCovers {
+            process_loss: true,
+            power_loss: true,
+            storage_loss: false,
+        };
+        assert!(disk.admits(Persistence::Durable));
+        assert!(disk.admits(Persistence::Volatile));
+        assert!(!DurabilityCovers::NONE.admits(Persistence::Durable));
+        assert!(DurabilityCovers::NONE.admits(Persistence::Volatile));
+        let process_only = DurabilityCovers {
+            process_loss: true,
+            ..DurabilityCovers::NONE
+        };
+        assert!(!process_only.admits(Persistence::Durable));
+    }
+
+    #[test]
+    fn cursors_and_epochs_are_bounded_and_ordered() {
+        assert!(OutboxCursor::new(&"c".repeat(OUTBOX_CURSOR_MAX_BYTES)).is_ok());
+        assert!(OutboxCursor::new(&"c".repeat(OUTBOX_CURSOR_MAX_BYTES + 1)).is_err());
+        assert!(OutboxCursor::new("").is_err());
+        assert!(OwnerEpoch::FIRST.successor() > OwnerEpoch::FIRST);
+        assert!(
+            StoreError::Fenced {
+                epoch: OwnerEpoch(2)
+            }
+            .wrote_nothing()
+        );
+        assert!(
+            StoreError::Pruned {
+                id: OperationId::new("0190a000-0000-7000-8000-000000000001").expect("an id"),
+            }
+            .wrote_nothing()
+        );
     }
 
     #[test]
@@ -837,11 +1279,16 @@ mod tests {
             generation: Generation::FIRST,
             commit: Revision(7),
             persistence: Persistence::Durable,
+            covers: DurabilityCovers {
+                process_loss: true,
+                power_loss: true,
+                storage_loss: false,
+            },
         };
         let text = serde_json::to_string(&witness).expect("encodes");
         assert_eq!(
             text,
-            r#"{"store":"store-1","generation":1,"commit":7,"persistence":"durable"}"#
+            r#"{"store":"store-1","generation":1,"commit":7,"persistence":"durable","covers":{"process_loss":true,"power_loss":true,"storage_loss":false}}"#
         );
         let back: Witness = serde_json::from_str(&text).expect("decodes");
         assert_eq!(back, witness);
