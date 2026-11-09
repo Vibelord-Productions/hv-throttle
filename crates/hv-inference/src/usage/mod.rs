@@ -36,9 +36,10 @@ pub use assemble::{
 };
 pub use document::{TeamUsageDocument, WindowTooWide, TEAM_USAGE_PATH, USAGE_WINDOW_TOO_WIDE};
 pub use query::{parse_query, QueryError, UsageQuery};
-pub use scope::{reader_scope, ReaderScope, NOT_A_MEMBER_DETAIL};
+pub use scope::{reader_scope, scope_for, ReaderScope, NOT_A_MEMBER_DETAIL};
 
 use hv_contracts::identity::introspection::LiveSession;
+use hv_contracts::identity::{MembershipRole, PrincipalRef};
 
 /// `inference.usage.allocation_meter`'s default: the seven-day meter.
 pub const ALLOCATION_METER_DEFAULT: &str = "seven_day";
@@ -144,9 +145,20 @@ pub fn admit(
     session: &LiveSession,
     limits: &UsageLimits,
 ) -> Result<(UsageQuery, ReaderScope), UsageRefusal> {
+    admit_reader(raw_query, session.principal(), session.role(), limits)
+}
+
+/// [`admit`] for the person and role the remote admission stamped from the
+/// live introspection answer.
+pub fn admit_reader(
+    raw_query: Option<&str>,
+    principal: &PrincipalRef,
+    role: MembershipRole,
+    limits: &UsageLimits,
+) -> Result<(UsageQuery, ReaderScope), UsageRefusal> {
     let query =
         parse_query(raw_query, limits.window_max_seconds).map_err(UsageRefusal::from_query)?;
-    let scope = reader_scope(session, query.team.as_str()).ok_or(UsageRefusal::NotAMember)?;
+    let scope = scope_for(principal, role, query.team.as_str()).ok_or(UsageRefusal::NotAMember)?;
     Ok((query, scope))
 }
 

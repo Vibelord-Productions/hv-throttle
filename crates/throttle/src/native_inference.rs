@@ -63,6 +63,7 @@ pub mod catalog;
 mod render;
 pub mod socket;
 mod stream;
+pub mod usage;
 mod validate;
 
 pub use render::{render, RenderError, Rendered};

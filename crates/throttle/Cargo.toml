@@ -63,7 +63,10 @@ redb = ["dep:redb"]
 # (no system libsqlite; cross-compile unchanged). Unlike redb, SQLite in WAL mode
 # supports one writer + N reader PROCESSES with no cross-process exclusive lock,
 # so the CLI/monitor read path is safe (see `SqliteBackend::open_read_only`).
-sqlite = ["dep:rusqlite"]
+# `hv-inference/sqlite`: the team usage route's owner-store reader
+# (native_inference::usage, team wave PR 8) reads hv-inference's SQLite
+# adapter; the same rusqlite build the lock already pins.
+sqlite = ["dep:rusqlite", "hv-inference/sqlite"]
 # The HEAVY proving tier. Its live inventory is every `[[test]]` with the exact
 # `required-features = ["sqlite", "heavy"]` declaration below;
 # `scripts/verify.sh:heavy_targets` derives that inventory rather than copying a

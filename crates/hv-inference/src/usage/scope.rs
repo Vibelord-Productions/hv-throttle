@@ -33,11 +33,20 @@ impl ReaderScope {
 /// The reader's scope for `team`, or `None`: not a session of that
 /// organization. The caller answers `None` with the one not-admitted body.
 pub fn reader_scope(session: &LiveSession, team: &str) -> Option<ReaderScope> {
-    let principal = session.principal();
+    scope_for(session.principal(), session.role(), team)
+}
+
+/// The scope of `principal` acting with `role` for `team`: what the remote
+/// admission stamped from the live answer.
+pub fn scope_for(
+    principal: &PrincipalRef,
+    role: MembershipRole,
+    team: &str,
+) -> Option<ReaderScope> {
     if principal.org.as_str() != team {
         return None;
     }
-    Some(match session.role() {
+    Some(match role {
         MembershipRole::Owner | MembershipRole::Admin => ReaderScope::AllMembers,
         MembershipRole::Member => ReaderScope::Own(principal.clone()),
     })
