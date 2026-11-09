@@ -40,12 +40,12 @@ pub const REFRESH_REQUEST_CLASS_DAILY: &str = concat!(
          delivered_output_tokens, native_cache_write_5m_tokens,
          native_cache_write_1h_tokens, settled_cost_micros, list_cost_micros,
          ingest_xid8 AS watermark
-    FROM inference_usage_facts
+    FROM hv_inference_usage_facts
    WHERE organization_id = ?1
      AND occurred_at >= ?3 AND occurred_at < ?4
      AND kind IN ('request', 'refusal')
 )
-INSERT INTO inference_request_class_daily (
+INSERT INTO hv_inference_request_class_daily (
    ",
     request_class_insert_columns!(),
     ")
@@ -54,20 +54,20 @@ INSERT INTO inference_request_class_daily (
 );
 
 /// Seed an organization's cursor at 1 before its first fact (0004).
-const SEED_FACT_SEQ: &str = "INSERT INTO inference_fact_seq_cursors (organization_id, next_seq)
+const SEED_FACT_SEQ: &str = "INSERT INTO hv_inference_fact_seq_cursors (organization_id, next_seq)
      VALUES (?1, 1) ON CONFLICT (organization_id) DO NOTHING";
 
 /// The organization's next `fact_seq`. The single-writer IMMEDIATE
 /// transaction stands in for PostgreSQL's `FOR UPDATE` on the cursor row.
 const READ_FACT_SEQ: &str =
-    "SELECT next_seq FROM inference_fact_seq_cursors WHERE organization_id = ?1";
+    "SELECT next_seq FROM hv_inference_fact_seq_cursors WHERE organization_id = ?1";
 
 /// Move the cursor past the value just assigned.
 const ADVANCE_FACT_SEQ: &str =
-    "UPDATE inference_fact_seq_cursors SET next_seq = ?2 WHERE organization_id = ?1";
+    "UPDATE hv_inference_fact_seq_cursors SET next_seq = ?2 WHERE organization_id = ?1";
 
 const DELETE_REQUEST_CLASS_DAY: &str =
-    "DELETE FROM inference_request_class_daily WHERE organization_id = ?1 AND bucket_date = ?2";
+    "DELETE FROM hv_inference_request_class_daily WHERE organization_id = ?1 AND bucket_date = ?2";
 
 /// The bounded read: `?1` organization, `?2`/`?3` the inclusive day range,
 /// `?4` the pin plus one. Every key is ordered, NULLs last, in byte order.
@@ -76,7 +76,7 @@ pub const READ_REQUEST_CLASS_DAILY: &str = concat!(
        ",
     request_class_read_columns!(),
     "
-  FROM inference_request_class_daily c
+  FROM hv_inference_request_class_daily c
  WHERE c.organization_id = ?1 AND c.grain_mask = 3
    AND c.bucket_date >= ?2 AND c.bucket_date <= ?3
  ORDER BY c.bucket_date DESC,
@@ -171,7 +171,7 @@ impl SqliteStore {
             }
             tx.execute_batch(migration.sqlite).map_err(map_err)?;
             tx.execute(
-                "INSERT INTO inference_schema_migrations (version, applied_ms, sha256)
+                "INSERT INTO hv_inference_schema_migrations (version, applied_ms, sha256)
                  VALUES (?1, ?2, ?3)",
                 params![
                     version_i64(migration.version),
@@ -205,7 +205,7 @@ impl SqliteStore {
             .map_err(map_err)?;
         let sequence: i64 = tx
             .query_row(
-                "SELECT coalesce(max(ingest_xid8), 0) + 1 FROM inference_usage_facts",
+                "SELECT coalesce(max(ingest_xid8), 0) + 1 FROM hv_inference_usage_facts",
                 [],
                 |row| row.get(0),
             )
@@ -227,7 +227,7 @@ impl SqliteStore {
             names.push("fact_seq");
             let placeholders: Vec<String> = (1..=names.len()).map(|i| format!("?{i}")).collect();
             let sql = format!(
-                "INSERT INTO inference_usage_facts ({}) VALUES ({})",
+                "INSERT INTO hv_inference_usage_facts ({}) VALUES ({})",
                 names.join(", "),
                 placeholders.join(", ")
             );
@@ -248,7 +248,7 @@ impl SqliteStore {
         require_uuid("organization", organization_id)?;
         self.conn
             .query_row(
-                "SELECT count(*) FROM inference_usage_facts WHERE organization_id = ?1",
+                "SELECT count(*) FROM hv_inference_usage_facts WHERE organization_id = ?1",
                 [organization_id],
                 |row| row.get(0),
             )
@@ -267,7 +267,7 @@ impl SqliteStore {
             .query_row(
                 "SELECT native_cache_write_5m_tokens, native_cache_write_1h_tokens,
                         request_class, capacity_class, client_class, service_tier
-                   FROM inference_usage_facts
+                   FROM hv_inference_usage_facts
                   WHERE organization_id = ?1 AND id = ?2
                   ORDER BY occurred_at
                   LIMIT 1",
@@ -302,7 +302,7 @@ impl SqliteStore {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT id, fact_seq FROM inference_usage_facts
+                "SELECT id, fact_seq FROM hv_inference_usage_facts
                   WHERE organization_id = ?1 AND fact_seq > ?2
                   ORDER BY fact_seq
                   LIMIT ?3",
@@ -328,7 +328,7 @@ impl SqliteStore {
             .map_err(map_err)
     }
 
-    /// Fold one organization's UTC day into `inference_request_class_daily`
+    /// Fold one organization's UTC day into `hv_inference_request_class_daily`
     /// (delete then insert, one transaction); the rows written.
     pub fn refresh_request_class_daily(
         &mut self,
@@ -400,7 +400,7 @@ impl SqliteStore {
                 "SELECT count(*) FILTER (WHERE grain_mask = 3),
                         count(*) FILTER (WHERE grain_mask = 1),
                         count(*) FILTER (WHERE grain_mask = 0)
-                   FROM inference_request_class_daily
+                   FROM hv_inference_request_class_daily
                   WHERE organization_id = ?1 AND bucket_date = ?2",
                 [organization_id, bucket_date],
                 |row| {
@@ -414,7 +414,7 @@ impl SqliteStore {
             .map_err(map_err)
     }
 
-    /// The store's introspected catalogue: every `inference_*` table's
+    /// The store's introspected catalogue: every `hv_inference_*` table's
     /// columns (`pragma_table_xinfo`), primary key, unique constraints and
     /// other indexes (`pragma_index_list`/`pragma_index_info`), and named
     /// CHECKs (from the stored `CREATE TABLE` text).
@@ -424,7 +424,7 @@ impl SqliteStore {
             .conn
             .prepare(
                 r"SELECT name, sql FROM sqlite_schema
-                   WHERE type = 'table' AND name LIKE 'inference\_%' ESCAPE '\'
+                   WHERE type = 'table' AND name LIKE 'hv\_inference\_%' ESCAPE '\'
                    ORDER BY name",
             )
             .map_err(map_err)?;
@@ -447,7 +447,7 @@ impl SqliteStore {
             .map_err(map_err)?;
         for (physical, sql) in tables {
             let logical = physical
-                .strip_prefix("inference_")
+                .strip_prefix("hv_inference_")
                 .unwrap_or(&physical)
                 .to_owned();
             let mut shape = TableShape::default();
@@ -517,7 +517,7 @@ fn read_journal(conn: &Connection) -> Result<Vec<JournalRow>, StoreError> {
     let exists: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_schema
-              WHERE type = 'table' AND name = 'inference_schema_migrations'",
+              WHERE type = 'table' AND name = 'hv_inference_schema_migrations'",
             [],
             |row| row.get(0),
         )
@@ -527,7 +527,7 @@ fn read_journal(conn: &Connection) -> Result<Vec<JournalRow>, StoreError> {
     }
     let mut statement = conn
         .prepare(
-            "SELECT version, applied_ms, sha256 FROM inference_schema_migrations ORDER BY version",
+            "SELECT version, applied_ms, sha256 FROM hv_inference_schema_migrations ORDER BY version",
         )
         .map_err(map_err)?;
     let rows = statement
@@ -548,7 +548,7 @@ fn namespace_tables(conn: &Connection) -> Result<Vec<String>, StoreError> {
     let mut statement = conn
         .prepare(
             r"SELECT name FROM sqlite_schema
-               WHERE type = 'table' AND name LIKE 'inference\_%' ESCAPE '\'
+               WHERE type = 'table' AND name LIKE 'hv\_inference\_%' ESCAPE '\'
                ORDER BY name",
         )
         .map_err(map_err)?;
@@ -702,7 +702,7 @@ mod tests {
         store
             .conn
             .execute(
-                "INSERT INTO inference_usage_facts
+                "INSERT INTO hv_inference_usage_facts
                    (id, occurred_at, deployment_id, organization_id, kind, source,
                     source_watermark, source_event_id, ingest_xid8)
                  VALUES ('00000000-0000-4000-8000-000000000001', 1,
@@ -750,7 +750,7 @@ mod tests {
                 .conn
                 .execute(
                     &format!(
-                        "INSERT INTO inference_usage_facts
+                        "INSERT INTO hv_inference_usage_facts
                            (id, occurred_at, deployment_id, organization_id, kind, source,
                             source_watermark, source_event_id, ingest_xid8{column})
                          VALUES (?1, 1, '11111111-1111-4111-8111-111111111111', ?2,
@@ -783,7 +783,7 @@ mod tests {
         store
             .conn
             .execute(
-                "INSERT INTO inference_schema_migrations VALUES (?1, 0, ?2)",
+                "INSERT INTO hv_inference_schema_migrations VALUES (?1, 0, ?2)",
                 params![version_i64(WRITER_SCHEMA + 1), "a".repeat(64)],
             )
             .expect("plant a newer journal row");
@@ -803,7 +803,7 @@ mod tests {
         store
             .conn
             .execute(
-                "UPDATE inference_schema_migrations SET sha256 = ?1 WHERE version = 1",
+                "UPDATE hv_inference_schema_migrations SET sha256 = ?1 WHERE version = 1",
                 ["0".repeat(64)],
             )
             .expect("tamper");
@@ -822,7 +822,7 @@ mod tests {
         let mut store = SqliteStore::open_in_memory().expect("open");
         store
             .conn
-            .execute_batch("CREATE TABLE inference_usage_facts (id TEXT)")
+            .execute_batch("CREATE TABLE hv_inference_usage_facts (id TEXT)")
             .expect("plant");
         assert!(matches!(
             store.migrate(),
@@ -838,7 +838,7 @@ mod tests {
             now_ms()
         ));
         std::fs::create_dir_all(&dir).expect("scratch dir");
-        let path = dir.join("inference.sqlite");
+        let path = dir.join("hv_inference.sqlite");
         {
             let mut store = SqliteStore::open(&path).expect("open");
             store.migrate().expect("migrate");
@@ -918,7 +918,7 @@ mod tests {
         store.insert_facts(&[fact(3)]).expect("batch two");
         let mut statement = store
             .conn
-            .prepare("SELECT ingest_xid8 FROM inference_usage_facts ORDER BY id")
+            .prepare("SELECT ingest_xid8 FROM hv_inference_usage_facts ORDER BY id")
             .expect("prepare");
         let sequences: Vec<i64> = statement
             .query_map([], |row| row.get(0))

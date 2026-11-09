@@ -8,7 +8,7 @@
 -- bw-tools.throttle-runtime, BEY-7544). The DDL and CHECKs are the reference
 -- implementation's (bw-tools `feat/bey-7571-platform-wire-halves` at
 -- fa0bcac2c3, its provisional donor migration 0078), moved from
--- `usage.facts` onto `inference.usage_facts`. That donor file never applies
+-- `usage.facts` onto `hv_inference.usage_facts`. That donor file never applies
 -- here: the donor chain is frozen at 0082 and this store keeps its own
 -- journal.
 --
@@ -54,7 +54,7 @@
 -- tables, which this store does not hold (docs/architecture/data-model/
 -- hv-inference.md, DM-USAGE-LAKE). The fold target is this store's 0003.
 
-ALTER TABLE inference.usage_facts
+ALTER TABLE hv_inference.usage_facts
   ADD COLUMN native_cache_write_5m_tokens bigint,
   ADD COLUMN native_cache_write_1h_tokens bigint,
   ADD COLUMN request_class                text
@@ -73,14 +73,14 @@ ALTER TABLE inference.usage_facts
     CONSTRAINT facts_service_tier_check
     CHECK (service_tier IN ('standard', 'priority', 'flex', 'batch'));
 
-ALTER TABLE inference.usage_facts
+ALTER TABLE hv_inference.usage_facts
   ADD CONSTRAINT facts_cache_write_split_sum_check
   CHECK (native_cache_write_5m_tokens IS NULL
          OR native_cache_write_1h_tokens IS NULL
          OR native_cache_write_tokens IS NULL
          OR native_cache_write_5m_tokens + native_cache_write_1h_tokens
             = native_cache_write_tokens);
-ALTER TABLE inference.usage_facts
+ALTER TABLE hv_inference.usage_facts
   ADD CONSTRAINT facts_cache_write_split_nonnegative_check
   CHECK ((native_cache_write_5m_tokens IS NULL OR native_cache_write_5m_tokens >= 0)
          AND (native_cache_write_1h_tokens IS NULL OR native_cache_write_1h_tokens >= 0));

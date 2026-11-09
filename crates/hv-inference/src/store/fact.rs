@@ -1,7 +1,7 @@
 //! The fact row both adapters write, and the six tokenomics columns they
 //! read back.
 //!
-//! [`FactRow`] is one `inference.usage_facts` row without the three columns
+//! [`FactRow`] is one `hv_inference.usage_facts` row without the three columns
 //! the store assigns ([`STORE_ASSIGNED`]). Labels are text, not typed
 //! enums, so a caller's bad label reaches the CHECK that refuses it by name,
 //! as a raw insert would; [`crate::store::vocab`] holds the typed twins a
@@ -25,7 +25,7 @@ pub enum Value<'a> {
     Bool(Option<bool>),
 }
 
-/// The columns of `inference.usage_facts` the store assigns itself, never a
+/// The columns of `hv_inference.usage_facts` the store assigns itself, never a
 /// caller: `ingested_at` (the insert's clock), `ingest_xid8` (the write
 /// transaction's id in PostgreSQL, the commit sequence in SQLite) and
 /// `fact_seq` (the organization's next watermark, from its cursor row, 0004).

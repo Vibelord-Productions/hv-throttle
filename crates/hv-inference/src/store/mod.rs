@@ -11,20 +11,20 @@
 //! Migrations are pairs with the same number and slug, one file per dialect:
 //! `crates/hv-inference/migrations/{sqlite,postgres}/NNNN_<slug>.sql`
 //! ([`migrations::MIGRATIONS`]). Each dialect keeps its own journal,
-//! `inference_schema_migrations(version, applied_ms, sha256)` in SQLite and
-//! `inference.schema_migrations` in PostgreSQL, inside the store's own
-//! `inference` namespace and never the donor chain's `public.schema_migrations`.
+//! `hv_inference_schema_migrations(version, applied_ms, sha256)` in SQLite and
+//! `hv_inference.schema_migrations` in PostgreSQL, inside the store's own
+//! `hv_inference` namespace and never the donor chain's `public.schema_migrations`.
 //! The writer schema is the highest applied version ([`WRITER_SCHEMA`] for this
 //! build); an absent journal is schema 0, an absent store.
 //!
-//! - 0001: the journal and `inference.usage_facts` at the donor fact's shape
+//! - 0001: the journal and `hv_inference.usage_facts` at the donor fact's shape
 //!   as bw-tools e39a0c18 leaves it (not partitioned; see the file).
 //! - 0002: the six nullable tokenomics columns and their CHECKs.
-//! - 0003: `inference.request_class_daily`, folded by store-side SQL on each
+//! - 0003: `hv_inference.request_class_daily`, folded by store-side SQL on each
 //!   adapter (`REFRESH_REQUEST_CLASS_DAILY`), and read through one bounded,
 //!   organization-scoped, count-pinned read ([`rollup::ROW_PIN`]).
 //! - 0004: `fact_seq`, the store-assigned per-organization watermark
-//!   (unique per organization), and `inference.fact_seq_cursors`, advanced
+//!   (unique per organization), and `hv_inference.fact_seq_cursors`, advanced
 //!   inside the insert transaction (the team wave spec's R5 join; PR 6's
 //!   `team_budget_burn` and `policy_applications` follow on top of this
 //!   chain).

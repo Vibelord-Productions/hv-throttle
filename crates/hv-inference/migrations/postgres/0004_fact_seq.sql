@@ -13,7 +13,7 @@
 --   fact_seq: bigint NOT NULL, at least 1, unique per organization
 --     (`facts_organization_fact_seq_key`). The store assigns it; a producer
 --     never sends it.
---   inference.fact_seq_cursors(organization_id, next_seq): the next value to
+--   hv_inference.fact_seq_cursors(organization_id, next_seq): the next value to
 --     assign for each organization. The owner store's insert transaction
 --     takes the cursor row with SELECT ... FOR UPDATE, assigns
 --     next_seq .. next_seq + n - 1 to its n facts and writes next_seq + n
@@ -32,21 +32,21 @@
 -- Not here: `team_budget_burn` and `policy_applications` are PR 6's
 -- migrations on top of this chain (spec section 2, "Stores", and 2.9).
 
-ALTER TABLE inference.usage_facts
+ALTER TABLE hv_inference.usage_facts
   ADD COLUMN fact_seq bigint NOT NULL
     CONSTRAINT facts_fact_seq_check CHECK (fact_seq >= 1);
-ALTER TABLE inference.usage_facts
+ALTER TABLE hv_inference.usage_facts
   ADD CONSTRAINT facts_organization_fact_seq_key UNIQUE (organization_id, fact_seq);
 
-CREATE TABLE inference.fact_seq_cursors (
+CREATE TABLE hv_inference.fact_seq_cursors (
   organization_id uuid   NOT NULL,
   next_seq        bigint NOT NULL,
   CONSTRAINT fact_seq_cursors_pkey PRIMARY KEY (organization_id),
   CONSTRAINT fact_seq_cursors_next_seq_check CHECK (next_seq >= 1)
 );
 
-ALTER TABLE inference.fact_seq_cursors ENABLE ROW LEVEL SECURITY;
-ALTER TABLE inference.fact_seq_cursors FORCE ROW LEVEL SECURITY;
-CREATE POLICY org_isolation ON inference.fact_seq_cursors FOR ALL
+ALTER TABLE hv_inference.fact_seq_cursors ENABLE ROW LEVEL SECURITY;
+ALTER TABLE hv_inference.fact_seq_cursors FORCE ROW LEVEL SECURITY;
+CREATE POLICY org_isolation ON hv_inference.fact_seq_cursors FOR ALL
   USING (organization_id = nullif(current_setting('app.current_org', true), '')::uuid)
   WITH CHECK (organization_id = nullif(current_setting('app.current_org', true), '')::uuid);

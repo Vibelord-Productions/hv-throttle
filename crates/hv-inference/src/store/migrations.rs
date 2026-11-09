@@ -33,20 +33,20 @@ impl Dialect {
         }
     }
 
-    /// The physical name of a logical table: `inference_<name>` in SQLite,
-    /// which has no schemas, and `inference.<name>` in PostgreSQL.
+    /// The physical name of a logical table: `hv_inference_<name>` in SQLite,
+    /// which has no schemas, and `hv_inference.<name>` in PostgreSQL.
     pub fn table(self, logical: &str) -> String {
         match self {
-            Dialect::Sqlite => format!("inference_{logical}"),
-            Dialect::Postgres => format!("inference.{logical}"),
+            Dialect::Sqlite => format!("hv_inference_{logical}"),
+            Dialect::Postgres => format!("hv_inference.{logical}"),
         }
     }
 
     /// The journal's physical name.
     pub const fn journal(self) -> &'static str {
         match self {
-            Dialect::Sqlite => "inference_schema_migrations",
-            Dialect::Postgres => "inference.schema_migrations",
+            Dialect::Sqlite => "hv_inference_schema_migrations",
+            Dialect::Postgres => "hv_inference.schema_migrations",
         }
     }
 }

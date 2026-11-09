@@ -135,7 +135,7 @@ const JOURNAL_COLUMNS: &[ColumnSpec] = &[
     col("sha256", Text, false, 1),
 ];
 
-/// `inference.usage_facts`, in the donor's physical column order (0009,
+/// `hv_inference.usage_facts`, in the donor's physical column order (0009,
 /// 0016, 0033, 0054), then this store's 0002.
 pub const USAGE_FACT_COLUMNS: &[ColumnSpec] = &[
     // 0009

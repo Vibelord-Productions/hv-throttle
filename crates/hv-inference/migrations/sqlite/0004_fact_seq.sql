@@ -17,12 +17,12 @@
 --   * The single-writer IMMEDIATE transaction stands in for PostgreSQL's
 --     SELECT ... FOR UPDATE on the cursor row.
 
-ALTER TABLE inference_usage_facts ADD COLUMN fact_seq INTEGER NOT NULL DEFAULT 0
+ALTER TABLE hv_inference_usage_facts ADD COLUMN fact_seq INTEGER NOT NULL DEFAULT 0
   CONSTRAINT facts_fact_seq_check CHECK (fact_seq >= 1);
 CREATE UNIQUE INDEX facts_organization_fact_seq_key
-  ON inference_usage_facts (organization_id, fact_seq);
+  ON hv_inference_usage_facts (organization_id, fact_seq);
 
-CREATE TABLE inference_fact_seq_cursors (
+CREATE TABLE hv_inference_fact_seq_cursors (
   organization_id TEXT    NOT NULL CHECK (length(organization_id) = 36 AND organization_id NOT GLOB '*[^0-9a-f-]*'),
   next_seq        INTEGER NOT NULL,
   CONSTRAINT fact_seq_cursors_pkey PRIMARY KEY (organization_id),

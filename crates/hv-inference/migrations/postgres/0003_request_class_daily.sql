@@ -7,7 +7,7 @@
 -- class, service tier) of the day's request and refusal facts. The columns
 -- and CHECKs are the reference implementation's `analytics.request_class_daily`
 -- (bw-tools fa0bcac2c3, donor 0078), moved into this store as
--- `inference.request_class_daily`.
+-- `hv_inference.request_class_daily`.
 --
 -- STORE-SIDE, NOT DUCKDB. The donor folds it with the pinned DuckDB CLI over
 -- Parquet parts of the lake. Here the store folds it with its own SQL on each
@@ -38,7 +38,7 @@
 -- id here, the store's commit sequence on SQLite. It is a per-dialect value,
 -- so the bounded read does not select it.
 
-CREATE TABLE inference.request_class_daily (
+CREATE TABLE hv_inference.request_class_daily (
   bucket_date                       date     NOT NULL,
   deployment_id                     uuid     NOT NULL,
   organization_id                   uuid     NOT NULL,
@@ -88,12 +88,12 @@ CREATE TABLE inference.request_class_daily (
 );
 
 CREATE INDEX request_class_daily_org_bucket_ix
-  ON inference.request_class_daily (organization_id, grain_mask, bucket_date);
+  ON hv_inference.request_class_daily (organization_id, grain_mask, bucket_date);
 CREATE INDEX request_class_daily_deployment_bucket_ix
-  ON inference.request_class_daily (deployment_id, bucket_date);
+  ON hv_inference.request_class_daily (deployment_id, bucket_date);
 
-ALTER TABLE inference.request_class_daily ENABLE ROW LEVEL SECURITY;
-ALTER TABLE inference.request_class_daily FORCE ROW LEVEL SECURITY;
-CREATE POLICY org_isolation ON inference.request_class_daily FOR ALL
+ALTER TABLE hv_inference.request_class_daily ENABLE ROW LEVEL SECURITY;
+ALTER TABLE hv_inference.request_class_daily FORCE ROW LEVEL SECURITY;
+CREATE POLICY org_isolation ON hv_inference.request_class_daily FOR ALL
   USING (organization_id = nullif(current_setting('app.current_org', true), '')::uuid)
   WITH CHECK (organization_id = nullif(current_setting('app.current_org', true), '')::uuid);

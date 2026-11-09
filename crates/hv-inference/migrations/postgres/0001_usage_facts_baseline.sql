@@ -11,14 +11,14 @@
 -- The donor's frozen chain (throttle-platform 0001..0082 in
 -- `public.schema_migrations`) stays as it is; this store never writes it.
 --
--- ITS OWN NAMESPACE AND JOURNAL. Everything lives in the `inference` schema.
--- The journal is `inference.schema_migrations(version, applied_ms, sha256)`:
+-- ITS OWN NAMESPACE AND JOURNAL. Everything lives in the `hv_inference` schema.
+-- The journal is `hv_inference.schema_migrations(version, applied_ms, sha256)`:
 -- one row per applied pair member, the sha256 of this dialect's file, written
 -- in the same transaction as the migration. The store's writer schema is the
 -- highest applied version; an absent journal is schema 0 (an absent store,
 -- hypervibe.migration/1).
 --
--- THE FACT AT TODAY'S SHAPE. `inference.usage_facts` is the donor's
+-- THE FACT AT TODAY'S SHAPE. `hv_inference.usage_facts` is the donor's
 -- `usage.facts` as bw-tools e39a0c18 leaves it (the control slice Hypervibe
 -- imported): 0009's columns, 0016's identity (`source_event_id`,
 -- `ingest_xid8`), 0018's tenant-scoped `facts_source_identity`, 0033's
@@ -55,9 +55,9 @@
 -- Columns that open donor PRs add later (for example bw-tools #940's fact
 -- trace) are not here; each lands as its own later pair when it re-pins.
 
-CREATE SCHEMA inference;
+CREATE SCHEMA hv_inference;
 
-CREATE TABLE inference.schema_migrations (
+CREATE TABLE hv_inference.schema_migrations (
   version    bigint NOT NULL,
   applied_ms bigint NOT NULL,
   sha256     text   NOT NULL,
@@ -66,7 +66,7 @@ CREATE TABLE inference.schema_migrations (
   CONSTRAINT schema_migrations_sha256_check CHECK (sha256 ~ '^[0-9a-f]{64}$')
 );
 
-CREATE TABLE inference.usage_facts (
+CREATE TABLE hv_inference.usage_facts (
   -- 0009
   id                        uuid        NOT NULL,
   occurred_at               timestamptz NOT NULL,
@@ -207,12 +207,12 @@ CREATE TABLE inference.usage_facts (
     CHECK (served_model IS NULL OR model_provenance IS NOT DISTINCT FROM 'served')
 );
 
-CREATE INDEX facts_organization_occurred_ix ON inference.usage_facts (organization_id, occurred_at);
-CREATE INDEX facts_session_ix ON inference.usage_facts (session_id);
-CREATE INDEX facts_ingest_xid_ix ON inference.usage_facts (ingest_xid8);
+CREATE INDEX facts_organization_occurred_ix ON hv_inference.usage_facts (organization_id, occurred_at);
+CREATE INDEX facts_session_ix ON hv_inference.usage_facts (session_id);
+CREATE INDEX facts_ingest_xid_ix ON hv_inference.usage_facts (ingest_xid8);
 
-ALTER TABLE inference.usage_facts ENABLE ROW LEVEL SECURITY;
-ALTER TABLE inference.usage_facts FORCE ROW LEVEL SECURITY;
-CREATE POLICY org_isolation ON inference.usage_facts FOR ALL
+ALTER TABLE hv_inference.usage_facts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE hv_inference.usage_facts FORCE ROW LEVEL SECURITY;
+CREATE POLICY org_isolation ON hv_inference.usage_facts FOR ALL
   USING (organization_id = nullif(current_setting('app.current_org', true), '')::uuid)
   WITH CHECK (organization_id = nullif(current_setting('app.current_org', true), '')::uuid);

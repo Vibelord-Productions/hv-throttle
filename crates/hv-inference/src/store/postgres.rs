@@ -2,8 +2,8 @@
 //!
 //! tokio-postgres on a client the caller owns: connection custody, TLS and
 //! pool sizing stay with the composition root, as in throttle-platform's
-//! repository layer. Everything lives in the `inference` schema; the journal
-//! is `inference.schema_migrations`, never the donor chain's
+//! repository layer. Everything lives in the `hv_inference` schema; the journal
+//! is `hv_inference.schema_migrations`, never the donor chain's
 //! `public.schema_migrations`. Each migration runs in one transaction under a
 //! transaction-scoped advisory lock with its journal row. Every org-scoped
 //! statement runs in a transaction that sets `app.current_org`, the setting
@@ -42,13 +42,13 @@ pub const REFRESH_REQUEST_CLASS_DAILY: &str = concat!(
          delivered_output_tokens, native_cache_write_5m_tokens,
          native_cache_write_1h_tokens, settled_cost_micros, list_cost_micros,
          ingest_xid8::text::bigint AS watermark
-    FROM inference.usage_facts
+    FROM hv_inference.usage_facts
    WHERE organization_id = $1::text::uuid
      AND occurred_at >= timestamptz 'epoch' + $3::bigint * interval '1 microsecond'
      AND occurred_at < timestamptz 'epoch' + $4::bigint * interval '1 microsecond'
      AND kind IN ('request', 'refusal')
 )
-INSERT INTO inference.request_class_daily (
+INSERT INTO hv_inference.request_class_daily (
    ",
     request_class_insert_columns!(),
     ")
@@ -56,7 +56,7 @@ INSERT INTO inference.request_class_daily (
     request_class_branches!("$2::text::date", "CAST(NULL AS uuid)")
 );
 
-const DELETE_REQUEST_CLASS_DAY: &str = "DELETE FROM inference.request_class_daily
+const DELETE_REQUEST_CLASS_DAY: &str = "DELETE FROM hv_inference.request_class_daily
   WHERE organization_id = $1::text::uuid AND bucket_date = $2::text::date";
 
 /// The bounded read: `$1` organization, `$2`/`$3` the inclusive day range,
@@ -69,7 +69,7 @@ pub const READ_REQUEST_CLASS_DAILY: &str = concat!(
        ",
     request_class_read_columns!(),
     "
-  FROM inference.request_class_daily c
+  FROM hv_inference.request_class_daily c
  WHERE c.organization_id = $1::text::uuid AND c.grain_mask = 3
    AND c.bucket_date >= $2::text::date AND c.bucket_date <= $3::text::date
  ORDER BY c.bucket_date DESC,
@@ -118,7 +118,7 @@ impl PgStore {
     }
 
     /// Migrate to `target`: one transaction per pair, under the advisory
-    /// lock, with its journal row. An `inference` schema without a journal is
+    /// lock, with its journal row. An `hv_inference` schema without a journal is
     /// foreign and refused; so is everything [`migrations::pending`] refuses.
     pub async fn migrate_to(&mut self, target: u64) -> Result<Vec<u64>, StoreError> {
         let journal = self.journal().await?;
@@ -126,7 +126,7 @@ impl PgStore {
             let schema: Option<String> = self
                 .client
                 .query_opt(
-                    "SELECT nspname::text FROM pg_namespace WHERE nspname = 'inference'",
+                    "SELECT nspname::text FROM pg_namespace WHERE nspname = 'hv_inference'",
                     &[],
                 )
                 .await
@@ -134,7 +134,7 @@ impl PgStore {
                 .map(|row| row.get(0));
             if schema.is_some() {
                 return Err(MigrationRefusal::Foreign {
-                    detail: "schema inference exists without a journal".to_owned(),
+                    detail: "schema hv_inference exists without a journal".to_owned(),
                 }
                 .into());
             }
@@ -159,7 +159,7 @@ impl PgStore {
                 .map_err(map_err)?;
             let version = i64::try_from(migration.version).unwrap_or(i64::MAX);
             tx.execute(
-                "INSERT INTO inference.schema_migrations (version, applied_ms, sha256)
+                "INSERT INTO hv_inference.schema_migrations (version, applied_ms, sha256)
                  VALUES ($1, $2, $3)",
                 &[&version, &now_ms(), &migration.sha256(Dialect::Postgres)],
             )
@@ -204,7 +204,7 @@ impl PgStore {
         .await
         .map_err(map_err)?;
         tx.execute(
-            "INSERT INTO inference.fact_seq_cursors (organization_id, next_seq)
+            "INSERT INTO hv_inference.fact_seq_cursors (organization_id, next_seq)
              VALUES ($1::text::uuid, 1) ON CONFLICT (organization_id) DO NOTHING",
             &[&first.organization_id],
         )
@@ -212,7 +212,7 @@ impl PgStore {
         .map_err(map_err)?;
         let next_seq: i64 = tx
             .query_one(
-                "SELECT next_seq FROM inference.fact_seq_cursors
+                "SELECT next_seq FROM hv_inference.fact_seq_cursors
                   WHERE organization_id = $1::text::uuid
                   FOR UPDATE",
                 &[&first.organization_id],
@@ -223,7 +223,7 @@ impl PgStore {
         let count = i64::try_from(facts.len())
             .map_err(|_| StoreError::InvalidInput("too many facts in one batch".to_owned()))?;
         tx.execute(
-            "UPDATE inference.fact_seq_cursors SET next_seq = $2
+            "UPDATE hv_inference.fact_seq_cursors SET next_seq = $2
               WHERE organization_id = $1::text::uuid",
             &[&first.organization_id, &(next_seq + count)],
         )
@@ -241,7 +241,7 @@ impl PgStore {
                 .collect();
             placeholders.push(format!("${}::bigint", columns.len() + 1));
             let sql = format!(
-                "INSERT INTO inference.usage_facts ({}) VALUES ({})",
+                "INSERT INTO hv_inference.usage_facts ({}) VALUES ({})",
                 names.join(", "),
                 placeholders.join(", ")
             );
@@ -264,7 +264,7 @@ impl PgStore {
         let tx = self.org_transaction(organization_id).await?;
         let count: i64 = tx
             .query_one(
-                "SELECT count(*) FROM inference.usage_facts WHERE organization_id = $1::text::uuid",
+                "SELECT count(*) FROM hv_inference.usage_facts WHERE organization_id = $1::text::uuid",
                 &[&organization_id],
             )
             .await
@@ -287,7 +287,7 @@ impl PgStore {
             .query_opt(
                 "SELECT native_cache_write_5m_tokens, native_cache_write_1h_tokens,
                         request_class, capacity_class, client_class, service_tier
-                   FROM inference.usage_facts
+                   FROM hv_inference.usage_facts
                   WHERE organization_id = $1::text::uuid AND id = $2::text::uuid
                   ORDER BY occurred_at
                   LIMIT 1",
@@ -320,7 +320,7 @@ impl PgStore {
         let tx = self.org_transaction(organization_id).await?;
         let rows = tx
             .query(
-                "SELECT id::text, fact_seq FROM inference.usage_facts
+                "SELECT id::text, fact_seq FROM hv_inference.usage_facts
                   WHERE organization_id = $1::text::uuid AND fact_seq > $2
                   ORDER BY fact_seq
                   LIMIT $3",
@@ -342,7 +342,7 @@ impl PgStore {
         let tx = self.org_transaction(organization_id).await?;
         let row = tx
             .query_opt(
-                "SELECT next_seq FROM inference.fact_seq_cursors
+                "SELECT next_seq FROM hv_inference.fact_seq_cursors
                   WHERE organization_id = $1::text::uuid",
                 &[&organization_id],
             )
@@ -352,7 +352,7 @@ impl PgStore {
         Ok(row.map(|row| row.get(0)))
     }
 
-    /// Fold one organization's UTC day into `inference.request_class_daily`
+    /// Fold one organization's UTC day into `hv_inference.request_class_daily`
     /// (delete then insert, one transaction); the rows written.
     pub async fn refresh_request_class_daily(
         &mut self,
@@ -458,7 +458,7 @@ impl PgStore {
                 "SELECT count(*) FILTER (WHERE grain_mask = 3),
                         count(*) FILTER (WHERE grain_mask = 1),
                         count(*) FILTER (WHERE grain_mask = 0)
-                   FROM inference.request_class_daily
+                   FROM hv_inference.request_class_daily
                   WHERE organization_id = $1::text::uuid AND bucket_date = $2::text::date",
                 &[&organization_id, &bucket_date],
             )
@@ -472,7 +472,7 @@ impl PgStore {
         })
     }
 
-    /// The store's introspected catalogue: each `inference` table's columns
+    /// The store's introspected catalogue: each `hv_inference` table's columns
     /// (`information_schema.columns`), primary key and unique constraints
     /// (`table_constraints` + `key_column_usage`), indexes that back no
     /// constraint (`pg_index`; a unique one counts as a key) and named
@@ -483,7 +483,7 @@ impl PgStore {
             .client
             .query(
                 "SELECT table_name::text FROM information_schema.tables
-                  WHERE table_schema = 'inference' ORDER BY table_name",
+                  WHERE table_schema = 'hv_inference' ORDER BY table_name",
                 &[],
             )
             .await
@@ -496,7 +496,7 @@ impl PgStore {
                 .query(
                     "SELECT column_name::text, data_type::text, is_nullable::text
                        FROM information_schema.columns
-                      WHERE table_schema = 'inference' AND table_name = $1
+                      WHERE table_schema = 'hv_inference' AND table_name = $1
                       ORDER BY ordinal_position",
                     &[&name],
                 )
@@ -519,7 +519,7 @@ impl PgStore {
                          ON kcu.constraint_schema = tc.constraint_schema
                         AND kcu.constraint_name = tc.constraint_name
                         AND kcu.table_name = tc.table_name
-                      WHERE tc.table_schema = 'inference' AND tc.table_name = $1
+                      WHERE tc.table_schema = 'hv_inference' AND tc.table_name = $1
                         AND tc.constraint_type IN ('PRIMARY KEY', 'UNIQUE')
                       ORDER BY tc.constraint_name, kcu.ordinal_position",
                     &[&name],
@@ -556,7 +556,7 @@ impl PgStore {
                        JOIN pg_namespace n ON n.oid = t.relnamespace
                        CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
                        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
-                      WHERE n.nspname = 'inference' AND t.relname = $1
+                      WHERE n.nspname = 'hv_inference' AND t.relname = $1
                         AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid)
                       ORDER BY ic.relname, k.ord",
                     &[&name],
@@ -583,7 +583,7 @@ impl PgStore {
                        FROM pg_constraint c
                        JOIN pg_class t ON t.oid = c.conrelid
                        JOIN pg_namespace n ON n.oid = t.relnamespace
-                      WHERE n.nspname = 'inference' AND t.relname = $1 AND c.contype = 'c'",
+                      WHERE n.nspname = 'hv_inference' AND t.relname = $1 AND c.contype = 'c'",
                     &[&name],
                 )
                 .await
@@ -616,7 +616,7 @@ async fn read_journal<C: tokio_postgres::GenericClient>(
 ) -> Result<Vec<JournalRow>, StoreError> {
     let exists: bool = client
         .query_one(
-            "SELECT to_regclass('inference.schema_migrations') IS NOT NULL",
+            "SELECT to_regclass('hv_inference.schema_migrations') IS NOT NULL",
             &[],
         )
         .await
@@ -627,7 +627,7 @@ async fn read_journal<C: tokio_postgres::GenericClient>(
     }
     let rows = client
         .query(
-            "SELECT version, applied_ms, sha256 FROM inference.schema_migrations ORDER BY version",
+            "SELECT version, applied_ms, sha256 FROM hv_inference.schema_migrations ORDER BY version",
             &[],
         )
         .await

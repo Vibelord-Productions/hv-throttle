@@ -17,8 +17,8 @@
 --   * ADD COLUMN tests each new CHECK against every existing row; every
 --     existing row carries NULL in all six columns, so none can fail.
 
-ALTER TABLE inference_usage_facts ADD COLUMN native_cache_write_5m_tokens INTEGER;
-ALTER TABLE inference_usage_facts ADD COLUMN native_cache_write_1h_tokens INTEGER
+ALTER TABLE hv_inference_usage_facts ADD COLUMN native_cache_write_5m_tokens INTEGER;
+ALTER TABLE hv_inference_usage_facts ADD COLUMN native_cache_write_1h_tokens INTEGER
   CONSTRAINT facts_cache_write_split_sum_check
   CHECK (native_cache_write_5m_tokens IS NULL
          OR native_cache_write_1h_tokens IS NULL
@@ -28,19 +28,19 @@ ALTER TABLE inference_usage_facts ADD COLUMN native_cache_write_1h_tokens INTEGE
   CONSTRAINT facts_cache_write_split_nonnegative_check
   CHECK ((native_cache_write_5m_tokens IS NULL OR native_cache_write_5m_tokens >= 0)
          AND (native_cache_write_1h_tokens IS NULL OR native_cache_write_1h_tokens >= 0));
-ALTER TABLE inference_usage_facts ADD COLUMN request_class TEXT
+ALTER TABLE hv_inference_usage_facts ADD COLUMN request_class TEXT
   CONSTRAINT facts_request_class_check
   CHECK (request_class IN ('main', 'subagent', 'workflow', 'compaction', 'auxiliary',
                            'side_reply', 'title', 'recap', 'review', 'memory', 'prewarm',
                            'guardian', 'other', 'unknown'));
-ALTER TABLE inference_usage_facts ADD COLUMN capacity_class TEXT
+ALTER TABLE hv_inference_usage_facts ADD COLUMN capacity_class TEXT
   CONSTRAINT facts_capacity_class_check
   CHECK (capacity_class IN ('subscription', 'api_key', 'overflow', 'reserved'));
-ALTER TABLE inference_usage_facts ADD COLUMN client_class TEXT
+ALTER TABLE hv_inference_usage_facts ADD COLUMN client_class TEXT
   CONSTRAINT facts_client_class_check
   CHECK (length(client_class) BETWEEN 1 AND 64
          AND client_class GLOB '[a-z]*'
          AND client_class NOT GLOB '*[^a-z0-9-]*');
-ALTER TABLE inference_usage_facts ADD COLUMN service_tier TEXT
+ALTER TABLE hv_inference_usage_facts ADD COLUMN service_tier TEXT
   CONSTRAINT facts_service_tier_check
   CHECK (service_tier IN ('standard', 'priority', 'flex', 'batch'));

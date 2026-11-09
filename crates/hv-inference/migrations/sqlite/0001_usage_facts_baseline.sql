@@ -6,10 +6,10 @@
 -- by dialect.
 --
 -- ONE OWNER FILE. On Just me this is the owner SQLite file of hv-inferenced
--- (A34). SQLite has no schemas, so the PostgreSQL `inference.<table>` is
--- `inference_<table>` here: the journal is
--- `inference_schema_migrations(version, applied_ms, sha256)`, the fact table
--- `inference_usage_facts`. Index names are database-wide in SQLite and
+-- (A34). SQLite has no schemas, so the PostgreSQL `hv_inference.<table>` is
+-- `hv_inference_<table>` here: the journal is
+-- `hv_inference_schema_migrations(version, applied_ms, sha256)`, the fact table
+-- `hv_inference_usage_facts`. Index names are database-wide in SQLite and
 -- schema-wide in PostgreSQL; the store uses one name for both.
 --
 -- TYPES BY A FIXED TABLE (catalogue.rs `Logical`). Every table is STRICT, so
@@ -32,7 +32,7 @@
 -- PostgreSQL deployment. Every adapter read and write still binds the
 -- organization.
 
-CREATE TABLE inference_schema_migrations (
+CREATE TABLE hv_inference_schema_migrations (
   version    INTEGER NOT NULL,
   applied_ms INTEGER NOT NULL,
   sha256     TEXT    NOT NULL,
@@ -42,7 +42,7 @@ CREATE TABLE inference_schema_migrations (
     CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*')
 ) STRICT;
 
-CREATE TABLE inference_usage_facts (
+CREATE TABLE hv_inference_usage_facts (
   -- 0009
   id                        TEXT    NOT NULL CHECK (length(id) = 36 AND id NOT GLOB '*[^0-9a-f-]*'),
   occurred_at               INTEGER NOT NULL,
@@ -181,6 +181,6 @@ CREATE TABLE inference_usage_facts (
     CHECK (served_model IS NULL OR model_provenance IS 'served')
 ) STRICT;
 
-CREATE INDEX facts_organization_occurred_ix ON inference_usage_facts (organization_id, occurred_at);
-CREATE INDEX facts_session_ix ON inference_usage_facts (session_id);
-CREATE INDEX facts_ingest_xid_ix ON inference_usage_facts (ingest_xid8);
+CREATE INDEX facts_organization_occurred_ix ON hv_inference_usage_facts (organization_id, occurred_at);
+CREATE INDEX facts_session_ix ON hv_inference_usage_facts (session_id);
+CREATE INDEX facts_ingest_xid_ix ON hv_inference_usage_facts (ingest_xid8);

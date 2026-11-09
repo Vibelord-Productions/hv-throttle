@@ -8,7 +8,7 @@
 -- the shape CHECK of 0001; `last_fact_watermark` is the greatest commit
 -- sequence folded.
 
-CREATE TABLE inference_request_class_daily (
+CREATE TABLE hv_inference_request_class_daily (
   bucket_date                       TEXT    NOT NULL
     CHECK (bucket_date GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'),
   deployment_id                     TEXT    NOT NULL CHECK (length(deployment_id) = 36 AND deployment_id NOT GLOB '*[^0-9a-f-]*'),
@@ -59,6 +59,6 @@ CREATE TABLE inference_request_class_daily (
 ) STRICT;
 
 CREATE INDEX request_class_daily_org_bucket_ix
-  ON inference_request_class_daily (organization_id, grain_mask, bucket_date);
+  ON hv_inference_request_class_daily (organization_id, grain_mask, bucket_date);
 CREATE INDEX request_class_daily_deployment_bucket_ix
-  ON inference_request_class_daily (deployment_id, bucket_date);
+  ON hv_inference_request_class_daily (deployment_id, bucket_date);

@@ -14,7 +14,7 @@ use super::StoreError;
 /// The most rows one read returns (the donor economics read's pin).
 pub const ROW_PIN: usize = 2_000;
 
-/// One organization-grain row of `inference.request_class_daily`, as the
+/// One organization-grain row of `hv_inference.request_class_daily`, as the
 /// bounded read selects it. `last_fact_watermark` is per-dialect and not
 /// selected.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
