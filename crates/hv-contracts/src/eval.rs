@@ -36,7 +36,7 @@
 //!   implies.
 //!
 //! [`Disposition`] is the one definition of the receiver's decision on a
-//! candidate: accepted, or rejected with a [`RejectionReason`]. A task holds
+//! candidate: accepted, or rejected with a [`RejectReason`]. A task holds
 //! it as `Option<Disposition>`, and `None` reads "awaiting acceptance"
 //! ([`Disposition::reading_of`]). Reactor defines the type and records none;
 //! the service's Work owner records it.
@@ -299,7 +299,7 @@ impl fmt::Display for Outcome {
 ///   ([`Disposition::reading_of`]). A decision timeout leaves it `None`:
 ///   nothing decides in the receiver's place, so there is no decider field.
 /// - "Needs revision" is a rejection whose reason asks for a revision
-///   ([`RejectionCategory::NeedsRevision`]). The revision is made as a new
+///   ([`RejectCategory::NeedsRevision`]). The revision is made as a new
 ///   commission revision with a new id, never as a third disposition.
 /// - "Blocked" is a Work state, not a disposition.
 /// - "Inconclusive" and "not run" are verdict states: a task's verdict is
@@ -334,7 +334,7 @@ pub enum Disposition {
         /// The candidate digest decided on.
         candidate: GitObjectId,
         /// Why, and whether a revision is asked for.
-        reason: RejectionReason,
+        reason: RejectReason,
     },
 }
 
@@ -363,11 +363,19 @@ impl Disposition {
     }
 
     /// The rejection reason, when the receiver rejected the candidate.
-    pub fn rejection(&self) -> Option<&RejectionReason> {
+    pub fn rejection(&self) -> Option<&RejectReason> {
         match self {
             Disposition::Accepted { .. } => None,
             Disposition::Rejected { reason, .. } => Some(reason),
         }
+    }
+
+    /// Whether the receiver asks for a revision: a rejection in category
+    /// [`RejectCategory::NeedsRevision`]. The revision is a new commission
+    /// revision with a new id.
+    pub fn asks_for_revision(&self) -> bool {
+        self.rejection()
+            .is_some_and(|reason| reason.category == RejectCategory::NeedsRevision)
     }
 
     /// How the disposition reads: "accepted" or "rejected".
@@ -382,73 +390,6 @@ impl Disposition {
     /// and reads [`AWAITING_ACCEPTANCE`], the wording a pass reads.
     pub fn reading_of(disposition: Option<&Disposition>) -> &'static str {
         disposition.map_or(AWAITING_ACCEPTANCE, Disposition::reading)
-    }
-}
-
-/// Why a receiver rejected a candidate.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RejectionReason {
-    /// The closed reason category.
-    pub category: RejectionCategory,
-    /// The receiver's own words, bounded to
-    /// [`crate::ident::TEXT_MAX_BYTES`] bytes with no control character
-    /// other than newline and tab. `None` when the receiver gave none.
-    pub text: Option<ShortText>,
-}
-
-/// The closed categories of a rejection (the coordinator's reason
-/// categories, 8 November 2026). The wire spelling is snake case.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RejectionCategory {
-    /// The receiver asks for a revision. The revision is a new commission
-    /// revision with a new id.
-    NeedsRevision,
-    /// The candidate is wrong.
-    Incorrect,
-    /// The candidate changes the wrong target.
-    WrongTarget,
-    /// The evidence does not let the receiver accept it.
-    InsufficientEvidence,
-    /// The change is not needed.
-    NotNeeded,
-    /// Another reason, which the text should give.
-    Other,
-}
-
-impl RejectionCategory {
-    /// Every category, in wire order.
-    pub const ALL: [RejectionCategory; 6] = [
-        RejectionCategory::NeedsRevision,
-        RejectionCategory::Incorrect,
-        RejectionCategory::WrongTarget,
-        RejectionCategory::InsufficientEvidence,
-        RejectionCategory::NotNeeded,
-        RejectionCategory::Other,
-    ];
-
-    /// The wire spelling.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            RejectionCategory::NeedsRevision => "needs_revision",
-            RejectionCategory::Incorrect => "incorrect",
-            RejectionCategory::WrongTarget => "wrong_target",
-            RejectionCategory::InsufficientEvidence => "insufficient_evidence",
-            RejectionCategory::NotNeeded => "not_needed",
-            RejectionCategory::Other => "other",
-        }
-    }
-
-    /// Whether the rejection asks for a revision.
-    pub fn asks_for_revision(self) -> bool {
-        self == RejectionCategory::NeedsRevision
-    }
-}
-
-impl fmt::Display for RejectionCategory {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 

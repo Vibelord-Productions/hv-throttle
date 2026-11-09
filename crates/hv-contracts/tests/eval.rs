@@ -5,7 +5,7 @@
 
 use hv_contracts::eval::{
     AWAITING_ACCEPTANCE, CandidateRef, CheckSpec, Disposition, EvalCase, EvalRun, EvidenceRef,
-    Outcome, RefError, RejectionCategory, RejectionReason, Verdict, VerdictRefusal, same_principal,
+    Outcome, RefError, RejectCategory, RejectReason, Verdict, VerdictRefusal, same_principal,
 };
 use hv_contracts::ident::{BoundedVec, Digest, Id, Name, ShortText, TEXT_MAX_BYTES};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
@@ -402,11 +402,11 @@ fn accepted() -> Disposition {
     }
 }
 
-fn rejected(category: RejectionCategory, text: Option<&str>) -> Disposition {
+fn rejected(category: RejectCategory, text: Option<&str>) -> Disposition {
     Disposition::Rejected {
         receiver: receiver(),
         candidate: oid(CANDIDATE),
-        reason: RejectionReason {
+        reason: RejectReason {
             category,
             text: text.map(|t| ShortText::new(t).expect("text")),
         },
@@ -432,19 +432,7 @@ fn both_dispositions_round_trip_with_every_category() {
         })
     );
 
-    let words: Vec<&str> = RejectionCategory::ALL.iter().map(|c| c.as_str()).collect();
-    assert_eq!(
-        words,
-        [
-            "needs_revision",
-            "incorrect",
-            "wrong_target",
-            "insufficient_evidence",
-            "not_needed",
-            "other"
-        ]
-    );
-    for category in RejectionCategory::ALL {
+    for category in RejectCategory::ALL {
         for text in [
             None,
             Some("The migration drops a column the reader still uses."),
@@ -454,10 +442,6 @@ fn both_dispositions_round_trip_with_every_category() {
             assert_eq!(value["candidate"], json!(CANDIDATE));
             assert_eq!(value["reason"]["category"], json!(category.as_str()));
             assert_eq!(value["reason"]["text"], json!(text));
-            assert_eq!(
-                serde_json::to_value(category).unwrap(),
-                json!(category.as_str())
-            );
         }
     }
 }
@@ -470,14 +454,22 @@ fn a_disposition_binds_the_receiver_and_the_verdicts_candidate_type() {
     assert!(disposition.is_accepted());
     assert_eq!(disposition.rejection(), None);
 
-    let revision = rejected(RejectionCategory::NeedsRevision, None);
+    assert!(
+        !disposition.asks_for_revision(),
+        "an acceptance asks for none"
+    );
+
+    let revision = rejected(RejectCategory::NeedsRevision, None);
     assert!(!revision.is_accepted());
-    let reason = revision.rejection().expect("a reason");
-    assert!(reason.category.asks_for_revision());
-    for category in RejectionCategory::ALL {
+    assert_eq!(
+        revision.rejection().map(|reason| reason.category),
+        Some(RejectCategory::NeedsRevision)
+    );
+    for category in RejectCategory::ALL {
         assert_eq!(
-            category.asks_for_revision(),
-            category == RejectionCategory::NeedsRevision
+            rejected(category, None).asks_for_revision(),
+            category == RejectCategory::NeedsRevision,
+            "{category}"
         );
     }
 }
@@ -503,7 +495,7 @@ fn an_unknown_kind_category_or_member_is_refused() {
         );
     }
     for category in ["rework", "NeedsRevision", "blocked", "unknown"] {
-        let mut value = serde_json::to_value(rejected(RejectionCategory::Other, None)).unwrap();
+        let mut value = serde_json::to_value(rejected(RejectCategory::Other, None)).unwrap();
         value["reason"]["category"] = json!(category);
         assert!(
             serde_json::from_value::<Disposition>(value).is_err(),
@@ -513,7 +505,7 @@ fn an_unknown_kind_category_or_member_is_refused() {
 
     let accepted_value = serde_json::to_value(accepted()).unwrap();
     let rejected_value =
-        serde_json::to_value(rejected(RejectionCategory::Incorrect, Some("why"))).unwrap();
+        serde_json::to_value(rejected(RejectCategory::Incorrect, Some("why"))).unwrap();
     refuses_unknown::<Disposition>(accepted_value.clone(), &[]);
     refuses_unknown::<Disposition>(accepted_value.clone(), &["receiver"]);
     refuses_unknown::<Disposition>(rejected_value.clone(), &[]);
@@ -562,7 +554,7 @@ fn an_unknown_kind_category_or_member_is_refused() {
 #[test]
 fn rejection_text_is_bounded_text() {
     let with_text = |text: &str| {
-        let mut value = serde_json::to_value(rejected(RejectionCategory::Other, None)).unwrap();
+        let mut value = serde_json::to_value(rejected(RejectCategory::Other, None)).unwrap();
         value["reason"]["text"] = json!(text);
         serde_json::from_value::<Disposition>(value)
     };
@@ -608,7 +600,7 @@ fn no_disposition_is_json_null_and_reads_awaiting_acceptance() {
     assert_eq!(Disposition::reading_of(None), AWAITING_ACCEPTANCE);
     assert_eq!(Disposition::reading_of(None), Outcome::Pass.reading());
     assert_eq!(Disposition::reading_of(Some(&accepted())), "accepted");
-    for category in RejectionCategory::ALL {
+    for category in RejectCategory::ALL {
         assert_eq!(
             Disposition::reading_of(Some(&rejected(category, None))),
             "rejected"
