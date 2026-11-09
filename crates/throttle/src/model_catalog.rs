@@ -1010,9 +1010,14 @@ pub fn catalog_document(snapshot: &ModelCatalogSnapshot) -> Result<port::Catalog
 /// daemon has no per-client-class model refusal: no dispatch site emits
 /// `client_not_admitted` (the test
 /// `catalog_document_admitted_matches_what_dispatch_refuses` holds the two
-/// equal by reading the dispatch sources), so every listed model is
-/// admitted. When T9 lands, this answers from the decision dispatch uses, and
-/// the document's `admitted` carries it with no schema change.
+/// equal by reading the dispatch sources, and holds this function the one
+/// decision site), so every listed model is admitted. When T9 lands, this
+/// answers from the decision dispatch uses, and the document's `admitted`
+/// carries it with no schema change. `admitted` answers T9 (the client
+/// class) and never peer admission: the native socket's not-admitted
+/// refusals (a peer, a credential, a media type, an invalid or oversized
+/// request, and PR 5's session refusals) are the socket's, decided before
+/// any model, and never change it.
 const fn dispatch_admits_client(_row: &CatalogModel) -> bool {
     true
 }
@@ -1956,13 +1961,24 @@ mod tests {
         );
     }
 
-    /// Whether `source` emits the `client_not_admitted` refusal, by its wire
-    /// code or the port's `InferenceError` variant. The needles are built at
-    /// run time so this file does not match itself.
+    /// Whether `source` emits T9's client-class refusal: its wire code
+    /// `client_not_admitted`. The port's not-admitted variant is not a
+    /// needle: the native route's peer refusal (403
+    /// `native_peer_not_admitted`), its other transport refusals and PR 5's
+    /// session refusals use it legitimately, and none is a client-class
+    /// decision, so the catalogue's `admitted` never answers them. The
+    /// needle is built at run time so this file does not match itself.
     fn emits_client_not_admitted(source: &str) -> bool {
         let code = ["client", "not", "admitted"].join("_");
-        let variant = ["Not", "Admitted"].concat();
-        source.contains(&format!("\"{code}\"")) || source.contains(&variant)
+        source.contains(&format!("\"{code}\""))
+    }
+
+    /// Whether `source` takes the client-class decision: it calls or defines
+    /// the one decision site, [`dispatch_admits_client`] (the needle is built
+    /// at run time, so this test's own strings never count).
+    fn decides_client_class(source: &str) -> bool {
+        let site = ["dispatch", "admits", "client"].join("_");
+        source.contains(&format!("{site}("))
     }
 
     fn rust_sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
@@ -1978,29 +1994,45 @@ mod tests {
 
     #[test]
     fn catalog_document_admitted_matches_what_dispatch_refuses() {
-        // Sabotage twin: the detector finds a planted emission in either
-        // spelling and nothing else.
+        // Sabotage twins: the detector finds a planted client-class refusal
+        // and nothing else; a peer or session refusal through the port's
+        // not-admitted variant is not one.
         let code = ["client", "not", "admitted"].join("_");
         let variant = ["Not", "Admitted"].concat();
         assert!(emits_client_not_admitted(&format!(
             "json!({{\"code\": \"{code}\"}})"
         )));
-        assert!(emits_client_not_admitted(&format!(
+        assert!(!emits_client_not_admitted(&format!(
             "InferenceError::{variant} {{ reason }}"
         )));
         assert!(!emits_client_not_admitted(
             "InferenceRefusal::ControlUnsupportedByModel"
         ));
+        let site = ["dispatch", "admits", "client"].join("_");
+        assert!(decides_client_class(&format!("admitted: {site}(row),")));
+        assert!(!decides_client_class(&format!(
+            "/// [`{site}`] answers T9."
+        )));
         // The dispatch sources: the daemon and the inference domain.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let src = root.join("src");
         let mut sources = Vec::new();
-        rust_sources(&root.join("src"), &mut sources);
+        rust_sources(&src, &mut sources);
         rust_sources(&root.join("../hv-inference/src"), &mut sources);
         assert!(sources.len() > 100, "the dispatch sources were read");
+        fn read(path: &std::path::Path) -> String {
+            std::fs::read_to_string(path).unwrap()
+        }
         let refused: Vec<_> = sources
             .iter()
-            .filter(|path| emits_client_not_admitted(&std::fs::read_to_string(path).unwrap()))
+            .filter(|path| emits_client_not_admitted(&read(path)))
             .collect();
+        // One decision site: only the catalogue calls it.
+        let deciders: Vec<_> = sources
+            .iter()
+            .filter(|path| decides_client_class(&read(path)))
+            .collect();
+        assert_eq!(deciders, [&src.join("model_catalog.rs")], "{deciders:?}");
         let dispatch_refuses = !refused.is_empty();
         assert!(!dispatch_refuses, "dispatch now refuses: {refused:?}");
         // Every listed model's `admitted` is what dispatch answers.
