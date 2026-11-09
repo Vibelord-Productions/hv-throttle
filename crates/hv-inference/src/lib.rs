@@ -8,6 +8,10 @@
 //! follow in later small PRs as their dependencies on the root crate's
 //! config and state types are cut.
 //!
+//! [`catalog`] is the catalogue producer's home (BEY-7522 plan of record,
+//! decision 3). It opens with the Claude capability table, moved from the
+//! root crate's `model_caps.rs`, which `throttle::model_caps` re-exports.
+//!
 //! [`store`] is hv-inference's own store (A34): usage facts and the
 //! request-class rollup, as paired SQLite/PostgreSQL migrations with their own
 //! journal, an adapter per dialect and one parity test. Its adapters are
@@ -15,4 +19,5 @@
 //! default build links neither database client.
 
 pub mod admission;
+pub mod catalog;
 pub mod store;

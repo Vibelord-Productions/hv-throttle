@@ -3,7 +3,7 @@ name = "hv-inference"
 version.workspace = true
 edition = "2021"
 authors = ["Beyond Work"]
-description = "Hypervibe inference domain: admission primitives (moved intact from the donor's throttle-core) and hv-inference's own store of usage facts and the request-class rollup (paired SQLite/PostgreSQL migrations under one parity test), with the serve path, dispatch and provider modules to follow"
+description = "Hypervibe inference domain: admission primitives (moved intact from the donor's throttle-core), the catalogue producer (the Claude capability table, moved from the root crate) and hv-inference's own store of usage facts and the request-class rollup (paired SQLite/PostgreSQL migrations under one parity test), with the serve path, dispatch and provider modules to follow"
 license = "MIT"
 publish = false
 
@@ -29,6 +29,8 @@ pg-tests = ["pg", "dep:tokio"]
 [dependencies]
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
 # The owner migration contract's ids, step ids and compositions
 # (`store::registration`); a declared edge of the dependency map.
 hv-contracts = { path = "../hv-contracts" }
