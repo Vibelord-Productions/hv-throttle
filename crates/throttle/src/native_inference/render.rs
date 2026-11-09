@@ -18,7 +18,7 @@
 use base64::Engine as _;
 use hv_contracts::ports::inference::{
     Control, InferenceRequest, InlineBlob, OptionScalar, Part, PromptRole, RequestControls,
-    ServiceTier, ToolChoice,
+    ServiceTier, ToolChoice, ToolSpec,
 };
 use serde_json::{json, Value};
 
@@ -98,6 +98,35 @@ fn tool_input(arguments: &str) -> Result<Value, RenderError> {
         Err(RenderError(
             "tool arguments are not a JSON object".to_owned(),
         ))
+    }
+}
+
+/// A tool's `input_schema`: the JSON Schema text of its descriptor, parsed
+/// and forwarded as written (every member and value; nested schemas, `$ref`,
+/// `required`, `additionalProperties`, enums). A schema text that does not
+/// parse, or parses to anything but a JSON object, refuses the request
+/// before dispatch: it is never replaced with a permissive schema.
+///
+/// The same rule, with mirrored tests, as hv-agent's Messages hedge
+/// (`apps/hv-agent/src/inference/throttle/fallback.rs`, `tool_schema`); each
+/// reader holds its own copy because hv-contracts builds no
+/// `serde_json::Value` in production (decision D-T1).
+fn tool_schema(tool: &ToolSpec) -> Result<Value, RenderError> {
+    let Some(text) = tool.input_schema.as_deref() else {
+        // The tool's descriptor names no schema; the route takes any object
+        // as input.
+        return Ok(json!({"type": "object"}));
+    };
+    match serde_json::from_str::<Value>(text) {
+        Ok(schema @ Value::Object(_)) => Ok(schema),
+        Ok(_) => Err(RenderError(format!(
+            "tool `{}`: the input_schema text is not a JSON object",
+            tool.name
+        ))),
+        Err(error) => Err(RenderError(format!(
+            "tool `{}`: the input_schema text is not a JSON object: {error}",
+            tool.name
+        ))),
     }
 }
 
@@ -211,15 +240,13 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
             .tools
             .iter()
             .map(|tool| {
-                encode(&json!({
+                Ok(encode(&json!({
                     "name": tool.name,
                     "description": tool.description,
-                    // The port's tool spec names no schema; the route takes
-                    // any object as input.
-                    "input_schema": {"type": "object"},
-                }))
+                    "input_schema": tool_schema(tool)?,
+                })))
             })
-            .collect();
+            .collect::<Result<_, RenderError>>()?;
         members.push(("tools", array(&tools)));
     }
     if let Some(choice) = tool_choice(
@@ -329,7 +356,7 @@ fn tool_choice(controls: &RequestControls, choice_on: bool, parallel_on: bool) -
 mod tests {
     use super::*;
     use hv_contracts::ident::{BoundedVec, Content, Id, Name, ShortText};
-    use hv_contracts::ports::inference::{InlineBytes, PromptMessage, Provenance, ToolSpec};
+    use hv_contracts::ports::inference::{InlineBytes, PromptMessage, Provenance};
 
     fn request() -> InferenceRequest {
         serde_json::from_value(serde_json::json!({
@@ -431,6 +458,7 @@ mod tests {
             json!({"type": "any", "disable_parallel_tool_use": true})
         );
         assert_eq!(body["service_tier"], "standard_only");
+        // A tool whose descriptor has no schema takes any object.
         assert_eq!(body["tools"][0]["input_schema"], json!({"type": "object"}));
         assert_eq!(rendered.betas, vec!["context-1m-2025-08-07".to_owned()]);
         assert_eq!(body["speed"], "fast");
@@ -559,5 +587,158 @@ mod tests {
             .unwrap(),
         );
         assert!(render(&request, &Plan::default()).is_err());
+    }
+
+    /// A nested schema exercising what a descriptor's schema carries:
+    /// `$ref` into `$defs`, `required`, `additionalProperties`, enums,
+    /// arrays of objects, defaults, bounds and a fractional number.
+    const NESTED_SCHEMA: &str = r##"{
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "minLength": 1, "description": "Where."},
+            "mode": {"enum": ["read", "write", null], "default": "read"},
+            "ranges": {
+                "type": "array",
+                "items": {"$ref": "#/$defs/range"},
+                "maxItems": 8
+            },
+            "ratio": {"type": "number", "minimum": 0.125, "exclusiveMaximum": 1},
+            "options": {
+                "type": "object",
+                "properties": {"follow": {"type": "boolean", "default": false}},
+                "additionalProperties": {"type": "integer"}
+            }
+        },
+        "required": ["path", "ranges"],
+        "additionalProperties": false,
+        "$defs": {
+            "range": {
+                "type": "object",
+                "properties": {"start": {"type": "integer"}, "end": {"type": "integer"}},
+                "required": ["start"],
+                "additionalProperties": false
+            }
+        }
+    }"##;
+
+    fn tool(name: &str, input_schema: Option<&str>) -> ToolSpec {
+        ToolSpec {
+            name: name.to_owned(),
+            description: format!("The {name} tool."),
+            input_schema: input_schema.map(str::to_owned),
+        }
+    }
+
+    /// Why the rendered `body` does not carry each of `tools`' schema as
+    /// written: a declared schema must arrive deep-equal to its text, and
+    /// only a tool without one takes `{"type":"object"}`.
+    fn schema_problems(body: &Value, tools: &[ToolSpec]) -> Vec<String> {
+        let mut problems = Vec::new();
+        for (index, tool) in tools.iter().enumerate() {
+            let rendered = &body["tools"][index];
+            if rendered["name"] != json!(tool.name) {
+                problems.push(format!("tool {index} is not `{}`", tool.name));
+            }
+            let expected = match tool.input_schema.as_deref() {
+                Some(text) => serde_json::from_str::<Value>(text).unwrap(),
+                None => json!({"type": "object"}),
+            };
+            if rendered["input_schema"] != expected {
+                problems.push(format!(
+                    "tool `{}` carries {} instead of its schema",
+                    tool.name, rendered["input_schema"]
+                ));
+            }
+        }
+        problems
+    }
+
+    fn render_tools(tools: Vec<ToolSpec>) -> Result<Value, RenderError> {
+        let mut request = request();
+        request.tools = tools;
+        let rendered = render(&request, &Plan::default())?;
+        Ok(serde_json::from_slice(&rendered.body).unwrap())
+    }
+
+    #[test]
+    fn native_inference_render_forwards_a_nested_tool_schema_verbatim() {
+        let tools = vec![tool("edit", Some(NESTED_SCHEMA)), tool("shell", None)];
+        let body = render_tools(tools.clone()).unwrap();
+        let expected: Value = serde_json::from_str(NESTED_SCHEMA).unwrap();
+        assert_eq!(body["tools"][0]["input_schema"], expected);
+        assert_eq!(body["tools"][0]["description"], "The edit tool.");
+        assert_eq!(
+            body["tools"][0]["input_schema"]["$defs"]["range"]["required"],
+            json!(["start"])
+        );
+        assert_eq!(
+            body["tools"][0]["input_schema"]["properties"]["ratio"]["minimum"],
+            0.125
+        );
+        assert_eq!(schema_problems(&body, &tools), Vec::<String>::new());
+    }
+
+    #[test]
+    fn native_inference_render_gives_a_schemaless_tool_any_object() {
+        let tools = vec![tool("shell", None)];
+        let body = render_tools(tools.clone()).unwrap();
+        assert_eq!(body["tools"][0]["input_schema"], json!({"type": "object"}));
+        assert_eq!(schema_problems(&body, &tools), Vec::<String>::new());
+    }
+
+    #[test]
+    fn native_inference_render_refuses_tool_schema_text_that_is_not_json() {
+        for text in [
+            "",
+            "not json",
+            r#"{"type":"object""#,
+            r#"{"type":"object"} trailing"#,
+        ] {
+            let error =
+                render_tools(vec![tool("shell", None), tool("edit", Some(text))]).expect_err(text);
+            assert!(
+                error.0.contains("tool `edit`") && error.0.contains("is not a JSON object"),
+                "{text:?}: {}",
+                error.0
+            );
+        }
+    }
+
+    #[test]
+    fn native_inference_render_refuses_tool_schema_json_that_is_not_an_object() {
+        for text in [
+            r#"[{"type":"object"}]"#,
+            "[]",
+            r#""object""#,
+            "42",
+            "true",
+            "null",
+        ] {
+            let error = render_tools(vec![tool("edit", Some(text))]).expect_err(text);
+            assert!(
+                error.0.contains("tool `edit`") && error.0.contains("is not a JSON object"),
+                "{text:?}: {}",
+                error.0
+            );
+        }
+    }
+
+    #[test]
+    fn native_inference_render_schema_check_catches_a_permissive_fallback() {
+        // Sabotage twin: a renderer that dropped a declared schema for the
+        // permissive `{"type":"object"}` is caught by the same check the
+        // verbatim test passes.
+        let tools = vec![tool("edit", Some(NESTED_SCHEMA)), tool("shell", None)];
+        let mut fallen_back = render_tools(tools.clone()).unwrap();
+        fallen_back["tools"][0]["input_schema"] = json!({"type": "object"});
+        let problems = schema_problems(&fallen_back, &tools);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("tool `edit`"), "{problems:?}");
+        // A declared schema that is itself `{"type":"object"}` is forwarded
+        // as declared, and the check still passes on it.
+        let plain = vec![tool("edit", Some(r#"{"type":"object"}"#))];
+        let body = render_tools(plain.clone()).unwrap();
+        assert_eq!(schema_problems(&body, &plain), Vec::<String>::new());
     }
 }
