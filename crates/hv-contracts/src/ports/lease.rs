@@ -38,7 +38,8 @@ impl LeaseTtl {
     pub const MAX: Self = Self(LEASE_MAX_TTL_SECS);
 
     /// Construct a lifetime. Zero is accepted so callers can use it as the
-    /// explicit "use the default" request; values are checked by [`resolve`].
+    /// explicit "use the default" request; values are checked by
+    /// [`LeaseTtl::resolve`].
     pub const fn seconds(seconds: u64) -> Self {
         Self(seconds)
     }
