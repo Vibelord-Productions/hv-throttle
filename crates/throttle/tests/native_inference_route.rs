@@ -29,7 +29,10 @@
 //! one the provider refuses at the header stage and one whose attempt is
 //! abandoned before any head (both `unknown`), and on a completed call whose
 //! first attempt was refused, where `Completed` lists the same facts; a
-//! sabotage twin that drops the emission turns each red.
+//! sabotage twin that drops the emission turns each red. Without the
+//! daemon, the facts the route builds from the serve loop's records: an
+//! attempt that ended at the header stage reads `unknown`, a replaced one is
+//! never served, and only the serving attempt carries the stream's counters.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -48,13 +51,16 @@ use hv_contracts::ports::inference::{
     Control, CostBasisKind, InferenceError, InferenceEvent, InferenceOutcome, InferenceRefusal,
     InferenceRequest, NativeCounters, OptionScalar, Part, PromptMessage, PromptRole, Provenance,
     QuotaMovement, QuotaMovements, QuotaWindow, ReasoningDisposition, ReasoningOrigin, StripReason,
-    INFERENCE_REQUEST_MAX_BYTES,
+    Usage, INFERENCE_REQUEST_MAX_BYTES,
 };
 use throttle::config::{AccountConfig, Config, ServerConfig};
 use throttle::credential::Credential;
 use throttle::model_catalog::{Modality, ModelCapabilities, ModelDeclaration, ModelLimits};
 use throttle::native_inference::socket::NativeAdmission;
-use throttle::native_inference::{NativePrincipal, NativeServices, MEDIA_TYPE};
+use throttle::native_inference::{
+    attempt_facts, HeaderStageEnd, NativePrincipal, NativeRouteContext, NativeServices, MEDIA_TYPE,
+    REPLACED_BEFORE_CONTENT,
+};
 use throttle::oauth::OAuthCredential;
 use throttle::provider::Provider;
 use throttle::reasoning_custody::{CustodyLimits, ReasoningCustody, FILE_NAME};
@@ -1729,6 +1735,134 @@ async fn call_after_a_served_turn(daemon: &Daemon, text_body: &str) -> Vec<Infer
         String::from_utf8_lossy(&reply.body)
     );
     decode_events(&reply)
+}
+
+fn header_stage(
+    ordinal: usize,
+    paid: bool,
+    status: Option<u16>,
+    timed_out: bool,
+) -> HeaderStageEnd<'static> {
+    HeaderStageEnd {
+        request_id: "0b9d1c2e-5a6f-4c3d-9e8f-001122334455",
+        attempt_ordinal: ordinal,
+        account: "acct-1",
+        paid,
+        model: "claude-sonnet-4-6",
+        status,
+        timed_out,
+        started_ms: 1_000,
+    }
+}
+
+fn stream_usage() -> Usage {
+    Usage {
+        input_tokens: Some(12),
+        output_tokens: Some(42),
+        ..Usage::default()
+    }
+}
+
+#[test]
+fn a_header_stage_attempt_reads_unknown_and_is_never_served() {
+    let context = NativeRouteContext::new(
+        hv_contracts::ports::inference::ControlsReceipt::default(),
+        std::collections::HashMap::new(),
+        None,
+    );
+    context.observe_header_stage(&header_stage(0, false, Some(400), false), 1_500);
+    context.observe_header_stage(&header_stage(1, false, None, true), 1_500);
+    context.observe_header_stage(&header_stage(2, true, None, false), 1_500);
+    let facts = attempt_facts(&context.attempts(), &sonnet(), &stream_usage());
+    let unknown = unknown_basis();
+    for (fact, (number, reason, class)) in facts.iter().zip([
+        (1, "http_400", CapacityClass::Subscription),
+        (2, "timeout", CapacityClass::Subscription),
+        (3, "transport", CapacityClass::Overflow),
+    ]) {
+        assert_eq!(fact.attempt, number, "the forwarder's ordinal plus one");
+        assert_eq!(fact.owner, AttemptOwner::Throttle);
+        assert_eq!(fact.served_model, None, "{reason}");
+        assert_eq!(fact.terminal_reason.as_deref(), Some(reason));
+        assert_eq!(fact.capacity_class, Some(class));
+        assert_eq!(fact.started_unix_ms, Some(1_000));
+        assert_eq!(fact.duration_ms, Some(500));
+        // Not measured: the stream's usage is never its counters, and
+        // its cost is unknown, never free.
+        assert_eq!(fact.counters, NativeCounters::default(), "{reason}");
+        assert_eq!(fact.settled_micros, None);
+        assert_eq!(fact.cost_basis.as_ref(), Some(&unknown), "{reason}");
+    }
+    let json = serde_json::to_value(&facts[0]).unwrap();
+    assert_eq!(json["cost_basis"]["basis"], "unknown");
+    assert!(json["cost_basis"]["allocated_fee"].is_null());
+    assert!(json["settled_micros"].is_null());
+}
+
+#[tokio::test]
+async fn only_the_serving_attempt_carries_the_stream_usage() {
+    let context = Arc::new(NativeRouteContext::new(
+        hv_contracts::ports::inference::ControlsReceipt::default(),
+        std::collections::HashMap::from([("acct-1".to_owned(), (Some(0.10), None))]),
+        None,
+    ));
+    let body_record = |attempt: u16, parked: bool| throttle::state::RequestLog {
+        account: "acct-1".to_owned(),
+        model: "claude-sonnet-4-6".to_owned(),
+        status: 200,
+        lineage: Some(throttle::inference_outcome::RequestLineage {
+            upstream_attempt: attempt,
+            parked,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    context.observe_header_stage(&header_stage(0, false, Some(400), false), 1_500);
+    context.observe(&body_record(2, true), (Some(0.11), None));
+    // Neither a header-stage attempt nor a replaced one is the serving
+    // record: the bounded wait runs to its end.
+    let wait = std::time::Duration::from_millis(20);
+    let started = tokio::time::Instant::now();
+    assert_eq!(context.attempts_after(wait).await.len(), 2);
+    assert!(started.elapsed() >= wait);
+    context.observe(&body_record(3, false), (Some(0.12), None));
+    let attempts = context
+        .attempts_after(std::time::Duration::from_secs(5))
+        .await;
+    assert_eq!(attempts.len(), 3);
+    let facts = attempt_facts(&attempts, &sonnet(), &stream_usage());
+    assert_eq!(
+        facts.iter().map(|fact| fact.attempt).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    // The replaced attempt: not served, its counters unknown.
+    assert_eq!(facts[1].served_model, None);
+    assert_eq!(
+        facts[1].terminal_reason.as_deref(),
+        Some(REPLACED_BEFORE_CONTENT)
+    );
+    assert_eq!(facts[1].counters, NativeCounters::default());
+    assert_eq!(
+        facts[1].cost_basis.as_ref().map(|basis| basis.basis),
+        Some(CostBasisKind::Subscription)
+    );
+    // The serving attempt alone carries the stream's usage.
+    assert_eq!(facts[2].served_model, Some(sonnet()));
+    assert_eq!(facts[2].terminal_reason, None);
+    assert_eq!(facts[2].counters.input, Some(12));
+    assert_eq!(facts[2].counters.output, Some(42));
+    assert_eq!(
+        facts[2]
+            .cost_basis
+            .as_ref()
+            .map(|basis| basis.quota_movement.as_slice().to_vec()),
+        Some(vec![QuotaMovement::new(
+            QuotaWindow::FiveHour,
+            100_000,
+            120_000
+        )
+        .unwrap()])
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
