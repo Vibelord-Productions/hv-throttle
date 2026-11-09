@@ -178,7 +178,7 @@ fn an_executable_lists_each_signer_purpose_once() {
         release
             .artifacts
             .iter()
-            .position(|a| pick(a))
+            .position(pick)
             .expect("the example artifact")
     };
     let hyper = find(&|a| a.public_executable.as_deref() == Some("hyper"));
