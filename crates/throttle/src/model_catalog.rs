@@ -1010,9 +1010,14 @@ pub fn catalog_document(snapshot: &ModelCatalogSnapshot) -> Result<port::Catalog
 /// daemon has no per-client-class model refusal: no dispatch site emits
 /// `client_not_admitted` (the test
 /// `catalog_document_admitted_matches_what_dispatch_refuses` holds the two
-/// equal by reading the dispatch sources), so every listed model is
-/// admitted. When T9 lands, this answers from the decision dispatch uses, and
-/// the document's `admitted` carries it with no schema change.
+/// equal by reading the dispatch sources, and holds this function the one
+/// decision site), so every listed model is admitted. When T9 lands, this
+/// answers from the decision dispatch uses, and the document's `admitted`
+/// carries it with no schema change. `admitted` answers T9 (the client
+/// class) and never peer admission: the native socket's not-admitted
+/// refusals (a peer, a credential, a media type, an invalid or oversized
+/// request, and PR 5's session refusals) are the socket's, decided before
+/// any model, and never change it.
 const fn dispatch_admits_client(_row: &CatalogModel) -> bool {
     true
 }
@@ -1956,78 +1961,24 @@ mod tests {
         );
     }
 
-    /// Whether `source` emits the `client_not_admitted` refusal, by its wire
-    /// code or the port's `InferenceError` variant. The needles are built at
-    /// run time so this file does not match itself.
+    /// Whether `source` emits T9's client-class refusal: its wire code
+    /// `client_not_admitted`. The port's not-admitted variant is not a
+    /// needle: the native route's peer refusal (403
+    /// `native_peer_not_admitted`), its other transport refusals and PR 5's
+    /// session refusals use it legitimately, and none is a client-class
+    /// decision, so the catalogue's `admitted` never answers them. The
+    /// needle is built at run time so this file does not match itself.
     fn emits_client_not_admitted(source: &str) -> bool {
         let code = ["client", "not", "admitted"].join("_");
-        let variant = ["Not", "Admitted"].concat();
-        source.contains(&format!("\"{code}\"")) || source.contains(&variant)
+        source.contains(&format!("\"{code}\""))
     }
 
-    /// The native route's transport admission (BEY-7522 wave 1 PR 3). Its
-    /// socket answers the port's not-admitted variant for a peer it does not
-    /// admit, and for a request that carries a credential, lacks the media
-    /// type, does not decode or passes the frame bound: registered rows
-    /// `native_*` in `refusal_taxonomy.rs`, all before any model is chosen,
-    /// so none is T9's per-model client-class refusal the catalogue's
-    /// `admitted` answers. Each line is registered with its count (`{V}`
-    /// spells the variant at run time, like the needles): any other mention
-    /// of the variant, in those files or anywhere, still counts as dispatch
-    /// refusing, and a registered line seen more often fails the count.
-    const TRANSPORT_ADMISSION_LINES: &[(&str, &str, usize)] = &[
-        ("native_inference.rs", "Peer{V},", 1),
-        (
-            "native_inference.rs",
-            "Self::Peer{V} => \"native_peer_not_admitted\",",
-            1,
-        ),
-        ("native_inference.rs", "NativeRefusal::Peer{V}", 1),
-        (
-            "native_inference.rs",
-            "| NativeRefusal::RequestTooLarge => InferenceError::{V} {",
-            1,
-        ),
-        ("native_inference.rs", "NativeRefusal::Peer{V},", 1),
-        ("native_inference.rs", "InferenceError::{V} {", 1),
-        (
-            "native_inference/socket.rs",
-            "let refusal = NativeRefusal::Peer{V};",
-            1,
-        ),
-        (
-            "native_inference/socket.rs",
-            "hv_contracts::ports::inference::InferenceError::{V} {",
-            1,
-        ),
-    ];
-
-    /// `source`, at `relative` under the crate's `src`, without its
-    /// registered transport admission lines, and how often each was there.
-    fn without_transport_admission(relative: &str, source: &str) -> (String, Vec<usize>) {
-        let variant = ["Not", "Admitted"].concat();
-        let registered: Vec<(&str, String)> = TRANSPORT_ADMISSION_LINES
-            .iter()
-            .map(|(file, line, _)| (*file, line.replace("{V}", &variant)))
-            .collect();
-        let mut counts = vec![0; registered.len()];
-        let kept: Vec<&str> = source
-            .lines()
-            .filter(|text| {
-                let trimmed = text.trim();
-                match registered
-                    .iter()
-                    .position(|(file, line)| *file == relative && line == trimmed)
-                {
-                    Some(at) => {
-                        counts[at] += 1;
-                        false
-                    }
-                    None => true,
-                }
-            })
-            .collect();
-        (kept.join("\n"), counts)
+    /// Whether `source` takes the client-class decision: it calls or defines
+    /// the one decision site, [`dispatch_admits_client`] (the needle is built
+    /// at run time, so this test's own strings never count).
+    fn decides_client_class(source: &str) -> bool {
+        let site = ["dispatch", "admits", "client"].join("_");
+        source.contains(&format!("{site}("))
     }
 
     fn rust_sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
@@ -2043,32 +1994,25 @@ mod tests {
 
     #[test]
     fn catalog_document_admitted_matches_what_dispatch_refuses() {
-        // Sabotage twin: the detector finds a planted emission in either
-        // spelling and nothing else.
+        // Sabotage twins: the detector finds a planted client-class refusal
+        // and nothing else; a peer or session refusal through the port's
+        // not-admitted variant is not one.
         let code = ["client", "not", "admitted"].join("_");
         let variant = ["Not", "Admitted"].concat();
         assert!(emits_client_not_admitted(&format!(
             "json!({{\"code\": \"{code}\"}})"
         )));
-        assert!(emits_client_not_admitted(&format!(
+        assert!(!emits_client_not_admitted(&format!(
             "InferenceError::{variant} {{ reason }}"
         )));
         assert!(!emits_client_not_admitted(
             "InferenceRefusal::ControlUnsupportedByModel"
         ));
-        // A registered transport admission line answers for itself only,
-        // and only in the file it is registered for.
-        let unregistered = format!("    InferenceError::{variant} {{ reason }}\n");
-        let registered_line = format!("    InferenceError::{variant} {{\n");
-        assert!(emits_client_not_admitted(
-            &without_transport_admission("native_inference.rs", &unregistered).0
-        ));
-        assert!(emits_client_not_admitted(
-            &without_transport_admission("proxy.rs", &registered_line).0
-        ));
-        assert!(!emits_client_not_admitted(
-            &without_transport_admission("native_inference.rs", &registered_line).0
-        ));
+        let site = ["dispatch", "admits", "client"].join("_");
+        assert!(decides_client_class(&format!("admitted: {site}(row),")));
+        assert!(!decides_client_class(&format!(
+            "/// [`{site}`] answers T9."
+        )));
         // The dispatch sources: the daemon and the inference domain.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let src = root.join("src");
@@ -2076,33 +2020,19 @@ mod tests {
         rust_sources(&src, &mut sources);
         rust_sources(&root.join("../hv-inference/src"), &mut sources);
         assert!(sources.len() > 100, "the dispatch sources were read");
-        let mut transport = vec![0; TRANSPORT_ADMISSION_LINES.len()];
+        fn read(path: &std::path::Path) -> String {
+            std::fs::read_to_string(path).unwrap()
+        }
         let refused: Vec<_> = sources
             .iter()
-            .filter(|path| {
-                let source = std::fs::read_to_string(path).unwrap();
-                let relative = path
-                    .strip_prefix(src.as_path())
-                    .ok()
-                    .and_then(|relative| relative.to_str())
-                    .unwrap_or_default()
-                    .to_owned();
-                let (kept, counts) = without_transport_admission(&relative, &source);
-                for (total, count) in transport.iter_mut().zip(counts) {
-                    *total += count;
-                }
-                emits_client_not_admitted(&kept)
-            })
+            .filter(|path| emits_client_not_admitted(&read(path)))
             .collect();
-        // Each registered line is there exactly as often as registered.
-        let expected: Vec<usize> = TRANSPORT_ADMISSION_LINES
+        // One decision site: only the catalogue calls it.
+        let deciders: Vec<_> = sources
             .iter()
-            .map(|(_, _, count)| *count)
+            .filter(|path| decides_client_class(&read(path)))
             .collect();
-        assert_eq!(
-            transport, expected,
-            "the native route's transport admission lines"
-        );
+        assert_eq!(deciders, [&src.join("model_catalog.rs")], "{deciders:?}");
         let dispatch_refuses = !refused.is_empty();
         assert!(!dispatch_refuses, "dispatch now refuses: {refused:?}");
         // Every listed model's `admitted` is what dispatch answers.
