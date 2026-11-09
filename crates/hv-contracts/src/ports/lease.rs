@@ -66,7 +66,11 @@ impl LeaseTtl {
 
     /// Clamp an observed provider lifetime to the requested lease lifetime.
     pub const fn clamp(self, observed_secs: u64) -> u64 {
-        self.0.min(observed_secs)
+        if self.0 < observed_secs {
+            self.0
+        } else {
+            observed_secs
+        }
     }
 }
 
