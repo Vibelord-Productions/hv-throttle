@@ -83,9 +83,17 @@
 //!
 //! # Refusals
 //!
-//! A call that cannot start is an [`InferenceError`]. No capacity is
-//! [`InferenceError::Capacity`] (`rocket exec` reports `pool_refused`). A
-//! request Throttle will not serve as asked is [`InferenceError::Refused`]
+//! A call that cannot start is an [`InferenceError`]. A call Throttle does
+//! not admit for capacity is [`InferenceError::Capacity`]: an admission
+//! refusal, answered with HTTP 503 and never 429, whose closed
+//! [`CapacityCause`] says why and whose [`CapacityScope`] says whose limit
+//! it was. `rocket exec` reports the causes `pool` and `concurrency` as
+//! `pool_refused` (exit 75) and `budget`, of either scope, as
+//! `budget_refused` (exit 77: a person must act). A spent budget is an
+//! admission refusal, never a row of [`InferenceRefusal`] (coordinator
+//! ruling, 9 November 2026).
+//!
+//! A request Throttle will not serve as asked is [`InferenceError::Refused`]
 //! with a row of [`InferenceRefusal`], this port's closed refusal set, and
 //! the control or part that caused it (`rocket exec` reports
 //! `inference_refused`, the row in its detail). The same rows appear in a
@@ -116,6 +124,7 @@ use crate::ident::{
     PAGE_MAX_ITEMS, ShortText,
 };
 use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, wire_enum};
+use crate::money::MicroDollars;
 
 /// Largest number of parts in one [`PromptMessage`]. A message is bounded by
 /// its parts: [`LIST_MAX`], the lanes2 small-list bound, holds an assistant
@@ -154,6 +163,14 @@ pub const PROMPT_MESSAGE_MAX_BYTES: usize = PROMPT_MESSAGE_ENCODED_MAX + PROMPT_
 /// 33,555,520 + 1,048,576 = 34,604,096 bytes. A conversation of several
 /// messages shares it, as it shares the provider's 32 MiB request ceiling.
 pub const INFERENCE_REQUEST_MAX_BYTES: usize = PROMPT_MESSAGE_MAX_BYTES + 1024 * 1024;
+/// Largest line of the `hv.inference/1` event stream, in bytes, its newline
+/// included: 1 MiB, the one-bus NDJSON codec's line cap. Both ends enforce
+/// it. The daemon splits a [`InferenceEvent::TextDelta`] or
+/// [`InferenceEvent::ReasoningDelta`] that would pass it into several
+/// events on character boundaries, and ends the stream with a typed
+/// [`InferenceEvent::Failed`] rather than write a longer line of any other
+/// event; a client refuses a longer line as a framing error.
+pub const INFERENCE_EVENT_LINE_MAX_BYTES: usize = 1024 * 1024;
 /// Largest number of stop sequences in [`RequestControls::stop`].
 pub const STOP_MAX: usize = 8;
 /// Largest number of betas in [`RequestControls::betas`].
@@ -1678,6 +1695,219 @@ pub struct AttemptFact {
     /// Its settled cost in micros, when known. Each billable attempt
     /// settles once.
     pub settled_micros: Option<i64>,
+    /// What the attempt cost and on what basis: the subscription's allocated
+    /// fee and the window utilisation it consumed for a subscription
+    /// attempt, the paid basis for a paid one (whose money is
+    /// `settled_micros`). An attempt without one reads as unknown, never as
+    /// free (BEY-7522 wave 1 PR 3, additive).
+    #[serde(default)]
+    pub cost_basis: Option<AttemptCostBasis>,
+}
+
+/// Largest number of provider windows one [`AttemptCostBasis`] reports.
+pub const QUOTA_WINDOWS_MAX: usize = 4;
+
+/// Largest window utilisation, in parts per million: the whole window.
+pub const QUOTA_PPM_MAX: u32 = 1_000_000;
+
+/// The cost basis of one attempt (BEY-7522 wave 1 PR 3). Every member is
+/// unknown when absent, never zero (settings invariant
+/// `usage.unknown_as_zero = false`): a subscription attempt whose allocation
+/// Throttle's economics did not compute has `allocated_fee: null`, and one
+/// whose provider reported no window utilisation has no `quota_movement`.
+///
+/// ```
+/// use hv_contracts::ports::inference::{
+///     AttemptCostBasis, CostBasisKind, QuotaMovement, QuotaMovements, QuotaWindow,
+/// };
+///
+/// let unknown = AttemptCostBasis {
+///     basis: CostBasisKind::Subscription,
+///     allocated_fee: None,
+///     quota_movement: Default::default(),
+/// };
+/// let json = serde_json::to_string(&unknown).unwrap();
+/// assert_eq!(json, r#"{"basis":"subscription","allocated_fee":null,"quota_movement":[]}"#);
+///
+/// // A reading past the whole window, and a window reported twice, are refused.
+/// assert!(QuotaMovement::new(QuotaWindow::FiveHour, 0, 1_000_001).is_err());
+/// let once = QuotaMovement::new(QuotaWindow::FiveHour, 100_000, 120_000).unwrap();
+/// assert!(QuotaMovements::new(vec![once, once]).is_err());
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttemptCostBasis {
+    /// Which kind of capacity the cost is measured on.
+    pub basis: CostBasisKind,
+    /// The subscription's prepaid allocation attributed to the attempt, as
+    /// Throttle's economics computes it; `None` where it is not computed.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub allocated_fee: Option<MicroDollars>,
+    /// The provider window utilisation the attempt consumed, at most one
+    /// movement per window the provider reported before and after it.
+    pub quota_movement: QuotaMovements,
+}
+
+wire_enum! {
+    /// The kind of capacity an attempt's cost is measured on.
+    pub enum CostBasisKind {
+        /// A subscription: a prepaid allocation and window utilisation.
+        Subscription = "subscription",
+        /// Paid capacity: the settled micros.
+        Paid = "paid",
+        /// Throttle cannot say which.
+        Unknown = "unknown",
+    }
+}
+
+/// The utilisation one attempt moved in one provider window, as the
+/// provider reported it before and after the attempt, in parts per million
+/// of the window: each reading is at most [`QUOTA_PPM_MAX`], on construction
+/// and on decode. A reading that did not move is a measured zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "QuotaMovementWire")]
+pub struct QuotaMovement {
+    window: QuotaWindow,
+    before_ppm: u32,
+    after_ppm: u32,
+}
+
+impl QuotaMovement {
+    /// The movement in `window` from `before_ppm` to `after_ppm`; a reading
+    /// past [`QUOTA_PPM_MAX`] is refused ([`BoundError::OutOfRange`]).
+    pub fn new(window: QuotaWindow, before_ppm: u32, after_ppm: u32) -> Result<Self, BoundError> {
+        for value in [before_ppm, after_ppm] {
+            if value > QUOTA_PPM_MAX {
+                return Err(BoundError::OutOfRange {
+                    min: 0,
+                    max: u64::from(QUOTA_PPM_MAX),
+                    value: u64::from(value),
+                });
+            }
+        }
+        Ok(Self {
+            window,
+            before_ppm,
+            after_ppm,
+        })
+    }
+
+    /// The window.
+    pub fn window(&self) -> QuotaWindow {
+        self.window
+    }
+
+    /// Utilisation before the attempt, in parts per million.
+    pub fn before_ppm(&self) -> u32 {
+        self.before_ppm
+    }
+
+    /// Utilisation after the attempt, in parts per million.
+    pub fn after_ppm(&self) -> u32 {
+        self.after_ppm
+    }
+}
+
+/// The wire form of a [`QuotaMovement`], checked into one on decode.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuotaMovementWire {
+    window: QuotaWindow,
+    before_ppm: u32,
+    after_ppm: u32,
+}
+
+impl TryFrom<QuotaMovementWire> for QuotaMovement {
+    type Error = BoundError;
+
+    fn try_from(wire: QuotaMovementWire) -> Result<Self, BoundError> {
+        Self::new(wire.window, wire.before_ppm, wire.after_ppm)
+    }
+}
+
+/// An attempt's window movements: at most [`QUOTA_WINDOWS_MAX`], and at most
+/// one per window, on construction and on decode. Encoded as the list.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "BoundedVec<QuotaMovement, QUOTA_WINDOWS_MAX>")]
+pub struct QuotaMovements(BoundedVec<QuotaMovement, QUOTA_WINDOWS_MAX>);
+
+impl QuotaMovements {
+    /// The movements in `items`, refusing more than [`QUOTA_WINDOWS_MAX`]
+    /// and any window reported twice.
+    pub fn new(items: Vec<QuotaMovement>) -> Result<Self, QuotaMovementsError> {
+        let list = BoundedVec::new(items).map_err(QuotaMovementsError::Bound)?;
+        Self::checked(list)
+    }
+
+    fn checked(
+        list: BoundedVec<QuotaMovement, QUOTA_WINDOWS_MAX>,
+    ) -> Result<Self, QuotaMovementsError> {
+        let items = list.as_slice();
+        for (index, movement) in items.iter().enumerate() {
+            if items[..index]
+                .iter()
+                .any(|earlier| earlier.window == movement.window)
+            {
+                return Err(QuotaMovementsError::RepeatedWindow(movement.window));
+            }
+        }
+        Ok(Self(list))
+    }
+
+    /// The movements, in the order reported.
+    pub fn as_slice(&self) -> &[QuotaMovement] {
+        self.0.as_slice()
+    }
+
+    /// The movements, in the order reported.
+    pub fn iter(&self) -> std::slice::Iter<'_, QuotaMovement> {
+        self.0.as_slice().iter()
+    }
+
+    /// Whether no window was reported.
+    pub fn is_empty(&self) -> bool {
+        self.0.as_slice().is_empty()
+    }
+
+    /// How many windows were reported.
+    pub fn len(&self) -> usize {
+        self.0.as_slice().len()
+    }
+}
+
+impl Serialize for QuotaMovements {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl TryFrom<BoundedVec<QuotaMovement, QUOTA_WINDOWS_MAX>> for QuotaMovements {
+    type Error = QuotaMovementsError;
+
+    fn try_from(list: BoundedVec<QuotaMovement, QUOTA_WINDOWS_MAX>) -> Result<Self, Self::Error> {
+        Self::checked(list)
+    }
+}
+
+/// Why a list of window movements was refused.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum QuotaMovementsError {
+    /// More movements than [`QUOTA_WINDOWS_MAX`].
+    #[error("quota_movement: {0}")]
+    Bound(BoundError),
+    /// One window reported twice.
+    #[error("quota_movement: window {0} is reported twice")]
+    RepeatedWindow(QuotaWindow),
+}
+
+wire_enum! {
+    /// A provider utilisation window.
+    pub enum QuotaWindow {
+        /// The five-hour window.
+        FiveHour = "five_hour",
+        /// The seven-day window.
+        SevenDay = "seven_day",
+    }
 }
 
 /// Who made an attempt: the contract value `attempt.owner`, plus its
@@ -1747,8 +1977,9 @@ pub struct Usage {
 }
 
 /// Why a call could not start (PRD section 5B.17). The first four map to a
-/// reason of the contract value `exec.exit_reasons`: `throttle_unreachable`,
-/// `pool_refused`, `inference_refused` and `client_not_admitted`. The last
+/// reason of the contract value `exec.exit_reasons`: `throttle_unreachable`;
+/// `pool_refused` or `budget_refused`, by the capacity refusal's
+/// [`CapacityCause`]; `inference_refused`; and `client_not_admitted`. The last
 /// three each map to an error item code of their own snake_case name;
 /// `rocket exec` reports them as `composition_refused` or
 /// `pinned_route_unavailable`.
@@ -1758,13 +1989,30 @@ pub enum InferenceError {
     /// Throttle cannot be reached. There is no fallback route.
     #[error("throttle unreachable")]
     Unreachable,
-    /// The pool has no capacity for the call now (`pool_refused`).
-    #[error("pool refused: {detail}")]
+    /// Throttle did not admit the call for capacity: an admission refusal,
+    /// answered with HTTP 503 and never 429. `cause` says why and `scope`
+    /// whose limit it was; both are required on the wire, so a refusal
+    /// without them is refused rather than read as a default. The causes
+    /// `pool` and `concurrency` report `pool_refused` (exit 75: retry within
+    /// the wait bound); `budget`, of either scope, reports `budget_refused`
+    /// (exit 77: a person must act; coordinator ruling, 9 November 2026).
+    #[error("{cause} refused ({scope}): {detail}")]
     Capacity {
-        /// When to retry, in milliseconds, when Throttle says.
+        /// Why the call was not admitted.
+        cause: CapacityCause,
+        /// Whose limit refused it.
+        scope: CapacityScope,
+        /// When to retry, in milliseconds, when Throttle says: for a
+        /// concurrency refusal, when a permit in flight is expected back;
+        /// for a budget refusal, only when the next UTC boundary is known to
+        /// reset the budget. `None` means unknown, never now.
         #[serde(deserialize_with = "crate::ident::nullable")]
         retry_after_ms: Option<u64>,
-        /// Why, for a person.
+        /// Why, for a person. Throttle may put a closed word of its own here,
+        /// such as `settings_revision_missing` on a team pool with no
+        /// applicable settings revision (cause `pool`, scope `team`;
+        /// Integration ruling, 9 November 2026); a detail word is never a
+        /// cause.
         detail: ShortText,
     },
     /// Throttle will not serve the request as asked (`inference_refused`,
@@ -1806,6 +2054,45 @@ pub enum InferenceError {
         /// The model asked for.
         requested: ModelRef,
     },
+}
+
+wire_enum! {
+    /// Why Throttle did not admit a call ([`InferenceError::Capacity`]): a
+    /// closed set of admission causes (coordinator ruling, 9 November 2026).
+    /// It is not a row set of [`InferenceRefusal`], which says why a request
+    /// cannot be served as asked; a cause says the request was not admitted
+    /// now. A new admission check takes one of these causes. A cause names
+    /// no amount, burn, window or account: the economics stay with Throttle
+    /// and Lanes, and a person reads them there.
+    pub enum CapacityCause {
+        /// The pool cannot take the call now, for a reason other than a cap
+        /// or a budget: no account or lane has room, or the limits that
+        /// would admit it are not known yet. `rocket exec` reports
+        /// `pool_refused`.
+        Pool = "pool",
+        /// A concurrency cap is full: the call would be one more in flight
+        /// than the cap allows, such as a team's per-person cap. `rocket
+        /// exec` reports `pool_refused`.
+        Concurrency = "concurrency",
+        /// A budget is spent: the call's reserved cost would take the
+        /// cumulative burn past the budget, such as a team's daily budget or
+        /// its overflow cap. `rocket exec` reports `budget_refused`.
+        Budget = "budget",
+    }
+}
+
+wire_enum! {
+    /// Whose limit refused a call ([`InferenceError::Capacity`]). A Just me
+    /// install has no team: its pool and concurrency refusals report
+    /// `person`, since the local pool belongs to the person. A team server
+    /// reports `person` for the per-person cap and `team` for the team's
+    /// pool, budget and overflow cap.
+    pub enum CapacityScope {
+        /// The team's limit.
+        Team = "team",
+        /// The person's limit.
+        Person = "person",
+    }
 }
 
 /// A started model call. The engine pulls one event per step.
