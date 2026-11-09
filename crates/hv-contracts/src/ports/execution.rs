@@ -20,9 +20,14 @@
 //!   same [`AttemptId`] and the same spec (in particular the same arguments
 //!   digest, once the spec carries one) answers `Ok(Taken)` again and runs
 //!   nothing new, across executor restarts. The same id with another spec is
-//!   [`DispatchError::Conflicting`] and runs nothing. Work may therefore hand
-//!   an attempt over again after [`DispatchError::Indeterminate`] or
-//!   [`Observation::NotHeld`] without running it twice.
+//!   [`DispatchError::Conflicting`] and runs nothing. The guarantee holds
+//!   per executor ledger. After [`DispatchError::Indeterminate`], Work may
+//!   observe the attempt and, on [`Observation::NotHeld`], hand it over again
+//!   under the same id to the same executor (the same ledger) without running
+//!   it twice. A re-dispatch to another executor could run the effect twice,
+//!   so Work never does it. A wiped ledger answers `NotHeld` for an attempt
+//!   that may have run; that case is outside the guarantee, so Work bounds its
+//!   re-dispatches.
 //! - **Nothing is made up after a restart.** An attempt the executor took
 //!   but never settled observes as `Status(AttemptStatus::Unknown)`, never as
 //!   a completion and never as [`Observation::NotHeld`]. `NotHeld` means the
