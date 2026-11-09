@@ -267,7 +267,9 @@ impl AdmissionRow {
     }
 }
 
-/// The column list of a request read, in [`RequestRow::columns`] order.
+/// The column list of a request read, in [`RequestRow::columns`] order (the
+/// SQLite adapter's read; the PostgreSQL one casts each column).
+#[cfg(any(test, feature = "sqlite"))]
 pub(crate) fn request_column_names() -> Vec<&'static str> {
     RequestRow::default()
         .columns()
