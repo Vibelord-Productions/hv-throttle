@@ -10,13 +10,18 @@
 //!
 //! [`catalog`] is the catalogue producer's home (BEY-7522 plan of record,
 //! decision 3). It opens with the Claude capability table, moved from the
-//! root crate's `model_caps.rs`, which `throttle::model_caps` re-exports.
+//! root crate's `model_caps.rs`, which `throttle::model_caps` re-exports, and
+//! the `ModelControls` builder over it ([`catalog::controls`]).
 //!
 //! [`store`] is hv-inference's own store (A34): usage facts and the
 //! request-class rollup, as paired SQLite/PostgreSQL migrations with their own
 //! journal, an adapter per dialect and one parity test. Its adapters are
 //! behind the `sqlite` and `pg` features, so the root `throttle` crate's
 //! default build links neither database client.
+//!
+//! Two modules here read `hv-contracts`: [`catalog::controls`] and
+//! [`store::registration`] (the owner migration contract's ids, step ids and
+//! compositions).
 
 pub mod admission;
 pub mod catalog;
