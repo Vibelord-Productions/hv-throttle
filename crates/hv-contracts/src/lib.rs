@@ -78,6 +78,7 @@
 
 pub mod account_identity;
 pub mod attempt;
+pub mod build;
 pub mod command;
 pub mod contribution;
 pub mod conversation;
