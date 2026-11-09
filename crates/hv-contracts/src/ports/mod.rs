@@ -59,6 +59,9 @@
 //!   one row's identity, open it only for a scope that admits its kind,
 //!   rotate its KEK without opening it and wipe it, with no I/O or clock in
 //!   the contract. `throttle-platform`'s `custody` module implements it.
+//! * [`lease`] is Throttle's metadata-only credential lease owner port: it
+//!   mints, renews, revokes and lists records whose material is a redacted
+//!   marker.
 //!
 //! The ports are feature-free and synchronous: a node or control build can
 //! name them without the `conv-rocket-app` body protocol, and they need no
@@ -85,6 +88,7 @@ pub mod hooks;
 pub mod identity;
 pub mod inference;
 pub mod instructions;
+pub mod lease;
 pub mod messaging;
 pub mod policy;
 pub mod secrets;

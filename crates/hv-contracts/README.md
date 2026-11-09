@@ -65,6 +65,14 @@ refuses its bytes. `tests/ports_secrets.rs` pins the binding byte for byte
 and reads 0034's CHECKs; `throttle-platform`'s `custody::EnvelopeVault`
 implements the port and is proven against the imported envelope there.
 
+`ports::lease` is Throttle's metadata-only credential lease owner port. It
+keeps the platform integration horizon at its established 600-second default
+and maximum, rejects an over-maximum request, and carries no value: a
+`LeaseRecord`'s `material` is a zero-sized `Redacted` marker with no serde
+implementation. Its timestamps are caller-supplied Unix seconds, so the pure
+contract reads no clock. `LeaseScope` and `LeaseState` are closed enums, and
+`LeasePort::list` takes the shared bounded page limit.
+
 ## Tools
 
 `tools` is feature-free, so the node executor and `hv-policy` decode and
