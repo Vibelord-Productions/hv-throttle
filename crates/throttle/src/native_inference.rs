@@ -1,0 +1,1229 @@
+//! `hv.inference/1`: Throttle's native inference route (BEY-7522 wave 1
+//! PR 3; owner @hypervibe.throttle-runtime).
+//!
+//! # Wire
+//!
+//! The route is served **only** on the Throttle-owned local socket
+//! (`$HYPER_HOME/run/hv-inferenced.sock`; one-bus design of 8 November,
+//! section 2), never on a TCP listener: a request that reaches it any other
+//! way answers `404 native_route_socket_only`. On the socket a client sends
+//!
+//! ```text
+//! POST /hv.inference/1/infer
+//! Content-Type: application/vnd.hypervibe.inference.v1+json
+//!
+//! <one InferenceRequest, serde_json>
+//! ```
+//!
+//! and, once the request is admitted, reads `200` with
+//! `Content-Type: application/x-ndjson`: one compact `InferenceEvent` per
+//! line, in stream order. `ServedModel` comes first; `TextDelta`,
+//! `ReasoningDelta`, `ToolCall` and `OpaqueReasoning { block_ref }` follow as
+//! the provider streams them (an opaque block's reference is issued the
+//! moment custody stores it); the last line is `Completed(InferenceOutcome)`
+//! with the controls receipt and every attempt's cost basis, or `Failed`, or
+//! `Interrupted` when the provider's stream ended before `message_stop`.
+//!
+//! A request refused before dispatch answers its registered status with a
+//! body that **is** the port's `InferenceError` (the client decodes it as
+//! one): `refused` for the five `InferenceRefusal` rows (with the control or
+//! part), `not_admitted` (reason `<code>: <detail>`) for a refused peer, a
+//! presented credential or an invalid request, `unreachable` for a request
+//! that is not on the socket's routes or a disabled route, and `capacity` for
+//! a pool with no capacity, which keeps the serve loop's `429` and
+//! `Retry-After`. The rows are [`REFUSALS`], registered in
+//! `refusal_taxonomy`.
+//!
+//! `GET /hv.inference/1/catalog` with `Accept: application/vnd.hypervibe.inference.v1+json`
+//! answers the catalogue document (`CatalogDocument`: the served revision and
+//! each model's `ModelControls`, [`catalog::document`]) on the same socket.
+//!
+//! The socket authenticates every connection by its peer credentials before
+//! any byte is read (the composition root's [`socket::NativeAdmission`]) and
+//! maps it to a principal (`local:<uid>` for the Just-me person). No
+//! credential crosses this route: a request carrying `Authorization`,
+//! `Proxy-Authorization` or `x-api-key` is refused
+//! (`400 native_credential_presented`), so no client learns to send one.
+//!
+//! # Dispatch
+//!
+//! The handler validates the request ([`validate`]), renders one Anthropic
+//! Messages body ([`render`]) and re-enters the unchanged serve pipeline
+//! in-process with a [`NativeRouteContext`]. On that request the serve loop
+//! excludes every account that is not Anthropic-native
+//! ([`serves_native_route`]), skips the operator fallback model and the fleet
+//! body-override injections, and writes every strip it still performs to the
+//! context's ledger (`crate::strip_ledger`). The response stream is decoded
+//! by [`stream::SseDecoder`].
+
+pub mod catalog;
+mod render;
+pub mod socket;
+mod stream;
+mod validate;
+
+pub use render::{render, RenderError, Rendered};
+pub use stream::{line, SseDecoder, Step};
+pub use validate::{open_turn, plan, set_controls, Env, Plan, Refusal, NATIVE_POOL};
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::Response;
+use bytes::Bytes;
+use futures_util::StreamExt as _;
+use hv_contracts::ident::{BoundedVec, Id, Name, ShortText};
+use hv_contracts::model::{Engine, ModelRef};
+use hv_contracts::ports::inference::{
+    AttemptCostBasis, AttemptFact, AttemptOwner, CapacityClass, Control, ControlsReceipt,
+    CostBasisKind, InferenceError, InferenceEvent, InferenceOutcome, InferenceRefusal,
+    InferenceRequest, NativeCounters, QuotaMovement, QuotaWindow, ReasoningDisposition,
+    RefusedControl, ServedRoute, Settlement, SettlementStatus, Usage, CONTROLS_MAX,
+    REASONING_DISPOSITIONS_MAX,
+};
+use parking_lot::Mutex;
+use sha2::Digest as _;
+
+use crate::provider::Provider;
+use crate::reasoning_custody::{CustodyKey, ReasoningCustody};
+use crate::strip_ledger::StripLedger;
+
+/// The route's path on the socket.
+pub const NATIVE_ROUTE_PATH: &str = "/hv.inference/1/infer";
+
+/// The catalogue document's path on the socket (`GET`).
+pub const CATALOG_PATH: &str = "/hv.inference/1/catalog";
+
+/// The request media type that selects `hv.inference/1`.
+pub const MEDIA_TYPE: &str = "application/vnd.hypervibe.inference.v1+json";
+
+/// The response media type: one event per line.
+pub const EVENT_STREAM_MEDIA_TYPE: &str = "application/x-ndjson";
+
+/// The largest request body, in bytes: the bound PR 1 leaves to the
+/// transport. Attachments are carried inline, so a request is bounded well
+/// above one message; the serve loop's ingress manifest bounds the rendered
+/// Anthropic body again.
+pub const REQUEST_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// How long the route waits, after the provider's stream ends, for the serve
+/// loop to record the serving attempt. Past it, the attempts it has not seen
+/// are reported without a cost basis (unknown), never as free.
+pub const ATTEMPT_RECORD_WAIT: Duration = Duration::from_secs(2);
+
+/// The file every native-route refusal is registered against.
+pub const REFUSAL_FILE: &str = "src/native_inference.rs";
+
+/// One registered refusal of the native route: `(status, code)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeRefusalSite {
+    /// The HTTP status.
+    pub status: u16,
+    /// The machine code.
+    pub code: &'static str,
+    /// The registering file.
+    pub file: &'static str,
+}
+
+const fn site(status: u16, code: &'static str) -> NativeRefusalSite {
+    NativeRefusalSite {
+        status,
+        code,
+        file: REFUSAL_FILE,
+    }
+}
+
+/// Every refusal the native route emits, one status per code. The five
+/// `InferenceRefusal` rows come first; a pool with no capacity is not a row
+/// (it keeps the serve loop's own typed `429` as `InferenceError::Capacity`).
+pub const REFUSALS: &[NativeRefusalSite] = &[
+    site(422, "reasoning_route_unavailable"),
+    site(422, "reasoning_block_unavailable"),
+    site(422, "control_unsupported_by_model"),
+    site(422, "control_unsupported_by_route"),
+    site(422, "family_options_invalid"),
+    site(404, "native_route_socket_only"),
+    site(404, "native_route_unknown_path"),
+    site(403, "native_peer_not_admitted"),
+    site(400, "native_credential_presented"),
+    site(415, "native_media_type_required"),
+    site(400, "native_request_invalid"),
+    site(413, "native_request_too_large"),
+    site(503, "native_route_disabled"),
+];
+
+/// A refusal of the native route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeRefusal {
+    /// One of the port's five rows.
+    Inference(InferenceRefusal),
+    /// The request did not arrive on the native socket.
+    SocketOnly,
+    /// The socket serves one path.
+    UnknownPath,
+    /// The peer's credentials are not admitted.
+    PeerNotAdmitted,
+    /// The request carried a credential.
+    CredentialPresented,
+    /// The request did not select `hv.inference/1` by media type.
+    MediaTypeRequired,
+    /// The body is not an `InferenceRequest`, or cannot be rendered.
+    RequestInvalid,
+    /// The body is larger than [`REQUEST_MAX_BYTES`].
+    RequestTooLarge,
+    /// `inference.native_route = false`.
+    Disabled,
+}
+
+impl NativeRefusal {
+    /// The machine code.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Inference(refusal) => hv_contracts::model::WireEnum::wire(refusal),
+            Self::SocketOnly => "native_route_socket_only",
+            Self::UnknownPath => "native_route_unknown_path",
+            Self::PeerNotAdmitted => "native_peer_not_admitted",
+            Self::CredentialPresented => "native_credential_presented",
+            Self::MediaTypeRequired => "native_media_type_required",
+            Self::RequestInvalid => "native_request_invalid",
+            Self::RequestTooLarge => "native_request_too_large",
+            Self::Disabled => "native_route_disabled",
+        }
+    }
+
+    /// The registered row.
+    pub fn site(self) -> NativeRefusalSite {
+        let code = self.code();
+        REFUSALS
+            .iter()
+            .copied()
+            .find(|site| site.code == code)
+            .unwrap_or(NativeRefusalSite {
+                status: 500,
+                code,
+                file: REFUSAL_FILE,
+            })
+    }
+
+    /// The HTTP status.
+    pub fn status(self) -> StatusCode {
+        StatusCode::from_u16(self.site().status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+}
+
+/// The port's start error for a refusal.
+pub fn refusal_error(
+    refusal: NativeRefusal,
+    control: Option<Control>,
+    part_index: Option<u32>,
+    detail: &str,
+) -> InferenceError {
+    match refusal {
+        NativeRefusal::Inference(refusal) => InferenceError::Refused {
+            refusal,
+            control,
+            part_index,
+        },
+        NativeRefusal::SocketOnly | NativeRefusal::UnknownPath | NativeRefusal::Disabled => {
+            InferenceError::Unreachable
+        }
+        NativeRefusal::PeerNotAdmitted
+        | NativeRefusal::CredentialPresented
+        | NativeRefusal::MediaTypeRequired
+        | NativeRefusal::RequestInvalid
+        | NativeRefusal::RequestTooLarge => InferenceError::NotAdmitted {
+            reason: format!("{}: {detail}", refusal.code()),
+        },
+    }
+}
+
+/// The body of a refusal: the port's `InferenceError`, as JSON.
+pub fn refusal_body(
+    refusal: NativeRefusal,
+    control: Option<Control>,
+    part_index: Option<u32>,
+    detail: &str,
+) -> Vec<u8> {
+    serde_json::to_vec(&refusal_error(refusal, control, part_index, detail)).unwrap_or_default()
+}
+
+/// A refusal as a response.
+pub fn refusal_response(
+    refusal: NativeRefusal,
+    control: Option<Control>,
+    part_index: Option<u32>,
+    detail: &str,
+) -> Response {
+    let body = refusal_body(refusal, control, part_index, detail);
+    let mut response = Response::new(Body::from(body));
+    *response.status_mut() = refusal.status();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
+/// Whether `headers` accept the `hv.inference/1` media type.
+pub fn accepts_v1(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(|range| range.split(';').next())
+        .any(|media| media.trim().eq_ignore_ascii_case(MEDIA_TYPE))
+}
+
+/// The catalogue document as the socket's `GET /hv.inference/1/catalog`
+/// answer.
+pub fn catalog_response() -> Response {
+    let body = serde_json::to_vec(&catalog::document()).unwrap_or_default();
+    let mut response = Response::new(Body::from(body));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static(MEDIA_TYPE),
+    );
+    response
+}
+
+/// A pool with no capacity, keeping the serve loop's status and
+/// `Retry-After` (seconds) as the typed `InferenceError::Capacity`.
+pub fn capacity_response(status: StatusCode, headers: &HeaderMap, detail: &str) -> Response {
+    let retry_after_ms = headers
+        .get(header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|seconds| seconds.saturating_mul(1000));
+    let detail_text = ShortText::new(detail)
+        .unwrap_or_else(|_| ShortText::new("no capacity").expect("a static text"));
+    let error = InferenceError::Capacity {
+        retry_after_ms,
+        detail: detail_text,
+    };
+    let body = serde_json::to_vec(&error).unwrap_or_default();
+    let mut response = Response::new(Body::from(body));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    if let Some(value) = headers.get(header::RETRY_AFTER) {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, value.clone());
+    }
+    response
+}
+
+/// Whether `headers` carry a credential (never accepted on this route).
+pub fn presents_credential(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::AUTHORIZATION)
+        || headers.contains_key(header::PROXY_AUTHORIZATION)
+        || headers.contains_key("x-api-key")
+}
+
+/// Whether `headers` select `hv.inference/1` by media type.
+pub fn selects_v1(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case(MEDIA_TYPE))
+}
+
+/// Whether an account of `provider` serves the native route: the Anthropic
+/// subscription and the Anthropic API, the only routes a Claude thinking
+/// signature replays on. Every translated wire, and every foreign provider
+/// that speaks the Anthropic wire (Kimi, Muse Code, Z.ai), is excluded.
+pub fn serves_native_route(provider: &Provider) -> bool {
+    matches!(provider, Provider::Anthropic | Provider::AnthropicApi)
+}
+
+/// The principal an admitted connection speaks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativePrincipal {
+    /// The principal: `local:<uid>` for the Just-me person.
+    pub principal: String,
+    /// The peer's user id.
+    pub uid: u32,
+}
+
+impl NativePrincipal {
+    /// The local person behind `uid` (the `local:<uid>` form Lanes derives
+    /// from the same kernel credential).
+    pub fn local_person(uid: u32) -> Self {
+        Self {
+            principal: format!("local:{uid}"),
+            uid,
+        }
+    }
+
+    /// The reference the serve loop's attribution keys on (`sha256:<hex>`),
+    /// never a credential.
+    pub fn credential_ref(&self) -> String {
+        let digest = sha2::Sha256::digest(format!("hv.inference/1 {}", self.principal));
+        format!("sha256:{}", hex::encode(digest))
+    }
+}
+
+/// The services every connection of the socket shares.
+#[derive(Debug, Default)]
+pub struct NativeServices {
+    /// Reasoning custody; `None` fails closed (no reference is issued and
+    /// every reasoning part is refused).
+    pub custody: Option<Arc<ReasoningCustody>>,
+}
+
+/// The extension every request of an admitted socket connection carries.
+/// A network caller cannot set one, so its absence means "not the socket".
+#[derive(Clone, Debug)]
+pub struct NativeConnection {
+    /// Who.
+    pub principal: NativePrincipal,
+    /// Shared services.
+    pub services: Arc<NativeServices>,
+}
+
+/// What a composition root hands the daemon to serve the route: the bound
+/// socket (`hv_sys::local_socket::bind`), its admission, and the store root
+/// that holds reasoning custody.
+pub struct NativeInferenceMount {
+    /// The bound, listening socket.
+    pub listener: std::os::unix::net::UnixListener,
+    /// Who the socket admits.
+    pub admission: Arc<dyn socket::NativeAdmission>,
+    /// The directory that holds `reasoning-custody.sqlite`.
+    pub store_root: std::path::PathBuf,
+}
+
+impl std::fmt::Debug for NativeInferenceMount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeInferenceMount")
+            .field("listener", &self.listener)
+            .field("store_root", &self.store_root)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One attempt the serve loop recorded for a native-route request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeAttempt {
+    /// The serve loop's request id.
+    pub request_id: String,
+    /// The upstream attempt number, from 1 (0 unknown).
+    pub upstream_attempt: u16,
+    /// The account's name (never on the wire: only its capacity class is).
+    pub account: String,
+    /// Served on the paid lane.
+    pub paid: bool,
+    /// The model the attempt recorded.
+    pub model: String,
+    /// Its HTTP status.
+    pub status: u16,
+    /// Its duration, in milliseconds.
+    pub duration_ms: u64,
+    /// When it was recorded, in milliseconds.
+    pub recorded_ms: u64,
+    /// Its settlement as the serve loop observed it.
+    pub settlement: crate::inference_outcome::SettlementStatus,
+    /// Its settled micros, when it settled money.
+    pub settled_micros: Option<u64>,
+    /// The account's five-hour and seven-day utilisation before dispatch.
+    pub before: (Option<f64>, Option<f64>),
+    /// The same after the attempt.
+    pub after: (Option<f64>, Option<f64>),
+}
+
+/// The request-scoped context of one native-route request, carried into the
+/// serve loop as a request extension.
+#[derive(Debug)]
+pub struct NativeRouteContext {
+    ledger: StripLedger,
+    base: ControlsReceipt,
+    before: HashMap<String, (Option<f64>, Option<f64>)>,
+    attempts: Mutex<Vec<NativeAttempt>>,
+    recorded: tokio::sync::Notify,
+}
+
+impl NativeRouteContext {
+    /// A context whose pre-dispatch receipt is `base` and whose accounts'
+    /// utilisation before dispatch is `before`.
+    pub fn new(base: ControlsReceipt, before: HashMap<String, (Option<f64>, Option<f64>)>) -> Self {
+        Self {
+            ledger: StripLedger::new(),
+            base,
+            before,
+            attempts: Mutex::new(Vec::new()),
+            recorded: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// The strip ledger the serve loop writes.
+    pub fn ledger(&self) -> &StripLedger {
+        &self.ledger
+    }
+
+    /// The receipt: the pre-dispatch decisions plus every strip the serve
+    /// loop recorded.
+    pub fn receipt(&self) -> ControlsReceipt {
+        let mut receipt = self.base.clone();
+        let mut stripped = receipt.stripped.clone().into_inner();
+        for entry in self.ledger.stripped_controls() {
+            if !stripped.contains(&entry) && stripped.len() < CONTROLS_MAX {
+                stripped.push(entry);
+            }
+        }
+        receipt.stripped = BoundedVec::new(stripped).unwrap_or_default();
+        receipt
+    }
+
+    /// Record one attempt row the serve loop wrote; `after` is the account's
+    /// utilisation once the attempt's response was read.
+    pub fn observe(&self, log: &crate::state::RequestLog, after: (Option<f64>, Option<f64>)) {
+        let lineage = log.lineage.clone().unwrap_or_default();
+        let attempt = NativeAttempt {
+            request_id: lineage.request_id.clone(),
+            upstream_attempt: lineage.upstream_attempt,
+            account: log.account.clone(),
+            paid: log.paid,
+            model: log.model.clone(),
+            status: log.status,
+            duration_ms: log.duration_ms,
+            recorded_ms: log.ts_ms,
+            settlement: lineage.settlement,
+            settled_micros: lineage.settled_cost_micros,
+            before: self
+                .before
+                .get(&log.account)
+                .copied()
+                .unwrap_or((None, None)),
+            after,
+        };
+        self.attempts.lock().push(attempt);
+        self.recorded.notify_one();
+    }
+
+    /// The attempts recorded so far, waiting up to `wait` for the serving
+    /// (2xx) attempt.
+    pub async fn attempts_after(&self, wait: Duration) -> Vec<NativeAttempt> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            {
+                let attempts = self.attempts.lock();
+                if attempts
+                    .iter()
+                    .any(|attempt| (200..300).contains(&attempt.status))
+                {
+                    return attempts.clone();
+                }
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return self.attempts.lock().clone();
+            }
+            let _ = tokio::time::timeout(deadline - now, self.recorded.notified()).await;
+        }
+    }
+}
+
+/// Parts per million of a utilisation fraction in `[0, 1]`.
+fn ppm(fraction: f64) -> Option<u32> {
+    if !fraction.is_finite() {
+        return None;
+    }
+    let scaled = (fraction.clamp(0.0, 1.0) * 1_000_000.0).round();
+    // In [0, 1e6] after the clamp, so the cast cannot truncate.
+    Some(scaled as u32)
+}
+
+/// The cost basis of one attempt: a paid attempt's money is its settled
+/// micros (on the fact); a subscription attempt reports the window
+/// utilisation it moved, and its allocated fee as unknown, because the edge
+/// does not compute the subscription allocation (Throttle's economics does,
+/// platform-side).
+pub fn cost_basis(attempt: &NativeAttempt) -> AttemptCostBasis {
+    if attempt.paid {
+        return AttemptCostBasis {
+            basis: CostBasisKind::Paid,
+            allocated_fee: None,
+            quota_movement: BoundedVec::empty(),
+        };
+    }
+    let mut movement = Vec::new();
+    for (window, before, after) in [
+        (QuotaWindow::FiveHour, attempt.before.0, attempt.after.0),
+        (QuotaWindow::SevenDay, attempt.before.1, attempt.after.1),
+    ] {
+        if let (Some(before), Some(after)) = (before.and_then(ppm), after.and_then(ppm)) {
+            movement.push(QuotaMovement {
+                window,
+                before_ppm: before,
+                after_ppm: after,
+            });
+        }
+    }
+    AttemptCostBasis {
+        basis: CostBasisKind::Subscription,
+        allocated_fee: None,
+        quota_movement: BoundedVec::new(movement).unwrap_or_default(),
+    }
+}
+
+/// One recorded attempt as the port's attempt fact. `serving` is the
+/// decoder's usage for the serving attempt; every other attempt's counters
+/// are unknown.
+pub fn attempt_fact(
+    attempt: &NativeAttempt,
+    number: u32,
+    requested: &ModelRef,
+    serving: Option<&Usage>,
+) -> AttemptFact {
+    use crate::inference_outcome::SettlementStatus as Observed;
+    let served = (200..300).contains(&attempt.status);
+    let settled_micros = match attempt.settlement {
+        Observed::Exact | Observed::Conservative => attempt
+            .settled_micros
+            .and_then(|micros| i64::try_from(micros).ok()),
+        _ => None,
+    };
+    let counters = match (served, serving) {
+        (true, Some(usage)) => NativeCounters {
+            input: usage.input_tokens,
+            cache_read: usage.cache_read_tokens,
+            cache_write: Vec::new(),
+            output: usage.output_tokens,
+            reasoning: usage.reasoning_tokens,
+            reported_total_input: None,
+        },
+        _ => NativeCounters::default(),
+    };
+    AttemptFact {
+        attempt: if attempt.upstream_attempt == 0 {
+            number
+        } else {
+            u32::from(attempt.upstream_attempt)
+        },
+        owner: AttemptOwner::Throttle,
+        served_model: served.then(|| ModelRef {
+            pool: requested.pool.clone(),
+            model: Name::new(&attempt.model).unwrap_or_else(|_| requested.model.clone()),
+            effort: requested.effort.clone(),
+        }),
+        capacity_class: Some(if attempt.paid {
+            CapacityClass::Overflow
+        } else {
+            CapacityClass::Subscription
+        }),
+        terminal_reason: (!served).then(|| format!("http_{}", attempt.status)),
+        started_unix_ms: Some(attempt.recorded_ms.saturating_sub(attempt.duration_ms)),
+        duration_ms: Some(attempt.duration_ms),
+        counters,
+        settled_micros,
+        cost_basis: Some(cost_basis(attempt)),
+    }
+}
+
+/// The outcome of a completed call: the served model and usage the stream
+/// reported, the serve loop's request id, the receipt and every recorded
+/// attempt with its cost basis.
+pub fn outcome(
+    request: &InferenceRequest,
+    decoder: &SseDecoder,
+    context: &NativeRouteContext,
+    attempts: &[NativeAttempt],
+    now_ms: u64,
+) -> InferenceOutcome {
+    let usage = decoder.usage();
+    let facts: Vec<AttemptFact> = attempts
+        .iter()
+        .enumerate()
+        .map(|(index, attempt)| {
+            let number = u32::try_from(index + 1).unwrap_or(u32::MAX);
+            attempt_fact(attempt, number, &request.model, Some(&usage))
+        })
+        .collect();
+    let paid: Vec<&AttemptFact> = facts
+        .iter()
+        .filter(|fact| fact.capacity_class == Some(CapacityClass::Overflow))
+        .collect();
+    let settlement = (!paid.is_empty()).then(|| {
+        let all_settled = paid.iter().all(|fact| fact.settled_micros.is_some());
+        Settlement {
+            micros: if all_settled {
+                Some(paid.iter().filter_map(|fact| fact.settled_micros).sum())
+            } else {
+                None
+            },
+            status: if all_settled {
+                SettlementStatus::Settled
+            } else {
+                SettlementStatus::Pending
+            },
+            as_of_unix_ms: Some(now_ms),
+        }
+    });
+    let receipt = context.receipt();
+    let stripped_betas = receipt
+        .stripped
+        .iter()
+        .filter(|entry| entry.control == Control::Betas)
+        .filter_map(|entry| entry.item.as_ref().map(|item| item.as_str().to_owned()))
+        .collect();
+    let serving = attempts
+        .iter()
+        .rev()
+        .find(|attempt| (200..300).contains(&attempt.status));
+    InferenceOutcome {
+        served_model: decoder.served_model_ref(),
+        usage,
+        request_id: serving
+            .or_else(|| attempts.last())
+            .and_then(|attempt| Id::new(&attempt.request_id).ok()),
+        route: Some(ServedRoute {
+            pool: request.model.pool.as_str().to_owned(),
+            lane: serving.map(|attempt| {
+                if attempt.paid {
+                    "paid".to_owned()
+                } else {
+                    "subscription".to_owned()
+                }
+            }),
+            capacity_class: serving.map(|attempt| {
+                if attempt.paid {
+                    CapacityClass::Overflow
+                } else {
+                    CapacityClass::Subscription
+                }
+            }),
+            attempts: u32::try_from(attempts.len()).unwrap_or(u32::MAX),
+            stripped_betas,
+            reasoning_scope: request.reasoning_scope.clone(),
+            capability_epoch: Some(catalog::served_revision().0),
+        }),
+        cache: None,
+        attempts: facts,
+        settlement,
+        turn_key: request.attribution.turn_key.clone(),
+        controls: receipt,
+    }
+}
+
+/// The pre-dispatch receipt of an admitted request.
+pub fn base_receipt(plan: &Plan) -> ControlsReceipt {
+    ControlsReceipt {
+        forwarded: BoundedVec::new(plan.forwarded.clone()).unwrap_or_default(),
+        refused: BoundedVec::empty(),
+        stripped: BoundedVec::new(plan.stripped.clone()).unwrap_or_default(),
+        reasoning: BoundedVec::new(
+            plan.reasoning
+                .iter()
+                .take(REASONING_DISPOSITIONS_MAX)
+                .cloned()
+                .collect(),
+        )
+        .unwrap_or_default(),
+    }
+}
+
+/// The receipt a refused request's row carries: the refused control, or the
+/// refused open-turn part.
+pub fn refused_receipt(request: &InferenceRequest, refusal: &Refusal) -> ControlsReceipt {
+    let refused = refusal
+        .control
+        .map(|control| {
+            vec![RefusedControl {
+                control,
+                item: None,
+                reason: refusal.refusal,
+            }]
+        })
+        .unwrap_or_default();
+    let reasoning = refusal
+        .part_index
+        .and_then(|index| reasoning_ref_at(request, index))
+        .map(|block_ref| {
+            vec![ReasoningDisposition::Refused {
+                block_ref,
+                reason: refusal.refusal,
+            }]
+        })
+        .unwrap_or_default();
+    ControlsReceipt {
+        forwarded: BoundedVec::empty(),
+        refused: BoundedVec::new(refused).unwrap_or_default(),
+        stripped: BoundedVec::empty(),
+        reasoning: BoundedVec::new(reasoning).unwrap_or_default(),
+    }
+}
+
+fn reasoning_ref_at(request: &InferenceRequest, index: u32) -> Option<Id> {
+    request
+        .messages
+        .iter()
+        .flat_map(|message| message.parts().iter())
+        .nth(usize::try_from(index).ok()?)
+        .and_then(|part| match part {
+            hv_contracts::ports::inference::Part::Reasoning { block_ref, .. } => {
+                Some(block_ref.clone())
+            }
+            _ => None,
+        })
+}
+
+/// Stores each opaque block as the stream reaches it and turns decoder
+/// steps into NDJSON lines.
+struct Emitter {
+    custody: Option<Arc<ReasoningCustody>>,
+    principal: String,
+    session: Option<String>,
+    scope: Option<String>,
+    fallback_model: String,
+    failed: bool,
+}
+
+impl Emitter {
+    fn emit(&mut self, step: Step, served_model: Option<&str>) -> Option<Vec<u8>> {
+        match step {
+            Step::Event(event) => Some(line(&event)),
+            Step::Opaque(bytes) => {
+                // No session: no reference is issued (fail closed). The
+                // readable deltas already reached the client.
+                let session = self.session.clone()?;
+                let custody = self.custody.as_ref()?;
+                let key = CustodyKey {
+                    served_model: served_model
+                        .unwrap_or(self.fallback_model.as_str())
+                        .to_owned(),
+                    engine: Engine::Native,
+                    scope: self.scope.clone().unwrap_or_default(),
+                    principal: self.principal.clone(),
+                    session,
+                };
+                match custody.store(&key, &bytes, crate::state::now_ms_pub()) {
+                    Ok(block_ref) => Some(line(&InferenceEvent::OpaqueReasoning {
+                        bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                        reasoning_scope: self.scope.clone(),
+                        block_ref,
+                    })),
+                    Err(error) => {
+                        tracing::warn!(%error, "reasoning block not taken into custody; no reference issued");
+                        None
+                    }
+                }
+            }
+            Step::Stop => None,
+            Step::Failed { reason, retryable } => {
+                self.failed = true;
+                Some(line(&InferenceEvent::Failed { reason, retryable }))
+            }
+        }
+    }
+}
+
+/// The `200` NDJSON response for a dispatched request: the provider's SSE
+/// stream decoded event by event, then the terminal line.
+pub fn stream_response(
+    upstream: Response,
+    request: InferenceRequest,
+    context: Arc<NativeRouteContext>,
+    custody: Option<Arc<ReasoningCustody>>,
+    principal: String,
+) -> Response {
+    let mut emitter = Emitter {
+        custody,
+        principal,
+        session: request
+            .session
+            .as_ref()
+            .map(|session| session.as_str().to_owned()),
+        scope: request.reasoning_scope.clone(),
+        fallback_model: request.model.model.as_str().to_owned(),
+        failed: false,
+    };
+    let stream = async_stream::stream! {
+        let mut data = upstream.into_body().into_data_stream();
+        let mut decoder = SseDecoder::new(&request.model);
+        while let Some(chunk) = data.next().await {
+            let Ok(chunk) = chunk else { break };
+            for step in decoder.push(&chunk) {
+                let served = decoder.served_model().map(str::to_owned);
+                if let Some(bytes) = emitter.emit(step, served.as_deref()) {
+                    yield Ok::<Bytes, std::convert::Infallible>(Bytes::from(bytes));
+                }
+            }
+        }
+        for step in decoder.finish() {
+            let served = decoder.served_model().map(str::to_owned);
+            if let Some(bytes) = emitter.emit(step, served.as_deref()) {
+                yield Ok(Bytes::from(bytes));
+            }
+        }
+        // Release the serve loop's body so it records the attempt, then wait
+        // for that record (bounded).
+        drop(data);
+        if !emitter.failed {
+            let terminal = if decoder.stopped() {
+                let attempts = context.attempts_after(ATTEMPT_RECORD_WAIT).await;
+                InferenceEvent::Completed(outcome(
+                    &request,
+                    &decoder,
+                    &context,
+                    &attempts,
+                    crate::state::now_ms_pub(),
+                ))
+            } else {
+                InferenceEvent::Interrupted
+            };
+            yield Ok(Bytes::from(line(&terminal)));
+        }
+    };
+    let mut response = Response::new(Body::from_stream(stream));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static(EVENT_STREAM_MEDIA_TYPE),
+    );
+    response
+}
+
+/// A dispatched request whose serve loop answered something other than a
+/// stream or a capacity refusal: one `Failed` line.
+pub fn failed_response(status: StatusCode) -> Response {
+    let event = InferenceEvent::Failed {
+        reason: format!("upstream_status_{}", status.as_u16()),
+        retryable: status.is_server_error(),
+    };
+    let mut response = Response::new(Body::from(line(&event)));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static(EVENT_STREAM_MEDIA_TYPE),
+    );
+    response
+}
+
+/// The doctor row `inference.native-route`: whether the route is on and
+/// where its socket is.
+pub fn doctor_verdict(settings: &crate::config::InferenceConfig) -> (bool, String) {
+    if !settings.native_route {
+        return (
+            true,
+            "native route off (inference.native_route = false); hv.inference/1 is not served"
+                .to_owned(),
+        );
+    }
+    let socket = settings.socket_path.as_ref().map_or_else(
+        || "the composition root's default ($HYPER_HOME/run/hv-inferenced.sock)".to_owned(),
+        |path| path.display().to_string(),
+    );
+    (
+        true,
+        format!(
+            "native route on; socket {socket}; reasoning custody retention {} s, {} bytes, {} blocks",
+            settings.reasoning_block_retention_secs,
+            settings.reasoning_block_max_bytes,
+            settings.reasoning_blocks_max_count
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inference_outcome::SettlementStatus as Observed;
+
+    fn attempt(paid: bool, status: u16) -> NativeAttempt {
+        NativeAttempt {
+            request_id: "0b9d1c2e-5a6f-4c3d-9e8f-001122334455".to_owned(),
+            upstream_attempt: 1,
+            account: "acct-1".to_owned(),
+            paid,
+            model: "claude-sonnet-4-6".to_owned(),
+            status,
+            duration_ms: 40,
+            recorded_ms: 1_000,
+            settlement: Observed::Included,
+            settled_micros: None,
+            before: (Some(0.10), None),
+            after: (Some(0.12), None),
+        }
+    }
+
+    fn requested() -> ModelRef {
+        ModelRef {
+            pool: Name::new("claude").unwrap(),
+            model: Name::new("claude-sonnet-4-6").unwrap(),
+            effort: None,
+        }
+    }
+
+    #[test]
+    fn native_inference_refusal_rows_are_one_status_per_code() {
+        let mut codes = std::collections::BTreeSet::new();
+        for site in REFUSALS {
+            assert!(codes.insert(site.code), "{} listed twice", site.code);
+            assert_ne!(site.status, 429, "a capacity refusal is not a row");
+        }
+        for refusal in [
+            InferenceRefusal::ReasoningRouteUnavailable,
+            InferenceRefusal::ReasoningBlockUnavailable,
+            InferenceRefusal::ControlUnsupportedByModel,
+            InferenceRefusal::ControlUnsupportedByRoute,
+            InferenceRefusal::FamilyOptionsInvalid,
+        ] {
+            assert_eq!(NativeRefusal::Inference(refusal).site().status, 422);
+        }
+        for refusal in [
+            NativeRefusal::SocketOnly,
+            NativeRefusal::UnknownPath,
+            NativeRefusal::PeerNotAdmitted,
+            NativeRefusal::CredentialPresented,
+            NativeRefusal::MediaTypeRequired,
+            NativeRefusal::RequestInvalid,
+            NativeRefusal::RequestTooLarge,
+            NativeRefusal::Disabled,
+        ] {
+            assert_ne!(refusal.site().status, 500, "{refusal:?} is not registered");
+        }
+    }
+
+    #[test]
+    fn native_inference_refusal_body_carries_the_typed_error() {
+        let body = refusal_body(
+            NativeRefusal::Inference(InferenceRefusal::ReasoningBlockUnavailable),
+            None,
+            Some(4),
+            "a reasoning block of the open turn cannot be replayed",
+        );
+        // The body is the port's error itself: the client decodes it as one.
+        let error: InferenceError = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            error,
+            InferenceError::Refused {
+                refusal: InferenceRefusal::ReasoningBlockUnavailable,
+                control: None,
+                part_index: Some(4),
+            }
+        );
+        let credential: InferenceError = serde_json::from_slice(&refusal_body(
+            NativeRefusal::CredentialPresented,
+            None,
+            None,
+            "no credential on this route",
+        ))
+        .unwrap();
+        assert_eq!(
+            credential,
+            InferenceError::NotAdmitted {
+                reason: "native_credential_presented: no credential on this route".to_owned(),
+            }
+        );
+        let off: InferenceError =
+            serde_json::from_slice(&refusal_body(NativeRefusal::Disabled, None, None, "off"))
+                .unwrap();
+        assert_eq!(off, InferenceError::Unreachable);
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RETRY_AFTER, "7".parse().unwrap());
+        let capacity = capacity_response(StatusCode::BAD_GATEWAY, &headers, "5h window full");
+        assert_eq!(capacity.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(capacity.headers()[header::RETRY_AFTER], "7");
+    }
+
+    #[test]
+    fn native_inference_selection_and_credentials_read_only_headers() {
+        let mut headers = HeaderMap::new();
+        assert!(!selects_v1(&headers));
+        headers.insert(header::CONTENT_TYPE, MEDIA_TYPE.parse().unwrap());
+        assert!(selects_v1(&headers));
+        headers.insert(
+            header::CONTENT_TYPE,
+            "application/vnd.hypervibe.inference.v1+json; charset=utf-8"
+                .parse()
+                .unwrap(),
+        );
+        assert!(selects_v1(&headers));
+        headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        assert!(!selects_v1(&headers));
+        assert!(!presents_credential(&headers));
+        for name in ["authorization", "proxy-authorization", "x-api-key"] {
+            let mut with = HeaderMap::new();
+            with.insert(
+                axum::http::HeaderName::from_static(name),
+                "secret".parse().unwrap(),
+            );
+            assert!(presents_credential(&with), "{name}");
+        }
+    }
+
+    #[test]
+    fn native_inference_route_admits_only_anthropic_native_accounts() {
+        assert!(serves_native_route(&Provider::Anthropic));
+        assert!(serves_native_route(&Provider::AnthropicApi));
+        for foreign in [
+            Provider::Kimi,
+            Provider::OpenAI,
+            Provider::OpenRouter,
+            Provider::DeepSeek,
+        ] {
+            assert!(!serves_native_route(&foreign), "{foreign:?}");
+        }
+    }
+
+    #[test]
+    fn native_inference_cost_basis_subscription_reports_quota_movement_and_unknown_fee() {
+        let fact = attempt_fact(&attempt(false, 200), 1, &requested(), None);
+        let basis = fact.cost_basis.unwrap();
+        assert_eq!(basis.basis, CostBasisKind::Subscription);
+        assert_eq!(
+            basis.allocated_fee, None,
+            "not computed at the edge: unknown"
+        );
+        assert_eq!(
+            basis.quota_movement.as_slice(),
+            &[QuotaMovement {
+                window: QuotaWindow::FiveHour,
+                before_ppm: 100_000,
+                after_ppm: 120_000,
+            }]
+        );
+        assert_eq!(fact.capacity_class, Some(CapacityClass::Subscription));
+        assert_eq!(fact.settled_micros, None);
+        // Unmeasured windows are absent, never reported as zero movement.
+        let mut unmeasured = attempt(false, 200);
+        unmeasured.before = (None, None);
+        let basis = cost_basis(&unmeasured);
+        assert!(basis.quota_movement.is_empty());
+    }
+
+    #[test]
+    fn native_inference_cost_basis_paid_reports_settled_micros_and_unpriced_unknown() {
+        let mut settled = attempt(true, 200);
+        settled.settlement = Observed::Exact;
+        settled.settled_micros = Some(1_234);
+        let fact = attempt_fact(&settled, 1, &requested(), None);
+        assert_eq!(fact.settled_micros, Some(1_234));
+        assert_eq!(fact.capacity_class, Some(CapacityClass::Overflow));
+        assert_eq!(fact.cost_basis.unwrap().basis, CostBasisKind::Paid);
+        // An unpriced paid attempt has no settlement: unknown, never 0.
+        let mut unpriced = attempt(true, 200);
+        unpriced.settlement = Observed::Unresolved;
+        unpriced.settled_micros = None;
+        let fact = attempt_fact(&unpriced, 1, &requested(), None);
+        assert_eq!(fact.settled_micros, None);
+        let json = serde_json::to_value(&fact).unwrap();
+        assert!(json["settled_micros"].is_null());
+        assert!(json["cost_basis"]["allocated_fee"].is_null());
+    }
+
+    #[test]
+    fn native_inference_receipt_appends_serve_loop_strips() {
+        let base = ControlsReceipt {
+            forwarded: BoundedVec::new(vec![Control::MaxOutputTokens, Control::Betas]).unwrap(),
+            ..ControlsReceipt::default()
+        };
+        let context = NativeRouteContext::new(base, HashMap::new());
+        crate::strip_ledger::record(
+            Some(context.ledger()),
+            crate::strip_ledger::StripSite::LongContextBeta,
+            Some("context-1m-2025-08-07"),
+        );
+        let receipt = context.receipt();
+        assert_eq!(receipt.forwarded.len(), 2);
+        assert_eq!(receipt.stripped.len(), 1);
+        assert_eq!(receipt.stripped[0].control, Control::Betas);
+    }
+
+    #[tokio::test]
+    async fn native_inference_attempts_wait_for_the_serving_record() {
+        let context = Arc::new(NativeRouteContext::new(
+            ControlsReceipt::default(),
+            HashMap::new(),
+        ));
+        // Nothing recorded: the bounded wait returns empty.
+        let none = context.attempts_after(Duration::from_millis(20)).await;
+        assert!(none.is_empty());
+        let observer = context.clone();
+        let log = crate::state::RequestLog {
+            account: "acct-1".to_owned(),
+            status: 200,
+            ..Default::default()
+        };
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            observer.observe(&log, (None, None));
+        });
+        let seen = context.attempts_after(Duration::from_secs(5)).await;
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].status, 200);
+    }
+
+    #[test]
+    fn native_inference_descriptor_document_pins_the_config_defaults_and_ranges() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/contracts/throttle/settings-registry.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let registry = hv_contracts::settings::Registry::from_json(&text)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        assert_eq!(registry.len(), 6);
+        let defaults = crate::config::InferenceConfig::default();
+        let descriptor = |key: &str| {
+            registry
+                .get(key)
+                .unwrap_or_else(|| panic!("{key} is not in the descriptor document"))
+        };
+        assert_eq!(
+            descriptor("inference.native_route").default,
+            serde_json::json!(defaults.native_route)
+        );
+        assert!(descriptor("inference.socket_path").default.is_null());
+        assert_eq!(
+            descriptor("inference.allowed_peer_uids").default,
+            serde_json::json!(defaults.allowed_peer_uids)
+        );
+        let integer = |key: &str| match &descriptor(key).value_type {
+            hv_contracts::settings::ValueType::Integer { min, max } => (*min, *max),
+            other => panic!("{key} is {other:?}"),
+        };
+        let widen =
+            |(min, max): (u64, u64)| (i64::try_from(min).unwrap(), i64::try_from(max).unwrap());
+        for (key, default, range) in [
+            (
+                "inference.reasoning_block_retention",
+                defaults.reasoning_block_retention_secs,
+                crate::config::InferenceConfig::RETENTION_SECS_RANGE,
+            ),
+            (
+                "inference.reasoning_block_max_bytes",
+                defaults.reasoning_block_max_bytes,
+                crate::config::InferenceConfig::MAX_BYTES_RANGE,
+            ),
+            (
+                "inference.reasoning_blocks_max_count",
+                defaults.reasoning_blocks_max_count,
+                crate::config::InferenceConfig::MAX_COUNT_RANGE,
+            ),
+        ] {
+            assert_eq!(descriptor(key).default, serde_json::json!(default), "{key}");
+            assert_eq!(integer(key), widen(range), "{key}");
+        }
+        // The doctor row reads the same table.
+        let (ok, detail) = doctor_verdict(&defaults);
+        assert!(ok);
+        assert!(detail.contains("604800"), "{detail}");
+    }
+
+    #[test]
+    fn native_inference_principal_is_the_local_person_and_never_a_credential() {
+        let principal = NativePrincipal::local_person(1000);
+        assert_eq!(principal.principal, "local:1000");
+        let reference = principal.credential_ref();
+        assert!(reference.starts_with("sha256:"));
+        assert_eq!(reference.len(), "sha256:".len() + 64);
+        assert_ne!(
+            reference,
+            NativePrincipal::local_person(1001).credential_ref()
+        );
+    }
+}

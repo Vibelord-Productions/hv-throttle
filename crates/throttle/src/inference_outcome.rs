@@ -473,6 +473,9 @@ pub enum RouteReason {
     /// A last-resort reservation fixed the account. A carried dispatch pins
     /// only the model, so it is not `forced`.
     Forced,
+    /// The native route (`hv.inference/1`) refused the request before any
+    /// account was chosen; the row carries the receipt (BEY-7522 wave 1 PR 3).
+    Refused,
     #[default]
     #[serde(other)]
     Unknown,
@@ -491,6 +494,7 @@ impl RouteReason {
             Self::Fallback => "fallback",
             Self::Pinned => "pinned",
             Self::Forced => "forced",
+            Self::Refused => "refused",
         }
     }
 }
@@ -699,6 +703,12 @@ pub struct RequestLineage {
     /// the attempt's own identity and no later attempt settles it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parked: bool,
+    /// The native route's controls receipt (`hv.inference/1`, BEY-7522 wave 1
+    /// PR 3): what Throttle forwarded, refused and stripped of the request's
+    /// controls, and each reasoning part's disposition. Absent on every
+    /// other route and on predecessor rows (read as unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controls: Option<hv_contracts::ports::inference::ControlsReceipt>,
 }
 
 impl RequestLineage {
@@ -1057,6 +1067,7 @@ impl ClientHints {
             settlement: settlement.status,
             settled_cost_micros: settlement.cost_micros,
             parked: settlement.parked,
+            controls: None,
         }
     }
 

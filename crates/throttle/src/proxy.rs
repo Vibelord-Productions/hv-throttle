@@ -1870,6 +1870,12 @@ fn proxy_router(app_state: AppState) -> Router {
         .route("/v1/messages/count_tokens", post(proxy_handler))
         .route("/v1/chat/completions", post(openai_compat_handler))
         .route("/v1/models", get(openai_models_handler))
+        // hv.inference/1 (BEY-7522 wave 1 PR 3): answered only on the native
+        // local socket; on this listener it is `404 native_route_socket_only`.
+        .route(
+            crate::native_inference::NATIVE_ROUTE_PATH,
+            post(native_inference_handler),
+        )
         // The deepseek listener's primary wire (plan D3): chat-completions
         // WITHOUT the `/v1` prefix (dsh POSTs `{baseURL}/chat/completions` —
         // pinned-cli-facts `auth.endpoint`) plus bare model discovery. Both
@@ -2678,6 +2684,12 @@ fn finish_combined_app(
         .route("/v1/messages/count_tokens", post(proxy_handler))
         .route("/v1/chat/completions", post(openai_compat_handler))
         .route("/v1/models", get(openai_models_handler))
+        // hv.inference/1 (BEY-7522 wave 1 PR 3): socket-only, as on the
+        // per-pool listener.
+        .route(
+            crate::native_inference::NATIVE_ROUTE_PATH,
+            post(native_inference_handler),
+        )
         .fallback(proxy_handler);
 
     // Guarded routes: every mutating write + every PII read, gated by the
@@ -4089,7 +4101,24 @@ async fn aggregate_metrics_handler(State(state): State<AppState>) -> Response {
     // Executor policy and engine store-lock signals (Lanes 2.0 D6, TI
     // INT-10/INT-11): process-wide, label-free, atomics only, appended once.
     body.push_str(&crate::executor_policy::render_metrics(true));
+    // Strip receipts (BEY-7522 wave 1 PR 3): process-wide, label-bounded.
+    body.push_str(&crate::strip_ledger::render_metrics(true));
     metrics_response(body)
+}
+
+/// `/status` `request_outcomes` with the process-wide strip receipts beside
+/// the pool's outcome counters (BEY-7522 wave 1 PR 3).
+fn request_outcomes_with_strip_receipts(
+    counters: crate::inference_outcome::OutcomeCounters,
+) -> serde_json::Value {
+    let mut value = serde_json::to_value(counters).unwrap_or_else(|_| json!({}));
+    if let Some(map) = value.as_object_mut() {
+        map.insert(
+            "strip_receipts".to_owned(),
+            crate::strip_ledger::status_json(),
+        );
+    }
+    value
 }
 
 async fn pool_metrics_handler(
@@ -5709,7 +5738,7 @@ fn status_body(
         "pressure": pressure,
         "containment": containment,
         "local_429_reasons": local_429_reasons,
-        "request_outcomes": s.state.request_outcome_counters(),
+        "request_outcomes": request_outcomes_with_strip_receipts(s.state.request_outcome_counters()),
         "budgets": {
             "client_errors_per_hour": s.config.budgets.client_errors_per_hour,
             "upstream_429_rate": s.config.budgets.upstream_429_rate,
@@ -7512,6 +7541,12 @@ struct ServeInput {
     /// copied into each attempt's `TapMeta` and read solely to build the
     /// request-log lineage and the outcome log line.
     hints: crate::inference_outcome::ClientHints,
+    /// The native route's request context (`hv.inference/1`, BEY-7522 wave
+    /// 1 PR 3): `Some` only for the in-process request the native handler
+    /// synthesizes. It restricts the attempt to Anthropic-native accounts,
+    /// skips the operator fallback and the fleet injections, and receives
+    /// every strip. Network callers cannot set the extension it comes from.
+    native: Option<Arc<crate::native_inference::NativeRouteContext>>,
 }
 
 /// Typed, in-process-only client response wire carried through Request
@@ -10067,6 +10102,10 @@ async fn run_pipeline_charged<D: Dialect + Send>(
         .extensions()
         .get::<InProcessClientWire>()
         .map(|marker| marker.0);
+    let native = req
+        .extensions()
+        .get::<Arc<crate::native_inference::NativeRouteContext>>()
+        .cloned();
     // The credential the listener's authentication ACCEPTED, as
     // `sha256:<hex>` (INT-04/INT-09): it keys managed-credential admission,
     // the Lanes grant's credential match and the ingress principal share. A
@@ -10470,6 +10509,7 @@ async fn run_pipeline_charged<D: Dialect + Send>(
         lane_caller,
         credential_ref: presented_credential,
         hints,
+        native,
     };
     dialect.serve(s, input).await
 }
@@ -11559,6 +11599,7 @@ impl Dialect for CodexDialect {
                 lane_caller,
                 credential_ref,
                 hints,
+                native: _,
             } = input;
             // BEY-7181: the `/models` catalog cache answers only after every
             // prologue admission ran, and only the exact scope it was filled
@@ -13383,6 +13424,7 @@ impl Dialect for CodexDialect {
                         forced: route_forced,
                     }
                     .reason(),
+                    native: None,
                 };
                 // Lane bus T3: a complete pre-output refusal of a shaped
                 // attempt (an in-stream `context_length_exceeded` or another
@@ -13810,7 +13852,13 @@ impl Dialect for AnthropicDialect {
                 lane_caller,
                 credential_ref: _,
                 hints,
+                native,
             } = input;
+            // The native route's strip ledger (BEY-7522 wave 1 PR 3): every
+            // strip below is written through `strip_ledger::recorded`, which
+            // also moves the process-wide counters for every other route.
+            let strip_ledger: Option<crate::strip_ledger::StripLedger> =
+                native.as_ref().map(|context| context.ledger().clone());
             let stream_requested = original_value
                 .as_ref()
                 .and_then(|value| value.get("stream"))
@@ -13908,13 +13956,29 @@ impl Dialect for AnthropicDialect {
                 // A client-sent `speed` still passes through untouched.
                 let speed_override =
                     s.state.get_speed_fast_override() && !path.contains("count_tokens");
-                let changed = apply_body_overrides(
-                    &mut val,
-                    s.state.get_model_override().as_deref(),
-                    s.state.get_effort_override().as_deref(),
-                    s.state.get_thinking_override().as_deref(),
-                    speed_override,
-                );
+                // The native route's controls come from the engine's registry
+                // keys, which are the one authority for that traffic: the
+                // fleet's model/effort/thinking/speed injections are skipped,
+                // while the capability strips still run and are receipted.
+                let changed = if native.is_some() {
+                    apply_body_overrides_with(
+                        &mut val,
+                        None,
+                        None,
+                        None,
+                        false,
+                        strip_ledger.as_ref(),
+                    )
+                } else {
+                    apply_body_overrides_with(
+                        &mut val,
+                        s.state.get_model_override().as_deref(),
+                        s.state.get_effort_override().as_deref(),
+                        s.state.get_thinking_override().as_deref(),
+                        speed_override,
+                        strip_ledger.as_ref(),
+                    )
+                };
                 let model = val["model"].as_str().unwrap_or("").to_owned();
                 // Fast is a property of the FINAL body (client-sent or injected,
                 // post-sanitize): it drives the fast beta, the admission family
@@ -13941,8 +14005,18 @@ impl Dialect for AnthropicDialect {
             // `400 The long context beta is not yet available for this subscription`.
             let mut headers = headers;
             if is_simple_model(&model) {
-                strip_beta_header_for_simple_model(&mut headers);
-                strip_long_context_beta(&mut headers);
+                crate::strip_ledger::recorded(
+                    strip_ledger.as_ref(),
+                    crate::strip_ledger::StripSite::SimpleModelBetas,
+                    None,
+                    strip_beta_header_for_simple_model(&mut headers),
+                );
+                crate::strip_ledger::recorded(
+                    strip_ledger.as_ref(),
+                    crate::strip_ledger::StripSite::LongContextBeta,
+                    Some(LONG_CONTEXT_BETA),
+                    strip_long_context_beta(&mut headers),
+                );
             }
             // Fast-mode beta hygiene (D3): a fast body must advertise the
             // fast-mode capability beta (merge — never clobber the header), and
@@ -13951,7 +14025,12 @@ impl Dialect for AnthropicDialect {
             if speed_fast {
                 merge_beta_flag(&mut headers, crate::model_caps::FAST_MODE_BETA);
             } else if !crate::model_caps::model_caps(&model).supports_fast {
-                strip_beta_flag(&mut headers, crate::model_caps::FAST_MODE_BETA);
+                crate::strip_ledger::recorded(
+                    strip_ledger.as_ref(),
+                    crate::strip_ledger::StripSite::FastModeBeta,
+                    Some(crate::model_caps::FAST_MODE_BETA),
+                    strip_beta_flag(&mut headers, crate::model_caps::FAST_MODE_BETA),
+                );
             }
 
             let req_start_ms = now_ms();
@@ -14263,7 +14342,11 @@ impl Dialect for AnthropicDialect {
                     if paid_lane_faulted || saturated.contains(name) || !api_lane_usable(tried) {
                         return None;
                     }
-                    s.config.accounts.iter().find(|a| a.name == name)
+                    s.config.accounts.iter().find(|a| {
+                        a.name == name
+                            && (native.is_none()
+                                || crate::native_inference::serves_native_route(&a.provider))
+                    })
                 };
                 let live_snapshot = s.credentials.read().await.clone();
                 let mut preacquired_slot = None;
@@ -14275,6 +14358,8 @@ impl Dialect for AnthropicDialect {
                             a.name == reservation.account_name
                                 && !tried.contains(&a.name)
                                 && s.state.is_available(&a.name)
+                                && (native.is_none()
+                                    || crate::native_inference::serves_native_route(&a.provider))
                                 && credit_issuer
                                     .as_deref()
                                     .is_none_or(|issuer| a.name == issuer)
@@ -14333,6 +14418,17 @@ impl Dialect for AnthropicDialect {
                         }
                         if let Some(name) = overflow_account_name.as_deref() {
                             excluded.insert(name.to_owned());
+                        }
+                        // hv.inference/1 (BEY-7522 wave 1 PR 3): a native-route
+                        // request is served only by an Anthropic-native
+                        // account; every other account leaves the attempt.
+                        if native.is_some() {
+                            for account in &s.config.accounts {
+                                if !crate::native_inference::serves_native_route(&account.provider)
+                                {
+                                    excluded.insert(account.name.clone());
+                                }
+                            }
                         }
                         // INT-05: an included-only binding never routes to a
                         // usage-billed account; per-attempt billing evidence
@@ -14505,7 +14601,9 @@ impl Dialect for AnthropicDialect {
                         // retries for the model it asked for rather than unknowingly running
                         // on the fallback. There is deliberately NO auto default (policy
                         // change 2026-09-25: silent cross-tier degrade removed).
-                        if !fell_back && !model.is_empty() {
+                        // The native route never serves another model than the
+                        // one its controls were validated for: no fallback.
+                        if !fell_back && !model.is_empty() && native.is_none() {
                             let fallback: Option<String> = resolve_fallback_target(
                                 s.state.get_fallback_model_override(),
                                 s.config.server.fallback_model.as_deref(),
@@ -14516,33 +14614,65 @@ impl Dialect for AnthropicDialect {
                                         serde_json::from_slice::<serde_json::Value>(&body_bytes)
                                     {
                                         warn!(from = %model, to = %fb, "all accounts cooling — falling back to cheaper model");
+                                        crate::strip_ledger::record(
+                                            strip_ledger.as_ref(),
+                                            crate::strip_ledger::StripSite::FallbackRewrite,
+                                            None,
+                                        );
                                         val["model"] = serde_json::Value::String(fb.clone());
                                         // The initial param strip keyed on the ORIGINAL model. Downgrading
                                         // to a simpler model (e.g. Haiku) means its unsupported params must
                                         // be dropped now too — otherwise the fallback request 400s with
                                         // "This model does not support the effort parameter" (and similar).
                                         if is_simple_model(fb.as_str()) {
-                                            strip_unsupported_params_for_simple_model(&mut val);
-                                            strip_beta_header_for_simple_model(&mut headers);
+                                            crate::strip_ledger::recorded(
+                                                strip_ledger.as_ref(),
+                                                crate::strip_ledger::StripSite::SimpleModelParams,
+                                                None,
+                                                strip_unsupported_params_for_simple_model(&mut val),
+                                            );
+                                            crate::strip_ledger::recorded(
+                                                strip_ledger.as_ref(),
+                                                crate::strip_ledger::StripSite::SimpleModelBetas,
+                                                None,
+                                                strip_beta_header_for_simple_model(&mut headers),
+                                            );
                                         }
                                         // throttle chose this fallback model; it cannot prove the target is
                                         // entitled to a 1M window (Haiku has none; Sonnet 1M needs credits
                                         // even on Max). Never advertise the 1M beta on a throttle-rewritten
                                         // model, or the upstream returns the long-context 400.
                                         normalize_model_suffix(&mut val);
-                                        strip_long_context_beta(&mut headers);
+                                        crate::strip_ledger::recorded(
+                                            strip_ledger.as_ref(),
+                                            crate::strip_ledger::StripSite::LongContextBeta,
+                                            Some(LONG_CONTEXT_BETA),
+                                            strip_long_context_beta(&mut headers),
+                                        );
                                         // The capability sanitizer keyed on the ORIGINAL model too:
                                         // re-run it for the fallback target so an illegal
                                         // (model, thinking, effort, speed) combination can never
                                         // ride the rewrite (D2), and drop the fast-mode beta when
                                         // the fallback target does not support fast (D3 — the
                                         // sanitizer already stripped the body-level `speed`).
-                                        crate::model_caps::sanitize_body_for_model(fb, &mut val);
+                                        crate::strip_ledger::recorded(
+                                            strip_ledger.as_ref(),
+                                            crate::strip_ledger::StripSite::CapabilitySanitize,
+                                            None,
+                                            crate::model_caps::sanitize_body_for_model(
+                                                fb, &mut val,
+                                            ),
+                                        );
                                         speed_fast = body_speed_is_fast(&val);
                                         if !crate::model_caps::model_caps(fb).supports_fast {
-                                            strip_beta_flag(
-                                                &mut headers,
-                                                crate::model_caps::FAST_MODE_BETA,
+                                            crate::strip_ledger::recorded(
+                                                strip_ledger.as_ref(),
+                                                crate::strip_ledger::StripSite::FastModeBeta,
+                                                Some(crate::model_caps::FAST_MODE_BETA),
+                                                strip_beta_flag(
+                                                    &mut headers,
+                                                    crate::model_caps::FAST_MODE_BETA,
+                                                ),
                                             );
                                         }
                                         // The dispatch identity MUST track the rewrite:
@@ -15551,6 +15681,7 @@ impl Dialect for AnthropicDialect {
                                 forced: route_forced,
                             }
                             .reason(),
+                            native: native.clone(),
                         };
                         // BEY-7179 (WP-1 step 2; BEY-7044): an event stream
                         // can still fail before it carries any content. For a
@@ -16344,7 +16475,12 @@ impl Dialect for AnthropicDialect {
                                 || text.contains("not yet available for this subscription"));
                         if is_long_ctx {
                             warn!(account = %account_name, "400 long-context beta rejected — stripping 1M beta and retrying");
-                            strip_long_context_beta(&mut headers);
+                            crate::strip_ledger::recorded(
+                                strip_ledger.as_ref(),
+                                crate::strip_ledger::StripSite::LongContextSelfHeal,
+                                Some(LONG_CONTEXT_BETA),
+                                strip_long_context_beta(&mut headers),
+                            );
                             if let Ok(mut val) =
                                 serde_json::from_slice::<serde_json::Value>(&body_bytes)
                             {
@@ -16366,7 +16502,12 @@ impl Dialect for AnthropicDialect {
                             && text.contains("speed")
                         {
                             warn!(account = %account_name, model = %model, "400 rejecting fast mode — stripping speed + fast beta and retrying");
-                            strip_beta_flag(&mut headers, crate::model_caps::FAST_MODE_BETA);
+                            crate::strip_ledger::recorded(
+                                strip_ledger.as_ref(),
+                                crate::strip_ledger::StripSite::SpeedSelfHeal,
+                                Some(crate::model_caps::FAST_MODE_BETA),
+                                strip_beta_flag(&mut headers, crate::model_caps::FAST_MODE_BETA),
+                            );
                             if let Ok(mut val) =
                                 serde_json::from_slice::<serde_json::Value>(&body_bytes)
                             {
@@ -16536,6 +16677,10 @@ pub(crate) struct TapMeta {
     pub hints: crate::inference_outcome::ClientHints,
     /// Why this attempt's account was chosen. Attribution only, as `hints`.
     pub route_reason: crate::inference_outcome::RouteReason,
+    /// The native route's request context (BEY-7522 wave 1 PR 3): the
+    /// completion record stamps its receipt on the row's lineage and reports
+    /// the attempt back to the route. `None` on every other route.
+    pub native: Option<Arc<crate::native_inference::NativeRouteContext>>,
 }
 
 impl TapMeta {
@@ -17033,6 +17178,25 @@ enum FailedBodyEmission<'a> {
 /// as observed, shaped by `emission`: a degraded `Request` copying the paid
 /// lane's settlement when the request is over, or a `Refusal` under the
 /// attempt's own id when the request is going to be retried.
+/// The native route's half of a completion record (BEY-7522 wave 1 PR 3):
+/// the controls receipt rides the row's lineage, and the attempt, with its
+/// account's utilisation after the response, reaches the route for the
+/// outcome's cost basis. A no-op on every other route.
+fn native_record(state: &StateStore, meta: &TapMeta, log: &mut crate::state::RequestLog) {
+    let Some(native) = meta.native.as_ref() else {
+        return;
+    };
+    if let Some(lineage) = log.lineage.as_mut() {
+        lineage.controls = Some(native.receipt());
+    }
+    let after = state.with_rate_limit_info(&log.account, |info| {
+        info.map_or((None, None), |info| {
+            (info.utilization_5h, info.utilization_7d)
+        })
+    });
+    native.observe(log, after);
+}
+
 fn record_failed_body_outcome(
     state: &StateStore,
     telemetry: Option<&TelemetryClient>,
@@ -17061,7 +17225,7 @@ fn record_failed_body_outcome(
             crate::inference_outcome::SettlementObservation::parked(meta.paid)
         }
     };
-    let log = crate::state::RequestLog {
+    let mut log = crate::state::RequestLog {
         ts_ms: meta.req_start_ms,
         timings: Some(meta.timings(usage)),
         parser_kind: Some(meta.parser_kind()),
@@ -17128,6 +17292,7 @@ fn record_failed_body_outcome(
         };
         sink.deliver(fact);
     }
+    native_record(state, meta, &mut log);
     state.record_request(log);
 }
 
@@ -17567,6 +17732,7 @@ async fn tap_usage(
                     served_status,
                 ));
             }
+            native_record(&state, &meta, &mut log);
             state.record_request(log);
             // Scanner completion also runs on body drop, so this releases on
             // normal EOF and client cancellation without leaking capacity.
@@ -17893,7 +18059,7 @@ async fn tap_usage(
             lineage = %meta.lineage_display(),
             "request outcome"
         );
-        let log = RequestLog {
+        let mut log = RequestLog {
             ts_ms: meta.req_start_ms,
             timings: Some(meta.timings(&usage)),
             parser_kind: Some(meta.parser_kind()),
@@ -17964,6 +18130,7 @@ async fn tap_usage(
                 served_status,
             ));
         }
+        native_record(&state, &meta, &mut log);
         state.record_request(log);
         completion_guard.lock().take();
     });
@@ -20922,6 +21089,215 @@ use crate::translate::{
 /// through the passthrough dialect (dsh probes it, and the DeepSeek model
 /// namespace is the provider's to answer, not ours to synthesize); every
 /// other listener returns Claude models in OpenAI format.
+/// `hv.inference/1` (BEY-7522 wave 1 PR 3): the native route's handler.
+///
+/// It answers only a request of an admitted socket connection (the
+/// [`crate::native_inference::NativeConnection`] extension, which a network
+/// caller cannot set), validates it before any upstream byte, renders one
+/// Anthropic Messages body and re-enters this pipeline in-process with the
+/// native route's context: Anthropic-native accounts only, no operator
+/// fallback, no fleet injections, every strip receipted. The listener's own
+/// authentication passes on the in-process request with the credential the
+/// edge already holds; the caller presented none.
+async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Response {
+    use crate::native_inference::{self as native, NativeRefusal};
+    let Some(connection) = req.extensions().get::<native::NativeConnection>().cloned() else {
+        return native::refusal_response(
+            NativeRefusal::SocketOnly,
+            None,
+            None,
+            "hv.inference/1 is served only on the native local socket",
+        );
+    };
+    if !s.config.inference().native_route {
+        return native::refusal_response(
+            NativeRefusal::Disabled,
+            None,
+            None,
+            "inference.native_route = false",
+        );
+    }
+    if native::presents_credential(req.headers()) {
+        return native::refusal_response(
+            NativeRefusal::CredentialPresented,
+            None,
+            None,
+            "no credential is read on this route",
+        );
+    }
+    if !native::selects_v1(req.headers()) {
+        return native::refusal_response(
+            NativeRefusal::MediaTypeRequired,
+            None,
+            None,
+            "content-type application/vnd.hypervibe.inference.v1+json",
+        );
+    }
+    let timing = req
+        .extensions()
+        .get::<crate::request_timing::RequestTiming>()
+        .cloned();
+    let body = match axum::body::to_bytes(req.into_body(), native::REQUEST_MAX_BYTES).await {
+        Ok(body) => body,
+        Err(_) => {
+            return native::refusal_response(
+                NativeRefusal::RequestTooLarge,
+                None,
+                None,
+                "the request body is unreadable or larger than the native route's bound",
+            );
+        }
+    };
+    let request: hv_contracts::ports::inference::InferenceRequest =
+        match serde_json::from_slice(&body) {
+            Ok(request) => request,
+            Err(error) => {
+                return native::refusal_response(
+                    NativeRefusal::RequestInvalid,
+                    None,
+                    None,
+                    &format!("not an InferenceRequest: {error}"),
+                );
+            }
+        };
+    drop(body);
+    let now = now_ms();
+    let principal = connection.principal.clone();
+    let custody = connection.services.custody.clone();
+    let entry = native::catalog::entry(request.model.model.as_str());
+    let env = native::Env {
+        served_revision: native::catalog::served_revision(),
+        native_account: s
+            .config
+            .accounts
+            .iter()
+            .any(|account| native::serves_native_route(&account.provider)),
+        principal: &principal.principal,
+    };
+    let planned = native::plan(&request, &env, &entry, &mut |block_ref, key| {
+        custody
+            .as_ref()
+            .and_then(|custody| custody.lookup(block_ref, key, now))
+    });
+    let plan = match planned {
+        Ok(plan) => plan,
+        Err(refusal) => {
+            record_native_refusal(&s, &request, &refusal, now);
+            return native::refusal_response(
+                NativeRefusal::Inference(refusal.refusal),
+                refusal.control,
+                refusal.part_index,
+                &refusal.detail,
+            );
+        }
+    };
+    let rendered = match native::render(&request, &plan) {
+        Ok(rendered) => rendered,
+        Err(error) => {
+            return native::refusal_response(NativeRefusal::RequestInvalid, None, None, &error.0);
+        }
+    };
+    let before: HashMap<String, (Option<f64>, Option<f64>)> = s
+        .state
+        .rate_limit_snapshot()
+        .into_iter()
+        .map(|(account, info)| (account, (info.utilization_5h, info.utilization_7d)))
+        .collect();
+    let context = Arc::new(native::NativeRouteContext::new(
+        native::base_receipt(&plan),
+        before,
+    ));
+    let mut builder = axum::http::Request::builder()
+        .method("POST")
+        .uri("/v1/messages")
+        .header("content-type", "application/json")
+        .header("anthropic-version", "2023-06-01");
+    if !rendered.betas.is_empty() {
+        builder = builder.header("anthropic-beta", rendered.betas.join(","));
+    }
+    if s.config.server.remote_key.is_some() {
+        if let Some(token) = s.managed_local_tokens.for_pool("claude") {
+            builder = builder.header("x-api-key", token);
+        } else if let Some(key) = s.config.server.remote_key.as_deref() {
+            builder = builder.header("x-api-key", key);
+        }
+    }
+    if let Some(timing) = timing {
+        builder = builder.extension(timing);
+    }
+    let inner = match builder
+        .extension(InProcessCaller {
+            credential_ref: Some(principal.credential_ref()),
+            charge: Arc::new(ParkingMutex::new(None)),
+            precharged_body: 0,
+        })
+        .extension(context.clone())
+        .body(axum::body::Body::from(rendered.body))
+    {
+        Ok(inner) => inner,
+        Err(error) => {
+            return native::refusal_response(
+                NativeRefusal::RequestInvalid,
+                None,
+                None,
+                &error.to_string(),
+            );
+        }
+    };
+    let response = match run_pipeline(s.clone(), inner, AnthropicDialect::CLAUDE).await {
+        Ok(response) => response,
+        Err(error) => error.into_response(),
+    };
+    let status = response.status();
+    // The serve loop's own typed capacity refusal (or the provider's 429),
+    // carried as the port's `Capacity` start error with its Retry-After.
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return native::capacity_response(
+            status,
+            response.headers(),
+            "the pool has no capacity for this call now",
+        );
+    }
+    if !status.is_success() {
+        return native::failed_response(status);
+    }
+    native::stream_response(response, request, context, custody, principal.principal)
+}
+
+/// A refused native-route request's durable row (BEY-7522 wave 1 PR 3):
+/// lineage-bearing, route `refused`, with the receipt. It is a request-log
+/// row only: nothing was dispatched, so no usage fact is delivered for it.
+fn record_native_refusal(
+    s: &AppState,
+    request: &hv_contracts::ports::inference::InferenceRequest,
+    refusal: &crate::native_inference::Refusal,
+    now: u64,
+) {
+    let status = crate::native_inference::NativeRefusal::Inference(refusal.refusal)
+        .site()
+        .status;
+    let model = request.model.model.as_str().to_owned();
+    s.state.record_request(crate::state::RequestLog {
+        ts_ms: now,
+        model: model.clone(),
+        requested_model: model,
+        status,
+        session_id: request
+            .session
+            .as_ref()
+            .map(|session| session.as_str().to_owned())
+            .unwrap_or_default(),
+        lineage: Some(crate::inference_outcome::RequestLineage {
+            version: crate::inference_outcome::REQUEST_LINEAGE_VERSION,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            route: crate::inference_outcome::RouteReason::Refused,
+            controls: Some(crate::native_inference::refused_receipt(request, refusal)),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+}
+
 async fn openai_models_handler(
     State(s): State<AppState>,
     req: Request,
@@ -20936,22 +21312,12 @@ async fn openai_models_handler(
             .collect();
         return Ok(axum::Json(json!({ "object": "list", "data": data })).into_response());
     }
-    Ok(axum::Json(json!({
-        "object": "list",
-        "data": [
-            { "id": "claude-fable-5-1",            "object": "model", "owned_by": "anthropic" },
-            { "id": "claude-fable-5",              "object": "model", "owned_by": "anthropic" },
-            { "id": "claude-mythos-5",             "object": "model", "owned_by": "anthropic" },
-            { "id": "claude-opus-5",               "object": "model", "owned_by": "anthropic" },
-            { "id": "claude-sonnet-5",             "object": "model", "owned_by": "anthropic" },
-            { "id": "claude-opus-4-8",             "object": "model", "owned_by": "anthropic" },
-            { "id": "claude-opus-4-7",             "object": "model", "owned_by": "anthropic" },
-            { "id": "claude-opus-4-6",             "object": "model", "owned_by": "anthropic" },
-            { "id": "claude-sonnet-4-6",           "object": "model", "owned_by": "anthropic" },
-            { "id": "claude-haiku-4-5-20251001",   "object": "model", "owned_by": "anthropic" },
-        ]
-    }))
-    .into_response())
+    // One list with the native catalogue document (BEY-7522 wave 1 PR 3).
+    let data: Vec<serde_json::Value> = crate::native_inference::catalog::CLAUDE_MODELS
+        .iter()
+        .map(|id| json!({ "id": id, "object": "model", "owned_by": "anthropic" }))
+        .collect();
+    Ok(axum::Json(json!({ "object": "list", "data": data })).into_response())
 }
 
 /// Static `/v1/models` catalog for the Anthropic-wire pools whose namespace is
@@ -22509,23 +22875,28 @@ fn strip_unsupported_params_for_simple_model(val: &mut serde_json::Value) -> boo
 /// Strip thinking/effort-related beta flags from the `anthropic-beta` header for
 /// simple models. Mirrors [`strip_unsupported_params_for_simple_model`] on the
 /// header side so a fallback downgrade doesn't leave an incompatible beta flag.
-fn strip_beta_header_for_simple_model(headers: &mut axum::http::HeaderMap) {
+/// Returns true if a flag was removed (BEY-7522: every strip is receipted).
+fn strip_beta_header_for_simple_model(headers: &mut axum::http::HeaderMap) -> bool {
     let Some(beta_val) = headers
         .get("anthropic-beta")
         .and_then(|v| v.to_str().ok().map(|s| s.to_owned()))
     else {
-        return;
+        return false;
     };
-    let filtered: Vec<&str> = beta_val
-        .split(',')
-        .map(|s| s.trim())
+    let flags: Vec<&str> = beta_val.split(',').map(|s| s.trim()).collect();
+    let filtered: Vec<&str> = flags
+        .iter()
+        .copied()
         .filter(|b| !b.contains("thinking") && !b.contains("effort"))
         .collect();
+    // The header is rewritten exactly as before; only the answer is new.
+    let removed = filtered.len() != flags.len();
     if filtered.is_empty() {
         headers.remove("anthropic-beta");
     } else if let Ok(v) = axum::http::HeaderValue::from_str(&filtered.join(",")) {
         headers.insert("anthropic-beta", v);
     }
+    removed
 }
 
 /// The ONE body-override applier for the Anthropic serve loop (D1/D2/D3):
@@ -22537,12 +22908,34 @@ fn strip_beta_header_for_simple_model(headers: &mut axum::http::HeaderMap) {
 /// the thinking injection dropped/downgraded (warn-once per model+resolution).
 /// Returns true when the body changed (the caller re-serializes only then, so
 /// untouched traffic stays byte-identical pass-through).
+#[cfg(test)]
 fn apply_body_overrides(
     val: &mut serde_json::Value,
     model_override: Option<&str>,
     effort_override: Option<&str>,
     thinking_override: Option<&str>,
     speed_fast_override: bool,
+) -> bool {
+    apply_body_overrides_with(
+        val,
+        model_override,
+        effort_override,
+        thinking_override,
+        speed_fast_override,
+        None,
+    )
+}
+
+/// [`apply_body_overrides`] with the native route's strip ledger: the two
+/// strips it performs (simple-model params, the capability sanitizer) are
+/// written through `strip_ledger::recorded` (BEY-7522 wave 1 PR 3).
+fn apply_body_overrides_with(
+    val: &mut serde_json::Value,
+    model_override: Option<&str>,
+    effort_override: Option<&str>,
+    thinking_override: Option<&str>,
+    speed_fast_override: bool,
+    strip_ledger: Option<&crate::strip_ledger::StripLedger>,
 ) -> bool {
     // A valid-JSON non-object body (e.g. `[]`) can carry no overrides, and
     // serde_json's `IndexMut` str-indexing PANICS on non-object values — pass
@@ -22599,13 +22992,25 @@ fn apply_body_overrides(
         val["speed"] = serde_json::Value::String("fast".to_owned());
         changed = true;
     }
-    if is_simple_model(&model) && strip_unsupported_params_for_simple_model(val) {
+    if is_simple_model(&model)
+        && crate::strip_ledger::recorded(
+            strip_ledger,
+            crate::strip_ledger::StripSite::SimpleModelParams,
+            None,
+            strip_unsupported_params_for_simple_model(val),
+        )
+    {
         changed = true;
     }
     // Final word (D2): enforce the capability table on the fully-mutated body
     // so CLIENT-SENT illegal combinations are fixed the same way injected ones
     // are prevented.
-    if crate::model_caps::sanitize_body_for_model(&model, val) {
+    if crate::strip_ledger::recorded(
+        strip_ledger,
+        crate::strip_ledger::StripSite::CapabilitySanitize,
+        None,
+        crate::model_caps::sanitize_body_for_model(&model, val),
+    ) {
         changed = true;
     }
     changed
@@ -26610,6 +27015,7 @@ mod tests {
             lane_measure: None,
             hints: Default::default(),
             route_reason: Default::default(),
+            native: None,
         };
         let sink = shared_sink(recorder);
         let forwarded = tap_usage(
@@ -27289,6 +27695,7 @@ mod tests {
             lane_measure: None,
             hints: Default::default(),
             route_reason: Default::default(),
+            native: None,
         };
         let forwarded = tap_usage(
             response,
@@ -27378,6 +27785,7 @@ mod tests {
             lane_measure: None,
             hints: Default::default(),
             route_reason: Default::default(),
+            native: None,
         };
         let usage = quota::StreamUsage {
             input: 100,
@@ -38796,6 +39204,7 @@ event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":
             lane_measure: None,
             hints: Default::default(),
             route_reason: Default::default(),
+            native: None,
         }
     }
 

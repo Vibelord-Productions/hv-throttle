@@ -616,10 +616,14 @@ mod tests {
             count: 1,
             status: SiteStatus::Typed,
         },
+        // Two upstream-evidence comparisons with this text: the Reserved
+        // handoff's, and the native route's (BEY-7522 wave 1 PR 3), which
+        // carries the serve loop's own typed refusal (or the provider's 429)
+        // to the native client as the port's `Capacity` start error.
         RegisteredSite {
             file: "src/proxy.rs",
             line: "if status == StatusCode::TOO_MANY_REQUESTS {",
-            count: 1,
+            count: 2,
             status: SiteStatus::Typed,
         },
         RegisteredSite {
@@ -1421,6 +1425,169 @@ mod tests {
             .chain(crate::lane_bus::roles::REFUSALS)
             .copied()
             .collect()
+    }
+
+    // ------------------------------------------------------------------
+    // Native-route refusals (`hv.inference/1`, BEY-7522 wave 1 PR 3): the
+    // five `InferenceRefusal` rows of the port and the socket's transport
+    // rows, each `(status, code, file)`, one status per code. Every native
+    // emission takes its status from `native_inference::REFUSALS` (the
+    // `NativeRefusal::site` lookup), so this root registry pins the table. A
+    // pool with no capacity is never a row: it keeps the serve loop's own
+    // typed 429 as the port's `Capacity` start error.
+    // ------------------------------------------------------------------
+
+    /// Every native-route refusal `(status, code, file)`, exactly once.
+    const REGISTERED_NATIVE_INFERENCE_REFUSALS: &[(u16, &str, &str)] = &[
+        (
+            422,
+            "reasoning_route_unavailable",
+            "src/native_inference.rs",
+        ),
+        (
+            422,
+            "reasoning_block_unavailable",
+            "src/native_inference.rs",
+        ),
+        (
+            422,
+            "control_unsupported_by_model",
+            "src/native_inference.rs",
+        ),
+        (
+            422,
+            "control_unsupported_by_route",
+            "src/native_inference.rs",
+        ),
+        (422, "family_options_invalid", "src/native_inference.rs"),
+        (404, "native_route_socket_only", "src/native_inference.rs"),
+        (404, "native_route_unknown_path", "src/native_inference.rs"),
+        (403, "native_peer_not_admitted", "src/native_inference.rs"),
+        (
+            400,
+            "native_credential_presented",
+            "src/native_inference.rs",
+        ),
+        (415, "native_media_type_required", "src/native_inference.rs"),
+        (400, "native_request_invalid", "src/native_inference.rs"),
+        (413, "native_request_too_large", "src/native_inference.rs"),
+        (503, "native_route_disabled", "src/native_inference.rs"),
+    ];
+
+    fn native_registry_diff(
+        emitted: &[crate::native_inference::NativeRefusalSite],
+        registered: &[(u16, &str, &str)],
+    ) -> Vec<String> {
+        use std::collections::BTreeSet;
+        let mut problems = Vec::new();
+        let mut codes = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        for site in emitted {
+            if site.status == 429 {
+                problems.push(format!(
+                    "native refusal {} is a 429; capacity rides InferenceError::Capacity",
+                    site.code
+                ));
+            }
+            if !codes.insert(site.code) {
+                problems.push(format!("native refusal {} listed twice", site.code));
+            }
+            seen.insert((site.status, site.code, site.file));
+            if !registered.contains(&(site.status, site.code, site.file)) {
+                problems.push(format!(
+                    "native refusal ({}, {}, {}) is not registered in \
+                     REGISTERED_NATIVE_INFERENCE_REFUSALS (src/refusal_taxonomy.rs)",
+                    site.status, site.code, site.file
+                ));
+            }
+        }
+        for row in registered {
+            if !seen.contains(row) {
+                problems.push(format!(
+                    "registered native refusal {row:?} no longer exists in \
+                     native_inference::REFUSALS — remove its row"
+                ));
+            }
+        }
+        problems
+    }
+
+    #[test]
+    fn native_inference_refusals_are_registered_in_the_root_registry_and_never_429() {
+        let problems = native_registry_diff(
+            crate::native_inference::REFUSALS,
+            REGISTERED_NATIVE_INFERENCE_REFUSALS,
+        );
+        assert!(problems.is_empty(), "{problems:#?}");
+        // The five port rows are all present.
+        for refusal in [
+            "reasoning_route_unavailable",
+            "reasoning_block_unavailable",
+            "control_unsupported_by_model",
+            "control_unsupported_by_route",
+            "family_options_invalid",
+        ] {
+            assert!(
+                REGISTERED_NATIVE_INFERENCE_REFUSALS
+                    .iter()
+                    .any(|(_, code, _)| *code == refusal),
+                "{refusal}"
+            );
+        }
+    }
+
+    /// Prove the detector: an unregistered row, a 429, a changed status, a
+    /// repeated code and a stale row each go red.
+    #[test]
+    fn native_inference_root_registration_sabotage_arms_go_red() {
+        use crate::native_inference::NativeRefusalSite;
+        let union: Vec<NativeRefusalSite> = crate::native_inference::REFUSALS.to_vec();
+        let mut planted = union.clone();
+        planted.push(NativeRefusalSite {
+            status: 409,
+            code: "native_planted",
+            file: "src/native_inference.rs",
+        });
+        let findings = native_registry_diff(&planted, REGISTERED_NATIVE_INFERENCE_REFUSALS);
+        assert!(
+            findings.iter().any(|f| f.contains("native_planted")),
+            "{findings:?}"
+        );
+        let mut capacity = union.clone();
+        capacity.push(NativeRefusalSite {
+            status: 429,
+            code: "native_capacity",
+            file: "src/native_inference.rs",
+        });
+        let findings = native_registry_diff(&capacity, REGISTERED_NATIVE_INFERENCE_REFUSALS);
+        assert!(
+            findings.iter().any(|f| f.contains("is a 429")),
+            "{findings:?}"
+        );
+        let mut changed = union.clone();
+        changed[0].status = 409;
+        let findings = native_registry_diff(&changed, REGISTERED_NATIVE_INFERENCE_REFUSALS);
+        assert!(
+            findings.iter().any(|f| f.contains("not registered")),
+            "{findings:?}"
+        );
+        assert!(
+            findings.iter().any(|f| f.contains("no longer exists")),
+            "{findings:?}"
+        );
+        let mut repeated = union.clone();
+        repeated.push(union[1]);
+        let findings = native_registry_diff(&repeated, REGISTERED_NATIVE_INFERENCE_REFUSALS);
+        assert!(
+            findings.iter().any(|f| f.contains("listed twice")),
+            "{findings:?}"
+        );
+        let stale = &union[1..];
+        let findings = native_registry_diff(stale, REGISTERED_NATIVE_INFERENCE_REFUSALS);
+        assert!(
+            findings.iter().any(|f| f.contains("no longer exists")),
+            "{findings:?}"
+        );
     }
 
     #[test]

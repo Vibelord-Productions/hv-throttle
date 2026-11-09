@@ -126,6 +126,7 @@ use crate::ident::{
     PAGE_MAX_ITEMS, ShortText,
 };
 use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, wire_enum};
+use crate::money::MicroDollars;
 
 /// Largest number of parts in one [`PromptMessage`]. A message is bounded by
 /// its parts: [`LIST_MAX`], the lanes2 small-list bound, holds an assistant
@@ -1442,6 +1443,83 @@ pub struct AttemptFact {
     /// Its settled cost in micros, when known. Each billable attempt
     /// settles once.
     pub settled_micros: Option<i64>,
+    /// What the attempt cost and on what basis: the subscription's allocated
+    /// fee and the window utilisation it consumed for a subscription
+    /// attempt, the paid basis for a paid one (whose money is
+    /// `settled_micros`). An attempt without one reads as unknown, never as
+    /// free (BEY-7522 wave 1 PR 3, additive).
+    #[serde(default)]
+    pub cost_basis: Option<AttemptCostBasis>,
+}
+
+/// Largest number of provider windows one [`AttemptCostBasis`] reports.
+pub const QUOTA_WINDOWS_MAX: usize = 4;
+
+/// The cost basis of one attempt (BEY-7522 wave 1 PR 3). Every member is
+/// unknown when absent, never zero (settings invariant
+/// `usage.unknown_as_zero = false`): a subscription attempt whose allocation
+/// Throttle's economics did not compute has `allocated_fee: null`, and one
+/// whose provider reported no window utilisation has no `quota_movement`.
+///
+/// ```
+/// use hv_contracts::ports::inference::{AttemptCostBasis, CostBasisKind};
+///
+/// let unknown = AttemptCostBasis {
+///     basis: CostBasisKind::Subscription,
+///     allocated_fee: None,
+///     quota_movement: Default::default(),
+/// };
+/// let json = serde_json::to_string(&unknown).unwrap();
+/// assert_eq!(json, r#"{"basis":"subscription","allocated_fee":null,"quota_movement":[]}"#);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttemptCostBasis {
+    /// Which kind of capacity the cost is measured on.
+    pub basis: CostBasisKind,
+    /// The subscription's prepaid allocation attributed to the attempt, as
+    /// Throttle's economics computes it; `None` where it is not computed.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub allocated_fee: Option<MicroDollars>,
+    /// The provider window utilisation the attempt consumed, per window the
+    /// provider reported before and after it.
+    pub quota_movement: BoundedVec<QuotaMovement, QUOTA_WINDOWS_MAX>,
+}
+
+wire_enum! {
+    /// The kind of capacity an attempt's cost is measured on.
+    pub enum CostBasisKind {
+        /// A subscription: a prepaid allocation and window utilisation.
+        Subscription = "subscription",
+        /// Paid capacity: the settled micros.
+        Paid = "paid",
+        /// Throttle cannot say which.
+        Unknown = "unknown",
+    }
+}
+
+/// The utilisation one attempt moved in one provider window, as the
+/// provider reported it before and after the attempt, in parts per million
+/// of the window. A reading that did not move is a measured zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuotaMovement {
+    /// The window.
+    pub window: QuotaWindow,
+    /// Utilisation before the attempt, in parts per million.
+    pub before_ppm: u32,
+    /// Utilisation after the attempt, in parts per million.
+    pub after_ppm: u32,
+}
+
+wire_enum! {
+    /// A provider utilisation window.
+    pub enum QuotaWindow {
+        /// The five-hour window.
+        FiveHour = "five_hour",
+        /// The seven-day window.
+        SevenDay = "seven_day",
+    }
 }
 
 /// Who made an attempt: the contract value `attempt.owner`, plus its

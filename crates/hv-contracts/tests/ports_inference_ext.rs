@@ -339,6 +339,7 @@ fn no_realization_field_in_the_request() {
             duration_ms: Some(2),
             counters: counters(),
             settled_micros: Some(120),
+            cost_basis: None,
         }],
         settlement: Some(Settlement {
             micros: Some(120),

@@ -6,8 +6,9 @@
 //! should reimplement: the pre-exec primitives of a child command (a new
 //! session, the parent-death signal and liveness-descriptor inheritance), the
 //! in-process process-group kill and same-UID process-state hardening
-//! ([`process`]), and the monotonic and wall-clock readings behind a system
-//! clock ([`clock`]).
+//! ([`process`]), the monotonic and wall-clock readings behind a system
+//! clock ([`clock`]), and, on unix, the bind and peer-credential read of a
+//! local stream socket (`local_socket`), which decides no admission.
 //!
 //! OS primitives only. The crate depends on no workspace crate, chooses no
 //! async runtime and carries no policy: it never constructs a child command,
@@ -23,4 +24,6 @@
 //! RC11 boundary constructors in `throttle-base` remain the only ones.
 
 pub mod clock;
+#[cfg(unix)]
+pub mod local_socket;
 pub mod process;

@@ -1,0 +1,308 @@
+//! The native route's local socket (BEY-7522 wave 1 PR 3; operator ruling of
+//! 8 November 20:20 UTC, "all credentials and inference is handled by
+//! throttle, never rocket or lanes"; one-bus design, section 2).
+//!
+//! The composition root binds the socket (`hv_sys::local_socket::bind`: the
+//! `0700` directory and the `0600` socket) and decides who it admits
+//! ([`NativeAdmission`], from the connection's peer credentials). [`serve`]
+//! asks that decision for every accepted connection **before reading any
+//! byte of it**: a refused peer gets one typed `403 native_peer_not_admitted`
+//! response and the connection closes. An admitted connection is served as
+//! HTTP with a [`NativeConnection`] extension on every request, through a
+//! gate that answers only [`NATIVE_ROUTE_PATH`](super::NATIVE_ROUTE_PATH)
+//! (`404 native_route_unknown_path` otherwise) and refuses any credential
+//! header (`400 native_credential_presented`). The other routes of the
+//! listener's app never answer on the socket.
+
+use std::os::fd::{AsRawFd, RawFd};
+use std::sync::Arc;
+
+use axum::extract::Request;
+use axum::middleware::Next;
+use axum::response::Response;
+use axum::Router;
+use tokio::io::AsyncWriteExt as _;
+use tokio_util::sync::CancellationToken;
+
+/// The token that stops [`serve`], re-exported so a composition root names it
+/// without its own edge to the crate that defines it.
+pub use tokio_util::sync::CancellationToken as ShutdownToken;
+
+use super::{
+    accepts_v1, catalog_response, presents_credential, refusal_body, refusal_response,
+    NativeConnection, NativePrincipal, NativeRefusal, NativeServices, CATALOG_PATH,
+    NATIVE_ROUTE_PATH,
+};
+
+/// Who the socket admits. The composition root implements it from the
+/// connection's peer credentials; it decides before any byte is read.
+pub trait NativeAdmission: Send + Sync + 'static {
+    /// The principal of the connected socket `peer` (a borrowed descriptor),
+    /// or why it is refused.
+    fn admit(&self, peer: RawFd) -> Result<NativePrincipal, String>;
+}
+
+/// The gate every request of an admitted connection passes.
+async fn gate(request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    if path != NATIVE_ROUTE_PATH && path != CATALOG_PATH {
+        return refusal_response(
+            NativeRefusal::UnknownPath,
+            None,
+            None,
+            "this socket serves POST /hv.inference/1/infer and GET /hv.inference/1/catalog only",
+        );
+    }
+    if presents_credential(request.headers()) {
+        return refusal_response(
+            NativeRefusal::CredentialPresented,
+            None,
+            None,
+            "no credential is read on this socket; the peer is authenticated by its credentials",
+        );
+    }
+    if path == CATALOG_PATH {
+        if request.method() != axum::http::Method::GET {
+            return refusal_response(
+                NativeRefusal::UnknownPath,
+                None,
+                None,
+                "the catalogue document is read with GET",
+            );
+        }
+        if !accepts_v1(request.headers()) {
+            return refusal_response(
+                NativeRefusal::MediaTypeRequired,
+                None,
+                None,
+                "accept application/vnd.hypervibe.inference.v1+json",
+            );
+        }
+        return catalog_response();
+    }
+    next.run(request).await
+}
+
+/// Answer a refused peer once, without reading from it, and close.
+async fn refuse_peer(mut stream: tokio::net::UnixStream, detail: String) {
+    let refusal = NativeRefusal::PeerNotAdmitted;
+    let body = refusal_body(refusal, None, None, &detail);
+    let status = refusal.status();
+    let head = format!(
+        "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        status.as_u16(),
+        status.canonical_reason().unwrap_or("Forbidden"),
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes()).await;
+    let _ = stream.write_all(&body).await;
+    let _ = stream.shutdown().await;
+}
+
+/// Serve `app`'s native route on `listener` until `shutdown`.
+pub async fn serve(
+    listener: tokio::net::UnixListener,
+    app: Router,
+    admission: Arc<dyn NativeAdmission>,
+    services: Arc<NativeServices>,
+    shutdown: CancellationToken,
+) -> std::io::Result<()> {
+    let gated = app.layer(axum::middleware::from_fn(gate));
+    let mut connections = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => break,
+            Some(joined) = connections.join_next(), if !connections.is_empty() => {
+                if let Err(error) = joined {
+                    tracing::warn!(%error, "native socket connection task failed");
+                }
+            }
+            accepted = listener.accept() => {
+                let stream = match accepted {
+                    Ok((stream, _)) => stream,
+                    Err(error) => {
+                        tracing::warn!(%error, "native socket accept failed");
+                        tokio::select! {
+                            biased;
+                            _ = shutdown.cancelled() => break,
+                            _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+                        }
+                        continue;
+                    }
+                };
+                let principal = match admission.admit(stream.as_raw_fd()) {
+                    Ok(principal) => principal,
+                    Err(detail) => {
+                        tracing::warn!(%detail, "native socket peer refused before any byte was read");
+                        connections.spawn(refuse_peer(stream, detail));
+                        continue;
+                    }
+                };
+                let app = gated.clone().layer(axum::Extension(NativeConnection {
+                    principal,
+                    services: services.clone(),
+                }));
+                let shutdown = shutdown.clone();
+                connections.spawn(async move {
+                    let io = hyper_util::rt::TokioIo::new(stream);
+                    let service = hyper_util::service::TowerToHyperService::new(app);
+                    let builder =
+                        hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+                    let connection = builder.serve_connection(io, service);
+                    tokio::pin!(connection);
+                    tokio::select! {
+                        result = connection.as_mut() => {
+                            if let Err(error) = result {
+                                tracing::debug!(%error, "native socket connection closed");
+                            }
+                        }
+                        _ = shutdown.cancelled() => {
+                            connection.as_mut().graceful_shutdown();
+                            if let Err(error) = connection.await {
+                                tracing::debug!(%error, "native socket connection drain closed");
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+    drop(listener);
+    connections.shutdown().await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt as _;
+
+    struct Fixed(Result<NativePrincipal, String>);
+
+    impl NativeAdmission for Fixed {
+        fn admit(&self, _peer: RawFd) -> Result<NativePrincipal, String> {
+            self.0.clone()
+        }
+    }
+
+    async fn echo_principal(request: Request) -> String {
+        request
+            .extensions()
+            .get::<NativeConnection>()
+            .map(|connection| connection.principal.principal.clone())
+            .unwrap_or_default()
+    }
+
+    async fn exchange(path: &std::path::Path, request: &str) -> String {
+        let mut stream = tokio::net::UnixStream::connect(path).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        stream.read_to_end(&mut out).await.unwrap();
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    async fn start(admission: Fixed) -> (tempfile::TempDir, std::path::PathBuf, CancellationToken) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let app = Router::new()
+            .route(NATIVE_ROUTE_PATH, axum::routing::post(echo_principal))
+            .route(
+                "/v1/messages",
+                axum::routing::post(|| async { "data plane" }),
+            );
+        let shutdown = CancellationToken::new();
+        tokio::spawn(serve(
+            listener,
+            app,
+            Arc::new(admission),
+            Arc::new(NativeServices::default()),
+            shutdown.clone(),
+        ));
+        (dir, path, shutdown)
+    }
+
+    #[tokio::test]
+    async fn native_socket_refuses_a_peer_before_reading_and_closes() {
+        let (_dir, path, shutdown) = start(Fixed(Err("uid 4242 is not admitted".to_owned()))).await;
+        // The client sends nothing: the refusal arrives without a request.
+        let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let mut out = Vec::new();
+        stream.read_to_end(&mut out).await.unwrap();
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{text}");
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or_default();
+        let error: hv_contracts::ports::inference::InferenceError =
+            serde_json::from_str(body).unwrap();
+        assert_eq!(
+            error,
+            hv_contracts::ports::inference::InferenceError::NotAdmitted {
+                reason: "native_peer_not_admitted: uid 4242 is not admitted".to_owned(),
+            }
+        );
+        assert!(text.contains("uid 4242 is not admitted"), "{text}");
+        shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn native_socket_serves_only_its_path_and_carries_the_principal() {
+        let (_dir, path, shutdown) = start(Fixed(Ok(NativePrincipal::local_person(1000)))).await;
+        let answered = exchange(
+            &path,
+            "POST /hv.inference/1/infer HTTP/1.1\r\nhost: hv\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(answered.starts_with("HTTP/1.1 200"), "{answered}");
+        assert!(answered.ends_with("local:1000"), "{answered}");
+        // Another route of the same app never answers on the socket.
+        let other = exchange(
+            &path,
+            "POST /v1/messages HTTP/1.1\r\nhost: hv\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(other.starts_with("HTTP/1.1 404"), "{other}");
+        assert!(other.ends_with("\"unreachable\""), "{other}");
+        assert!(!other.contains("data plane"), "{other}");
+        // The catalogue document, under the media type only.
+        let catalog = exchange(
+            &path,
+            "GET /hv.inference/1/catalog HTTP/1.1\r\nhost: hv\r\naccept: application/vnd.hypervibe.inference.v1+json\r\nconnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(catalog.starts_with("HTTP/1.1 200"), "{catalog}");
+        let body = catalog.split("\r\n\r\n").nth(1).unwrap_or_default();
+        let document: hv_contracts::ports::inference::CatalogDocument =
+            serde_json::from_str(body).unwrap();
+        assert_eq!(document, super::super::catalog::document());
+        let plain = exchange(
+            &path,
+            "GET /hv.inference/1/catalog HTTP/1.1\r\nhost: hv\r\naccept: application/json\r\nconnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(plain.starts_with("HTTP/1.1 415"), "{plain}");
+        shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn native_socket_refuses_a_bearer_header() {
+        let (_dir, path, shutdown) = start(Fixed(Ok(NativePrincipal::local_person(1000)))).await;
+        for header in [
+            "authorization: Bearer x",
+            "x-api-key: x",
+            "proxy-authorization: Basic x",
+        ] {
+            let refused = exchange(
+                &path,
+                &format!(
+                    "POST /hv.inference/1/infer HTTP/1.1\r\nhost: hv\r\n{header}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(refused.starts_with("HTTP/1.1 400"), "{header}: {refused}");
+            assert!(refused.contains("native_credential_presented"), "{refused}");
+            assert!(!refused.contains("local:1000"), "{refused}");
+        }
+        shutdown.cancel();
+    }
+}
