@@ -60,11 +60,12 @@ const DELETE_REQUEST_CLASS_DAY: &str = "DELETE FROM inference.request_class_dail
   WHERE organization_id = $1::text::uuid AND bucket_date = $2::text::date";
 
 /// The bounded read: `$1` organization, `$2`/`$3` the inclusive day range,
-/// `$4` the pin plus one. Text keys order by byte (`COLLATE "C"`), as
+/// `$4` the pin plus one. The day is rendered with `to_char`, so no
+/// DateStyle setting changes its spelling. Text keys order by byte (`COLLATE "C"`), as
 /// SQLite's BINARY does, NULLs last; the deployment orders as a uuid, which
 /// is the byte order of its canonical text.
 pub const READ_REQUEST_CLASS_DAILY: &str = concat!(
-    "SELECT c.bucket_date::text, c.deployment_id::text,
+    "SELECT to_char(c.bucket_date, 'YYYY-MM-DD'), c.deployment_id::text,
        ",
     request_class_read_columns!(),
     "
