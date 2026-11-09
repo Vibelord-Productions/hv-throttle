@@ -258,6 +258,54 @@
         "fast",
         "oracle"
       ]
+    },
+    "mcp.discovery_empty_reason": {
+      "owner": "rocket",
+      "source": "PRD RKT-TL-2 (#928 P1-02)",
+      "values": [
+        "connecting",
+        "failed",
+        "policy_blocked",
+        "empty"
+      ]
+    },
+    "artifact.state": {
+      "owner": "rocket",
+      "source": "PRD RKT-CE-6 (#928 P0-12; hypervibe.rocket follow-up)",
+      "values": [
+        "committed",
+        "unsaved",
+        "missing",
+        "altered"
+      ]
+    },
+    "background.owner_state": {
+      "owner": "rocket",
+      "source": "PRD RKT-RT-14 (#928 P0-03)",
+      "values": [
+        "running",
+        "completed",
+        "stopped",
+        "abandoned",
+        "unknown"
+      ]
+    },
+    "layers": {
+      "owner": "rocket",
+      "source": "PRD RKT-CF-1 (two chains; hypervibe-ecosystem.md §3.2)",
+      "values": [
+        "shipped",
+        "org",
+        "board",
+        "workspace",
+        "user",
+        "device",
+        "repository",
+        "workflow",
+        "plugin",
+        "run",
+        "child"
+      ]
     }
   }
 }
