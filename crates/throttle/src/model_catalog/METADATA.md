@@ -759,14 +759,20 @@ The snapshot `revision` digests `MODEL_CAPS_VERSION` and every entry beside
 the public envelope, so a table or entry change is a new revision. The
 inference catalogue document (`model_catalog::catalog_document`, the
 hv-contracts `CatalogDocument`) carries it as a `CatalogRevision`: the leading
-52 bits of that digest, never 0. Each document model is an enabled row with
-an entry, named by its pool and catalogue id; its other members say only what
-the daemon knows: `efforts` spells the entry's cited levels (empty where the
-ladder is uncited; `hyperthink` is never listed), `context_window` is the
-row's `limits.context`, `output_reserve` is unknown, `aliases` is empty, and
-`admitted` is `true`, since the daemon has no per-client-class model refusal.
+52 bits of that digest, never 0 (0 means no snapshot). It is an opaque content
+revision, compared only for equality, never for order. Each document model is
+an enabled row with an entry, named by its pool and catalogue id; a row the
+daemon cannot dispatch (no credential-backed listener, operator-disabled or
+excluded) is never listed. Its other members say only what the daemon knows:
+`efforts` spells the entry's cited levels (empty where the ladder is uncited;
+`hyperthink` is never listed), `context_window` is the row's `limits.context`,
+`output_reserve` is unknown, `aliases` is empty, and `admitted` is the answer
+dispatch gives: `true` today, since no dispatch site emits
+`client_not_admitted` (a test reads the dispatch sources and holds the two
+equal), and T9's answer later with no schema change.
 A request that sets a control under any other revision is refused with
-`control_unsupported_by_model` (`model_catalog::controls_revision_matches`). The classic `/v1/model-catalog`
+`control_unsupported_by_model` (`model_catalog::controls_revision_matches`): a
+mismatch means validate again, never older or newer. The classic `/v1/model-catalog`
 body does not carry the entries and keeps its members exactly: its OpenCode
 reader rejects the whole document on an unknown row member.
 
