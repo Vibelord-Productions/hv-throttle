@@ -1973,6 +1973,40 @@ struct RawInference {
     reasoning_block_max_bytes: Option<u64>,
     #[serde(default)]
     reasoning_blocks_max_count: Option<u64>,
+    /// `[inference.remote]` (team wave PR 7).
+    #[serde(default)]
+    remote: Option<RawInferenceRemote>,
+    /// `[inference.identity]` (team wave PR 7).
+    #[serde(default)]
+    identity: Option<RawInferenceIdentity>,
+    /// `[inference.client]` (team wave PR 7).
+    #[serde(default)]
+    client: Option<RawInferenceClient>,
+}
+
+/// Raw `[inference.remote]`: the team origin of a `remote-client`
+/// composition. Strict.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceRemote {
+    #[serde(default)]
+    server: Option<String>,
+}
+
+/// Raw `[inference.identity]`: the signer's session lease. Strict.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceIdentity {
+    #[serde(default)]
+    session_lease: Option<u64>,
+}
+
+/// Raw `[inference.client]`: the client journal's retention. Strict.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceClient {
+    #[serde(default)]
+    journal_retention: Option<u64>,
 }
 
 /// Resolve `[inference]` against the descriptor document's ranges
@@ -2006,6 +2040,15 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
             );
         }
     }
+    let remote_server = raw.remote.as_ref().and_then(|remote| remote.server.clone());
+    if let Some(server) = remote_server.as_deref() {
+        if server.is_empty() || server.chars().count() > InferenceConfig::REMOTE_SERVER_MAX_CHARS {
+            bail!(
+                "inference.remote.server must hold 1 to {} characters",
+                InferenceConfig::REMOTE_SERVER_MAX_CHARS
+            );
+        }
+    }
     Ok(InferenceConfig {
         native_route: raw.native_route.unwrap_or(defaults.native_route),
         socket_path: raw.socket_path.clone(),
@@ -2027,6 +2070,23 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
             raw.reasoning_blocks_max_count,
             defaults.reasoning_blocks_max_count,
             InferenceConfig::MAX_COUNT_RANGE,
+        )?,
+        remote_server,
+        session_lease_secs: ranged(
+            "identity.session_lease",
+            raw.identity
+                .as_ref()
+                .and_then(|identity| identity.session_lease),
+            defaults.session_lease_secs,
+            InferenceConfig::SESSION_LEASE_SECS_RANGE,
+        )?,
+        client_journal_retention_secs: ranged(
+            "client.journal_retention",
+            raw.client
+                .as_ref()
+                .and_then(|client| client.journal_retention),
+            defaults.client_journal_retention_secs,
+            InferenceConfig::JOURNAL_RETENTION_SECS_RANGE,
         )?,
     })
 }
@@ -4654,6 +4714,21 @@ pub struct InferenceConfig {
     /// `inference.reasoning_blocks_max_count = 100000`: the most blocks
     /// custody keeps.
     pub reasoning_blocks_max_count: u64,
+    /// `inference.remote.server` (no default; team wave PR 7): the team
+    /// origin `https://<host>` a `remote-client` hv-inferenced forwards
+    /// `hv.inference/1` to and signs for. `hyper setup --join` writes it from
+    /// the invite; unset means the machine is not a team member. The
+    /// composition root refuses a value that is not an `https` origin or
+    /// names a loopback host, at start.
+    pub remote_server: Option<String>,
+    /// `inference.identity.session_lease = 300` (seconds, 30 to 3600): how
+    /// long a session lease the signer hands out may be presented, bounded
+    /// again by the session's own expiry.
+    pub session_lease_secs: u64,
+    /// `inference.client.journal_retention = 604800` (seconds, 168 h; 24 h to
+    /// 720 h): how long a `remote-client` machine keeps its signer audit
+    /// (DM-HVI-SIGN) and client journal (DM-HVI-CLIENT-JOURNAL) rows.
+    pub client_journal_retention_secs: u64,
 }
 
 impl InferenceConfig {
@@ -4665,6 +4740,12 @@ impl InferenceConfig {
     pub const MAX_COUNT_RANGE: (u64, u64) = (1, 10_000_000);
     /// The most uids `inference.allowed_peer_uids` may name.
     pub const ALLOWED_PEER_UIDS_MAX: usize = 64;
+    /// `inference.identity.session_lease`'s range, seconds (30 s to 1 h).
+    pub const SESSION_LEASE_SECS_RANGE: (u64, u64) = (30, 3_600);
+    /// `inference.client.journal_retention`'s range, seconds (24 h to 720 h).
+    pub const JOURNAL_RETENTION_SECS_RANGE: (u64, u64) = (86_400, 2_592_000);
+    /// The most characters `inference.remote.server` may hold.
+    pub const REMOTE_SERVER_MAX_CHARS: usize = 2_048;
 
     /// The custody bounds these settings give.
     pub fn custody_limits(&self) -> crate::reasoning_custody::CustodyLimits {
@@ -4685,6 +4766,9 @@ impl Default for InferenceConfig {
             reasoning_block_retention_secs: 604_800,
             reasoning_block_max_bytes: 268_435_456,
             reasoning_blocks_max_count: 100_000,
+            remote_server: None,
+            session_lease_secs: 300,
+            client_journal_retention_secs: 604_800,
         }
     }
 }
@@ -9130,6 +9214,22 @@ mod tests {
         assert_eq!(limits.retention_ms, 3_600_000);
         assert_eq!(limits.max_bytes, 1_048_576);
         assert_eq!(limits.max_count, 7);
+        // Team wave PR 7: unset means not a team member, and the signer's
+        // lease and the client journal take their descriptor defaults.
+        assert_eq!(inference.remote_server, None);
+        assert_eq!(inference.session_lease_secs, 300);
+        assert_eq!(inference.client_journal_retention_secs, 604_800);
+        let member = "[inference.remote]\nserver = \"https://team.example.test\"\n\
+                      [inference.identity]\nsession_lease = 30\n\
+                      [inference.client]\njournal_retention = 86400\n";
+        let joined =
+            load_config_text(&path, &format!("{base}{member}")).expect("the subtables resolve");
+        assert_eq!(
+            joined.inference().remote_server.as_deref(),
+            Some("https://team.example.test")
+        );
+        assert_eq!(joined.inference().session_lease_secs, 30);
+        assert_eq!(joined.inference().client_journal_retention_secs, 86_400);
 
         for (table, key) in [
             (
@@ -9149,6 +9249,20 @@ mod tests {
                 "socket_path",
             ),
             ("[inference]\nnative_routes = true\n", "native_routes"),
+            (
+                "[inference.identity]\nsession_lease = 29\n",
+                "identity.session_lease",
+            ),
+            (
+                "[inference.identity]\nsession_lease = 3601\n",
+                "identity.session_lease",
+            ),
+            (
+                "[inference.client]\njournal_retention = 86399\n",
+                "client.journal_retention",
+            ),
+            ("[inference.remote]\nserver = \"\"\n", "remote.server"),
+            ("[inference.remote]\nhost = \"x\"\n", "host"),
         ] {
             let error = load_config_text(&path, &format!("{base}{table}"))
                 .expect_err("the loader refuses the value");

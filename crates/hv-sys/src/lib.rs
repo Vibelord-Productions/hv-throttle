@@ -11,8 +11,9 @@
 //! descriptor or a wake descriptor another thread makes readable (an
 //! eventfd on Linux and Android, a pipe pair elsewhere) with the input's
 //! reads ([`poll_wake`]); on unix, the bind and peer-credential read of a
-//! local stream socket ([`local_socket`]), which decides no admission; and the
-//! terminal line-discipline calls a view's claim needs: the modes, a raw copy,
+//! local stream socket ([`local_socket`]), which decides no admission; on
+//! unix, the opened executable of such a socket's peer ([`peer_process`]),
+//! which decides none either; and the terminal line-discipline calls a view's claim needs: the modes, a raw copy,
 //! the window size and a wake the `SIGWINCH` handler makes readable ([`tty`]).
 //! The poll and wake primitives are what the pausable terminal reader's input
 //! is built on (HVQ-145); hv-terminal's `PausableInput` and `InputWake` traits
@@ -26,7 +27,9 @@
 //! [`poll_wake`]; the A25 row in `docs/architecture/decisions.md` and
 //! `docs/architecture/cargo-and-reuse.md` does not name them yet. The same
 //! holds for [`local_socket`] (Throttle, BEY-7522 wave 1 PR 3; the one-bus
-//! local-socket convention), whose A25 amendment Integration carries.
+//! local-socket convention), whose A25 amendment Integration carries, and for
+//! [`peer_process`] (Throttle, team wave PR 7, BEY-7685: decision A48's
+//! binary identification), which the same amendment needs to name.
 //!
 //! OS primitives only. The crate depends on no workspace crate, chooses no
 //! async runtime and carries no policy: it never constructs a child command,
@@ -44,6 +47,8 @@
 pub mod clock;
 #[cfg(unix)]
 pub mod local_socket;
+#[cfg(unix)]
+pub mod peer_process;
 #[cfg(unix)]
 pub mod poll_wake;
 pub mod process;
