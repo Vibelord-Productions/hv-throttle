@@ -76,6 +76,15 @@
 //! `(lane, prompt, revision)` names one revision of one record for the
 //! host's lifetime.
 //!
+//! **The precondition the publisher relies on:** `(lane, prompt, revision,
+//! phase)` never repeats for one `host_id`; a host must persist its
+//! revision floor across restarts (lanes-runtime follow-up). Today the
+//! sequencer keeps the floor in memory only (`LaneSequencer`'s
+//! `revision_floor`), so a host restart opens a re-observed prompt at
+//! revision 1 again; the follow-up persists the floor in the host store and
+//! seeds the sequencer from it at start, with the restart test. Neither a
+//! native generation nor a host epoch joins the key.
+//!
 //! # The publisher contract
 //!
 //! 1. **One row per prompt revision, the closing one included.** A publisher
