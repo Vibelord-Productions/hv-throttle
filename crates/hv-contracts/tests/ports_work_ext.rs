@@ -643,7 +643,7 @@ struct Ledger {
 }
 
 /// The rule a sabotaged ledger drops.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Broken {
     /// It answers for a commission whatever scope asks.
     Scope,
