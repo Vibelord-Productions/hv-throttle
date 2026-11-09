@@ -11,80 +11,76 @@
 //! and an optional diff reference. Copy and option labels say "result"; the
 //! design-system component is DeliveryCard.
 //!
+//! The verdict is Reactor's [`Outcome`] (`pass`, `fail`, `inconclusive`,
+//! `error`), or none: then the card carries the unverified reason, why no
+//! verdict exists. "Not checked" is presentation only, never a wire state
+//! (one-bus design, F8): a client shows a card with no verdict as "not
+//! checked · blocked: <unverified reason>".
+//!
 //! The decision offers exactly two options, `accept` (role approve) and
 //! `reject` (role reject), in that order. Cancel is never an option, and no
 //! fallback accepts: waiting never accepts a result. A pass alone is not an
 //! acceptance, so a client shows an undecided pass as "awaiting
-//! acceptance". A reject carries no text in v1. The engine records the
-//! person's disposition through Work under the decision's operation; Lanes
-//! never writes one.
+//! acceptance". The answer is [`ResultAnswer`]: accept, or reject with a
+//! [`RejectReason`] (a closed category and optional bounded text; the C-10
+//! disposition words). The engine records the person's disposition through
+//! Work under the decision's operation; Lanes never writes one.
 
 use serde::{Deserialize, Serialize};
 
 use super::ids::RequestId;
 use super::item::{BodyKind, ContentRef};
 use super::request::{DecisionError, DecisionOption, OptionRole};
+use crate::eval::{Outcome, RejectReason};
 use crate::ident::{
     BoundedVec, Digest, Generation, LIST_MAX, Label, Name, OperationId, Revision, ShortText,
 };
 use crate::model::{WireEnum, wire_enum};
 use crate::ports::checkout::GitObjectId;
 
-wire_enum! {
-    /// The state of a verdict (Hypervibe v1 end-to-end plan, "the verdict
-    /// vocabulary: pass, fail, inconclusive, error, with 'not checked'
-    /// meaning no verdict exists"). Missing evidence is never a pass.
-    pub enum VerdictState {
-        /// The verifier passed the candidate.
-        Pass = "pass",
-        /// The verifier failed it.
-        Fail = "fail",
-        /// The verifier could not decide, for example after a timeout.
-        Inconclusive = "inconclusive",
-        /// The verifier itself failed.
-        Error = "error",
-        /// No verdict exists. The reason says what blocked it.
-        NotChecked = "not_checked",
-    }
-}
-
-/// The verdict on a candidate. A `not_checked` verdict always says what
-/// blocked it: one without a reason is refused when it is built and when it
-/// is decoded.
+/// The verdict on a candidate: Reactor's [`Outcome`], or none. With none,
+/// the unverified reason says why no verdict exists; with an outcome there
+/// is no unverified reason. Both rules are checked when it is built and
+/// when it is decoded. Missing evidence is never a pass.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "VerdictSummaryWire")]
 pub struct VerdictSummary {
-    /// The verdict.
-    pub state: VerdictState,
-    /// Why, in one line. Required for `not_checked`.
-    pub reason: Option<ShortText>,
+    /// The verdict; `None` when no verdict exists.
+    pub outcome: Option<Outcome>,
+    /// Why no verdict exists, in one line. Required exactly when `outcome`
+    /// is `None`.
+    pub unverified_reason: Option<ShortText>,
     /// The digest of the verdict record, once Work holds one.
     pub verdict_ref: Option<Digest>,
 }
 
 impl VerdictSummary {
-    /// The verdict `state`, with its reason and record. Refuses a
-    /// `not_checked` verdict without a reason.
-    pub fn new(
-        state: VerdictState,
-        reason: Option<ShortText>,
-        verdict_ref: Option<Digest>,
-    ) -> Result<VerdictSummary, ResultError> {
-        let summary = VerdictSummary {
-            state,
-            reason,
+    /// The verdict `outcome` with its record.
+    pub fn verified(outcome: Outcome, verdict_ref: Option<Digest>) -> VerdictSummary {
+        VerdictSummary {
+            outcome: Some(outcome),
+            unverified_reason: None,
             verdict_ref,
-        };
-        summary.check()?;
-        Ok(summary)
+        }
     }
 
-    /// Check the reason rule.
-    pub fn check(&self) -> Result<(), ResultError> {
-        if self.state == VerdictState::NotChecked && self.reason.is_none() {
-            return Err(ResultError::NotCheckedWithoutReason);
+    /// No verdict, for `reason`.
+    pub fn unverified(reason: ShortText) -> VerdictSummary {
+        VerdictSummary {
+            outcome: None,
+            unverified_reason: Some(reason),
+            verdict_ref: None,
         }
-        Ok(())
+    }
+
+    /// Check the reason rule: an unverified reason exactly when there is no
+    /// outcome.
+    pub fn check(&self) -> Result<(), ResultError> {
+        match (self.outcome, &self.unverified_reason) {
+            (None, None) => Err(ResultError::UnverifiedWithoutReason),
+            (Some(outcome), Some(_)) => Err(ResultError::ReasonWithOutcome(outcome)),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -92,9 +88,10 @@ impl VerdictSummary {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VerdictSummaryWire {
-    state: VerdictState,
     #[serde(deserialize_with = "crate::ident::nullable")]
-    reason: Option<ShortText>,
+    outcome: Option<Outcome>,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    unverified_reason: Option<ShortText>,
     #[serde(deserialize_with = "crate::ident::nullable")]
     verdict_ref: Option<Digest>,
 }
@@ -103,7 +100,13 @@ impl TryFrom<VerdictSummaryWire> for VerdictSummary {
     type Error = ResultError;
 
     fn try_from(wire: VerdictSummaryWire) -> Result<VerdictSummary, ResultError> {
-        VerdictSummary::new(wire.state, wire.reason, wire.verdict_ref)
+        let summary = VerdictSummary {
+            outcome: wire.outcome,
+            unverified_reason: wire.unverified_reason,
+            verdict_ref: wire.verdict_ref,
+        };
+        summary.check()?;
+        Ok(summary)
     }
 }
 
@@ -136,9 +139,11 @@ pub struct EvidenceLine {
 /// What a result cost, adjacently tagged (`kind`, `body`): one line of
 /// read-only decision evidence for this result, which Work composes from the
 /// receipts of its attempts. `rocket.app/1` defines no money type and a
-/// client never computes with the line; it shows it. An unmeasured cost is
-/// `unknown` and a client says so: it is never written or shown as zero
-/// (design system `vocabulary.md`, "Unknown").
+/// client never computes with the line; it shows it. While the usage is not
+/// settled yet the cost is `pending` (Throttle's team spec, #205 section
+/// 4.9), and a client shows "cost pending", never zero and never unknown. An
+/// unmeasured cost is `unknown` and a client says so: it is never written or
+/// shown as zero (design system `vocabulary.md`, "Unknown").
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -152,6 +157,8 @@ pub enum ResultCost {
         /// The line, as Work states it.
         line: Label,
     },
+    /// Measured, but the usage is not settled yet.
+    Pending {},
     /// Not measured.
     Unknown {},
 }
@@ -252,10 +259,10 @@ impl TryFrom<ResultRequestWire> for ResultRequest {
 }
 
 wire_enum! {
-    /// An answer to a result, the [`super::item::ApprovalDecision`]
-    /// pattern: each is an option of the decision, and its wire spelling is
-    /// the option's id. Cancel (Esc) is a local dismiss that leaves the
-    /// request open, never an option. A reject carries no text in v1.
+    /// The options of a result, the [`super::item::ApprovalDecision`]
+    /// pattern: each wire spelling is the option's id. Cancel (Esc) is a
+    /// local dismiss that leaves the request open, never an option. The
+    /// answer itself is a [`ResultAnswer`].
     pub enum ResultDecision {
         /// Accept the result.
         Accept = "accept",
@@ -281,6 +288,44 @@ impl ResultDecision {
     }
 }
 
+/// An answer to a result (C-10 disposition words), adjacently tagged
+/// (`kind`, `body`): accept, or reject with its reason. Accept maps to the
+/// disposition `accepted` and reject to `rejected`; the engine records it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "body",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum ResultAnswer {
+    /// Accept the result.
+    Accept {},
+    /// Reject it, with the reason.
+    Reject {
+        /// The closed category and the optional text.
+        reason: RejectReason,
+    },
+}
+
+impl ResultAnswer {
+    /// The option this answer picks: `accept` or `reject`.
+    pub fn decision(&self) -> ResultDecision {
+        match self {
+            ResultAnswer::Accept {} => ResultDecision::Accept,
+            ResultAnswer::Reject { .. } => ResultDecision::Reject,
+        }
+    }
+
+    /// The reason, for a reject.
+    pub fn reason(&self) -> Option<&RejectReason> {
+        match self {
+            ResultAnswer::Accept {} => None,
+            ResultAnswer::Reject { reason } => Some(reason),
+        }
+    }
+}
+
 /// A Result card, as an item: the item form of a `work/result` request.
 /// With the item's `thread`, `turn` and `id`, the request's `operation_id`,
 /// `revision` and `generation` form the decision identity Lanes shows for
@@ -301,16 +346,19 @@ pub struct ResultCard {
     pub result: Box<ResultRequest>,
     /// The committed answer, once there is one.
     #[serde(deserialize_with = "crate::ident::nullable")]
-    pub decision: Option<ResultDecision>,
+    pub decision: Option<ResultAnswer>,
 }
 
 /// Why a result's card is refused. Decoding reports it as
 /// `DecodeError::Invalid` at the value's pointer.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ResultError {
-    /// A `not_checked` verdict without the reason that blocked it.
-    #[error("a `not_checked` verdict needs the reason that blocked it")]
-    NotCheckedWithoutReason,
+    /// No verdict and no unverified reason.
+    #[error("a card without a verdict needs the unverified reason")]
+    UnverifiedWithoutReason,
+    /// An unverified reason beside a verdict.
+    #[error("a card with the verdict `{0}` has no unverified reason")]
+    ReasonWithOutcome(Outcome),
     /// The diff is not a `diff_ref` reference.
     #[error("the diff of a result is a `diff_ref` reference, not `{0}`")]
     DiffKind(BodyKind),

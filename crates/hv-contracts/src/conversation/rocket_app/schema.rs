@@ -61,7 +61,7 @@ use super::request::{
     ServerRequestPayload, Withdrawal,
 };
 use super::result::{
-    Candidate, EvidenceLine, ResultCard, ResultCost, ResultDecision, ResultRequest, VerdictState,
+    Candidate, EvidenceLine, ResultAnswer, ResultCard, ResultCost, ResultDecision, ResultRequest,
     VerdictSummary,
 };
 use super::rpc::{ErrorData, ErrorResponse, JsonRpcTag, Notification, Request, Response, RpcError};
@@ -77,6 +77,7 @@ use crate::ident::{
     ShortText, TABLE_COLUMNS_MAX, Text, Token,
 };
 use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
+use crate::eval::{Outcome, RejectCategory, RejectReason};
 use crate::ports::checkout::GitObjectId;
 
 pub use crate::ident::{ALPHABET_PAYLOAD_DIGEST, ALPHABET_TEXT, ALPHABET_TOKEN};
@@ -464,7 +465,6 @@ wire_enum_schemas!(
     BackgroundOwnerState,
     DecisionKind,
     OptionRole,
-    VerdictState,
     ResultDecision,
     PageDirection,
     BranchScope,
@@ -721,7 +721,7 @@ impl WireSchema for ResultCard {
             required::<Revision>("revision"),
             required::<Generation>("generation"),
             required::<ResultRequest>("result"),
-            required_nullable::<ResultDecision>("decision"),
+            required_nullable::<ResultAnswer>("decision"),
         ])
     }
 }
@@ -1157,10 +1157,56 @@ impl WireSchema for Candidate {
 impl WireSchema for VerdictSummary {
     fn schema() -> Value {
         object(vec![
-            required::<VerdictState>("state"),
-            required_nullable::<ShortText>("reason"),
+            required_nullable::<Outcome>("outcome"),
+            required_nullable::<ShortText>("unverified_reason"),
             required_nullable::<Digest>("verdict_ref"),
         ])
+    }
+}
+
+/// Reactor's verdict outcome (`hv_contracts::eval::Outcome`), in its wire
+/// order.
+impl WireSchema for Outcome {
+    fn schema() -> Value {
+        let names: Vec<Value> = Outcome::ALL
+            .iter()
+            .map(|outcome| Value::from(outcome.as_str()))
+            .collect();
+        json!({ "type": "string", "enum": names })
+    }
+}
+
+/// The C-10 reject category (`hv_contracts::eval::RejectCategory`), in its
+/// wire order.
+impl WireSchema for RejectCategory {
+    fn schema() -> Value {
+        let names: Vec<Value> = RejectCategory::ALL
+            .iter()
+            .map(|category| Value::from(category.as_str()))
+            .collect();
+        json!({ "type": "string", "enum": names })
+    }
+}
+
+impl WireSchema for RejectReason {
+    fn schema() -> Value {
+        object(vec![
+            required::<RejectCategory>("category"),
+            required_nullable::<ShortText>("text"),
+        ])
+    }
+}
+
+impl WireSchema for ResultAnswer {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![
+                ("accept", empty()),
+                ("reject", object(vec![required::<RejectReason>("reason")])),
+            ],
+        )
     }
 }
 
@@ -1180,6 +1226,7 @@ impl WireSchema for ResultCost {
             "body",
             vec![
                 ("known", object(vec![required::<Label>("line")])),
+                ("pending", empty()),
                 ("unknown", empty()),
             ],
         )
@@ -1229,7 +1276,7 @@ impl WireSchema for AnswerBody {
                         "values",
                     )]),
                 ),
-                ("result", ResultDecision::schema()),
+                ("result", ResultAnswer::schema()),
             ],
         )
     }

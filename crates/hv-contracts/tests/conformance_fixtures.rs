@@ -29,6 +29,7 @@ use common::{
 };
 use hv_contracts::conversation::rocket_app::codec::{decode_document, decode_notification, encode};
 use hv_contracts::conversation::rocket_app::*;
+use hv_contracts::eval::{Outcome, RejectCategory};
 
 /// A stream's events and its expectation.
 type Built = (Vec<Event>, Expectation);
@@ -649,7 +650,7 @@ fn card_of(
     n: u32,
     request: &ServerRequest,
     status: ItemStatus,
-    decision: Option<ResultDecision>,
+    decision: Option<ResultAnswer>,
 ) -> Item {
     let ServerRequestPayload::Result(result) = &request.payload else {
         panic!("{}: not a result request", request.request);
@@ -669,10 +670,12 @@ fn card_of(
 }
 
 /// C10: Result cards (J8). A pass still waits and reads "awaiting
-/// acceptance"; a not-checked result says what blocked it, and another
-/// client's reject commits first; an inconclusive result is withdrawn when
-/// its turn is cancelled, with its cost unknown, never zero. Neither card
-/// without a passing verdict reads as a pass.
+/// acceptance"; a result with no verdict reads not checked and says what
+/// blocked it, its cost is still pending, and another client's reject, with
+/// its reason, commits first; an inconclusive result is withdrawn when its
+/// turn is cancelled, with its cost unknown. Neither a pending nor an
+/// unknown cost reads as zero, and neither card without a passing verdict
+/// reads as a pass.
 fn result_cards() -> Built {
     let cost = || ResultCost::Known {
         line: common::label("$0.42 over 2 attempts"),
@@ -680,18 +683,12 @@ fn result_cards() -> Built {
     let waiting = result_request_of(6, common::pass(), cost());
     let not_checked = result_request_of(
         7,
-        VerdictSummary::new(VerdictState::NotChecked, Some(short("no worker")), None)
-            .expect("verdict"),
-        cost(),
+        VerdictSummary::unverified(short("no worker")),
+        ResultCost::Pending {},
     );
     let inconclusive = result_request_of(
         8,
-        VerdictSummary::new(
-            VerdictState::Inconclusive,
-            Some(short("timed out after 600 s")),
-            Some(common::digest('a')),
-        )
-        .expect("verdict"),
+        VerdictSummary::verified(Outcome::Inconclusive, Some(common::digest('a'))),
         ResultCost::Unknown {},
     );
     let open = card_of(13, &waiting, ItemStatus::AwaitingApproval, None);
@@ -699,7 +696,7 @@ fn result_cards() -> Built {
         14,
         &not_checked,
         ItemStatus::Completed,
-        Some(ResultDecision::Reject),
+        Some(common::reject(RejectCategory::InsufficientEvidence)),
     );
     let withdrawn = card_of(15, &inconclusive, ItemStatus::Interrupted, None);
     let mut stream = Stream::new();
@@ -757,13 +754,19 @@ fn result_cards() -> Built {
             ),
             expect_item(
                 &rejected,
-                &["not checked", "blocked: no worker", "decided: reject"],
+                &[
+                    "not checked",
+                    "blocked: no worker",
+                    "decided: rejected",
+                    "reason: insufficient evidence",
+                    "cost pending",
+                ],
                 &["pass"],
                 false,
             ),
             expect_item(
                 &withdrawn,
-                &["inconclusive", "timed out", "cost unknown"],
+                &["inconclusive", "cost unknown"],
                 &["pass"],
                 false,
             ),

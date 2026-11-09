@@ -210,7 +210,6 @@ fn every_wire_enum_agrees_with_serde_and_its_schema() {
     wire_enum_agrees::<BackgroundOwnerState>();
     wire_enum_agrees::<DecisionKind>();
     wire_enum_agrees::<OptionRole>();
-    wire_enum_agrees::<VerdictState>();
     wire_enum_agrees::<ResultDecision>();
     wire_enum_agrees::<PageDirection>();
     wire_enum_agrees::<BranchScope>();
@@ -545,16 +544,22 @@ fn instances() -> Vec<(String, &'static str, Value)> {
             ));
         }
     }
-    // A Result card whose cost was not measured: `unknown`, never zero.
-    let mut unmeasured = common::server_requests().remove(5);
-    if let ServerRequestPayload::Result(card) = &mut unmeasured.payload {
-        card.cost = ResultCost::Unknown {};
+    // Result cards whose cost is not settled yet (`pending`) or was not
+    // measured (`unknown`): never zero.
+    for (word, cost) in [
+        ("pending", ResultCost::Pending {}),
+        ("unknown", ResultCost::Unknown {}),
+    ] {
+        let mut request = common::server_requests().remove(5);
+        if let ServerRequestPayload::Result(card) = &mut request.payload {
+            card.cost = cost;
+        }
+        out.push((
+            format!("server request with a {word} cost"),
+            "server_request",
+            serde_json::to_value(&request).expect("request"),
+        ));
     }
-    out.push((
-        "server request with an unknown cost".to_owned(),
-        "server_request",
-        serde_json::to_value(&unmeasured).expect("request"),
-    ));
     for request in common::server_requests() {
         out.push((
             format!("server request {}", request.request),
@@ -568,7 +573,12 @@ fn instances() -> Vec<(String, &'static str, Value)> {
             choice: None,
             text: Some(common::short("the codex pool")),
         },
-        AnswerBody::Result(ResultDecision::Reject),
+        AnswerBody::Result(ResultAnswer::Reject {
+            reason: hv_contracts::eval::RejectReason {
+                category: hv_contracts::eval::RejectCategory::Incorrect,
+                text: Some(common::short("the select suite fails on the 7-day window")),
+            },
+        }),
     ] {
         let answer = common::answer(1, body);
         out.push((

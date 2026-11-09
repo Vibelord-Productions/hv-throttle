@@ -1,15 +1,18 @@
 //! The Result card (J8; agreed with Lanes and the Hypervibe coordinator on
 //! 8 November): the `work/result` server request, its `result` item and
 //! its `accept` or `reject` answer round-trip; its bounds hold; and the
-//! decoder and the builders refuse a `not_checked` verdict without a
-//! reason, an option set without `accept` or with `cancel`, a fallback that
-//! accepts, an unknown option id and a diff that is not a `diff_ref`.
+//! decoder and the builders refuse a card without a verdict and without the
+//! unverified reason, an unverified reason beside a verdict, a reject
+//! without its reason category, an option set without `accept` or with
+//! `cancel`, a fallback that accepts, an unknown option id and a diff that
+//! is not a `diff_ref`.
 #![cfg(feature = "conv-rocket-app")]
 
 mod common;
 
 use hv_contracts::conversation::rocket_app::codec::{DecodeError, decode, encode};
 use hv_contracts::conversation::rocket_app::*;
+use hv_contracts::eval::{Outcome, RejectCategory, RejectReason};
 use serde_json::{Value, json};
 
 use common::BODY_MAX;
@@ -49,12 +52,40 @@ fn a_result_request_and_its_answer_round_trip_through_the_codec() {
     let bytes = encode(&message, BODY_MAX).expect("encode");
     assert_eq!(decode(&bytes, BODY_MAX).expect("decode"), message);
 
-    let answer = common::answer(6, AnswerBody::Result(ResultDecision::Reject));
+    let reject = ResultAnswer::Reject {
+        reason: RejectReason {
+            category: RejectCategory::NeedsRevision,
+            text: Some(common::short("keep the 30-day window too")),
+        },
+    };
+    let answer = common::answer(6, AnswerBody::Result(reject.clone()));
     let reply = Message::Response(Response::new(1, ResultBody::WorkResult(answer.clone())));
     let bytes = encode(&reply, BODY_MAX).expect("encode");
     assert_eq!(decode(&bytes, BODY_MAX).expect("decode"), reply);
     let body = serde_json::to_value(&answer.body).expect("body");
-    assert_eq!(body, json!({ "kind": "result", "body": "reject" }));
+    assert_eq!(
+        body,
+        json!({
+            "kind": "result",
+            "body": {
+                "kind": "reject",
+                "body": {
+                    "reason": {
+                        "category": "needs_revision",
+                        "text": "keep the 30-day window too"
+                    }
+                }
+            }
+        })
+    );
+    assert_eq!(reject.decision(), ResultDecision::Reject);
+    assert_eq!(
+        reject.reason().map(|reason| reason.category),
+        Some(RejectCategory::NeedsRevision)
+    );
+    let accept = serde_json::to_value(ResultAnswer::Accept {}).expect("accept");
+    assert_eq!(accept, json!({ "kind": "accept", "body": {} }));
+    assert_eq!(ResultAnswer::Accept {}.decision(), ResultDecision::Accept);
     assert!(DecisionIdentity::of_request(&request).matches(&answer));
 }
 
@@ -130,60 +161,131 @@ fn an_option_set_without_accept_or_with_cancel_is_refused() {
 }
 
 #[test]
-fn a_not_checked_verdict_without_a_reason_is_refused() {
-    assert_eq!(
-        VerdictSummary::new(VerdictState::NotChecked, None, None),
-        Err(ResultError::NotCheckedWithoutReason)
-    );
-    let blocked = VerdictSummary::new(
-        VerdictState::NotChecked,
-        Some(common::short("no worker")),
-        None,
-    )
-    .expect("a reason is enough");
-    assert_eq!(
-        blocked.reason.as_ref().map(|r| r.as_str()),
-        Some("no worker")
-    );
-    // The other states need no reason.
-    for state in [
-        VerdictState::Pass,
-        VerdictState::Fail,
-        VerdictState::Inconclusive,
-        VerdictState::Error,
-    ] {
-        assert!(VerdictSummary::new(state, None, None).is_ok(), "{state}");
+fn a_card_without_a_verdict_needs_its_unverified_reason() {
+    let missing = VerdictSummary {
+        outcome: None,
+        unverified_reason: None,
+        verdict_ref: None,
+    };
+    assert_eq!(missing.check(), Err(ResultError::UnverifiedWithoutReason));
+    let blocked = VerdictSummary::unverified(common::short("no worker"));
+    assert_eq!(blocked.check(), Ok(()));
+    assert_eq!(blocked.outcome, None);
+    // An outcome takes no unverified reason; every outcome is a verdict.
+    for outcome in Outcome::ALL {
+        let verified = VerdictSummary::verified(outcome, None);
+        assert_eq!(verified.check(), Ok(()), "{outcome}");
+        let both = VerdictSummary {
+            unverified_reason: Some(common::short("no worker")),
+            ..verified
+        };
+        assert_eq!(
+            both.check(),
+            Err(ResultError::ReasonWithOutcome(outcome)),
+            "{outcome}"
+        );
     }
 
-    // The decoder refuses it at the verdict.
+    // "Not checked" is presentation only: the wire has no such state.
     let json = common::fixture_json("request work/result");
+    assert!(json.contains(r#""outcome":"pass","unverified_reason":null"#));
     let (pointer, message) = invalid_at(&common::mutate(
         &json,
-        r#""state":"pass""#,
-        r#""state":"not_checked""#,
+        r#""outcome":"pass""#,
+        r#""outcome":"not_checked""#,
+    ));
+    assert!(pointer.ends_with("/outcome"), "{pointer}");
+    assert!(message.contains("not_checked"), "{message}");
+    // The decoder refuses a missing reason and a reason beside a verdict.
+    let (pointer, message) = invalid_at(&common::mutate(
+        &json,
+        r#""outcome":"pass""#,
+        r#""outcome":null"#,
     ));
     assert!(pointer.ends_with("/verdict"), "{pointer}");
     assert!(
-        message.starts_with("a `not_checked` verdict needs the reason"),
+        message.starts_with("a card without a verdict needs the unverified reason"),
         "{message}"
     );
-    let with_reason = common::mutate(
+    let (pointer, message) = invalid_at(&common::mutate(
         &json,
-        r#""state":"pass","reason":null"#,
-        r#""state":"not_checked","reason":"no worker""#,
+        r#""unverified_reason":null"#,
+        r#""unverified_reason":"no worker""#,
+    ));
+    assert!(pointer.ends_with("/verdict"), "{pointer}");
+    assert!(
+        message.starts_with("a card with the verdict `pass` has no unverified reason"),
+        "{message}"
     );
-    assert!(decode(&with_reason, BODY_MAX).is_ok());
+    let unverified = common::mutate(
+        &json,
+        r#""outcome":"pass","unverified_reason":null"#,
+        r#""outcome":null,"unverified_reason":"no worker""#,
+    );
+    assert!(decode(&unverified, BODY_MAX).is_ok());
 
     // A request built directly fails the same check.
     let mut request = result_request();
     let ServerRequestPayload::Result(card) = &mut request.payload else {
         panic!("a result request");
     };
-    card.verdict.state = VerdictState::NotChecked;
+    card.verdict.outcome = None;
     assert_eq!(
         request.check(),
-        Err(DecisionError::Result(ResultError::NotCheckedWithoutReason))
+        Err(DecisionError::Result(ResultError::UnverifiedWithoutReason))
     );
+}
+
+#[test]
+fn a_reject_carries_a_closed_category_and_bounded_text() {
+    let spellings: Vec<&str> = RejectCategory::ALL.iter().map(|c| c.as_str()).collect();
+    assert_eq!(
+        spellings,
+        [
+            "needs_revision",
+            "incorrect",
+            "wrong_target",
+            "insufficient_evidence",
+            "not_needed",
+            "other",
+        ]
+    );
+    for category in RejectCategory::ALL {
+        let value = serde_json::to_value(category).expect("category");
+        assert_eq!(value, json!(category.as_str()));
+        assert_eq!(category.word(), category.as_str().replace('_', " "));
+    }
+    let names: Vec<Value> = RejectCategory::ALL
+        .iter()
+        .map(|category| json!(category.as_str()))
+        .collect();
+    assert_eq!(
+        <RejectCategory as schema::WireSchema>::schema()["enum"],
+        Value::Array(names)
+    );
+    let outcomes: Vec<Value> = Outcome::ALL
+        .iter()
+        .map(|outcome| json!(outcome.as_str()))
+        .collect();
+    assert_eq!(
+        <Outcome as schema::WireSchema>::schema()["enum"],
+        Value::Array(outcomes)
+    );
+    let reason = |body: Value| serde_json::from_value::<RejectReason>(body);
+    assert!(reason(json!({ "category": "other", "text": null })).is_ok());
+    let longest = "t".repeat(TEXT_MAX_BYTES);
+    assert!(reason(json!({ "category": "incorrect", "text": longest })).is_ok());
+    for refused in [
+        json!({ "category": "incorrect" }),
+        json!({ "text": null }),
+        json!({ "category": "incorrect", "text": "" }),
+        json!({ "category": "incorrect", "text": format!("{longest}t") }),
+        json!({ "category": "rework", "text": null }),
+        json!({ "category": "not checked", "text": null }),
+        json!({ "category": "other", "text": null, "note": "more" }),
+    ] {
+        assert!(reason(refused.clone()).is_err(), "{refused}");
+    }
 }
 
 #[test]
@@ -238,10 +340,13 @@ fn an_unknown_option_id_is_refused() {
     let recommended = common::mutate(&json, r#""recommended":null"#, r#""recommended":"accept""#);
     assert!(decode(&recommended, BODY_MAX).is_ok());
     for body in [
-        r#"{"kind":"result","body":"cancel"}"#,
-        r#"{"kind":"result","body":"maybe"}"#,
-        r#"{"kind":"result","body":"allow_once"}"#,
-        r#"{"kind":"result","body":{"decision":"reject","text":"why"}}"#,
+        r#"{"kind":"result","body":{"kind":"cancel","body":{}}}"#,
+        r#"{"kind":"result","body":{"kind":"maybe","body":{}}}"#,
+        r#"{"kind":"result","body":{"kind":"allow_once","body":{}}}"#,
+        r#"{"kind":"result","body":"accept"}"#,
+        r#"{"kind":"result","body":{"kind":"reject","body":{}}}"#,
+        r#"{"kind":"result","body":{"kind":"reject","body":{"reason":{"text":"why"}}}}"#,
+        r#"{"kind":"result","body":{"kind":"accept","body":{"reason":null}}}"#,
     ] {
         assert!(
             serde_json::from_str::<AnswerBody>(body).is_err(),
@@ -249,8 +354,17 @@ fn an_unknown_option_id_is_refused() {
         );
     }
     let accept: AnswerBody =
-        serde_json::from_str(r#"{"kind":"result","body":"accept"}"#).expect("accept");
-    assert_eq!(accept, AnswerBody::Result(ResultDecision::Accept));
+        serde_json::from_str(r#"{"kind":"result","body":{"kind":"accept","body":{}}}"#)
+            .expect("accept");
+    assert_eq!(accept, AnswerBody::Result(ResultAnswer::Accept {}));
+    let other: AnswerBody = serde_json::from_str(
+        r#"{"kind":"result","body":{"kind":"reject","body":{"reason":{"category":"other","text":null}}}}"#,
+    )
+    .expect("reject");
+    assert_eq!(
+        other,
+        AnswerBody::Result(common::reject(RejectCategory::Other))
+    );
 }
 
 #[test]
@@ -281,7 +395,7 @@ fn the_diff_is_a_diff_reference() {
 }
 
 #[test]
-fn an_unknown_cost_stays_unknown_and_is_never_zero() {
+fn a_pending_or_unknown_cost_stays_itself_and_is_never_zero() {
     let unknown = serde_json::to_value(ResultCost::Unknown {}).expect("cost");
     assert_eq!(unknown, json!({ "kind": "unknown", "body": {} }));
     let line = common::label("$0.42 over 2 attempts");
@@ -291,9 +405,32 @@ fn an_unknown_cost_stays_unknown_and_is_never_zero() {
         json!({ "kind": "known", "body": { "line": "$0.42 over 2 attempts" } })
     );
     assert_ne!(ResultCost::Unknown {}, ResultCost::Known { line });
-    // Unknown is a kind of its own: never an empty line, never a number.
+    // Pending (usage not settled yet) round-trips as a kind of its own,
+    // through the codec too, and is neither zero nor unknown.
+    let pending = serde_json::to_value(ResultCost::Pending {}).expect("cost");
+    assert_eq!(pending, json!({ "kind": "pending", "body": {} }));
+    assert_eq!(
+        serde_json::from_value::<ResultCost>(pending).expect("pending"),
+        ResultCost::Pending {}
+    );
+    assert_ne!(ResultCost::Pending {}, ResultCost::Unknown {});
+    let mut request = result_request();
+    if let ServerRequestPayload::Result(card) = &mut request.payload {
+        card.cost = ResultCost::Pending {};
+    }
+    let message = Message::Request(Request::new(1, Params::for_server_request(request)));
+    let bytes = encode(&message, BODY_MAX).expect("encode");
+    assert!(
+        String::from_utf8(bytes.clone())
+            .expect("UTF-8")
+            .contains(r#""cost":{"kind":"pending","body":{}}"#)
+    );
+    assert_eq!(decode(&bytes, BODY_MAX).expect("decode"), message);
+    // Unknown and pending are kinds of their own: never an empty line, never
+    // a number.
     for refused in [
         json!({ "kind": "unknown", "body": { "line": "0" } }),
+        json!({ "kind": "pending", "body": { "line": "$0.00" } }),
         json!({ "kind": "known", "body": {} }),
         json!({ "kind": "known", "body": { "line": "" } }),
         json!({ "kind": "known", "body": { "line": 0 } }),

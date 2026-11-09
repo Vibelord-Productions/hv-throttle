@@ -565,8 +565,8 @@ pub enum AnswerBody {
         /// One value per answered field.
         values: BoundedVec<ElicitationValue, LIST_MAX>,
     },
-    /// A result decision. A reject carries no text in v1.
-    Result(super::result::ResultDecision),
+    /// A result answer: accept, or reject with its reason (C-10).
+    Result(super::result::ResultAnswer),
 }
 
 /// One answered elicitation field.

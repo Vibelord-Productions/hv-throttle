@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 use hv_contracts::conversation::rocket_app::*;
+use hv_contracts::eval::{Outcome, RejectCategory, RejectReason};
 use hv_contracts::ports::checkout::GitObjectId;
 
 /// CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4.
@@ -412,11 +413,21 @@ pub fn result_request(verdict: VerdictSummary) -> ResultRequest {
 
 /// A passing verdict with its record.
 pub fn pass() -> VerdictSummary {
-    VerdictSummary::new(VerdictState::Pass, None, Some(digest('f'))).expect("pass")
+    VerdictSummary::verified(Outcome::Pass, Some(digest('f')))
+}
+
+/// A reject answer with `category` and no text.
+pub fn reject(category: RejectCategory) -> ResultAnswer {
+    ResultAnswer::Reject {
+        reason: RejectReason {
+            category,
+            text: None,
+        },
+    }
 }
 
 /// The Result card item body of server request `n`.
-pub fn result_card(n: u32, decision: Option<ResultDecision>) -> ItemBody {
+pub fn result_card(n: u32, decision: Option<ResultAnswer>) -> ItemBody {
     ItemBody::Result(ResultCard {
         request: request_id(n),
         operation_id: request_op(n),
@@ -1475,7 +1486,7 @@ pub fn responses() -> Vec<(String, Response)> {
             }])
             .expect("values"),
         },
-        AnswerBody::Result(ResultDecision::Accept),
+        AnswerBody::Result(ResultAnswer::Accept {}),
     ];
     let mut results = vec![
         ResultBody::Initialize(InitializeResult {

@@ -468,3 +468,81 @@ pub enum VerdictRefusal {
         detail: String,
     },
 }
+
+/// Why a receiver rejected a candidate: the closed category of the C-10
+/// disposition words (ruled 8 November 2026). The wire spelling is snake
+/// case. "Needs revision" is a rejection that asks for a new commission
+/// revision; the others say why the result is not taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RejectCategory {
+    /// The result needs a revision: a new commission revision, with a new
+    /// id, follows.
+    NeedsRevision,
+    /// The result is wrong or does not work.
+    Incorrect,
+    /// The result answers another target than the one asked for.
+    WrongTarget,
+    /// The evidence does not support taking the result.
+    InsufficientEvidence,
+    /// The result is no longer needed.
+    NotNeeded,
+    /// Another reason; a surface that cannot pick a category sends this.
+    Other,
+}
+
+impl RejectCategory {
+    /// Every category, in wire order.
+    pub const ALL: [RejectCategory; 6] = [
+        RejectCategory::NeedsRevision,
+        RejectCategory::Incorrect,
+        RejectCategory::WrongTarget,
+        RejectCategory::InsufficientEvidence,
+        RejectCategory::NotNeeded,
+        RejectCategory::Other,
+    ];
+
+    /// The wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RejectCategory::NeedsRevision => "needs_revision",
+            RejectCategory::Incorrect => "incorrect",
+            RejectCategory::WrongTarget => "wrong_target",
+            RejectCategory::InsufficientEvidence => "insufficient_evidence",
+            RejectCategory::NotNeeded => "not_needed",
+            RejectCategory::Other => "other",
+        }
+    }
+
+    /// The category as copy reads it: the wire spelling with spaces.
+    pub fn word(self) -> &'static str {
+        match self {
+            RejectCategory::NeedsRevision => "needs revision",
+            RejectCategory::Incorrect => "incorrect",
+            RejectCategory::WrongTarget => "wrong target",
+            RejectCategory::InsufficientEvidence => "insufficient evidence",
+            RejectCategory::NotNeeded => "not needed",
+            RejectCategory::Other => "other",
+        }
+    }
+}
+
+impl fmt::Display for RejectCategory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The bounded reason a rejection carries: a closed category and optional
+/// bounded text (C-10). The receiver's disposition and a Result card's
+/// reject answer carry the same reason. `text` is present as `null` when
+/// absent, as every member of `rocket.app/1` is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RejectReason {
+    /// The category.
+    pub category: RejectCategory,
+    /// More words, when the receiver gave them.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub text: Option<ShortText>,
+}
