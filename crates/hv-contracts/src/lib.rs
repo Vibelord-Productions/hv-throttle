@@ -37,8 +37,10 @@
 //!   executed it and the independent [`eval::Verdict`] bound to the candidate
 //!   digest and the base, with the pure checks that refuse a mismatched
 //!   source revision, a rewritten candidate and a self-verifying producer
-//!   (BEY-7593; Reactor owns them since 8 November 2026), and the bounded
-//!   reason a rejection carries ([`eval::RejectReason`], C-10);
+//!   (BEY-7593; Reactor owns them since 8 November 2026), the bounded
+//!   reason a rejection carries ([`eval::RejectReason`], C-10), and the one
+//!   definition of the receiver's [`eval::Disposition`] (ruling C-10), which
+//!   the service records;
 //! * [`installation`], the installation contracts (HV-INST-01): release set,
 //!   trust policy, installation policy, local installation, bootstrap
 //!   bindings, activation receipt, `doctor/1` and the setup outcome, plus
