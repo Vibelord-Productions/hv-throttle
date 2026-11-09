@@ -1786,7 +1786,11 @@ pub enum InferenceError {
         /// reset the budget. `None` means unknown, never now.
         #[serde(deserialize_with = "crate::ident::nullable")]
         retry_after_ms: Option<u64>,
-        /// Why, for a person.
+        /// Why, for a person. Throttle may put a closed word of its own here,
+        /// such as `settings_revision_missing` on a team pool with no
+        /// applicable settings revision (cause `pool`, scope `team`;
+        /// Integration ruling, 9 November 2026); a detail word is never a
+        /// cause.
         detail: ShortText,
     },
     /// Throttle will not serve the request as asked (`inference_refused`,
