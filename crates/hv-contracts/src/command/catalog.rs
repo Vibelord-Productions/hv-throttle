@@ -2706,10 +2706,10 @@ pub static COMMANDS: &[CommandDescriptor] = &[
     CommandDescriptor {
         id: "command.org.member.invite",
         path: &["org", "member", "invite"],
-        args: &[Arg::positional("org", true, false), Arg::option("principal", "principal", true, false), Arg::option("role", "role", true, false)],
-        cli: "hyper org member invite <org> --principal <principal> --role <role>",
+        args: &[Arg::positional("org", true, false), Arg::option("principal", "principal", true, false), Arg::option("role", "role", true, false), Arg::option("team", "team", false, false)],
+        cli: "hyper org member invite <org> --principal <principal> --role <role> [--team <team>]",
         label: "Org Member Invite",
-        summary: "Invite an exact principal under delegated membership authority.",
+        summary: "Invite an exact principal under delegated membership authority. With --team, the invitation also places the person in that team of the organization; this is the one invite spelling (XC-11), and no team invite verb exists.",
         family: "org",
         effect: "Authority",
         owner: "hv-control.policy",
