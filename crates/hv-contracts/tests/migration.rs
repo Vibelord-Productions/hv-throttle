@@ -1366,8 +1366,8 @@ fn a_migration_digest_reads_crlf_as_lf_in_bare_lowercase_hex() {
         assert_eq!(migration_sha256(text), plain(read_as), "{text:?}");
         assert_eq!(
             migration_sha256(text),
-            migration_sha256(text.replace("\r\n", "\n")),
-            "{text:?}"
+            plain(text.replace("\r\n", "\n").as_str()),
+            "{text:?}: str::replace's normalisation"
         );
     }
     assert_ne!(migration_sha256("a\rb"), migration_sha256("a\nb"));
