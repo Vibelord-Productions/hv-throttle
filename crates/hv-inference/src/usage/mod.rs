@@ -1,0 +1,176 @@
+//! Team usage: the read behind `GET /hv.inference/1/usage/team` (team wave
+//! spec section 4, PR 8; Linear BEY-7686; owner @hypervibe.throttle-runtime).
+//!
+//! The route is read-only. It is authorised by the introspected session's
+//! organization and role ([`scope`]), bounded by the registered window
+//! ([`query`]), and answers the usage document ([`document`]) that
+//! [`assemble`] builds from one snapshot of hv-inference's store and the
+//! economics ledger's fee period ([`allocation`]). The two cost bases are two
+//! members that nothing adds together, and an unknown figure is absent or
+//! `null`, never zero.
+//!
+//! The pieces here are pure: the composition root reads the snapshot (the
+//! store adapters' `team_usage_snapshot`), the economics read and the
+//! introspection answer, and maps a [`UsageRefusal`] to its registered row.
+//!
+//! - `400 usage_window_too_wide` ([`document::WindowTooWide`]): the window
+//!   is wider than `inference.usage.team_window_max`, or would carry more
+//!   request lines than one document holds. The route clamps nothing.
+//! - `400 native_request_invalid`: a malformed query (`NotAdmitted`, the
+//!   native route's request-error body).
+//! - `401`: not a session of the team's organization, one body for an
+//!   unknown team and another organization's (`NotAdmitted`, T7).
+//! - `503`: the store cannot be read, or its watermark is below one already
+//!   served (`Unreachable`; a store inconsistency, never averaged away).
+
+pub mod allocation;
+pub mod assemble;
+pub mod document;
+pub mod query;
+pub mod scope;
+
+pub use assemble::{
+    advance_watermark, assemble, usage_read, BudgetRecord, EconomicsRead, FactRecord,
+    LinesExceeded, QuotaEnds, RequestRecord, UsageSnapshot, WatermarkBackwards, LINES_MAX,
+};
+pub use document::{TeamUsageDocument, WindowTooWide, TEAM_USAGE_PATH, USAGE_WINDOW_TOO_WIDE};
+pub use query::{parse_query, QueryError, UsageQuery};
+pub use scope::{reader_scope, ReaderScope, NOT_A_MEMBER_DETAIL};
+
+use hv_contracts::identity::introspection::LiveSession;
+
+/// `inference.usage.allocation_meter`'s default: the seven-day meter.
+pub const ALLOCATION_METER_DEFAULT: &str = "seven_day";
+
+/// `inference.usage.allocation_meter`'s values.
+pub const ALLOCATION_METERS: [&str; 2] = ["five_hour", "seven_day"];
+
+/// The route's registered settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageLimits {
+    /// `inference.usage.team_window_max`, seconds.
+    pub window_max_seconds: u64,
+    /// `inference.usage.allocation_meter`.
+    pub allocation_meter: String,
+}
+
+impl Default for UsageLimits {
+    fn default() -> Self {
+        Self {
+            window_max_seconds: query::WINDOW_MAX_DEFAULT_SECS,
+            allocation_meter: ALLOCATION_METER_DEFAULT.to_owned(),
+        }
+    }
+}
+
+/// Why the route did not answer a document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UsageRefusal {
+    /// `400 native_request_invalid`, with the detail.
+    Invalid(String),
+    /// `400 usage_window_too_wide`, with the bound.
+    TooWide(WindowTooWide),
+    /// `401`: not a session of that organization.
+    NotAMember,
+    /// `503`: the store's watermark is below one already served.
+    WatermarkBackwards(WatermarkBackwards),
+    /// `503`: the store or the ledger could not be read.
+    Unavailable(String),
+}
+
+impl UsageRefusal {
+    /// The HTTP status.
+    pub fn status(&self) -> u16 {
+        match self {
+            UsageRefusal::Invalid(_) | UsageRefusal::TooWide(_) => 400,
+            UsageRefusal::NotAMember => 401,
+            UsageRefusal::WatermarkBackwards(_) | UsageRefusal::Unavailable(_) => 503,
+        }
+    }
+
+    /// The registered code of the emitting site.
+    pub fn code(&self) -> &'static str {
+        match self {
+            UsageRefusal::Invalid(_) => "native_request_invalid",
+            UsageRefusal::TooWide(_) => USAGE_WINDOW_TOO_WIDE,
+            UsageRefusal::NotAMember => "not_admitted",
+            UsageRefusal::WatermarkBackwards(_) | UsageRefusal::Unavailable(_) => "unreachable",
+        }
+    }
+
+    /// The body: the window bound's typed body, or the port's
+    /// `InferenceError` for every other case. A not-admitted body is the same
+    /// bytes for every team the session cannot read.
+    pub fn body(&self) -> Vec<u8> {
+        use hv_contracts::ports::inference::InferenceError;
+        let error = match self {
+            UsageRefusal::TooWide(body) => return serde_json::to_vec(body).unwrap_or_default(),
+            UsageRefusal::Invalid(detail) => InferenceError::NotAdmitted {
+                reason: format!("native_request_invalid: {detail}"),
+            },
+            UsageRefusal::NotAMember => InferenceError::NotAdmitted {
+                reason: format!("not_admitted: {NOT_A_MEMBER_DETAIL}"),
+            },
+            UsageRefusal::WatermarkBackwards(_) | UsageRefusal::Unavailable(_) => {
+                InferenceError::Unreachable
+            }
+        };
+        serde_json::to_vec(&error).unwrap_or_default()
+    }
+
+    /// The window bound refusal for a query error.
+    pub fn from_query(error: QueryError) -> Self {
+        match error {
+            QueryError::Invalid(detail) => UsageRefusal::Invalid(detail),
+            QueryError::TooWide {
+                max_window_seconds,
+                window_seconds,
+            } => UsageRefusal::TooWide(WindowTooWide {
+                refusal: USAGE_WINDOW_TOO_WIDE.to_owned(),
+                max_window_seconds,
+                max_lines: LINES_MAX as u64,
+                window_seconds,
+                lines: None,
+            }),
+        }
+    }
+}
+
+/// Decide the query and the reader before any store read: a malformed or
+/// too-wide query is refused first, then a session outside the team.
+pub fn admit(
+    raw_query: Option<&str>,
+    session: &LiveSession,
+    limits: &UsageLimits,
+) -> Result<(UsageQuery, ReaderScope), UsageRefusal> {
+    let query =
+        parse_query(raw_query, limits.window_max_seconds).map_err(UsageRefusal::from_query)?;
+    let scope = reader_scope(session, query.team.as_str()).ok_or(UsageRefusal::NotAMember)?;
+    Ok((query, scope))
+}
+
+/// Answer one admitted read from its snapshot: refuse a watermark below one
+/// already served, refuse more lines than one document holds, else the
+/// document.
+pub fn answer(
+    query: &UsageQuery,
+    scope: &ReaderScope,
+    snapshot: &UsageSnapshot,
+    economics: &EconomicsRead,
+    limits: &UsageLimits,
+) -> Result<TeamUsageDocument, UsageRefusal> {
+    advance_watermark(snapshot.last_served, snapshot.facts_through)
+        .map_err(UsageRefusal::WatermarkBackwards)?;
+    assemble(query, scope, snapshot, economics, &limits.allocation_meter).map_err(|exceeded| {
+        UsageRefusal::TooWide(WindowTooWide {
+            refusal: USAGE_WINDOW_TOO_WIDE.to_owned(),
+            max_window_seconds: limits.window_max_seconds,
+            max_lines: LINES_MAX as u64,
+            window_seconds: query.window_seconds(),
+            lines: Some(exceeded.lines),
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests;

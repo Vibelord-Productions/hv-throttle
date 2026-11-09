@@ -19,6 +19,10 @@
 //! behind the `sqlite` and `pg` features, so the root `throttle` crate's
 //! default build links neither database client.
 //!
+//! [`usage`] is the team usage read behind `GET /hv.inference/1/usage/team`
+//! (team wave PR 8): the document, the window bound, the reader's scope and
+//! the allocated-fee basis, pure over one store snapshot.
+//!
 //! Two modules here read `hv-contracts`: [`catalog::controls`] and
 //! [`store::registration`] (the owner migration contract's ids, step ids and
 //! compositions).
@@ -26,3 +30,4 @@
 pub mod admission;
 pub mod catalog;
 pub mod store;
+pub mod usage;
