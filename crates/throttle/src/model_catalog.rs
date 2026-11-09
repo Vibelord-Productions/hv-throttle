@@ -11,6 +11,9 @@ use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use hv_contracts::ports::inference as port;
+use hv_inference::catalog::controls::{self, CatalogLimits, LimitsSource};
+
 use crate::config::{AccountConfig, Config};
 use crate::provider::{Provider, WireProtocol};
 
@@ -120,6 +123,9 @@ pub struct CachedCatalog {
     /// The [`ClientPools::LEGACY`] view, rendered once per projection. It is
     /// the same `Bytes` as `body` when no row or pool needs an opt-in pool.
     legacy_body: bytes::Bytes,
+    /// The inference catalogue document ([`catalog_document`]) of `snapshot`,
+    /// rendered once per projection; `None` when it cannot be projected.
+    inference_body: Option<bytes::Bytes>,
 }
 
 impl CachedCatalog {
@@ -142,6 +148,16 @@ impl CachedCatalog {
         } else {
             self.legacy_body.clone()
         }
+    }
+
+    /// The inference catalogue document's exact JSON (hv-contracts'
+    /// `CatalogDocument`, BEY-7522 decision 3): what `CatalogReadPort::catalog`
+    /// returns to the engine, under this projection's revision. `None` when
+    /// the snapshot cannot be projected into the port's bounds (more than
+    /// `CATALOG_MODELS_MAX` qualifying rows). The native route serves it (PR
+    /// 3); nothing serves it yet.
+    pub fn inference_catalog_body(&self) -> Option<bytes::Bytes> {
+        self.inference_body.clone()
     }
 
     fn matches(&self, inventory_revision: u64, config: &Arc<Config>) -> bool {
@@ -228,6 +244,19 @@ pub struct CatalogModel {
     pub limits: ModelLimits,
     pub capabilities: ModelCapabilities,
     pub origin: ModelOrigin,
+    /// What the model takes, as the hv-contracts inference port's catalogue
+    /// entry declares it (BEY-7522 wave 1 PR 2b): built by
+    /// `hv_inference::catalog::controls` for a `claude`-pool Messages row
+    /// whose request model resolves to a row of the Claude capability table,
+    /// and `None` for every other row, which the engine reads as
+    /// catalogue-unknown. Sealing fills it ([`seal`]), and the snapshot
+    /// `revision` digests it. It is served in the inference catalogue
+    /// document ([`catalog_document`]) and never in the classic
+    /// `/v1/model-catalog` body: that body's readers check each row's members
+    /// exactly (the OpenCode plugin's `exact` row check rejects the whole
+    /// document on an unknown member), so the body keeps its shape.
+    #[serde(skip)]
+    pub controls: Option<port::ModelControls>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -245,7 +274,11 @@ pub struct CatalogPool {
 pub struct ModelCatalogSnapshot {
     pub schema: &'static str,
     pub version: u32,
-    /// Lowercase SHA-256 of the canonical public envelope without `revision`.
+    /// Lowercase SHA-256 of the canonical public envelope without `revision`,
+    /// together with the Claude capability table's `MODEL_CAPS_VERSION` and
+    /// every row's controls ([`CatalogModel::controls`]), so a change to the
+    /// table or to any entry changes it. The inference catalogue document
+    /// carries it as a [`port::CatalogRevision`] ([`catalog_revision`]).
     pub revision: String,
     pub models: Vec<CatalogModel>,
     pub pools: Vec<CatalogPool>,
@@ -579,12 +612,19 @@ impl CatalogService {
             Some(legacy) => bytes::Bytes::from(serde_json::to_vec(&legacy)?),
             None => body.clone(),
         };
+        // A snapshot the port's bounds cannot hold has no inference document;
+        // the classic body is served regardless.
+        let inference_body = catalog_document(&snapshot)
+            .and_then(|document| serde_json::to_vec(&document).map_err(anyhow::Error::from))
+            .map(bytes::Bytes::from)
+            .ok();
         let cached = Arc::new(CachedCatalog {
             inventory_revision,
             config: Arc::downgrade(config),
             snapshot,
             body,
             legacy_body,
+            inference_body,
         });
         // A racing poll may have stored a different key meanwhile; lookups
         // always compare the key against the live revision, so last-writer-wins
@@ -621,6 +661,8 @@ fn project(config: &Config, inventory: &discovery::Inventory) -> Result<ModelCat
             limits: model.limits.clone(),
             capabilities,
             origin: ModelOrigin::Configured,
+            // Sealing fills it ([`seal`]).
+            controls: None,
         };
         models.insert((row.provider_id.clone(), row.id.clone()), row);
     }
@@ -729,28 +771,33 @@ pub fn client_view(
     .map(Some)
 }
 
-/// Stamp the public revision over the canonical envelope and enforce the
-/// public byte bound.
+/// Fill every row's controls, stamp the public revision over the canonical
+/// envelope, the capability table's version and the controls, and enforce
+/// the public byte bound.
 fn seal(
     models: Vec<CatalogModel>,
     pools: Vec<CatalogPool>,
     exclusions: Vec<ModelExclusion>,
 ) -> Result<ModelCatalogSnapshot> {
-    #[derive(Serialize)]
-    struct Contents<'a> {
-        schema: &'static str,
-        version: u32,
-        models: &'a [CatalogModel],
-        pools: &'a [CatalogPool],
-        exclusions: &'a [ModelExclusion],
+    seal_at(
+        models,
+        pools,
+        exclusions,
+        crate::model_caps::MODEL_CAPS_VERSION,
+    )
+}
+
+/// [`seal`] under an explicit capability-table version, so a test can bump it.
+fn seal_at(
+    mut models: Vec<CatalogModel>,
+    pools: Vec<CatalogPool>,
+    exclusions: Vec<ModelExclusion>,
+    caps_version: &str,
+) -> Result<ModelCatalogSnapshot> {
+    for row in &mut models {
+        row.controls = row_controls(row);
     }
-    let revision = hex::encode(Sha256::digest(serde_json::to_vec(&Contents {
-        schema: SCHEMA,
-        version: VERSION,
-        models: &models,
-        pools: &pools,
-        exclusions: &exclusions,
-    })?));
+    let revision = revision_of(&models, &pools, &exclusions, caps_version)?;
     let snapshot = ModelCatalogSnapshot {
         schema: SCHEMA,
         version: VERSION,
@@ -763,6 +810,226 @@ fn seal(
         bail!("public model inventory exceeds 1 MiB");
     }
     Ok(snapshot)
+}
+
+/// The snapshot revision: SHA-256 over the canonical public envelope, the
+/// capability table's version and each row's controls. The controls are
+/// listed apart from `models` because the public row omits them.
+fn revision_of(
+    models: &[CatalogModel],
+    pools: &[CatalogPool],
+    exclusions: &[ModelExclusion],
+    caps_version: &str,
+) -> Result<String> {
+    #[derive(Serialize)]
+    struct Contents<'a> {
+        schema: &'static str,
+        version: u32,
+        caps_version: &'a str,
+        models: &'a [CatalogModel],
+        controls: Vec<RowControls<'a>>,
+        pools: &'a [CatalogPool],
+        exclusions: &'a [ModelExclusion],
+    }
+    #[derive(Serialize)]
+    struct RowControls<'a> {
+        provider_id: &'a str,
+        id: &'a str,
+        controls: &'a port::ModelControls,
+    }
+    let controls = models
+        .iter()
+        .filter_map(|row| {
+            row.controls.as_ref().map(|controls| RowControls {
+                provider_id: &row.provider_id,
+                id: &row.id,
+                controls,
+            })
+        })
+        .collect();
+    let contents = Contents {
+        schema: SCHEMA,
+        version: VERSION,
+        caps_version,
+        models,
+        controls,
+        pools,
+        exclusions,
+    };
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(&contents)?)))
+}
+
+/// The pool whose Messages rows the Claude capability table describes.
+const CLAUDE_POOL: &str = "claude";
+
+/// The controls of `row`, as `hv_inference::catalog::controls` builds them
+/// (BEY-7522 wave 1 PR 2b): for a `claude`-pool Messages row whose request
+/// model resolves to a capability-table row, with the row's output limit
+/// and where that limit was read. `None` for any other row, and for a row
+/// the builder refuses (the entry would contradict the table or its limits
+/// admit no cited range): the engine then reads the model as
+/// catalogue-unknown, never as a guess.
+fn row_controls(row: &CatalogModel) -> Option<port::ModelControls> {
+    if row.pool != CLAUDE_POOL || row.protocol != Protocol::Messages {
+        return None;
+    }
+    let caps_row = crate::model_caps::caps_row(&row.request_model)?;
+    let source = match row.origin {
+        ModelOrigin::Configured => LimitsSource::Declaration,
+        // Automatic limits are the bundled metadata at its pin, narrowed by
+        // discovery, or discovery alone for an id the metadata lacks.
+        ModelOrigin::Automatic => match metadata::exact(CLAUDE_POOL, &row.id) {
+            Ok(Some(_)) => LimitsSource::Inventory {
+                metadata_revision: metadata::pinned_revision().ok()?,
+                retrieved_at: metadata::RETRIEVED_AT,
+            },
+            Ok(None) => LimitsSource::Discovery,
+            Err(_) => return None,
+        },
+    };
+    let limits = CatalogLimits {
+        output_tokens: row.limits.output,
+        source,
+    };
+    match controls::model_controls(caps_row, &limits) {
+        Ok(controls) => Some(controls),
+        Err(error) => {
+            tracing::warn!(
+                model = %row.id,
+                %error,
+                "catalogue controls refused; the row is served as catalogue-unknown"
+            );
+            None
+        }
+    }
+}
+
+/// The inference catalogue revision of `snapshot` (BEY-7522 decision 3): the
+/// leading 52 bits of its SHA-256 `revision`, an integer JavaScript keeps
+/// exactly. Equal snapshots have equal revisions, and a change to anything
+/// the revision digests (a row, a row's controls, the capability table's
+/// version) changes it, but for a 2^-52 collision. `0` is the port's default
+/// revision, the one a reader that never read the catalogue holds, so it is
+/// never served: a digest whose leading 52 bits are zero is served as `1`.
+/// `None` when `revision` is not a sealed one.
+pub fn catalog_revision(snapshot: &ModelCatalogSnapshot) -> Option<port::CatalogRevision> {
+    let revision = snapshot.revision.as_str();
+    if revision.len() != 64
+        || !revision
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return None;
+    }
+    let leading = u64::from_str_radix(revision.get(..13)?, 16).ok()?;
+    Some(port::CatalogRevision(leading.max(1)))
+}
+
+/// The inference catalogue document of `snapshot`: hv-contracts'
+/// `CatalogDocument`, what `CatalogReadPort::catalog` returns and what the
+/// engine validates a request's controls against, under [`catalog_revision`].
+/// One model per enabled row that carries controls, named by its pool and
+/// catalogue id with no effort. A row whose pool or id is not a port name, or
+/// whose (pool, id) pair repeats, is left out: it cannot be named
+/// unambiguously. Project it from the complete snapshot, never a
+/// [`client_view`]. Errors on an unsealed snapshot or more than
+/// `CATALOG_MODELS_MAX` models.
+///
+/// Each model's other members say only what the daemon knows: `efforts` is
+/// the wire spelling of its entry's cited effort levels (empty where the
+/// ladder is uncited; `hyperthink` is never listed, it asks for the level
+/// marked `family_max`), `context_window` is its catalogue context limit,
+/// `output_reserve` is unknown (`None`: the daemon publishes no reserve),
+/// `aliases` is empty (the daemon publishes no request alias here), and
+/// `admitted` is `true`: the daemon has no per-client-class model refusal
+/// (T9), so a served model is admitted and the native route stays the
+/// authority on the request itself.
+pub fn catalog_document(snapshot: &ModelCatalogSnapshot) -> Result<port::CatalogDocument> {
+    let Some(revision) = catalog_revision(snapshot) else {
+        bail!("the model catalog snapshot is not sealed");
+    };
+    let named: Vec<_> = snapshot
+        .models
+        .iter()
+        .filter(|row| row.enabled)
+        .filter_map(|row| {
+            let controls = row.controls.clone()?;
+            let model = hv_contracts::model::ModelRef {
+                pool: hv_contracts::ident::Name::new(&row.pool).ok()?,
+                model: hv_contracts::ident::Name::new(&row.id).ok()?,
+                effort: None,
+            };
+            let efforts = controls
+                .effort_levels
+                .as_slice()
+                .iter()
+                .map(|level| {
+                    hv_contracts::ident::Name::new(hv_contracts::model::WireEnum::wire(level.level))
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            Some(port::CatalogModel {
+                model,
+                aliases: hv_contracts::ident::BoundedVec::empty(),
+                efforts: hv_contracts::ident::BoundedVec::new(efforts).ok()?,
+                context_window: Some(row.limits.context),
+                output_reserve: None,
+                admitted: true,
+                controls,
+            })
+        })
+        .collect();
+    let mut seen: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for entry in &named {
+        *seen
+            .entry((entry.model.pool.as_str(), entry.model.model.as_str()))
+            .or_default() += 1;
+    }
+    let models: Vec<_> = named
+        .iter()
+        .filter(|entry| seen[&(entry.model.pool.as_str(), entry.model.model.as_str())] == 1)
+        .cloned()
+        .collect();
+    Ok(port::CatalogDocument {
+        revision,
+        models: hv_contracts::ident::BoundedVec::new(models).map_err(|_| {
+            anyhow::anyhow!(
+                "more than {} models qualify for the inference catalogue",
+                port::CATALOG_MODELS_MAX
+            )
+        })?,
+    })
+}
+
+/// Whether a request's catalogue revision is `snapshot`'s (BEY-7522 decision
+/// 3). The engine validated the request's controls against the catalogue
+/// document it read, so a revision other than the current one, stale or never
+/// served, is refused with `control_unsupported_by_model`, and the engine
+/// reads the catalogue and validates again. `snapshot` is the complete
+/// projection the document was served from. The native route applies it
+/// (PR 3) through [`request_controls_revision_matches`].
+pub fn controls_revision_matches(
+    request_revision: port::CatalogRevision,
+    snapshot: &ModelCatalogSnapshot,
+) -> Result<(), port::InferenceRefusal> {
+    match catalog_revision(snapshot) {
+        Some(current) if current == request_revision => Ok(()),
+        _ => Err(port::InferenceRefusal::ControlUnsupportedByModel),
+    }
+}
+
+/// The port's rule for one request (`InferenceRequest::catalog_revision`): a
+/// request that sets no control is not refused for its revision; one that
+/// sets any control is held to [`controls_revision_matches`].
+pub fn request_controls_revision_matches(
+    controls: &port::RequestControls,
+    request_revision: port::CatalogRevision,
+    snapshot: &ModelCatalogSnapshot,
+) -> Result<(), port::InferenceRefusal> {
+    if *controls == port::RequestControls::default() {
+        return Ok(());
+    }
+    controls_revision_matches(request_revision, snapshot)
 }
 
 #[cfg(test)]
@@ -1347,6 +1614,328 @@ mod tests {
         assert!(
             validate_for_config(&config).is_ok(),
             "disabled ownership declarations do not route"
+        );
+    }
+
+    // BEY-7522 wave 1 PR 2b: catalogue controls under the snapshot revision.
+
+    /// A `claude`-pool declaration whose catalogue id is its request model.
+    fn claude_declaration(request_model: &str, output: u64) -> ModelDeclaration {
+        ModelDeclaration {
+            provider_id: "anthropic".into(),
+            id: request_model.into(),
+            name: format!("Declared {request_model}"),
+            enabled: true,
+            pool: "claude".into(),
+            request_model: request_model.into(),
+            limits: ModelLimits {
+                context: 1_000_000,
+                output,
+                input: None,
+            },
+            capabilities: ModelCapabilities {
+                tools: true,
+                input: vec![Modality::Text],
+                output: vec![Modality::Text],
+            },
+        }
+    }
+
+    /// Two table rows on the claude pool, one claude-pool row the table does
+    /// not know, and a disabled codex row.
+    fn claude_config() -> Config {
+        let mut config = config(vec![account(Provider::Anthropic)]);
+        config.pools.model_catalog.models = vec![
+            claude_declaration("claude-opus-5", 128_000),
+            claude_declaration("claude-haiku-4-5", 64_000),
+            declaration("claude"),
+            declaration("codex"),
+        ];
+        config
+    }
+
+    fn row<'a>(snapshot: &'a ModelCatalogSnapshot, id: &str) -> &'a CatalogModel {
+        snapshot
+            .models
+            .iter()
+            .find(|row| row.id == id)
+            .unwrap_or_else(|| panic!("{id} is projected"))
+    }
+
+    #[test]
+    fn model_catalog_rows_carry_controls_only_for_claude_table_rows() {
+        let projected = snapshot(&claude_config()).unwrap();
+        let expected = controls::model_controls(
+            crate::model_caps::CapsRow::Opus5,
+            &CatalogLimits {
+                output_tokens: 128_000,
+                source: LimitsSource::Declaration,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            row(&projected, "claude-opus-5").controls.as_ref(),
+            Some(&expected)
+        );
+        let haiku = row(&projected, "claude-haiku-4-5")
+            .controls
+            .as_ref()
+            .expect("a Haiku table row");
+        assert!(haiku.reasoning_forms.as_slice().is_empty());
+        assert!(!haiku.supported.as_slice().contains(&port::Control::Effort));
+        // A claude-pool row the table does not know, and a codex row.
+        assert_eq!(row(&projected, "selectable/claude-future").controls, None);
+        assert_eq!(row(&projected, "selectable/codex-future").controls, None);
+
+        // Automatic rows: every claude row the table knows carries controls
+        // whose limits cite the metadata pin; nothing else does.
+        let mut automatic = config(vec![account(Provider::Anthropic)]);
+        automatic.pools.model_catalog = ModelCatalogConfig::default();
+        let automatic = snapshot(&automatic).unwrap();
+        let pin = metadata::pinned_revision().unwrap();
+        assert_eq!(pin.len(), 64);
+        let mut with_controls = 0;
+        for row in &automatic.models {
+            let known = crate::model_caps::caps_row(&row.request_model).is_some();
+            assert_eq!(row.controls.is_some(), known, "{}", row.id);
+            if let Some(controls) = &row.controls {
+                with_controls += 1;
+                assert!(
+                    controls
+                        .source
+                        .reference
+                        .as_str()
+                        .ends_with(&format!(";models.dev@{pin}")),
+                    "{}",
+                    row.id
+                );
+            }
+        }
+        assert!(with_controls > 0, "the automatic claude rows are covered");
+    }
+
+    #[test]
+    fn model_catalog_revision_changes_with_the_caps_version_and_the_controls() {
+        let original = snapshot(&claude_config()).unwrap();
+        let reseal = |caps_version: &str| {
+            seal_at(
+                original.models.clone(),
+                original.pools.clone(),
+                original.exclusions.clone(),
+                caps_version,
+            )
+            .unwrap()
+        };
+        assert_eq!(reseal(crate::model_caps::MODEL_CAPS_VERSION), original);
+        // Bumping the capability table's version changes the revision, and
+        // nothing else.
+        let bumped = reseal("2099-01-01");
+        assert_eq!(bumped.models, original.models);
+        assert_ne!(bumped.revision, original.revision);
+        assert_ne!(catalog_revision(&bumped), catalog_revision(&original));
+        // The controls are digested on their own: the same public rows with
+        // one entry changed give another revision.
+        assert_eq!(
+            revision_of(
+                &original.models,
+                &original.pools,
+                &original.exclusions,
+                crate::model_caps::MODEL_CAPS_VERSION
+            )
+            .unwrap(),
+            original.revision
+        );
+        let mut models = original.models.clone();
+        let opus = models
+            .iter_mut()
+            .find(|row| row.id == "claude-opus-5")
+            .unwrap();
+        opus.controls.as_mut().unwrap().ranges.max_output_tokens = None;
+        assert_ne!(
+            revision_of(
+                &models,
+                &original.pools,
+                &original.exclusions,
+                crate::model_caps::MODEL_CAPS_VERSION
+            )
+            .unwrap(),
+            original.revision
+        );
+    }
+
+    #[test]
+    fn model_catalog_classic_body_keeps_the_members_its_strict_reader_accepts() {
+        // The OpenCode plugin's row and envelope checks
+        // (npm/opencode-throttle/src/catalog.mjs `exact`, bw-tools e39a0c18)
+        // reject the whole document on any other member.
+        const ROW_MEMBERS: [&str; 13] = [
+            "provider_id",
+            "id",
+            "name",
+            "enabled",
+            "request_model",
+            "pool",
+            "protocol",
+            "port",
+            "base_path",
+            "auth_pool",
+            "limits",
+            "capabilities",
+            "origin",
+        ];
+        let projected = snapshot(&claude_config()).unwrap();
+        assert!(
+            projected.models.iter().any(|row| row.controls.is_some()),
+            "the rows do carry controls; only the body omits them"
+        );
+        let body = serde_json::to_value(&projected).unwrap();
+        let envelope: BTreeSet<&str> = body
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            envelope,
+            BTreeSet::from([
+                "schema",
+                "version",
+                "revision",
+                "models",
+                "pools",
+                "exclusions"
+            ])
+        );
+        for row in body["models"].as_array().unwrap() {
+            for member in row.as_object().unwrap().keys() {
+                assert!(ROW_MEMBERS.contains(&member.as_str()), "{member}");
+            }
+        }
+        assert!(!serde_json::to_string(&projected)
+            .unwrap()
+            .contains("\"controls\""));
+    }
+
+    #[test]
+    fn model_catalog_inference_document_round_trips_through_the_port_type() {
+        let config = Arc::new(claude_config());
+        let service = CatalogService::default();
+        let cached = service.cached_snapshot(&config).unwrap();
+        let body = cached
+            .inference_catalog_body()
+            .expect("the document projects");
+        // The client decodes exactly what the daemon serves, with the
+        // contracts crate's own strict decoder.
+        let decoded: port::CatalogDocument = serde_json::from_slice(&body).unwrap();
+        assert_eq!(decoded, catalog_document(cached.snapshot()).unwrap());
+        assert_eq!(serde_json::to_vec(&decoded).unwrap(), body.to_vec());
+        assert_eq!(Some(decoded.revision), catalog_revision(cached.snapshot()));
+        let names: Vec<_> = decoded
+            .models
+            .as_slice()
+            .iter()
+            .map(|entry| (entry.model.pool.as_str(), entry.model.model.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [("claude", "claude-haiku-4-5"), ("claude", "claude-opus-5")],
+            "only enabled claude table rows, in snapshot order"
+        );
+        let opus = &decoded.models.as_slice()[1];
+        assert_eq!(opus.model.effort, None);
+        assert!(opus.admitted);
+        assert!(opus.aliases.as_slice().is_empty());
+        assert_eq!(opus.context_window, Some(1_000_000));
+        assert_eq!(opus.output_reserve, None);
+        assert_eq!(
+            opus.efforts
+                .as_slice()
+                .iter()
+                .map(|effort| effort.as_str())
+                .collect::<Vec<_>>(),
+            ["low", "medium", "high", "max"],
+            "the cited ladder; hyperthink is never listed"
+        );
+        let haiku = &decoded.models.as_slice()[0];
+        assert!(haiku.efforts.as_slice().is_empty());
+        assert_eq!(
+            opus.controls
+                .effort_levels
+                .as_slice()
+                .iter()
+                .map(|level| (level.level, level.family_max))
+                .collect::<Vec<_>>(),
+            [
+                (port::Effort::Low, false),
+                (port::Effort::Medium, false),
+                (port::Effort::High, false),
+                (port::Effort::Max, true),
+            ]
+        );
+        // A disabled row is not served.
+        let mut disabled = claude_config();
+        disabled.pools.model_catalog.models[0].enabled = false;
+        let document = catalog_document(&snapshot(&disabled).unwrap()).unwrap();
+        assert_eq!(document.models.as_slice().len(), 1);
+    }
+
+    #[test]
+    fn catalog_revision_check_refuses_a_stale_or_unknown_revision() {
+        let refused = Err(port::InferenceRefusal::ControlUnsupportedByModel);
+        let current = snapshot(&claude_config()).unwrap();
+        let revision = catalog_revision(&current).unwrap();
+        assert_ne!(revision, port::CatalogRevision::default());
+        assert_eq!(controls_revision_matches(revision, &current), Ok(()));
+
+        let mut changed = claude_config();
+        changed.pools.model_catalog.models[0].limits.output = 64_000;
+        let next = snapshot(&changed).unwrap();
+        assert_ne!(catalog_revision(&next), Some(revision));
+        assert_eq!(controls_revision_matches(revision, &next), refused, "stale");
+        assert_eq!(
+            controls_revision_matches(port::CatalogRevision::default(), &current),
+            refused,
+            "never read"
+        );
+        assert_eq!(
+            controls_revision_matches(port::CatalogRevision(revision.0 ^ 1), &current),
+            refused,
+            "never served"
+        );
+        let mut unsealed = current.clone();
+        unsealed.revision = "not-a-revision".into();
+        assert_eq!(controls_revision_matches(revision, &unsealed), refused);
+        assert!(catalog_document(&unsealed).is_err());
+        unsealed.revision = current.revision.to_ascii_uppercase();
+        assert_eq!(catalog_revision(&unsealed), None);
+        // Leading zero bits are served as 1, never as the port's default.
+        unsealed.revision = "0".repeat(64);
+        assert_eq!(catalog_revision(&unsealed), Some(port::CatalogRevision(1)));
+        // A JavaScript-safe integer: 52 bits.
+        unsealed.revision = "f".repeat(64);
+        assert_eq!(
+            catalog_revision(&unsealed),
+            Some(port::CatalogRevision((1 << 52) - 1))
+        );
+
+        // The request rule: a request that sets no control is not refused
+        // for its revision; one that sets any is.
+        let unset = port::RequestControls::default();
+        assert_eq!(
+            request_controls_revision_matches(&unset, port::CatalogRevision::default(), &next),
+            Ok(())
+        );
+        let set = port::RequestControls {
+            effort: Some(port::Effort::High),
+            ..Default::default()
+        };
+        assert_eq!(
+            request_controls_revision_matches(&set, revision, &next),
+            refused
+        );
+        assert_eq!(
+            request_controls_revision_matches(&set, catalog_revision(&next).unwrap(), &next),
+            Ok(())
         );
     }
 }
