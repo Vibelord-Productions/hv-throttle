@@ -312,6 +312,24 @@ pub struct Artifact {
     pub build_features: Vec<String>,
     pub platform_requirements: String,
     pub provenance: String,
+    /// Whether the artifact keeps state of its own. A stateful artifact's
+    /// stores are named in the set's `state_owners`; an empty `state_owners`
+    /// list is valid only when every artifact is stateless (L24 A01). The
+    /// release job (J13) declares it. Absent on sets built before the
+    /// declaration: a rollback refuses them, as it refuses a stateful
+    /// artifact that no `state_owners` entry names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ArtifactState>,
+}
+
+/// Whether an artifact keeps state of its own ([`Artifact::state`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArtifactState {
+    /// It owns a store, which a `state_owners` entry names.
+    Stateful,
+    /// It keeps no state across runs.
+    Stateless,
 }
 
 /// A store and the migration that moves it to this release. Only the owning
