@@ -18,8 +18,9 @@
 //!   request lines than one document holds. The route clamps nothing.
 //! - `400 native_request_invalid`: a malformed query (`NotAdmitted`, the
 //!   native route's request-error body).
-//! - `401`: not a session of the team's organization, one body for an
-//!   unknown team and another organization's (`NotAdmitted`, T7).
+//! - `401 authority_forbidden`: not a session of the team's organization,
+//!   one body for an unknown team and another organization's (`NotAdmitted`,
+//!   T7; the remote listener's word for a session outside a route's scope).
 //! - `503`: the store cannot be read, or its watermark is below one already
 //!   served (`Unreachable`; a store inconsistency, never averaged away).
 
@@ -93,7 +94,7 @@ impl UsageRefusal {
         match self {
             UsageRefusal::Invalid(_) => "native_request_invalid",
             UsageRefusal::TooWide(_) => USAGE_WINDOW_TOO_WIDE,
-            UsageRefusal::NotAMember => "not_admitted",
+            UsageRefusal::NotAMember => "authority_forbidden",
             UsageRefusal::WatermarkBackwards(_) | UsageRefusal::Unavailable(_) => "unreachable",
         }
     }
@@ -109,7 +110,7 @@ impl UsageRefusal {
                 reason: format!("native_request_invalid: {detail}"),
             },
             UsageRefusal::NotAMember => InferenceError::NotAdmitted {
-                reason: format!("not_admitted: {NOT_A_MEMBER_DETAIL}"),
+                reason: format!("authority_forbidden: {NOT_A_MEMBER_DETAIL}"),
             },
             UsageRefusal::WatermarkBackwards(_) | UsageRefusal::Unavailable(_) => {
                 InferenceError::Unreachable

@@ -1,5 +1,5 @@
--- hv-inference store, PostgreSQL edition, migration 0007_team_usage. Paired
--- with sqlite/0007_team_usage.sql.
+-- hv-inference store, PostgreSQL edition, migration 0009_team_usage. Paired
+-- with sqlite/0009_team_usage.sql.
 --
 -- THE TEAM USAGE READ (team wave PR 8, Linear BEY-7686; the store owner's
 -- team wave spec, docs/implementation/inference/team-prs-5-8.md section 4,
@@ -25,6 +25,10 @@
 --     one already served for the organization (a store inconsistency,
 --     refused rather than averaged away; J9), and this table is what it
 --     compares against.
+--
+--   The R5 read's indexes on usage_facts (PR 6's 0006 left them to this
+--   route): facts by request, and by operation then request, per
+--   organization, the order the grouping and the run receipt's join read.
 --
 -- Row-level security as 0004: ENABLE + FORCE, the org_isolation policy on
 -- `app.current_org`, set per transaction by the adapter.
@@ -64,6 +68,11 @@ CREATE TABLE hv_inference.usage_reads (
 
 CREATE INDEX usage_reads_organization_watermark_ix
   ON hv_inference.usage_reads (organization_id, facts_through);
+
+CREATE INDEX facts_organization_request_ix
+  ON hv_inference.usage_facts (organization_id, request_id);
+CREATE INDEX facts_organization_operation_request_ix
+  ON hv_inference.usage_facts (organization_id, operation_id, request_id);
 
 ALTER TABLE hv_inference.quota_observations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE hv_inference.quota_observations FORCE ROW LEVEL SECURITY;

@@ -242,8 +242,9 @@ pub struct OverflowListPrice {
 pub struct OperationGroup {
     /// The key.
     pub operation_id: Option<OperationId>,
-    /// The commission the operation's requests named (`Attribution`'s
-    /// `workflow_run`): a scope and filter attribute, never a key.
+    /// The commission the operation's requests or facts named
+    /// (`Attribution.commission`; the fact's `commission`): a scope and
+    /// filter attribute, never a key.
     pub commission: Option<String>,
     /// The operation's requests, by request id.
     pub requests: Vec<RequestLine>,

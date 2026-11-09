@@ -7,8 +7,8 @@ use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use super::{map_err, SqliteStore};
 use crate::store::usage_rows::{
     attribution_members, basis, class_tokens, count, ppm, principal, request_class, route, usage,
-    QuotaObservationRow, SnapshotRequest, UsageReadRow, FACTS_PIN, HV_INFERENCED_SOURCE,
-    PERIOD_PIN, QUOTA_PAIRS_PIN, REQUESTS_PIN,
+    QuotaObservationRow, SnapshotRequest, UsageReadRow, FACTS_PIN, PERIOD_PIN, QUOTA_PAIRS_PIN,
+    REQUESTS_PIN,
 };
 use crate::store::StoreError;
 use crate::usage::allocation::{MeterReading, SubscriptionUse};
@@ -28,21 +28,21 @@ const READ_REQUESTS: &str = "SELECT request_id, operation_id, received_at, route
 
 /// The window's facts at or below the watermark: those of the window's
 /// requests, and those of the window that name no stored request.
-const READ_FACTS: &str = "SELECT f.fact_seq, f.source, f.source_event_id, f.occurred_at, f.basis,
+const READ_FACTS: &str = "SELECT f.fact_seq, f.request_id, f.commission, f.occurred_at, f.basis,
        f.pool, f.turn_key, f.request_class, coalesce(f.served_model, f.model),
        f.input_tokens, f.output_tokens, f.cache_read_tokens, f.cache_write_tokens,
        f.native_reasoning_tokens, f.list_cost_micros, f.settled_cost_micros
   FROM hv_inference_usage_facts f
  WHERE f.organization_id = ?1 AND f.fact_seq <= ?4 AND f.kind = 'request'
-   AND ((f.source = ?5 AND f.source_event_id IN
+   AND (f.request_id IN
           (SELECT r.request_id FROM hv_inference_requests r
-            WHERE r.organization_id = ?1 AND r.received_at >= ?2 AND r.received_at < ?3))
+            WHERE r.organization_id = ?1 AND r.received_at >= ?2 AND r.received_at < ?3)
      OR (f.occurred_at >= ?2 AND f.occurred_at < ?3
-         AND NOT (f.source = ?5 AND EXISTS
+         AND NOT EXISTS
            (SELECT 1 FROM hv_inference_requests r
-             WHERE r.organization_id = ?1 AND r.request_id = f.source_event_id))))
+             WHERE r.organization_id = ?1 AND r.request_id = f.request_id)))
  ORDER BY f.fact_seq
- LIMIT ?6";
+ LIMIT ?5";
 
 /// The latest reading at or before each end of the window, per pool and
 /// meter observed before the window's end.
@@ -66,12 +66,11 @@ const READ_PERIOD_USES: &str =
        f.cache_read_tokens, f.cache_write_tokens, f.output_tokens, f.pool
   FROM hv_inference_usage_facts f
   JOIN hv_inference_requests r
-    ON r.request_id = f.source_event_id AND r.organization_id = f.organization_id
- WHERE f.organization_id = ?1 AND f.source = ?5 AND f.basis = 'subscription'
-   AND f.kind = 'request' AND f.fact_seq <= ?4
-   AND f.occurred_at >= ?2 AND f.occurred_at < ?3
+    ON r.request_id = f.request_id AND r.organization_id = f.organization_id
+ WHERE f.organization_id = ?1 AND f.basis = 'subscription' AND f.kind = 'request'
+   AND f.fact_seq <= ?4 AND f.occurred_at >= ?2 AND f.occurred_at < ?3
  ORDER BY f.fact_seq
- LIMIT ?6";
+ LIMIT ?5";
 
 /// The allocation meter's readings over the fee period.
 const READ_METER: &str = "SELECT observed_at, utilisation_ppm FROM hv_inference_quota_observations
@@ -163,18 +162,16 @@ fn snapshot(tx: &Transaction<'_>, request: &SnapshotRequest) -> Result<UsageSnap
                 request.from_us,
                 request.to_us,
                 facts_through,
-                HV_INFERENCED_SOURCE,
                 pin(FACTS_PIN)
             ])
             .map_err(map_err)?;
         while let Some(row) = rows.next().map_err(map_err)? {
-            let source: String = row.get(1).map_err(map_err)?;
-            let event: String = row.get(2).map_err(map_err)?;
             let basis_text: Option<String> = row.get(4).map_err(map_err)?;
             let class_text: Option<String> = row.get(7).map_err(map_err)?;
             facts.push(FactRecord {
                 fact_seq: count(row.get(0).map_err(map_err)?).unwrap_or(0),
-                request_id: (source == HV_INFERENCED_SOURCE).then_some(event),
+                request_id: row.get(1).map_err(map_err)?,
+                commission: row.get(2).map_err(map_err)?,
                 occurred_at_us: row.get(3).map_err(map_err)?,
                 basis: basis(basis_text.as_deref()),
                 pool: row.get(5).map_err(map_err)?,
@@ -242,7 +239,6 @@ fn snapshot(tx: &Transaction<'_>, request: &SnapshotRequest) -> Result<UsageSnap
                     period_from,
                     period_to,
                     facts_through,
-                    HV_INFERENCED_SOURCE,
                     pin(PERIOD_PIN)
                 ])
                 .map_err(map_err)?;

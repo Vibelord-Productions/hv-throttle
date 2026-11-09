@@ -1,5 +1,5 @@
--- hv-inference store, SQLite edition, migration 0007_team_usage. Paired with
--- postgres/0007_team_usage.sql, which carries the provenance (team wave PR 8)
+-- hv-inference store, SQLite edition, migration 0009_team_usage. Paired with
+-- postgres/0009_team_usage.sql, which carries the provenance (team wave PR 8)
 -- and the meaning of each column.
 --
 -- Dialect differences only:
@@ -43,3 +43,8 @@ CREATE TABLE hv_inference_usage_reads (
 
 CREATE INDEX usage_reads_organization_watermark_ix
   ON hv_inference_usage_reads (organization_id, facts_through);
+
+CREATE INDEX facts_organization_request_ix
+  ON hv_inference_usage_facts (organization_id, request_id);
+CREATE INDEX facts_organization_operation_request_ix
+  ON hv_inference_usage_facts (organization_id, operation_id, request_id);

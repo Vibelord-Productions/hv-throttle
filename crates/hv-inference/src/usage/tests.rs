@@ -105,6 +105,7 @@ fn fact(
     FactRecord {
         fact_seq: seq,
         request_id: Some(request_id(n)),
+        commission: None,
         occurred_at_us: w0() + at_hours * HOUR,
         basis: Some(basis),
         pool: Some("claude".to_owned()),

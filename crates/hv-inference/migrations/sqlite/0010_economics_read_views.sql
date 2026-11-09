@@ -1,5 +1,5 @@
--- hv-inference store, SQLite edition, migration 0008_economics_read_views.
--- Paired with postgres/0008_economics_read_views.sql, which carries the
+-- hv-inference store, SQLite edition, migration 0010_economics_read_views.
+-- Paired with postgres/0010_economics_read_views.sql, which carries the
 -- provenance (team wave PR 8) and the meaning.
 --
 -- Nothing to create. The economics ledger (entitlements, service periods,

@@ -1,5 +1,5 @@
--- hv-inference store, PostgreSQL edition, migration 0008_economics_read_views.
--- Paired with sqlite/0008_economics_read_views.sql, which creates nothing.
+-- hv-inference store, PostgreSQL edition, migration 0010_economics_read_views.
+-- Paired with sqlite/0010_economics_read_views.sql, which creates nothing.
 --
 -- THROTTLE'S ECONOMICS LEDGER, READ THROUGH A READ-ONLY ROLE (team wave PR 8,
 -- Linear BEY-7686; spec section 4, "Stores"; the coordinator's amended ruling,

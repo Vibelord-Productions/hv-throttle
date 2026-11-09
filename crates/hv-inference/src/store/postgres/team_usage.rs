@@ -13,8 +13,8 @@ use tokio_postgres::Transaction;
 use super::{map_err, PgStore};
 use crate::store::usage_rows::{
     attribution_members, basis, class_tokens, count, ppm, principal, request_class, route, usage,
-    QuotaObservationRow, SnapshotRequest, UsageReadRow, FACTS_PIN, HV_INFERENCED_SOURCE,
-    PERIOD_PIN, QUOTA_PAIRS_PIN, REQUESTS_PIN,
+    QuotaObservationRow, SnapshotRequest, UsageReadRow, FACTS_PIN, PERIOD_PIN, QUOTA_PAIRS_PIN,
+    REQUESTS_PIN,
 };
 use crate::store::{require_uuid, StoreError};
 use crate::usage::allocation::{
@@ -62,7 +62,7 @@ const READ_REQUESTS: &str = concat!(
 );
 
 const READ_FACTS: &str = concat!(
-    "SELECT f.fact_seq, f.source, f.source_event_id, ",
+    "SELECT f.fact_seq, f.request_id::text, f.commission, ",
     us!("f.occurred_at"),
     ", f.basis, f.pool, f.turn_key, f.request_class, coalesce(f.served_model, f.model),
        f.input_tokens::bigint, f.output_tokens::bigint, f.cache_read_tokens::bigint,
@@ -70,24 +70,23 @@ const READ_FACTS: &str = concat!(
        f.list_cost_micros::bigint, f.settled_cost_micros::bigint
   FROM hv_inference.usage_facts f
  WHERE f.organization_id = $1::text::uuid AND f.fact_seq <= $4 AND f.kind = 'request'
-   AND ((f.source = $5 AND f.source_event_id IN
-          (SELECT r.request_id::text FROM hv_inference.requests r
+   AND (f.request_id IN
+          (SELECT r.request_id FROM hv_inference.requests r
             WHERE r.organization_id = $1::text::uuid AND r.received_at >= ",
     at!("2"),
     " AND r.received_at < ",
     at!("3"),
-    "))
+    ")
      OR (f.occurred_at >= ",
     at!("2"),
     " AND f.occurred_at < ",
     at!("3"),
     "
-         AND NOT (f.source = $5 AND EXISTS
+         AND NOT EXISTS
            (SELECT 1 FROM hv_inference.requests r
-             WHERE r.organization_id = $1::text::uuid
-               AND r.request_id::text = f.source_event_id))))
+             WHERE r.organization_id = $1::text::uuid AND r.request_id = f.request_id)))
  ORDER BY f.fact_seq
- LIMIT $6"
+ LIMIT $5"
 );
 
 const READ_QUOTA_ENDS: &str = concat!(
@@ -119,8 +118,8 @@ const READ_PERIOD_USES: &str = concat!(
        f.cache_read_tokens::bigint, f.cache_write_tokens::bigint, f.output_tokens::bigint, f.pool
   FROM hv_inference.usage_facts f
   JOIN hv_inference.requests r
-    ON r.request_id::text = f.source_event_id AND r.organization_id = f.organization_id
- WHERE f.organization_id = $1::text::uuid AND f.source = $5 AND f.basis = 'subscription'
+    ON r.request_id = f.request_id AND r.organization_id = f.organization_id
+ WHERE f.organization_id = $1::text::uuid AND f.basis = 'subscription'
    AND f.kind = 'request' AND f.fact_seq <= $4
    AND f.occurred_at >= ",
     at!("2"),
@@ -128,7 +127,7 @@ const READ_PERIOD_USES: &str = concat!(
     at!("3"),
     "
  ORDER BY f.fact_seq
- LIMIT $6"
+ LIMIT $5"
 );
 
 const READ_METER: &str = concat!(
@@ -294,20 +293,18 @@ async fn snapshot(
                 &request.from_us,
                 &request.to_us,
                 &facts_through,
-                &HV_INFERENCED_SOURCE,
                 &pin(FACTS_PIN),
             ],
         )
         .await
         .map_err(map_err)?
     {
-        let source: String = row.get(1);
-        let event: String = row.get(2);
         let basis_text: Option<String> = row.get(4);
         let class_text: Option<String> = row.get(7);
         facts.push(FactRecord {
             fact_seq: count(Some(row.get::<_, i64>(0))).unwrap_or(0),
-            request_id: (source == HV_INFERENCED_SOURCE).then_some(event),
+            request_id: row.get(1),
+            commission: row.get(2),
             occurred_at_us: row.get(3),
             basis: basis(basis_text.as_deref()),
             pool: row.get(5),
@@ -370,7 +367,6 @@ async fn snapshot(
                     &period_from,
                     &period_to,
                     &facts_through,
-                    &HV_INFERENCED_SOURCE,
                     &pin(PERIOD_PIN),
                 ],
             )

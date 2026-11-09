@@ -49,8 +49,8 @@ pub struct RequestRecord {
     pub route: RequestRoute,
     /// The stamped person; `None` on a request no session stamped.
     pub principal: Option<PrincipalRef>,
-    /// `Attribution.workflow_run`, the commission: a scope and filter
-    /// attribute.
+    /// `Attribution.commission`, when the port carries it: a scope and
+    /// filter attribute.
     pub commission: Option<String>,
     /// `Attribution.turn_key`: display only.
     pub turn_key: Option<String>,
@@ -63,6 +63,8 @@ pub struct FactRecord {
     pub fact_seq: u64,
     /// The request it belongs to, when the producer named one.
     pub request_id: Option<String>,
+    /// The commission the fact names (PR 6's column): a filter attribute.
+    pub commission: Option<String>,
     /// When it occurred, microseconds since the epoch.
     pub occurred_at_us: i64,
     /// Its basis, when recorded.
@@ -316,7 +318,12 @@ fn operation_groups(joined: &[&Joined<'_>]) -> Vec<OperationGroup> {
             .and_then(|id| OperationId::new(id).ok());
         let entry = groups.entry(key).or_insert((None, Vec::new()));
         if entry.0.is_none() {
-            entry.0.clone_from(&joined.request.commission);
+            // The request's recorded commission, else its facts'.
+            entry.0 = joined
+                .request
+                .commission
+                .clone()
+                .or_else(|| joined.facts.iter().find_map(|fact| fact.commission.clone()));
         }
         if let Some(line) = request_line(joined) {
             entry.1.push(line);

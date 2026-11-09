@@ -7,13 +7,13 @@
 //!   (DM-HVI-USAGE-READ), written in the read's own transaction.
 //! - [`SnapshotRequest`]: what one read asks the store for.
 //!
-//! The snapshot joins a usage fact to its request record by the request id:
-//! a fact hv-inferenced produced (`source = 'hv-inferenced'`) names its
-//! request in `source_event_id` (the donor's producer event identity,
-//! 0016). The member is the request record's stamped principal (PR 5's
-//! DM-HVI-REQUEST), never the fact's `user_id` and never a body member. The
-//! commission and turn key of a request are read from its recorded
-//! `Attribution` (`workflow_run`, `turn_key`): display and filter only.
+//! The snapshot joins a usage fact to its request record by the fact's
+//! `request_id` (PR 6's 0006). The member is the request record's stamped
+//! principal (PR 5's DM-HVI-REQUEST), never the fact's `user_id` and never a
+//! body member. The commission and turn key of a request are read from its
+//! recorded `Attribution` (`commission`, once the port carries it, and
+//! `turn_key`), and from the fact's own `commission` and `turn_key` columns:
+//! display and filter only, never keys.
 
 // The row helpers serve the adapters, which are behind their features.
 #![cfg_attr(not(any(test, feature = "sqlite", feature = "pg")), allow(dead_code))]
@@ -26,10 +26,6 @@ use hv_contracts::ports::inference::Usage;
 use super::{require_uuid, StoreError};
 use crate::usage::allocation::ClassTokens;
 use crate::usage::document::{FactBasis, RequestRoute};
-
-/// The `source` a fact hv-inferenced produced carries; its
-/// `source_event_id` is the request record's `request_id`.
-pub const HV_INFERENCED_SOURCE: &str = "hv-inferenced";
 
 /// The most requests one read takes from a window: one more marks the window
 /// too wide for one document, refused rather than served in part.
@@ -184,8 +180,8 @@ pub(crate) fn request_class(text: Option<&str>) -> Option<RequestClass> {
     serde_json::from_value(serde_json::Value::String(text?.to_owned())).ok()
 }
 
-/// The commission (`workflow_run`) and turn key a recorded `Attribution`
-/// names: display and filter members, never keys.
+/// The commission and turn key a recorded `Attribution` names: display and
+/// filter members, never keys.
 pub(crate) fn attribution_members(attribution: Option<&str>) -> (Option<String>, Option<String>) {
     let Some(value) =
         attribution.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
@@ -199,7 +195,7 @@ pub(crate) fn attribution_members(attribution: Option<&str>) -> (Option<String>,
             .filter(|text| !text.is_empty() && text.len() <= hv_contracts::ident::ID_MAX_BYTES)
             .map(str::to_owned)
     };
-    (member("workflow_run"), member("turn_key"))
+    (member("commission"), member("turn_key"))
 }
 
 /// The tokens of a fact row, by the four counts and reasoning.
@@ -257,7 +253,7 @@ mod tests {
         assert_eq!(principal(Some("machine"), Some("m"), ORG), None);
         assert_eq!(
             attribution_members(Some(
-                r#"{"workflow_run":"run-1","turn_key":"t-1","agent":null}"#
+                r#"{"commission":"run-1","turn_key":"t-1","agent":null}"#
             )),
             (Some("run-1".to_owned()), Some("t-1".to_owned()))
         );
