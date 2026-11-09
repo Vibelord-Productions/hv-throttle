@@ -1,0 +1,79 @@
+{
+  "spec": {
+    "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000008",
+    "scope": {
+      "principal": "owner",
+      "session": "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    },
+    "generation": 1,
+    "thread": "t-1",
+    "turn": "turn-1",
+    "call_id": "call-8",
+    "tool": "web_fetch",
+    "command": "https://example.com/docs",
+    "cwd": null,
+    "descriptor": {
+      "name": "web_fetch",
+      "version": 1
+    },
+    "payload": {
+      "kind": "web_fetch",
+      "body": {
+        "url": "https://example.com/docs",
+        "max_bytes": 65536,
+        "prompt": "the install steps"
+      }
+    },
+    "footprint": {
+      "reads": [],
+      "writes": [],
+      "network": [
+        "example.com"
+      ],
+      "programs": [],
+      "sudo": false,
+      "pipe_download_to_shell": false,
+      "stream": false,
+      "opaque": false
+    },
+    "arguments_digest": "sha256:503935f11f80325b02a3ddeca2b5b1602c19c24da0da092ea0962ec297d8c125",
+    "context": {
+      "workspace_root": "/work/repo",
+      "isolation": "none"
+    },
+    "env_refs": [],
+    "credential_refs": [],
+    "effect_digest": "sha256:9b78a75cf9cc1b951a001df7d13d6f78f642bf4f5624d249f207f701538ef981",
+    "approval": null,
+    "policy_revision": 1,
+    "inline_output_max_bytes": 65536
+  },
+  "statuses": [
+    {
+      "completed": {
+        "exit_code": 0,
+        "output": "Install with npm.",
+        "truncated": false,
+        "duration_ms": 340,
+        "structured": {
+          "kind": "web_fetch",
+          "body": {
+            "final_url": "https://example.com/docs/",
+            "status": 200,
+            "media_type": "text/html",
+            "bytes": 5120
+          }
+        },
+        "artifact": null,
+        "preimage": null,
+        "postimage": null
+      }
+    },
+    {
+      "failed": {
+        "reason": "127.0.0.1 is a loopback address",
+        "code": "fetch_refused_loopback"
+      }
+    }
+  ]
+}

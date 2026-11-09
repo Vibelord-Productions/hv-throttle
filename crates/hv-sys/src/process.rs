@@ -9,8 +9,12 @@
 //! the callback on that inner standard-library command; this crate therefore
 //! needs no async runtime.
 //!
-//! [`kill_process_group`] is the in-process `killpg(2)`, and
-//! [`deny_same_uid_process_state_inspection`] wraps `prctl`/`ptrace`.
+//! [`kill_process_group`] and [`terminate_group`] are the in-process
+//! `killpg(2)` with `SIGKILL` and with `SIGTERM`. Each sends one signal and
+//! returns; neither waits, sleeps or escalates, because a grace period and
+//! the escalation from one to the other are the supervisor's policy, read
+//! from its settings. [`deny_same_uid_process_state_inspection`] wraps
+//! `prctl`/`ptrace`.
 //!
 //! This module never constructs a command. Construction, and the
 //! reserved-environment scrub applied at construction and again immediately
@@ -62,28 +66,7 @@ pub fn deny_same_uid_process_state_inspection() -> std::io::Result<()> {
 pub fn kill_process_group(pgid: u32) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        let pgid = libc::pid_t::try_from(pgid).map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "pgid out of range")
-        })?;
-        // A pgid of 0 or 1 would signal this process's own group or init's;
-        // neither is a child's group, so neither is ever signalled here.
-        if pgid <= 1 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "refusing to signal process group 0 or 1",
-            ));
-        }
-        // SAFETY: killpg takes two integers, touches no memory, and signals
-        // only the named process group.
-        let rc = unsafe { libc::killpg(pgid, libc::SIGKILL) };
-        if rc == 0 {
-            return Ok(());
-        }
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ESRCH) {
-            return Ok(());
-        }
-        Err(error)
+        signal_process_group(pgid, libc::SIGKILL)
     }
     #[cfg(not(unix))]
     {
@@ -93,6 +76,64 @@ pub fn kill_process_group(pgid: u32) -> std::io::Result<()> {
             "process groups are a unix facility",
         ))
     }
+}
+
+/// Send `SIGTERM` to every process in the process GROUP `pgid`, in-process.
+///
+/// The catchable counterpart of [`kill_process_group`], with the same
+/// in-process `killpg(2)`, the same refusals and the same errors: a pgid of 0
+/// or 1, or one outside `pid_t`, is refused with `InvalidInput` and nothing
+/// is signalled; `ESRCH` (the group is already gone) is success; any other
+/// failure is returned so the caller can say so. Non-unix: an `Unsupported`
+/// error.
+///
+/// It sends the one signal and returns. It does not wait for the group to
+/// exit, sleep for a grace period or escalate to `SIGKILL`: those are the
+/// supervisor's policy, read from its settings. A caller that must know the
+/// group has ended reaps its leader and, on its own deadline, follows with
+/// [`kill_process_group`].
+pub fn terminate_group(pgid: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        signal_process_group(pgid, libc::SIGTERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pgid;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "process groups are a unix facility",
+        ))
+    }
+}
+
+/// The one `killpg(2)` behind [`kill_process_group`] and [`terminate_group`],
+/// so both refuse the same process groups and report the same errors. The
+/// two callers pass a fixed signal; nothing outside this module names one.
+#[cfg(unix)]
+fn signal_process_group(pgid: u32, signal: libc::c_int) -> std::io::Result<()> {
+    let pgid = libc::pid_t::try_from(pgid)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "pgid out of range"))?;
+    // A pgid of 0 or 1 would signal this process's own group or init's;
+    // neither is a child's group, so neither is ever signalled here.
+    if pgid <= 1 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing to signal process group 0 or 1",
+        ));
+    }
+    // SAFETY: killpg takes two integers, touches no memory, and signals only
+    // the named process group. `signal` is SIGKILL or SIGTERM, fixed by this
+    // module's two callers.
+    let rc = unsafe { libc::killpg(pgid, signal) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        return Ok(());
+    }
+    Err(error)
 }
 
 /// The reviewed pre-exec primitives of a child command, implemented for
@@ -356,6 +397,117 @@ mod tests {
         kill_process_group(child.id()).expect("signal the child's process group");
         let status = child.wait().expect("reap the child");
         assert_eq!(status.signal(), Some(libc::SIGKILL), "{status:?}");
+    }
+
+    #[test]
+    fn terminate_group_refuses_this_group_init_and_out_of_range_ids() {
+        // 1 << 31 is the first pgid outside pid_t; u32::MAX the last.
+        for pgid in [0, 1, 1 << 31, u32::MAX] {
+            let error = terminate_group(pgid).expect_err("never signalled");
+            #[cfg(unix)]
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{pgid}");
+            #[cfg(not(unix))]
+            assert_eq!(error.kind(), std::io::ErrorKind::Unsupported, "{pgid}");
+        }
+    }
+
+    /// Reap `child`, failing the test (after killing its process group) if it
+    /// is still running after 30 s: a group that never got the signal would
+    /// otherwise hold the test for the full five minutes of its `sleep`.
+    #[cfg(unix)]
+    fn reap_within_hang_guard(child: &mut std::process::Child) -> std::process::ExitStatus {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            if let Some(status) = child.try_wait().expect("wait") {
+                return status;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = kill_process_group(child.id());
+                let _ = child.wait();
+                panic!("the child's process group outlived terminate_group");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// A `sleep` spawned through `create_new_session` leads its own session
+    /// and so its own process group (pgid = pid), and `terminate_group` ends
+    /// it by `SIGTERM`, not `SIGKILL`.
+    #[cfg(unix)]
+    #[test]
+    fn terminate_group_ends_a_new_session_child_by_sigterm_not_sigkill() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let mut child = std::process::Command::new("sleep")
+            .arg("300")
+            .create_new_session()
+            .spawn()
+            .expect("sleep spawns in a new session");
+        let pid = libc::pid_t::try_from(child.id()).expect("a child pid fits pid_t");
+        // SAFETY: getpgid takes one integer and touches no memory.
+        let pgid = unsafe { libc::getpgid(pid) };
+        assert_eq!(pgid, pid, "a new-session child leads its own process group");
+
+        terminate_group(child.id()).expect("signal the child's process group");
+        let status = reap_within_hang_guard(&mut child);
+        assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
+    }
+
+    /// The signal reaches every member of the group, and it is catchable. The
+    /// group leader is a shell that traps TERM; its foreground member is a
+    /// second shell that reports ready only after its own `exec`, so its TERM
+    /// disposition is the default by then, and then becomes `sleep 300`. A
+    /// trap runs only after the foreground member ends, so the trap firing
+    /// within the hang guard shows the member got the signal too. The trap
+    /// records `$?`, the member's status: 128 + SIGTERM. SIGKILL can be
+    /// neither trapped by the leader nor reported as 128 + SIGTERM.
+    #[cfg(unix)]
+    #[test]
+    fn terminate_group_reaches_every_member_and_the_leader_can_trap_it() {
+        use std::io::BufRead as _;
+        use std::os::unix::process::ExitStatusExt as _;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .expect("the test host clock is after the epoch");
+        let marker = std::env::temp_dir().join(format!(
+            "hv-sys-terminate-group-{}-{nonce}",
+            std::process::id()
+        ));
+        let mut child = std::process::Command::new("sh")
+            .args([
+                "-c",
+                r#"trap 'printf "TERM %s" "$?" > "$1"; exit 0' TERM
+sh -c 'echo ready; exec sleep 300'
+exit 1"#,
+                "sh",
+            ])
+            .arg(&marker)
+            .stdout(std::process::Stdio::piped())
+            .create_new_session()
+            .spawn()
+            .expect("sh spawns in a new session");
+        let mut ready = String::new();
+        std::io::BufReader::new(child.stdout.take().expect("piped stdout"))
+            .read_line(&mut ready)
+            .expect("read the member's readiness line");
+        assert_eq!(ready, "ready\n", "the member reports ready after exec");
+
+        terminate_group(child.id()).expect("signal the child's process group");
+        let status = reap_within_hang_guard(&mut child);
+        let recorded = std::fs::read_to_string(&marker);
+        let _ = std::fs::remove_file(&marker);
+
+        assert_eq!(
+            status.signal(),
+            None,
+            "the leader must exit through its trap, not by a signal: {status:?}"
+        );
+        assert!(status.success(), "the TERM trap exits 0: {status:?}");
+        assert_eq!(
+            recorded.expect("the TERM trap wrote its marker"),
+            format!("TERM {}", 128 + libc::SIGTERM),
+            "the member must end by SIGTERM"
+        );
     }
 
     /// Runs only in the re-executed copy that
