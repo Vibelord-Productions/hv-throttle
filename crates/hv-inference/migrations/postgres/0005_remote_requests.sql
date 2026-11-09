@@ -21,10 +21,10 @@
 --     DPoP proof hv-inferenced verified. No session id, bearer or proof is
 --     ever stored. `lane` and `attribution` are the caller's claims, recorded
 --     beside the stamp and never as authority. `capacity_cause` and
---     `capacity_scope` carry the closed cause and scope of a `Capacity`
---     refusal on this record while the port's variant lacks them
---     (bwllaming/hypervibe#255 open); `settings_revision` is the team settings
---     revision whose `per_person_concurrency` admitted or refused the call.
+--     `capacity_scope` are the closed cause and scope of a `Capacity`
+--     refusal, as the port's variant carries them (bwllaming/hypervibe#255);
+--     `settings_revision` is the team settings revision whose
+--     `per_person_concurrency` admitted or refused the call.
 --   introspection_verdicts (DM-HVI-INTROSPECTION): one row per request that
 --     asked the session-introspection socket: `live`, one of the seven
 --     merged reasons, or `unreachable` when no answer came. `unavailable`

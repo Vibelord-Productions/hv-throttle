@@ -71,7 +71,7 @@ use axum::Router;
 use futures_util::StreamExt as _;
 use hv_contracts::ident::{OperationId, ShortText};
 use hv_contracts::model::WireEnum as _;
-use hv_contracts::ports::inference::{Attribution, InferenceError};
+use hv_contracts::ports::inference::{Attribution, CapacityCause, CapacityScope, InferenceError};
 use hv_inference::admission::identity::{LeaseActorIdentity, LeaseActorKind};
 use hv_inference::store::request::{IntrospectionVerdictRow, RequestRow};
 use tokio::io::AsyncWriteExt as _;
@@ -200,28 +200,34 @@ impl RemoteRefusal {
         StatusCode::from_u16(self.site().status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 
-    /// The closed cause and scope of a `Capacity` refusal, which the port's
-    /// merged variant does not carry yet (bwllaming/hypervibe#255): they
-    /// travel on the request record.
-    pub fn capacity(self) -> Option<(&'static str, &'static str)> {
+    /// The closed cause and scope of a `Capacity` refusal (the port's
+    /// variant since bwllaming/hypervibe#255), also on the request record.
+    pub fn capacity(self) -> Option<(CapacityCause, CapacityScope)> {
         match self {
-            Self::Concurrency => Some(("concurrency", "person")),
-            Self::SettingsRevisionMissing => Some(("pool", "team")),
+            Self::Concurrency => Some((CapacityCause::Concurrency, CapacityScope::Person)),
+            Self::SettingsRevisionMissing => Some((CapacityCause::Pool, CapacityScope::Team)),
             _ => None,
         }
     }
 
     /// The port's start error the response body is.
     pub fn error(self, detail: &str, retry_after_ms: Option<u64>) -> InferenceError {
+        let capacity = |cause, scope, detail: &str| InferenceError::Capacity {
+            cause,
+            scope,
+            retry_after_ms,
+            detail: ShortText::new(detail)
+                .unwrap_or_else(|_| ShortText::new("no capacity").expect("a static text")),
+        };
         match self {
             Self::Unreachable => InferenceError::Unreachable,
-            Self::Concurrency | Self::SettingsRevisionMissing => InferenceError::Capacity {
-                retry_after_ms,
-                // The closed word itself: a missing revision is the detail
-                // `settings_revision_missing`, the cap the cause's word.
-                detail: ShortText::new(self.code())
-                    .unwrap_or_else(|_| ShortText::new("capacity").expect("a static text")),
-            },
+            Self::Concurrency => {
+                capacity(CapacityCause::Concurrency, CapacityScope::Person, detail)
+            }
+            // Integration's closed detail word, never a cause.
+            Self::SettingsRevisionMissing => {
+                capacity(CapacityCause::Pool, CapacityScope::Team, self.code())
+            }
             _ => InferenceError::NotAdmitted {
                 reason: format!("{}: {detail}", self.code()),
             },
@@ -459,7 +465,9 @@ pub fn handler_refusal(status: StatusCode, body: &[u8]) -> RemoteRoute {
                 .to_owned(),
             None,
         ),
-        Ok(InferenceError::Capacity { .. }) => ("capacity".to_owned(), Some(("pool", "team"))),
+        Ok(InferenceError::Capacity { cause, scope, .. }) => {
+            ("capacity".to_owned(), Some((cause.wire(), scope.wire())))
+        }
         Ok(other) => (error_word(&other), None),
         Err(_) => (format!("http_{}", status.as_u16()), None),
     };
@@ -613,7 +621,10 @@ impl Gate {
     async fn refuse(&self, pending: &Pending, refused: &RemoteRefused) -> Response {
         let route = RemoteRoute::Refused {
             code: refused.refusal.code().to_owned(),
-            capacity: refused.refusal.capacity(),
+            capacity: refused
+                .refusal
+                .capacity()
+                .map(|(cause, scope)| (cause.wire(), scope.wire())),
         };
         self.record(pending, &refused.stamp, &route).await;
         remote_refusal_response(refused)
@@ -947,11 +958,20 @@ mod tests {
         }
         assert_eq!(
             RemoteRefusal::SettingsRevisionMissing.capacity(),
-            Some(("pool", "team"))
+            Some((CapacityCause::Pool, CapacityScope::Team))
         );
         assert_eq!(
             RemoteRefusal::Concurrency.capacity(),
-            Some(("concurrency", "person"))
+            Some((CapacityCause::Concurrency, CapacityScope::Person))
+        );
+        let cap = RemoteRefusal::Concurrency.error("2 in flight", Some(1_000));
+        assert_eq!(
+            serde_json::to_value(&cap).unwrap()["capacity"]["cause"],
+            "concurrency"
+        );
+        assert_eq!(
+            serde_json::to_value(&cap).unwrap()["capacity"]["scope"],
+            "person"
         );
         let missing = RemoteRefusal::SettingsRevisionMissing.error("x", None);
         assert_eq!(
@@ -1029,6 +1049,8 @@ mod tests {
             }
         );
         let pool = serde_json::to_vec(&InferenceError::Capacity {
+            cause: CapacityCause::Pool,
+            scope: CapacityScope::Team,
             retry_after_ms: Some(7_000),
             detail: ShortText::new("full").unwrap(),
         })
@@ -1094,7 +1116,10 @@ mod tests {
         };
         let route = RemoteRoute::Refused {
             code: refused.refusal.code().to_owned(),
-            capacity: refused.refusal.capacity(),
+            capacity: refused
+                .refusal
+                .capacity()
+                .map(|(cause, scope)| (cause.wire(), scope.wire())),
         };
         let (row, _) = pending.complete(&stamp, &route);
         assert_eq!(row.capacity_cause.as_deref(), Some("concurrency"));

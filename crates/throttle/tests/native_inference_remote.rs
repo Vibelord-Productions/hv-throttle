@@ -30,7 +30,8 @@ use axum::routing::post;
 use axum::Router;
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::ports::inference::{
-    CatalogDocument, CatalogRevision, InferenceError, InferenceEvent, InferenceRequest,
+    CapacityCause, CapacityScope, CatalogDocument, CatalogRevision, InferenceError, InferenceEvent,
+    InferenceRequest,
 };
 use hv_inference::admission::identity::LeaseActorIdentity;
 use hv_inference::store::request::{IntrospectionVerdictRow, RequestRow};
@@ -701,11 +702,15 @@ async fn the_person_s_cap_is_503_capacity_with_its_retry_after_never_429() {
     assert!(reply.head.contains("retry-after: 2"), "{}", reply.head);
     match error_of(&reply) {
         InferenceError::Capacity {
+            cause,
+            scope,
             retry_after_ms,
             detail,
         } => {
+            assert_eq!(cause, CapacityCause::Concurrency);
+            assert_eq!(scope, CapacityScope::Person);
             assert_eq!(retry_after_ms, Some(1_500));
-            assert_eq!(detail.as_str(), "concurrency");
+            assert!(detail.as_str().contains("in flight"), "{}", detail.as_str());
         }
         other => panic!("{other:?}"),
     }
