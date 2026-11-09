@@ -16,7 +16,7 @@
 //!
 //! [`index`] holds the decisions-index row and its publisher contract,
 //! shared by hv-agent (engine authority) and the Lanes host (host
-//! authority). [`decision_schema`] exports the JSON Schema of the three
+//! authority). [`schema`] exports the JSON Schema of the three
 //! Lanes-owned documents.
 //!
 //! The Rocket!-owned body protocol `rocket.app/1` is the `rocket_app`
@@ -26,9 +26,9 @@
 //! the feature; `tests/dependency_gate.rs` enforces that. The envelope,
 //! index and schema modules are feature-free.
 
-pub mod decision_schema;
 pub mod envelope;
 pub mod index;
+pub mod schema;
 
 #[cfg(feature = "conv-rocket-app")]
 pub mod rocket_app;

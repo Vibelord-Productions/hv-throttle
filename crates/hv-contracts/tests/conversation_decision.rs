@@ -31,7 +31,6 @@ use std::fs;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
-use hv_contracts::conversation::decision_schema;
 use hv_contracts::conversation::envelope::{
     ALLOW_ALWAYS, Audience, Authority, ESCALATION_STEPS_MAX, EscalationPolicy, EscalationStep,
     Fallback, InboxReassign, LaneIdentity, LaneLink, LinearRef, Link, ROUTING_SCHEMA, RoutedPrompt,
@@ -44,6 +43,7 @@ use hv_contracts::conversation::index::{
     OptionLabel, OptionRole, Phase, Publisher, REVISION_CONFLICT, Republish, TOO_LARGE, Title,
     clip, judge_republish,
 };
+use hv_contracts::conversation::schema as decision_schema;
 use hv_contracts::ident::{
     BoundedVec, Id, Label, Limit, Name, PROMPT_OPTIONS_MAX, PROMPT_QUESTIONS_MAX, Text,
     is_token_byte,

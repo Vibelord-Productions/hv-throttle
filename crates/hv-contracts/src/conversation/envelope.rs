@@ -4,7 +4,7 @@
 //! `lanes-protocol::envelope` is frozen once pull request 149 merges
 //! (LNS-FR-58): no field is added to it. New envelope and decision-item
 //! members grow here, in `hv-contracts::conversation`, as pure types with
-//! serde, a JSON Schema export ([`super::decision_schema`]) and fixtures.
+//! serde, a JSON Schema export ([`super::schema`]) and fixtures.
 //!
 //! # The routing block
 //!

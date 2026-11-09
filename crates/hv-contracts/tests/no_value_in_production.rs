@@ -32,7 +32,7 @@ const EXEMPT: &[(&str, &str)] = &[
         "the rocket.app/1 schema export builds JSON Schema documents",
     ),
     (
-        "crates/hv-contracts/src/conversation/decision_schema.rs",
+        "crates/hv-contracts/src/conversation/schema.rs",
         "LNS-FR-15 and LNS-FR-16, Lanes': the decision documents' schema export builds JSON Schema documents",
     ),
     (
