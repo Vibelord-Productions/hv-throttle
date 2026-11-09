@@ -9,8 +9,11 @@
 //! `pg-tests`) runs where `HV_INFERENCE_TEST_PG` (or the control slice's
 //! `THROTTLE_RC_TEST_PG`) names a server: it is held to the same
 //! expectations, and then compared with the SQLite half directly, the
-//! catalogue through the fixed type table. Without a server it says it did not
-//! run, and `HV_INFERENCE_REQUIRE_PG=1` turns that into a failure.
+//! catalogue through the fixed type table. Without a server it writes a
+//! `SKIPPED` line straight to stderr, which libtest does not capture, so the
+//! skip is visible beside its `... ok`; `HV_INFERENCE_REQUIRE_PG=1` turns it
+//! into a failure. `crates/hv-inference/scripts/pg-parity.sh` runs the half
+//! on an in-job PostgreSQL 16 (scripts/verify-pg.sh's server).
 //!
 //! Sabotage observed (recorded in the PR): drop
 //! `facts_cache_write_split_sum_check` from sqlite/0002 and a row whose 5m and
@@ -941,6 +944,16 @@ fn parity_sqlite_rollup_read_keeps_each_class_as_the_fact_stored_it() {
     assert_rollup(&observation.behaviour, Dialect::Sqlite);
 }
 
+/// Write `line` to the process's stderr directly. libtest captures only the
+/// `print!` family, so this reaches the job log even without `--nocapture`:
+/// a skipped half is visible beside its `... ok`, never silent.
+#[cfg(feature = "pg-tests")]
+fn report(line: &str) {
+    use std::io::Write as _;
+    let mut stderr = std::io::stderr().lock();
+    let _ = writeln!(stderr, "{line}");
+}
+
 /// The server the PostgreSQL half uses: `HV_INFERENCE_TEST_PG`, else the
 /// control slice's `THROTTLE_RC_TEST_PG` (the per-job server of
 /// hypervibe #148's harness). It must allow CREATE DATABASE: the half runs in
@@ -965,9 +978,11 @@ fn parity_postgres_half_matches_the_sqlite_half() {
             "HV_INFERENCE_REQUIRE_PG is set, but neither HV_INFERENCE_TEST_PG nor \
              THROTTLE_RC_TEST_PG names a PostgreSQL server"
         );
-        eprintln!(
-            "parity: the PostgreSQL half did NOT run (no HV_INFERENCE_TEST_PG or \
-             THROTTLE_RC_TEST_PG); the PostgreSQL adapter is unproven by this run"
+        report(
+            "parity: SKIPPED the PostgreSQL half: no HV_INFERENCE_TEST_PG or \
+             THROTTLE_RC_TEST_PG names a server, so the PostgreSQL adapter is \
+             unproven by this run (HV_INFERENCE_REQUIRE_PG=1 fails instead; \
+             crates/hv-inference/scripts/pg-parity.sh runs it on an in-job server)",
         );
         return;
     };
@@ -980,6 +995,14 @@ fn parity_postgres_half_matches_the_sqlite_half() {
         let admin_config: tokio_postgres::Config = url.parse().expect("a PostgreSQL URL");
         let (admin, connection) = admin_config.connect(NoTls).await.expect("connect");
         tokio::spawn(connection);
+        let version: String = admin
+            .query_one("SELECT version()", &[])
+            .await
+            .expect("the server's version")
+            .get(0);
+        report(&format!(
+            "parity: RUNNING the PostgreSQL half against {version}"
+        ));
         let stamp = format!("{}_{}", std::process::id(), super::now_ms());
         let databases = [
             format!("hv_inference_parity_checks_{stamp}"),
@@ -1031,4 +1054,9 @@ fn parity_postgres_half_matches_the_sqlite_half() {
         postgres.behaviour, sqlite.behaviour,
         "the two adapters did different things with the same fixture set"
     );
+    report(&format!(
+        "parity: the PostgreSQL half MATCHED the SQLite half: catalogue, {} CHECK \
+         verdicts, the rollup reads and the fact_seq cursor",
+        postgres.behaviour.verdicts.len()
+    ));
 }

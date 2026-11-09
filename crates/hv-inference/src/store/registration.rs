@@ -3,7 +3,8 @@
 //!
 //! hv-inference owns two stores, one per deployment kind, both rooted at the
 //! `hv-inferenced` composition root (A34): `inference-sqlite`, the owner file
-//! of Just me (`integrated-local`) and standalone Throttle, and
+//! of `standalone-throttle`, `standalone-rocket` and `integrated-local`
+//! (Just me), and
 //! `inference-postgres`, the adapter of team and hosted servers. Each moves
 //! by the same pairs, so both share the writer schema, the step ids
 //! (`<store>@<to_schema>`) and the step kinds; each has its own migration
@@ -33,14 +34,17 @@ pub struct StoreRegistration {
     pub compositions: &'static [Composition],
 }
 
-/// Just me (and standalone Throttle): the owner SQLite file. The
-/// compositions are the migration-stores answers as the team wave spec
-/// records them (team-prs-5-8.md section 0).
+/// The owner SQLite file, on every composition that roots hv-inferenced:
+/// `standalone-throttle`, `standalone-rocket` and `integrated-local` (Just
+/// me). Each owns its inference store; hv-inferenced is never stateless,
+/// because usage facts and holds are money (team wave spec section 0, rev 4;
+/// the coordinator's ruling for `standalone-rocket`, 9 November 2026).
 pub const INFERENCE_SQLITE: StoreRegistration = StoreRegistration {
     store: "inference-sqlite",
     dialect: Dialect::Sqlite,
     compositions: &[
         Composition::StandaloneThrottle,
+        Composition::StandaloneRocket,
         Composition::IntegratedLocal,
     ],
 };
@@ -133,11 +137,12 @@ mod tests {
     }
 
     #[test]
-    fn just_me_is_sqlite_and_servers_are_postgres_with_no_overlap() {
+    fn every_hv_inferenced_root_has_sqlite_and_servers_have_postgres_with_no_overlap() {
         assert_eq!(
             INFERENCE_SQLITE.compositions,
             &[
                 Composition::StandaloneThrottle,
+                Composition::StandaloneRocket,
                 Composition::IntegratedLocal
             ]
         );

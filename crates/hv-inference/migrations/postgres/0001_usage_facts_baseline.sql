@@ -39,9 +39,14 @@
 --     which is the donor's own doctrine for closed vocabularies (0033: a CHECK
 --     widens by a constraint swap under the same name; an enum value can never
 --     be removed), and lets both dialects refuse a bad label by the same
---     constraint name. The provider labels are the frozen donor chain's, in
---     enum order: anthropic, openai, kimi (0002), deepseek (0033), google,
---     xai, alibaba, minimax, mistral, meta (0071..0076, bw-tools #921).
+--     constraint name.
+--   * TEN PROVIDERS, NOT FOUR (a declared deviation from the e39a0c18
+--     baseline). At e39a0c18, and in the imported throttle-platform
+--     0001..0070, `capacity.provider` has four labels: anthropic, openai,
+--     kimi (0002) and deepseek (0033). This CHECK also admits google, xai,
+--     alibaba, minimax, mistral and meta, which the donor appended in
+--     0071..0076 (bw-tools #921), pinned at bw-tools b27fb42366, the
+--     tools-e2e tip that carries 0076. The order is the donor's enum order.
 --   * NO DONOR ROLES. The donor's grants to throttle_rc_app and
 --     throttle_rc_usage_maint, and the maintenance policies, are not carried:
 --     those roles belong to the donor's deployment. Tenant isolation stays

@@ -52,7 +52,7 @@
 -- Not carried from the donor file: the lake export columns and the workload
 -- `cache_policy` widening belong to the donor's DuckDB lake and economics
 -- tables, which this store does not hold (docs/architecture/data-model/
--- hv-inference.md, DM-USAGE-LAKE). The fold target is this store's 0003.
+-- hv-inference.md, DM-HVI-USAGE-LAKE). The fold target is this store's 0003.
 
 ALTER TABLE hv_inference.usage_facts
   ADD COLUMN native_cache_write_5m_tokens bigint,
