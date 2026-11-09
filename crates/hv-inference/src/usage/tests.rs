@@ -7,7 +7,7 @@ use hv_contracts::identity::introspection::{LiveSession, SessionMethod};
 use hv_contracts::identity::{GrantSubject, MembershipRole, PrincipalKind, PrincipalRef};
 use hv_contracts::model::RequestClass;
 use hv_contracts::ports::inference::Usage;
-use hv_contracts::ports::work::AttemptId;
+use hv_contracts::ports::work::RunAttemptId;
 use hv_contracts::run_receipt::{
     assemble as assemble_receipt, AttemptRecord, AttemptState, CostLine, JournalRecord, LineCost,
     ReceiptError, RunRecord, SentOutcome, UnknownReason,
@@ -561,7 +561,7 @@ fn run_record() -> RunRecord {
         verdict: None,
         disposition: None,
         attempts: vec![AttemptRecord {
-            attempt: AttemptId("attempt-1".to_owned()),
+            attempt: RunAttemptId("attempt-1".to_owned()),
             operation_id: OperationId::new("01890000-0000-7000-8000-0000000000fe").unwrap(),
             number: 1,
             state: AttemptState::Completed,
