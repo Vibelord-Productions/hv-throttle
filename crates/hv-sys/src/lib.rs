@@ -8,10 +8,10 @@
 //! in-process process-group signals (`SIGKILL` and `SIGTERM`) and same-UID
 //! process-state hardening ([`process`]), the monotonic and wall-clock
 //! readings behind a system clock ([`clock`]), on unix, a `poll(2)` wait for
-//! one input descriptor or a wake descriptor another thread makes readable
-//! (an eventfd on Linux and Android, a pipe pair elsewhere) with the input's
-//! reads ([`poll_wake`]); on unix, the bind and peer-credential read of a
-//! local stream socket ([`local_socket`]), which decides no admission; and the
+//! one input descriptor or a wake descriptor another thread makes readable (an
+//! eventfd on Linux and Android, a pipe pair elsewhere) with the input's reads
+//! ([`poll_wake`]); on unix, the bind and peer-credential read of a local
+//! stream socket ([`local_socket`]), which decides no admission; and the
 //! terminal line-discipline calls a view's claim needs: the modes, a raw copy,
 //! the window size and a wake the `SIGWINCH` handler makes readable ([`tty`]).
 //! The poll and wake primitives are what the pausable terminal reader's input
