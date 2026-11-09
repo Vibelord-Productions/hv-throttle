@@ -1339,3 +1339,45 @@ fn oversized_input_is_refused_before_parsing() {
         "a list past its bound is refused while decoding"
     );
 }
+
+/// A migration file's digest is the SHA-256 of its text with every `\r\n`
+/// read as `\n`, bare lowercase hex: a CRLF checkout digests as an LF one, a
+/// lone `\r` is text, and the empty file is the empty string's SHA-256.
+#[test]
+fn a_migration_digest_reads_crlf_as_lf_in_bare_lowercase_hex() {
+    let lf = "CREATE TABLE a (id bigint);\nCREATE TABLE b (id bigint);\n";
+    let crlf = lf.replace('\n', "\r\n");
+    assert_eq!(migration_sha256(crlf.as_str()), migration_sha256(lf));
+    assert_eq!(migration_sha256(crlf.as_bytes()), migration_sha256(lf));
+    assert_eq!(
+        migration_sha256(""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    for (text, read_as) in [
+        ("a\r\nb", "a\nb"),
+        ("a\rb\r\n", "a\rb\n"),
+        ("\r\r\n", "\r\n"),
+        ("\r\n\r\n", "\n\n"),
+        ("a\r", "a\r"),
+        ("\n\r", "\n\r"),
+    ] {
+        assert_eq!(
+            migration_sha256(text),
+            migration_sha256(read_as),
+            "{text:?}"
+        );
+        assert_eq!(
+            migration_sha256(text),
+            migration_sha256(text.replace("\r\n", "\n")),
+            "{text:?}"
+        );
+    }
+    assert_ne!(migration_sha256("a\rb"), migration_sha256("a\nb"));
+    let digest = migration_sha256(lf);
+    assert_eq!(digest.len(), 64);
+    assert!(
+        digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    );
+}
