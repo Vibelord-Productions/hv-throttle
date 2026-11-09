@@ -75,7 +75,8 @@ where
 }
 
 /// Define a [`WireEnum`] with its serde impls and its `Display` (the wire
-/// spelling). Its exported schema is listed in `rocket_app::schema`.
+/// spelling). A `rocket.app/1` enum's exported schema is listed in
+/// `rocket_app::schema`; the run receipt's in `run_receipt::schema`.
 macro_rules! wire_enum {
     (
         $(#[$meta:meta])*
@@ -124,7 +125,7 @@ macro_rules! wire_enum {
         }
     };
 }
-#[cfg(feature = "conv-rocket-app")]
+// The feature-free ports use it too (`ports::inference`).
 pub(crate) use wire_enum;
 
 /// A model reference: a pool, a model and an optional effort (PRD section

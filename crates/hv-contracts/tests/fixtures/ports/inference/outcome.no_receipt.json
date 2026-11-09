@@ -1,0 +1,1 @@
+{"served_model":{"pool":"claude","model":"fable","effort":"high"},"usage":{"input_tokens":1200,"output_tokens":340,"cache_read_tokens":9800,"cache_write_tokens":null,"reasoning_tokens":120},"request_id":"req_0193"}

@@ -1,0 +1,144 @@
+{
+  "schema": "hypervibe.run-receipt/1",
+  "run": {
+    "task": "task-7611",
+    "run": "run-1",
+    "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000100"
+  },
+  "base_revision": "277102c8a1f0e3b4c5d6e7f8091a2b3c4d5e6f70",
+  "candidate_revision": "9f3e5a1b2c4d6e8f0a1b2c3d4e5f60718293a4b5",
+  "verdict": "pass",
+  "unverified_reason": null,
+  "disposition": {
+    "decision": "accepted",
+    "receiver": {
+      "kind": "person",
+      "id": "p-7611",
+      "org": "org-1"
+    },
+    "candidate": "9f3e5a1b2c4d6e8f0a1b2c3d4e5f60718293a4b5"
+  },
+  "facts_through": 2,
+  "attempts": [
+    {
+      "attempt": "att-1",
+      "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000001",
+      "number": 1,
+      "state": "completed",
+      "operations": [
+        "018f6b1e-7c3a-7d4e-9f00-000000001001",
+        "018f6b1e-7c3a-7d4e-9f00-000000001002"
+      ],
+      "lines": [
+        {
+          "kind": "inference",
+          "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000001001",
+          "request_id": "req-0001",
+          "fact_seq": 1,
+          "sent": null,
+          "request_class": "main",
+          "model": "fable-5.1",
+          "tokens": {
+            "input_tokens": 1200,
+            "output_tokens": 340,
+            "cache_read_tokens": 48000,
+            "cache_write_tokens": 2100,
+            "reasoning_tokens": null
+          },
+          "cost": {
+            "state": "settled",
+            "micros": 182400
+          }
+        },
+        {
+          "kind": "inference",
+          "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000001002",
+          "request_id": "req-0002",
+          "fact_seq": 2,
+          "sent": null,
+          "request_class": "subagent",
+          "model": "fable-5.1",
+          "tokens": {
+            "input_tokens": 1200,
+            "output_tokens": 340,
+            "cache_read_tokens": 48000,
+            "cache_write_tokens": 2100,
+            "reasoning_tokens": null
+          },
+          "cost": {
+            "state": "estimated",
+            "micros": 41250,
+            "basis": "list_price"
+          }
+        },
+        {
+          "kind": "job",
+          "job": "job-build-1",
+          "purpose": "build",
+          "outcome": {
+            "state": "passed",
+            "exit_code": 0,
+            "oom_killed": false,
+            "memory_events": {
+              "low": 0,
+              "high": 0,
+              "max": 0,
+              "oom": 0,
+              "oom_kill": 0,
+              "oom_group_kill": 0
+            },
+            "error_class": null,
+            "error_cause": null
+          },
+          "cost": {
+            "state": "estimated",
+            "micros": 9600,
+            "basis": "resource_rate"
+          }
+        },
+        {
+          "kind": "job",
+          "job": "job-verify-1",
+          "purpose": "verification",
+          "outcome": {
+            "state": "passed",
+            "exit_code": 0,
+            "oom_killed": false,
+            "memory_events": {
+              "low": 0,
+              "high": 0,
+              "max": 0,
+              "oom": 0,
+              "oom_kill": 0,
+              "oom_group_kill": 0
+            },
+            "error_class": null,
+            "error_cause": null
+          },
+          "cost": {
+            "state": "estimated",
+            "micros": 4800,
+            "basis": "resource_rate"
+          }
+        }
+      ],
+      "totals": {
+        "settled_micros": 182400,
+        "settled_lines": 1,
+        "estimated_micros": 55650,
+        "estimated_lines": 3,
+        "unknown_lines": 0,
+        "complete": true
+      }
+    }
+  ],
+  "orphans": [],
+  "totals": {
+    "settled_micros": 182400,
+    "settled_lines": 1,
+    "estimated_micros": 55650,
+    "estimated_lines": 3,
+    "unknown_lines": 0,
+    "complete": true
+  }
+}
