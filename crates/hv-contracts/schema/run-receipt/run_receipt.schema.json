@@ -598,8 +598,7 @@
               "completed",
               "failed",
               "cancelled",
-              "unknown",
-              "awaiting_input"
+              "unknown"
             ],
             "type": "string"
           },

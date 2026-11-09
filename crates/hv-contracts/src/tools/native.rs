@@ -282,7 +282,9 @@ pub struct ApplyPatchArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShellArgs {
-    /// The command line.
+    /// The command line: the exact script, UTF-8 text by contract (the
+    /// model writes it as a JSON string; `crate::tools::effect` says why a
+    /// script that is not UTF-8 never reaches an effect).
     pub command: String,
     /// The working directory; the thread's when absent.
     pub cwd: Option<String>,

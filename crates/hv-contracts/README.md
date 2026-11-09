@@ -18,8 +18,9 @@ shares), the
 Rocket! conversation body protocol `rocket.app/1`
 (`conversation::rocket_app`), the small ports the Rocket! engine drives
 (`ports`), the native tool set's typed arguments, schemas, descriptors,
-footprint, resolved effect and results (`tools`), and the types an
-extension package may contribute to the engine (`contribution`).
+footprint, resolved effect, secret references and results (`tools`), and
+the types an extension package may contribute to the engine
+(`contribution`).
 
 ## Ports and contributions
 
@@ -28,7 +29,14 @@ cross them: work, inference and the Throttle-facing request and receipt
 types, the model catalog, policy, capabilities and tool descriptors, hooks,
 the generic inbox, session identity, the context store, settings reads and
 instruction documents. No port carries provider windows, paid overflow or
-other subscription economics.
+other subscription economics. A policy request carries the time it is
+judged at and, before dispatch, the approval a person gave it: policy
+judges every grant's expiry itself (the decision source `grant_expired`),
+a read-protected floor entry refuses reads as well as writes, and a
+`human_only` request needs a person's approval (`allow_once` or
+`allow_always`; a grant never satisfies it), refused
+`human_only_requires_person` otherwise (`PolicyRefusal`, the policy's
+typed refusal words).
 
 The inference port's documents are the ones the Throttle adapter and the
 engine exchange. A message of one text part is spelled `{role, text,
@@ -57,13 +65,20 @@ from `tools::schema`; both read one `NativeBounds`, so they cannot drift.
 name, bounds and texts. Every bound and every model-facing text is a
 parameter. `tools::effect` holds the resolved effect a decision covers; its
 `effect_digest` is the second canonical digest beside the arguments digest,
-and the executor recomputes both before it runs anything.
+and the executor recomputes both before it runs anything. Its isolation is
+one typed word (`IsolationMechanism`, `none` in wave 1) shared with the
+receipt. `tools::secret` holds `SecretRef`, the only way a call, an effect,
+an attempt or a receipt names a secret: a scope, the workspace for a
+workspace record, and a record name under Throttle's custody, never a
+value. The executor obtains a lease from Throttle at dispatch, and a receipt
+records the references and the lease's id (`LeaseId`) only.
 `conformance/tools/` holds one attempt per native tool that reaches a port,
 pure reads included, plus one MCP call, with the statuses the engine
-accepts: the node executor's goldens. Each carries its scope, both digests
-and its declared execution context.
+accepts: the node executor's goldens. Each carries its scope, both digests,
+its declared execution context and the footprint this crate derives (the
+shell's opaque until the command parser replaces it).
 `tests/no_value_in_production.rs` keeps untyped JSON values out of the
-production sources of this crate and `hv-engine`, apart from four named
+production sources of this crate and `hv-engine`, apart from six named
 exemptions.
 
 The drift tests compare serde field and variant names with

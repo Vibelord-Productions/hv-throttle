@@ -32,19 +32,16 @@ const EXEMPT: &[(&str, &str)] = &[
         "the rocket.app/1 schema export builds JSON Schema documents",
     ),
     (
-        "crates/hv-engine/src/config.rs",
-        "SPEC-TOOLS section 10.2: the one typed read of a resolved setting",
-    ),
-    (
         "crates/hv-contracts/src/installation/mod.rs",
-        "the installation contracts name every unresolved placeholder by its JSON pointer, \
-         walking their own serialized form (installer gate 3); they predate this scan on \
-         hypervibe-e2e",
+        "HV-INST-01, the installer's: a document is walked as JSON for unresolved placeholders",
     ),
     (
         "crates/hv-contracts/src/run_receipt/schema.rs",
-        "the run receipt's schema export builds its JSON Schema document \
-         (`hypervibe.run-receipt/1`, BEY-7611); it predates this scan on hypervibe-e2e",
+        "HV-06, the run receipt's: the `hypervibe.run-receipt/1` schema export builds JSON Schema documents",
+    ),
+    (
+        "crates/hv-engine/src/config.rs",
+        "SPEC-TOOLS section 10.2: the one typed read of a resolved setting",
     ),
 ];
 

@@ -269,7 +269,9 @@ pub struct AttemptCost {
 
 wire_enum! {
     /// Where an attempt is: the variants of [`AttemptStatus`] without their
-    /// payloads.
+    /// payloads. An attempt waiting for an answer
+    /// ([`AttemptStatus::AwaitingInput`]) is `running`: it is live and not
+    /// settled, and it holds its effects.
     pub enum AttemptState {
         /// Waiting for placement.
         Queued = "queued",
@@ -283,8 +285,6 @@ wire_enum! {
         Cancelled = "cancelled",
         /// The executor cannot say what happened.
         Unknown = "unknown",
-        /// Open, waiting for an answer the call's connector asked for.
-        AwaitingInput = "awaiting_input",
     }
 }
 
@@ -292,12 +292,11 @@ impl From<&AttemptStatus> for AttemptState {
     fn from(status: &AttemptStatus) -> Self {
         match status {
             AttemptStatus::Queued => Self::Queued,
-            AttemptStatus::Running => Self::Running,
+            AttemptStatus::Running | AttemptStatus::AwaitingInput(_) => Self::Running,
             AttemptStatus::Completed { .. } => Self::Completed,
             AttemptStatus::Failed { .. } => Self::Failed,
             AttemptStatus::Cancelled => Self::Cancelled,
             AttemptStatus::Unknown => Self::Unknown,
-            AttemptStatus::AwaitingInput(_) => Self::AwaitingInput,
         }
     }
 }

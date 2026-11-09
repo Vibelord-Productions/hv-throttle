@@ -56,14 +56,14 @@
 //!   section 4): work, inference and the model catalog, policy,
 //!   capabilities, hooks, the generic inbox, session identity, the context
 //!   store, settings reads, instruction documents, the checkout owner and
-//!   the control store; the inference port carries message parts with inline
-//!   attachments, opaque reasoning by reference, request controls with their
-//!   receipt and typed inference refusals, and its one catalogue read port
-//!   serves the catalogue document;
+//!   the control store; the inference port carries message parts with
+//!   inline attachments, opaque reasoning by reference, request controls
+//!   with their receipt and typed inference refusals, and its one catalogue
+//!   read port serves the catalogue document;
 //! * [`tools`], the native tool set's typed arguments, hand-written
-//!   schemas, native descriptors, request footprint, resolved effect and
-//!   typed results (PRD RKT-TL-1), feature-free so the node executor and
-//!   `hv-policy` read them without the body protocol;
+//!   schemas, native descriptors, request footprint, resolved effect,
+//!   secret references and typed results (PRD RKT-TL-1), feature-free so
+//!   the node executor and `hv-policy` read them without the body protocol;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).

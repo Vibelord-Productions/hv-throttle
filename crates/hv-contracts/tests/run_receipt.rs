@@ -433,6 +433,15 @@ fn the_attempt_state_follows_the_work_status() {
     let cases = [
         (AttemptStatus::Queued, AttemptState::Queued),
         (AttemptStatus::Running, AttemptState::Running),
+        // Waiting for an answer is still running: live, not settled.
+        (
+            AttemptStatus::AwaitingInput(McpElicitationRequest {
+                server: "issues".to_owned(),
+                message: "Which project?".to_owned(),
+                fields: Vec::new(),
+            }),
+            AttemptState::Running,
+        ),
         (
             AttemptStatus::Completed {
                 exit_code: 0,
@@ -455,14 +464,6 @@ fn the_attempt_state_follows_the_work_status() {
         ),
         (AttemptStatus::Cancelled, AttemptState::Cancelled),
         (AttemptStatus::Unknown, AttemptState::Unknown),
-        (
-            AttemptStatus::AwaitingInput(McpElicitationRequest {
-                server: "issues".to_owned(),
-                message: "Which project?".to_owned(),
-                fields: Vec::new(),
-            }),
-            AttemptState::AwaitingInput,
-        ),
     ];
     for (status, state) in cases {
         assert_eq!(AttemptState::from(&status), state);

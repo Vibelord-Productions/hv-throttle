@@ -20,6 +20,7 @@ use crate::model::{RiskFlag, WireEnum, wire_enum};
 use crate::ports::capability::{DescriptorRef, EffectClass};
 use crate::ports::hooks::HookClass;
 use crate::ports::inference::Provenance;
+use crate::ports::work::ApprovalRef;
 use crate::tools::footprint::RequestFootprint;
 
 /// A permission mode: the values of the setting `policy.permission_mode`
@@ -144,7 +145,11 @@ pub struct PolicySnapshot {
     #[serde(default)]
     pub mode_cap: Option<PermissionMode>,
     /// The session's grants from `allow_always`, which the engine adds
-    /// (SPEC-TOOLS decision D-T4).
+    /// (SPEC-TOOLS decision D-T4): every one, expired or not. The engine
+    /// never pre-filters them; policy judges each expiry against
+    /// [`ToolRequest::now_unix_ms`] and records an expired grant as
+    /// [`DecisionSource::GrantExpired`], so every expiry decision is
+    /// visible in the admission.
     #[serde(default)]
     pub grants: Vec<SessionGrant>,
     /// Auto mode's switch, fallback limits and counters.
@@ -282,7 +287,9 @@ pub struct Rule {
     pub id: String,
 }
 
-/// One entry of the protected floor.
+/// One entry of the protected floor. Every entry refuses writes; a
+/// read-protected entry refuses reads as well, as the executor's path guard
+/// does for its `read_protected` entries (`hv_node_runtime::tools::guard`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProtectedPath {
@@ -290,6 +297,11 @@ pub struct ProtectedPath {
     pub pattern: String,
     /// The layer that added it.
     pub layer: Layer,
+    /// Whether the entry refuses reads as well as writes. An entry that
+    /// does not say refuses writes only (DECISIONS "E1 policy gaps from
+    /// Reactor's hv-policy draft (#189)", item 1).
+    #[serde(default)]
+    pub read_protected: bool,
 }
 
 /// A grant a person made in this session with `allow_always` (SPEC-TOOLS
@@ -321,7 +333,9 @@ pub struct SessionGrant {
 
 impl SessionGrant {
     /// Whether the grant still covers calls at `now_unix_ms`: before its
-    /// expiry, never at or after it.
+    /// expiry, never at or after it. Policy asks this with the request's
+    /// [`ToolRequest::now_unix_ms`]; a grant that matches but is not current
+    /// is [`DecisionSource::GrantExpired`], never silently dropped.
     pub fn is_current(&self, now_unix_ms: u64) -> bool {
         now_unix_ms < self.expires_at_unix_ms
     }
@@ -383,9 +397,36 @@ pub struct ToolRequest {
     #[serde(default = "model_provenance")]
     pub provenance: Provenance,
     /// The action takes only a human answer: a budget or permission
-    /// escalation, `/hypercode`, `allow_always` (PRD RKT-SF-4).
+    /// escalation, `/hypercode`, `allow_always` (PRD RKT-SF-4). Policy
+    /// allows such a request only with an [`approval`](Self::approval) that
+    /// [`ApprovalRef::satisfies_human_only`]: an answer whose approver is a
+    /// person principal, `allow_once` or `allow_always` alike, which admits
+    /// the one call it answers. It refuses any other approval (a lane
+    /// agent's, a machine's or a device's, or one with no approver) with
+    /// [`PolicyRefusal::HumanOnlyRequiresPerson`], and a [`SessionGrant`]
+    /// never satisfies it, the grant a person's `allow_always` created
+    /// included: a later call needs its own answer. With no approval yet the
+    /// request is never allowed: policy asks a person, or refuses where the
+    /// mode turns questions into refusals (DECISIONS "E1 policy gaps from
+    /// Reactor's hv-policy draft (#189)", item 3).
     #[serde(default)]
     pub human_only: bool,
+    /// When the request is admitted, milliseconds since the Unix epoch.
+    /// The engine fills it from the time it is given on every call (its
+    /// clock port), at the first admission and again at the recheck before
+    /// dispatch. Policy judges every grant's expiry against it, a
+    /// [`SessionGrant`] included ([`SessionGrant::is_current`]). Required:
+    /// a request with no time could not judge an expiry, and the engine
+    /// does not pre-filter grants (DECISIONS item 2).
+    pub now_unix_ms: u64,
+    /// The approval a person gave this request, on the admission before
+    /// dispatch: the shape `AttemptSpec.approval` and `Invocation.approval`
+    /// carry, so policy can judge [`human_only`](Self::human_only) by its
+    /// approver. `None` before an answer, and in messages written before it
+    /// existed. The engine fills it with the admission path (SPEC-TOOLS
+    /// PR-T3), beside the other two.
+    #[serde(default)]
+    pub approval: Option<ApprovalRef>,
 }
 
 /// The provenance of a request that does not name one.
@@ -411,10 +452,49 @@ pub enum PolicyDecision {
     },
     /// Refuse it.
     Deny {
-        /// Why.
+        /// Why. A refusal for a typed cause is exactly one of
+        /// [`REFUSAL_REASONS`] ([`PolicyDecision::refused`]).
         reason: String,
     },
 }
+
+impl PolicyDecision {
+    /// A refusal for a typed cause: its reason is exactly the word.
+    pub fn refused(refusal: PolicyRefusal) -> PolicyDecision {
+        PolicyDecision::Deny {
+            reason: refusal.wire().to_owned(),
+        }
+    }
+
+    /// The typed cause of a refusal whose reason is exactly one of
+    /// [`REFUSAL_REASONS`]; `None` for an allow, a question, or a refusal
+    /// in free text.
+    pub fn refusal(&self) -> Option<PolicyRefusal> {
+        match self {
+            PolicyDecision::Deny { reason } => PolicyRefusal::from_wire(reason),
+            PolicyDecision::Allow | PolicyDecision::Ask { .. } => None,
+        }
+    }
+}
+
+wire_enum! {
+    /// A typed cause of a policy refusal: the policy vocabulary `hv-policy`
+    /// returns as [`PolicyDecision::Deny`]'s reason, so the engine, the
+    /// journal and a surface match a word, never a sentence. The words are
+    /// [`REFUSAL_REASONS`].
+    pub enum PolicyRefusal {
+        /// A [`ToolRequest::human_only`] request carried an approval that
+        /// does not satisfy it: the approver is a lane agent, a machine or
+        /// a device, or is not named (DECISIONS "E1 policy gaps from
+        /// Reactor's hv-policy draft (#189)", item 3). A person's answer,
+        /// `allow_once` or `allow_always`, always satisfies it.
+        HumanOnlyRequiresPerson = "human_only_requires_person",
+    }
+}
+
+/// The words of [`PolicyRefusal`]: the proposed contract value
+/// `policy.refusal_reasons`, in variant order.
+pub const REFUSAL_REASONS: &[&str] = &["human_only_requires_person"];
 
 /// A decision and where it came from (SPEC-TOOLS decision D-T3). The
 /// engine journals the source and shows it beside every refusal.
@@ -462,6 +542,17 @@ pub enum DecisionSource {
         /// The request whose answer granted it.
         request: String,
     },
+    /// A session grant matched the request but had expired at its
+    /// [`ToolRequest::now_unix_ms`], so it did not decide: the decision is
+    /// what the request gets without it. Policy, never the engine, judges
+    /// the expiry, so it is recorded here (DECISIONS "E1 policy gaps from
+    /// Reactor's hv-policy draft (#189)", item 2).
+    GrantExpired {
+        /// The request whose answer granted it.
+        request: String,
+        /// When it stopped covering calls.
+        expires_at_unix_ms: u64,
+    },
     /// The permission mode, when nothing more specific matched.
     Mode {
         /// The effective mode.
@@ -483,7 +574,9 @@ pub enum DecisionSource {
     Sandbox,
     /// The command parser could not account for the command.
     Opaque,
-    /// A person's answer to an approval, set by the engine.
+    /// A person's answer to an approval, set by the engine, or by policy
+    /// when it judges the approval a request carries
+    /// ([`ToolRequest::approval`], for a `human_only` request).
     Approval {
         /// The request answered.
         request: String,
@@ -503,6 +596,7 @@ pub const DECISION_SOURCES: &[&str] = &[
     "protected_floor",
     "rule",
     "grant",
+    "grant_expired",
     "mode",
     "trust",
     "hook",
@@ -519,6 +613,7 @@ impl DecisionSource {
             DecisionSource::ProtectedFloor { .. } => "protected_floor",
             DecisionSource::Rule { .. } => "rule",
             DecisionSource::Grant { .. } => "grant",
+            DecisionSource::GrantExpired { .. } => "grant_expired",
             DecisionSource::Mode { .. } => "mode",
             DecisionSource::Trust { .. } => "trust",
             DecisionSource::Hook { .. } => "hook",
