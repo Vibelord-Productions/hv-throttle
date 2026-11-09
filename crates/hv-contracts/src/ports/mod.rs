@@ -33,7 +33,10 @@
 //! * [`messaging`] is the generic inbox of harness model HC-4 item 2, which
 //!   the engine implements and the host side calls (PRD RKT-LN-3);
 //! * [`identity`] registers a session with the one registry that mints
-//!   aliases and reports metadata-only observations (PRD section 5B.19);
+//!   aliases and reports metadata-only observations (PRD section 5B.19),
+//!   and asks a team server who a platform session is
+//!   ([`identity::SessionIntrospectionPort`], over the documents of
+//!   [`crate::identity::introspection`]);
 //! * [`context`] appends the engine's durable records to the context store
 //!   and reads them back for recovery (PRD section 5B.6, RKT-RT-7);
 //! * [`settings`] reads resolved setting values over the descriptor model of
