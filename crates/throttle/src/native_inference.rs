@@ -1390,9 +1390,10 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let registry = hv_contracts::settings::Registry::from_json(&text)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        // PR 3's six, PR 5's eleven `inference.remote.*` keys and the team
-        // value `inference.team.per_person_concurrency`.
-        assert_eq!(registry.len(), 18);
+        // PR 3's six, PR 5's eleven `inference.remote.*` keys and the three
+        // `inference.team.*` descriptors PR 5 publishes as the team settings
+        // reader (the scope split).
+        assert_eq!(registry.len(), 20);
         let defaults = crate::config::InferenceConfig::default();
         let descriptor = |key: &str| {
             registry
@@ -1490,6 +1491,23 @@ mod tests {
         assert_eq!(cap.default, serde_json::json!(2));
         assert_eq!(integer("inference.team.per_person_concurrency"), (1, 16));
         assert!(cap.allows(hv_contracts::settings::Scope::Organization));
+        // The other two team values have no default: unset is no team value.
+        for key in [
+            "inference.team.default_model",
+            "inference.team.daily_budget",
+        ] {
+            let team = descriptor(key);
+            assert!(team.default.is_null(), "{key}");
+            assert!(team.nullable, "{key}");
+            assert!(
+                team.allows(hv_contracts::settings::Scope::Organization),
+                "{key}"
+            );
+        }
+        assert!(matches!(
+            descriptor("inference.team.daily_budget").value_type,
+            hv_contracts::settings::ValueType::Structured { .. }
+        ));
     }
 
     #[test]
