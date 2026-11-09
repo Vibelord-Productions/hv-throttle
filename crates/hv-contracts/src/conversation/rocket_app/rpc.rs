@@ -29,7 +29,11 @@ pub const ROCKET_ERROR: i64 = -32000;
 /// Every `data.reason` a refusal carries, sorted. Each is a [`ROCKET_ERROR`]
 /// except `capability_missing`, which is [`METHOD_NOT_FOUND`]: the method
 /// exists but was not negotiated. `not_admitted` is Throttle's typed T9
-/// refusal, never a rate limit.
+/// refusal, never a rate limit. `operation_conflict` refuses an operation id
+/// the caller's scope already holds with another method, target or payload,
+/// and echoes that id in [`ErrorData::operation_id`]; `operation_not_found`
+/// refuses an operation id another scope holds and carries nothing of it
+/// (BEY-7551; hypervibe #135, "Retry means the same request").
 pub const ERROR_REASONS: &[&str] = &[
     "agent_not_found",
     "body_too_large",
@@ -43,6 +47,8 @@ pub const ERROR_REASONS: &[&str] = &[
     "model_unqualified",
     "not_admitted",
     "not_input_owner",
+    "operation_conflict",
+    "operation_not_found",
     "page_out_of_range",
     "page_part_missing",
     "policy_refused",
@@ -197,7 +203,7 @@ pub struct ErrorData {
     pub revision: Option<Revision>,
     /// The refused call's operation id, echoed on a refusal of an
     /// input-bearing call so a client can read it with `input/status` (PRD
-    /// RKT-RT-2).
+    /// RKT-RT-2), and on `operation_conflict`.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub operation_id: Option<OperationId>,
 }
