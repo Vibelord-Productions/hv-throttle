@@ -8,7 +8,7 @@
 //! ([`window_size`]). [`raw`] is `cfmakeraw` over a saved [`Modes`]; the
 //! caller keeps the saved value and puts it back. [`resize_wake`] installs
 //! the process's one `SIGWINCH` handler, which only writes to a
-//! [`WakeFd`](crate::poll_wake::WakeFd): a thread waits on it with
+//! [`WakeFd`]: a thread waits on it with
 //! [`PollWait`](crate::poll_wake::PollWait) and reads the new size itself.
 //! No policy lives here: which descriptor is the terminal, when to go raw
 //! and what a size means are the caller's.
