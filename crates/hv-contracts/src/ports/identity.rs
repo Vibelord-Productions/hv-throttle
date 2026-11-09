@@ -3,10 +3,11 @@
 //!
 //! Three identities are never conflated: the native session id the harness
 //! mints, the registry's session ULID, and the generated three-word alias.
-//! Aliases and ULIDs are minted only by the registry owner, `hv-control`
-//! (`docs/implementation/port-architecture/rocket.md` section 5; T10 names
-//! the context plane's registry as today's minting authority). The engine
-//! registers through [`SessionRegistryPort`] and observes; it never mints.
+//! Aliases and ULIDs are minted only by the registry owner, `hv-control`,
+//! hv-service's library (`docs/implementation/port-architecture/rocket.md`
+//! section 5; T10 names the context plane's registry as today's minting
+//! authority). The engine registers through [`SessionRegistryPort`] and
+//! observes; it never mints.
 //! With the registry disabled the engine runs with the native id only.
 //!
 //! Observations are metadata only (DM-SESSION-OBSERVATION, T10): no
