@@ -8,8 +8,6 @@ mod common;
 mod contract_values;
 
 use std::collections::BTreeSet;
-use std::fs;
-use std::path::Path;
 
 use common::{BODY_MAX, success, thread_id};
 use hv_contracts::conversation::rocket_app::codec::{
@@ -152,18 +150,10 @@ fn success_exits_zero_and_a_reasonless_failure_is_refused() {
     );
 }
 
-/// The checked-in registry copy, verbatim.
-fn pinned_registry() -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/settings-registry.contract.json");
-    serde_json::from_str(&fs::read_to_string(path).expect("read")).expect("JSON")
-}
-
-/// The registry copy with the amendments overlay applied.
+/// The registry copy the drift tests read: verbatim, with the amendments
+/// overlay applied.
 fn registry() -> Value {
-    let mut registry = pinned_registry();
-    contract_values::amend(&mut registry["values"]);
-    registry
+    contract_values::registry()
 }
 
 /// The words of `exec.exit_reasons` in `values`.
@@ -171,45 +161,122 @@ fn exit_reasons(values: &Value) -> Vec<String> {
     contract_values::strings(&values["exec.exit_reasons"]["values"])
 }
 
-#[test]
-fn the_overlay_adds_budget_refused_over_both_pinned_copies() {
-    let mut pinned = pinned_registry();
-    assert!(!exit_reasons(&pinned["values"]).contains(&"budget_refused".to_owned()));
-    contract_values::try_amend(&mut pinned["values"]).expect("the overlay applies");
-    let amended = exit_reasons(&pinned["values"]);
-    let pool = amended
-        .iter()
-        .position(|word| word == "pool_refused")
-        .expect("pool_refused");
-    assert_eq!(amended[pool + 1], "budget_refused");
-    assert_eq!(
-        amended
-            .iter()
-            .filter(|word| *word == "budget_refused")
-            .count(),
-        1
-    );
-    // The other pinned copy takes the same overlay.
-    let mut values = contract_values::values();
-    contract_values::try_amend(&mut values).expect("the overlay applies");
-    assert!(exit_reasons(&values).contains(&"budget_refused".to_owned()));
+/// Both pinned copies' `values`, verbatim, by file.
+fn pinned_copies() -> [(&'static str, Value); 2] {
+    [
+        (
+            "rocket-contract-values.json",
+            contract_values::pinned_values(),
+        ),
+        (
+            "settings-registry.contract.json",
+            contract_values::pinned_registry()["values"].clone(),
+        ),
+    ]
+}
 
-    // Sabotage: a copy that already carries the word, as a re-pinned
-    // registry would, refuses the overlay, so the amendment is retired
-    // instead of doubled.
-    let stale = contract_values::try_amend(&mut pinned["values"]).expect_err("stale");
-    assert!(
-        stale.contains("already carries `budget_refused`: retire the amendment"),
-        "{stale}"
-    );
-    // A copy without the word the amendment follows refuses too.
-    let mut moved = pinned_registry();
+#[test]
+fn each_pinned_copy_is_verbatim_without_the_overlay_words() {
+    let amendments = contract_values::amendments();
+    let words: Vec<&str> = amendments.iter().map(|row| row.add.as_str()).collect();
+    assert_eq!(words, ["inference_refused", "budget_refused"]);
+    for (file, values) in pinned_copies() {
+        for amendment in &amendments {
+            let list = contract_values::strings(
+                &values[amendment.value.as_str()][amendment.member.as_str()],
+            );
+            assert!(
+                !list.contains(&amendment.add),
+                "{file} carries `{}` before the overlay: retire the amendment",
+                amendment.add
+            );
+            assert!(
+                list.contains(&amendment.after),
+                "{file}: {}",
+                amendment.after
+            );
+        }
+    }
+}
+
+#[test]
+fn the_overlay_reads_pool_budget_inference_over_both_pinned_copies() {
+    for (file, mut values) in pinned_copies() {
+        contract_values::try_amend(&mut values).expect("the overlay applies");
+        let amended = exit_reasons(&values);
+        let pool = amended
+            .iter()
+            .position(|word| word == "pool_refused")
+            .expect("pool_refused");
+        assert_eq!(
+            amended[pool..pool + 3],
+            ["pool_refused", "budget_refused", "inference_refused"],
+            "{file}"
+        );
+        // The order agrees with `ExitReason`'s declaration order.
+        let declared: Vec<&str> = ExitReason::ALL
+            .iter()
+            .map(|reason| reason.wire())
+            .filter(|word| amended.iter().any(|listed| listed == word))
+            .collect();
+        assert_eq!(declared, amended, "{file}");
+
+        // Sabotage: a copy that already carries the words, as a re-pinned
+        // registry would, refuses the overlay, so the amendment is retired
+        // instead of doubled.
+        let stale = contract_values::try_amend(&mut values).expect_err("stale");
+        assert!(
+            stale.contains("already carries `inference_refused`: retire the amendment"),
+            "{stale}"
+        );
+    }
+    // The drift tests' readers apply it.
+    assert!(exit_reasons(&contract_values::values()).contains(&"budget_refused".to_owned()));
+    assert!(exit_reasons(&registry()["values"]).contains(&"budget_refused".to_owned()));
+    // A copy without the word an amendment follows refuses too.
+    let mut moved = contract_values::pinned_registry();
     moved["values"]["exec.exit_reasons"]["values"] = serde_json::json!(["cancelled"]);
     let unanchored = contract_values::try_amend(&mut moved["values"]).expect_err("no anchor");
     assert!(
         unanchored.contains("has no `pool_refused` to follow"),
         "{unanchored}"
     );
+}
+
+#[test]
+fn a_malformed_amendment_is_refused() {
+    let overlay = contract_values::overlay();
+    assert_eq!(
+        contract_values::parse_amendments(&overlay)
+            .expect("the overlay parses")
+            .len(),
+        2
+    );
+    // A row without a ticket.
+    let mut untracked = overlay.clone();
+    let removed = untracked["amendments"][1]
+        .as_object_mut()
+        .expect("a row")
+        .remove("tracking");
+    assert!(removed.is_some(), "the row had a ticket");
+    let error = contract_values::parse_amendments(&untracked).expect_err("no tracking");
+    assert_eq!(error, "amendment 1 names no `tracking`");
+    // A row with an empty authority.
+    let mut unauthorized = overlay.clone();
+    unauthorized["amendments"][0]["authority"] = Value::from("");
+    let error = contract_values::parse_amendments(&unauthorized).expect_err("empty authority");
+    assert_eq!(error, "amendment 0 names no `authority`");
+    // A misspelled key in a row, and in the document.
+    let mut misspelled = overlay.clone();
+    let row = misspelled["amendments"][0].as_object_mut().expect("a row");
+    let ticket = row.remove("tracking").expect("tracking");
+    assert!(row.insert("trackng".to_owned(), ticket).is_none());
+    let error = contract_values::parse_amendments(&misspelled).expect_err("a misspelled key");
+    assert_eq!(error, "amendment 0 has the unknown key `trackng`");
+    let mut extra = overlay;
+    extra["notes"] = Value::from("a second note");
+    let error = contract_values::parse_amendments(&extra).expect_err("an unknown key");
+    assert_eq!(error, "the overlay has the unknown key `notes`");
 }
 
 #[test]

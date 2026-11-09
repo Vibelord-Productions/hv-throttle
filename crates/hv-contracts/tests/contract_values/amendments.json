@@ -1,6 +1,15 @@
 {
-  "note": "Words this repository carries ahead of the bw-tools settings registry, applied over the pinned copies (tests/fixtures/rocket-contract-values.json and tests/fixtures/settings-registry.contract.json) by contract_values::amend, which leaves the copies verbatim. Each amendment names its authority. An amendment is refused once a copy already carries its word: re-pinning a copy to a registry that has the word retires the amendment.",
+  "note": "Words this repository carries ahead of the bw-tools settings registry, applied in order over the pinned copies (tests/fixtures/rocket-contract-values.json and tests/fixtures/settings-registry.contract.json) by contract_values::amend; the copies stay verbatim and every drift test reads them amended. A row has exactly the keys value, member, after, add, owner, authority and tracking, none empty. An amendment is refused once a copy already carries its word: re-pinning a copy to a registry that has the word retires the amendment.",
   "amendments": [
+    {
+      "value": "exec.exit_reasons",
+      "member": "values",
+      "after": "pool_refused",
+      "add": "inference_refused",
+      "owner": "rocket",
+      "authority": "Rocket! inference controls sketch, revision 4, 8 November 2026 (BEY-7522 wave 1 PR 1)",
+      "tracking": "BEY-7522 wave 1 PR 1"
+    },
     {
       "value": "exec.exit_reasons",
       "member": "values",

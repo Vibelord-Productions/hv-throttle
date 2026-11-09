@@ -47,7 +47,12 @@ interface, its owner and its state.
 
 The drift tests compare serde field and variant names with
 `tests/fixtures/rocket-contract-values.json`, a verbatim copy of the Rocket!
-settings registry's contract values at bw-tools `3f5742997d`.
+settings registry's contract values at bw-tools `3f5742997d`. They read it,
+and `tests/fixtures/settings-registry.contract.json`, through
+`tests/contract_values`, which applies the amendments overlay
+(`tests/contract_values/amendments.json`): the words carried ahead of the
+registry, each with its authority and ticket. The pinned copies stay
+verbatim, and a test checks that neither holds an overlay word.
 
 ## The `conv-rocket-app` feature
 

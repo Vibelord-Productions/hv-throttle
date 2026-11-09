@@ -1,16 +1,19 @@
-//! The committed copy of the Rocket! contract values
-//! (`tests/fixtures/rocket-contract-values.json`, a verbatim copy of the
-//! settings registry's `contract.values` at bw-tools `3f5742997d`), and
-//! small JSON helpers the drift tests share. The drift tests compare serde
-//! names with these lists, so a renamed field or variant fails here (PRD
-//! RKT-CF-4).
+//! The committed copies of the Rocket! contract values, and small JSON
+//! helpers the drift tests share. The drift tests compare serde names with
+//! these lists, so a renamed field or variant fails here (PRD RKT-CF-4).
 //!
-//! The amendments overlay (`amendments.json` beside this file) holds the
-//! words this repository carries ahead of the registry, each with its
-//! authority. [`amend`] applies it over a copy of the `values` member; the
-//! pinned copies themselves stay verbatim. An amendment whose word a copy
-//! already carries is refused, so re-pinning to a registry that has the
-//! word retires the amendment instead of doubling it.
+//! Two copies are pinned verbatim to the settings registry at bw-tools
+//! `3f5742997d`: `tests/fixtures/rocket-contract-values.json` (its
+//! `contract.values`, with its source recorded) and
+//! `tests/fixtures/settings-registry.contract.json` (the same values as the
+//! protocol tests read them). The amendments overlay, `amendments.json`
+//! beside this file, holds the words this repository carries ahead of the
+//! registry, each with its authority and its ticket. Every drift test reads
+//! the copies through [`values`] and [`registry`], which apply the overlay;
+//! only the verbatim check reads [`pinned_values`] and [`pinned_registry`].
+//! An amendment whose word a copy already carries is refused, so re-pinning
+//! to a registry that has the word retires the amendment instead of
+//! doubling it.
 #![allow(dead_code)]
 
 use std::collections::BTreeSet;
@@ -20,17 +23,52 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::Value;
 
-/// The `values` member of the committed fixture.
-pub fn values() -> Value {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rocket-contract-values.json");
-    let text = fs::read_to_string(path).expect("read the contract-values fixture");
-    let document: Value = serde_json::from_str(&text).expect("the fixture is JSON");
+/// A file under the crate root, as JSON.
+fn json(relative: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{relative} is JSON: {error}"))
+}
+
+/// The `values` member of `tests/fixtures/rocket-contract-values.json`,
+/// verbatim. Only the verbatim check reads it; drift tests read [`values`].
+pub fn pinned_values() -> Value {
+    let document = json("tests/fixtures/rocket-contract-values.json");
     assert_eq!(
         document["source"]["commit"], "3f5742997de2a2465ff3b44bdbb2b14b0b7a7d3b",
         "the fixture is pinned to the landed registry"
     );
     document["values"].clone()
+}
+
+/// The contract values the drift tests read: [`pinned_values`] with the
+/// amendments overlay applied.
+pub fn values() -> Value {
+    let mut values = pinned_values();
+    amend(&mut values);
+    values
+}
+
+/// `tests/fixtures/settings-registry.contract.json`, the whole document,
+/// verbatim. Only the verbatim check reads it; drift tests read
+/// [`registry`].
+pub fn pinned_registry() -> Value {
+    let document = json("tests/fixtures/settings-registry.contract.json");
+    let source = document["source"].as_str().unwrap_or_default();
+    assert!(
+        source.starts_with("bwllaming/bw-tools 3f5742997d, "),
+        "the registry copy is pinned to the landed registry: {source}"
+    );
+    document
+}
+
+/// The registry document the drift tests read: [`pinned_registry`] with the
+/// amendments overlay applied to its `values`.
+pub fn registry() -> Value {
+    let mut registry = pinned_registry();
+    amend(&mut registry["values"]);
+    registry
 }
 
 /// The contract value `name`'s member `member` as a list of strings.
@@ -98,6 +136,20 @@ pub fn forbidden_keys(value: &Value, forbidden: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// The keys of an amendment row: exactly these, each a non-empty string.
+pub const AMENDMENT_KEYS: [&str; 7] = [
+    "value",
+    "member",
+    "after",
+    "add",
+    "owner",
+    "authority",
+    "tracking",
+];
+
+/// The keys of the overlay document.
+const OVERLAY_KEYS: [&str; 2] = ["note", "amendments"];
+
 /// One amendment of the overlay: the word `add` joins the list
 /// `values[value][member]` right after the word `after`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,43 +162,75 @@ pub struct Amendment {
     pub after: String,
     /// The new word.
     pub add: String,
+    /// The contract value's owner.
+    pub owner: String,
+    /// The decision that carries the word ahead of the registry.
+    pub authority: String,
+    /// The ticket that tracks it.
+    pub tracking: String,
 }
 
-/// The amendments of `amendments.json`, in order. Each must name its
-/// authority.
-pub fn amendments() -> Vec<Amendment> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contract_values/amendments.json");
-    let text = fs::read_to_string(path).expect("read the amendments overlay");
-    let document: Value = serde_json::from_str(&text).expect("the overlay is JSON");
-    document["amendments"]
+/// The overlay document, `amendments.json` beside this file.
+pub fn overlay() -> Value {
+    json("tests/contract_values/amendments.json")
+}
+
+/// The amendments of an overlay document, in order. Refused when the
+/// document or a row has a key outside its fixed set (a misspelled key), or
+/// a row lacks a key or holds an empty or non-string one.
+pub fn parse_amendments(document: &Value) -> Result<Vec<Amendment>, String> {
+    let object = document.as_object().ok_or("the overlay is not an object")?;
+    if let Some(key) = object
+        .keys()
+        .find(|key| !OVERLAY_KEYS.contains(&key.as_str()))
+    {
+        return Err(format!("the overlay has the unknown key `{key}`"));
+    }
+    let rows = document["amendments"]
         .as_array()
-        .expect("the overlay lists its amendments")
-        .iter()
-        .map(|row| {
-            let field = |name: &str| {
-                row[name]
-                    .as_str()
-                    .filter(|text| !text.is_empty())
-                    .unwrap_or_else(|| panic!("an amendment names its {name}: {row}"))
-                    .to_owned()
-            };
-            // The authority is read only to require it.
-            field("authority");
-            Amendment {
-                value: field("value"),
-                member: field("member"),
-                after: field("after"),
-                add: field("add"),
-            }
-        })
-        .collect()
+        .ok_or("the overlay lists no amendments")?;
+    let mut amendments = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let row = row
+            .as_object()
+            .ok_or_else(|| format!("amendment {index} is not an object"))?;
+        if let Some(key) = row
+            .keys()
+            .find(|key| !AMENDMENT_KEYS.contains(&key.as_str()))
+        {
+            return Err(format!("amendment {index} has the unknown key `{key}`"));
+        }
+        let field = |name: &str| {
+            row.get(name)
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("amendment {index} names no `{name}`"))
+        };
+        amendments.push(Amendment {
+            value: field("value")?,
+            member: field("member")?,
+            after: field("after")?,
+            add: field("add")?,
+            owner: field("owner")?,
+            authority: field("authority")?,
+            tracking: field("tracking")?,
+        });
+    }
+    Ok(amendments)
 }
 
-/// Apply every amendment to `values`, a copy of the registry's `values`
-/// member. Refused when a list already carries the new word (the copy
+/// The overlay's amendments, in order. Panics on a malformed overlay.
+pub fn amendments() -> Vec<Amendment> {
+    parse_amendments(&overlay())
+        .unwrap_or_else(|problem| panic!("the amendments overlay is malformed: {problem}"))
+}
+
+/// Apply `amendments` in order to `values`, a copy of the registry's
+/// `values` member. Refused when a list already carries a new word (the copy
 /// caught up: retire the amendment) or does not carry the word it follows.
-pub fn try_amend(values: &mut Value) -> Result<(), String> {
-    for amendment in amendments() {
+pub fn try_amend_with(values: &mut Value, amendments: &[Amendment]) -> Result<(), String> {
+    for amendment in amendments {
         let at = format!("{}.{}", amendment.value, amendment.member);
         let list = values
             .get_mut(amendment.value.as_str())
@@ -169,6 +253,11 @@ pub fn try_amend(values: &mut Value) -> Result<(), String> {
         list.insert(position + 1, Value::from(amendment.add.as_str()));
     }
     Ok(())
+}
+
+/// Apply the overlay's amendments to `values` ([`try_amend_with`]).
+pub fn try_amend(values: &mut Value) -> Result<(), String> {
+    try_amend_with(values, &amendments())
 }
 
 /// [`try_amend`], panicking on a refusal.

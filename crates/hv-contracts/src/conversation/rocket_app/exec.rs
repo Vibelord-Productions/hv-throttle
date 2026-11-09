@@ -60,7 +60,7 @@ wire_enum! {
     /// `exec.outcome_exits`, and `cancelled` (`exec.exit_codes.cancelled`),
     /// spelled exactly as the registry has them. Two of the thirteen,
     /// `inference_refused` and `budget_refused`, are ahead of the bw-tools
-    /// registry.
+    /// registry; the drift tests read them from an amendments overlay.
     pub enum ExitReason {
         /// An effect's outcome is unknown after reconciliation (PRD section
         /// 5B.20).
