@@ -45,6 +45,15 @@ contribution types only; manifests, signing, hosts and activation belong to
 other owners. `docs/architecture/rocket-interfaces.md` indexes every Rocket!
 interface, its owner and its state.
 
+`ports::secrets` is Throttle's envelope vault for credential values
+(`SecretVaultPort`: seal, open for a scope, rotate the KEK, wipe). It names
+the closed kinds and providers of migration 0034, the custody-version-1
+row-identity binding with a pure `SecretBinding::aad`, the open scopes a
+kind may leave custody for, and `KekSource`, which takes a KEK's name and
+refuses its bytes. `tests/ports_secrets.rs` pins the binding byte for byte
+and reads 0034's CHECKs; `throttle-platform`'s `custody::EnvelopeVault`
+implements the port and is proven against the imported envelope there.
+
 The drift tests compare serde field and variant names with
 `tests/fixtures/rocket-contract-values.json`, a verbatim copy of the Rocket!
 settings registry's contract values at bw-tools `3f5742997d`.

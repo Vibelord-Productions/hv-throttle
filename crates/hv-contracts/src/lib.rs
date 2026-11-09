@@ -55,8 +55,9 @@
 //!   each a trait plus the plain values that cross it (A21, Rocket! plan
 //!   section 4): work, inference and the model catalog, policy,
 //!   capabilities, the generic inbox, session identity, the context store,
-//!   settings reads, instruction documents, the checkout owner and the
-//!   control store; the inference port carries message parts with inline
+//!   settings reads, instruction documents, the checkout owner, the
+//!   control store and Throttle's envelope vault for credential values;
+//!   the inference port carries message parts with inline
 //!   attachments, opaque reasoning by reference, request controls with their
 //!   receipt and typed inference refusals, and its one catalogue read port
 //!   serves the catalogue document;
