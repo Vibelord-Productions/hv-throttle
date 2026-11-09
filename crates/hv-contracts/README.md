@@ -54,6 +54,34 @@ and `tests/fixtures/settings-registry.contract.json`, through
 registry, each with its authority and ticket. The pinned copies stay
 verbatim, and a test checks that neither holds an overlay word.
 
+## Session introspection
+
+`identity::introspection` holds `hypervibe.session-introspection/1`, the
+documents of the socket a team server's inference daemon asks (S2,
+BEY-7637). It has two documents. The request carries a session id and the
+RFC 7638 thumbprint of the key that signed the client's DPoP proof, which the
+caller has verified. The answer is either a live person session or a refusal
+with one of seven reasons. A live session has the principal, the machine,
+the grant subject, the teams, the expiry, the person's `MembershipRole`
+(`member`, `admin` or `owner`) and the `SessionMethod`. The method words are
+the platform's: `browser_pkce`, `device_code`, `web_pkce`,
+`machine_standing` and `device_token`.
+
+v1 answers person sessions only. `LiveSession::new` and the decoder refuse a
+live answer for a `machine_standing` or `device_token` session, and a
+`device_code` session with any role but `member`. `hv-service` serves the
+socket. `ports::identity::SessionIntrospectionPort` is the caller's port.
+
+The golden documents in `tests/fixtures/identity/introspection/` are
+hand-written, and the documents a decoder must refuse are in `refused/`.
+`tests/identity_introspection.rs` does four things:
+
+- round-trips every golden document byte for byte;
+- pins the four wire enums;
+- checks that every member the socket wrote before `role` and
+  `session_method` keeps its bytes (hypervibe #226);
+- plants live answers for machine sessions and checks that they are refused.
+
 ## The `conv-rocket-app` feature
 
 `conversation::rocket_app` compiles only with the cargo feature
