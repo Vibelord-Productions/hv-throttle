@@ -14,6 +14,13 @@
 //! the retry contract of hypervibe #135: an identical retry returns the
 //! original attempt, a changed payload is conflicting and runs nothing, and
 //! another scope reads as not found.
+//!
+//! The same ledger holds commissions (E1b, agreed with hypervibe-service):
+//! the verdict read and the four disposition refusals, `not_receiver`,
+//! `candidate_mismatch`, `not_verified` and `already_decided`, one test
+//! each, plus the identical repeat and the scope rule. Each contract probe
+//! runs twice: against the reference ledger, where it holds, and against a
+//! ledger that drops the rule it names, where it must go red.
 
 mod contract_values;
 
@@ -22,14 +29,19 @@ use std::fs;
 use std::path::Path;
 
 use contract_values::all_keys;
-use hv_contracts::ident::{Generation, OperationId};
+use hv_contracts::eval::{
+    Disposition, EvidenceRef, Outcome, RejectCategory, RejectReason, Verdict,
+};
+use hv_contracts::ident::{Digest, Generation, Id, Name, OperationId, ShortText};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::WireEnum;
+use hv_contracts::ports::checkout::GitObjectId;
 use hv_contracts::ports::identity::NativeSessionId;
 use hv_contracts::ports::work::{
     ApprovalDecisionWord, ApprovalRef, AttemptControl, AttemptId, AttemptPayload, AttemptReceipt,
-    AttemptSpec, AttemptStatus, FAILURE_CODES, Lookup, PayloadRefusal, WorkError, WorkPort,
-    WorkScope,
+    AttemptSpec, AttemptStatus, CandidateVerdict, CandidateVerdictFault, CommissionId,
+    DispositionAdmission, DispositionRefusal, FAILURE_CODES, Lookup, PayloadRefusal, WorkError,
+    WorkPort, WorkScope, admit_disposition,
 };
 use hv_contracts::tools::effect::{ExecutionContext, IsolationMechanism};
 use hv_contracts::tools::footprint::RequestFootprint;
@@ -616,11 +628,130 @@ fn an_elicitation_answer_is_a_control_and_never_shows_its_values() {
 
 /// A reference Work ledger: the retry and lookup contract of hypervibe #135
 /// over the executor check, as a Work owner implements it. It keys each
-/// operation by its scope and id and keeps the digests it verified.
+/// operation by its scope and id and keeps the digests it verified. It also
+/// holds commissions (E1b) and judges every disposition with
+/// `admit_disposition`; `broken` switches one rule off, so each contract
+/// probe below is shown to go red on an owner that drops its rule.
 #[derive(Default)]
 struct Ledger {
     operations: BTreeMap<(WorkScope, OperationId), (AttemptReceipt, AttemptId)>,
     ran: Vec<AttemptSpec>,
+    commissions: BTreeMap<CommissionId, Held>,
+    /// How many dispositions the ledger recorded.
+    recorded: usize,
+    broken: Option<Broken>,
+}
+
+/// The rule a sabotaged ledger drops.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Broken {
+    /// It answers for a commission whatever scope asks.
+    Scope,
+    /// It does not know its own record again, and refuses the repeat.
+    Repeat,
+    /// It records what this refusal should have refused.
+    Refusal(DispositionRefusal),
+}
+
+/// One commission the reference ledger holds.
+struct Held {
+    scope: WorkScope,
+    receiver: PrincipalRef,
+    /// Each proposed candidate, oldest first, with its verdict and the
+    /// reason it is unverified.
+    candidates: Vec<(GitObjectId, Option<Verdict>, Option<ShortText>)>,
+    disposition: Option<Disposition>,
+    revision_of: Option<CommissionId>,
+}
+
+impl Held {
+    fn current(&self) -> Option<CandidateVerdict> {
+        let (candidate, verdict, unverified_reason) = self.candidates.last()?.clone();
+        Some(CandidateVerdict {
+            candidate,
+            verdict,
+            unverified_reason,
+            disposition: self.disposition.clone(),
+            revision_of: self.revision_of.clone(),
+        })
+    }
+}
+
+impl Ledger {
+    fn broken(rule: Broken) -> Ledger {
+        Ledger {
+            broken: Some(rule),
+            ..Ledger::default()
+        }
+    }
+
+    /// Open `id` in the fixture scope, naming `receiver`.
+    fn open(&mut self, id: &str, receiver: PrincipalRef) -> CommissionId {
+        let id = commission(id);
+        let held = Held {
+            scope: scope(),
+            receiver,
+            candidates: Vec::new(),
+            disposition: None,
+            revision_of: None,
+        };
+        assert!(self.commissions.insert(id.clone(), held).is_none());
+        id
+    }
+
+    /// Propose `candidate` within `id`, with the verifier's verdict (or why
+    /// there is none) on it; the record must keep the field rules.
+    fn propose(
+        &mut self,
+        id: &CommissionId,
+        candidate: &str,
+        verdict: Option<Outcome>,
+        unverified_reason: Option<&str>,
+    ) {
+        let held = self.commissions.get_mut(id).expect("an open commission");
+        assert!(held.disposition.is_none(), "a decided commission");
+        held.candidates.push((
+            oid(candidate),
+            verdict.map(|outcome| verdict_on(candidate, outcome)),
+            unverified_reason.map(|text| ShortText::new(text).unwrap()),
+        ));
+        held.current()
+            .unwrap()
+            .check()
+            .expect("a well-formed record");
+    }
+
+    /// Open the rework of `of` under the new id `id`, after a rejection
+    /// that asks for a revision.
+    fn revise(&mut self, of: &CommissionId, id: &str) -> CommissionId {
+        let old = &self.commissions[of];
+        assert!(
+            old.disposition
+                .as_ref()
+                .is_some_and(Disposition::asks_for_revision)
+        );
+        let held = Held {
+            scope: old.scope.clone(),
+            receiver: old.receiver.clone(),
+            candidates: Vec::new(),
+            disposition: None,
+            revision_of: Some(of.clone()),
+        };
+        let id = commission(id);
+        assert!(
+            self.commissions.insert(id.clone(), held).is_none(),
+            "a new id"
+        );
+        id
+    }
+
+    fn held(&mut self, scope: &WorkScope, id: &CommissionId) -> Result<&mut Held, WorkError> {
+        let any_scope = self.broken == Some(Broken::Scope);
+        self.commissions
+            .get_mut(id)
+            .filter(|held| any_scope || held.scope == *scope)
+            .ok_or(WorkError::NotFound)
+    }
 }
 
 impl WorkPort for Ledger {
@@ -681,6 +812,48 @@ impl WorkPort for Ledger {
 
     fn status(&mut self, _: &AttemptId) -> Result<AttemptStatus, WorkError> {
         Err(WorkError::NotFound)
+    }
+
+    fn verdict(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+    ) -> Result<Option<CandidateVerdict>, WorkError> {
+        Ok(self.held(scope, commission)?.current())
+    }
+
+    fn record_disposition(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+        disposition: Disposition,
+    ) -> Result<Disposition, WorkError> {
+        let broken = self.broken;
+        let held = self.held(scope, commission)?;
+        let judged = admit_disposition(
+            held.current().as_ref(),
+            &held.receiver,
+            &scope.principal,
+            &disposition,
+        );
+        let admission = match judged {
+            Ok(DispositionAdmission::Repeat) if broken == Some(Broken::Repeat) => {
+                return Err(WorkError::Disposition(DispositionRefusal::AlreadyDecided));
+            }
+            Ok(admission) => admission,
+            Err(refusal) if broken == Some(Broken::Refusal(refusal)) => {
+                DispositionAdmission::Record
+            }
+            Err(refusal) => return Err(WorkError::Disposition(refusal)),
+        };
+        if admission == DispositionAdmission::Record {
+            held.disposition = Some(disposition);
+            self.recorded += 1;
+        }
+        self.held(scope, commission)?
+            .disposition
+            .clone()
+            .ok_or(WorkError::NotFound)
     }
 }
 
@@ -820,4 +993,593 @@ fn lookup_outcomes_and_the_receipt_round_trip() {
         json!("conflicting")
     );
     assert_eq!(WorkError::Conflicting.to_string(), "conflicting operation");
+}
+
+// Commissions, verdicts and dispositions (E1b) ------------------------------
+
+/// One named change to a fixture.
+type Mutate<T> = Box<dyn Fn(&mut T)>;
+
+const BASE: &str = "1111111111111111111111111111111111111111";
+const OLDER: &str = "2222222222222222222222222222222222222222";
+const CANDIDATE: &str = "3333333333333333333333333333333333333333";
+
+fn oid(text: &str) -> GitObjectId {
+    GitObjectId::parse(text).expect("a fixture object id")
+}
+
+fn commission(id: &str) -> CommissionId {
+    CommissionId::new(id).expect("a fixture commission id")
+}
+
+fn principal(kind: PrincipalKind, id: &str, org: &str) -> PrincipalRef {
+    PrincipalRef::new(kind, id, org).expect("a fixture principal")
+}
+
+/// The receiver every fixture commission names: the person the fixture
+/// scope's principal is.
+fn receiver() -> PrincipalRef {
+    principal(PrincipalKind::Person, "owner", "personal")
+}
+
+/// A verifier's verdict on `candidate`, against the fixture base.
+fn verdict_on(candidate: &str, outcome: Outcome) -> Verdict {
+    Verdict {
+        case: Id::new("case-1").unwrap(),
+        outcome,
+        candidate: oid(candidate),
+        base: oid(BASE),
+        verifier: principal(PrincipalKind::Machine, "reactor-node-1", "personal"),
+        evidence: EvidenceRef {
+            job: Id::new("job-1").unwrap(),
+            attempt: Some(Id::new("attempt-1").unwrap()),
+            worker: None,
+            state: Name::new(outcome.as_str()).unwrap(),
+            error_class: None,
+            error_cause: None,
+            exit_code: Some(i64::from(outcome != Outcome::Pass)),
+            source_revision: Some(oid(candidate)),
+            artifact: Some(
+                Digest::new(
+                    "sha256:035e1de2b6f993cd968104a287be4c15c2c2dab328c19188f479abc20ed02502",
+                )
+                .unwrap(),
+            ),
+        },
+    }
+}
+
+fn accepted_by(by: &PrincipalRef, candidate: &str) -> Disposition {
+    Disposition::Accepted {
+        receiver: by.clone(),
+        candidate: oid(candidate),
+    }
+}
+
+fn rejected_by(by: &PrincipalRef, candidate: &str, category: RejectCategory) -> Disposition {
+    Disposition::Rejected {
+        receiver: by.clone(),
+        candidate: oid(candidate),
+        reason: RejectReason {
+            category,
+            text: None,
+        },
+    }
+}
+
+fn accepted(candidate: &str) -> Disposition {
+    accepted_by(&receiver(), candidate)
+}
+
+fn rejected(candidate: &str, category: RejectCategory) -> Disposition {
+    rejected_by(&receiver(), candidate, category)
+}
+
+fn refused(refusal: DispositionRefusal) -> Result<Disposition, WorkError> {
+    Err(WorkError::Disposition(refusal))
+}
+
+/// `found` is `expected`, or the probe goes red naming `what`.
+fn same<T: PartialEq + std::fmt::Debug>(what: &str, found: T, expected: T) -> Result<(), String> {
+    if found == expected {
+        Ok(())
+    } else {
+        Err(format!("{what}: expected {expected:?}, found {found:?}"))
+    }
+}
+
+/// Record `disposition` for `id` from the fixture scope.
+fn record(
+    work: &mut Ledger,
+    id: &CommissionId,
+    disposition: Disposition,
+) -> Result<Disposition, WorkError> {
+    work.record_disposition(&scope(), id, disposition)
+}
+
+/// The current candidate's record of `id`, read from the fixture scope.
+fn read(work: &mut Ledger, id: &CommissionId) -> Result<CandidateVerdict, String> {
+    match work.verdict(&scope(), id) {
+        Ok(Some(record)) => Ok(record),
+        other => Err(format!("expected a current candidate, found {other:?}")),
+    }
+}
+
+/// `not_receiver`: another kind, another id or only another organization
+/// than the named receiver is refused, and so is the exact receiver
+/// through a scope whose principal is not that receiver; nothing is
+/// recorded. Beside them, the named receiver from its own scope records.
+fn probe_not_receiver(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-receiver", receiver());
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    let impostors = [
+        principal(PrincipalKind::LaneAgent, "owner", "personal"),
+        principal(PrincipalKind::Person, "someone-else", "personal"),
+        principal(PrincipalKind::Person, "owner", "another-org"),
+    ];
+    for impostor in &impostors {
+        for disposition in [
+            accepted_by(impostor, CANDIDATE),
+            rejected_by(impostor, CANDIDATE, RejectCategory::Incorrect),
+        ] {
+            same(
+                &format!("a disposition by {impostor}"),
+                record(work, &id, disposition),
+                refused(DispositionRefusal::NotReceiver),
+            )?;
+        }
+    }
+    let reviewer = principal(PrincipalKind::Person, "reviewer", "personal");
+    let theirs = work.open("c-reviewer", reviewer.clone());
+    work.propose(&theirs, CANDIDATE, Some(Outcome::Pass), None);
+    same(
+        "the named receiver through another principal's scope",
+        record(work, &theirs, accepted_by(&reviewer, CANDIDATE)),
+        refused(DispositionRefusal::NotReceiver),
+    )?;
+    same("dispositions recorded", work.recorded, 0)?;
+    same("the disposition", read(work, &id)?.disposition, None)?;
+    same(
+        "the named receiver",
+        record(work, &id, accepted(CANDIDATE)),
+        Ok(accepted(CANDIDATE)),
+    )
+}
+
+/// `candidate_mismatch`: before the first candidate, and for an older or an
+/// unknown candidate once a newer one is current. Beside them, the current
+/// candidate records.
+fn probe_candidate_mismatch(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-candidate", receiver());
+    same("no candidate yet", work.verdict(&scope(), &id), Ok(None))?;
+    same(
+        "a disposition before the first candidate",
+        record(work, &id, rejected(CANDIDATE, RejectCategory::Other)),
+        refused(DispositionRefusal::CandidateMismatch),
+    )?;
+    work.propose(&id, OLDER, Some(Outcome::Pass), None);
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    same(
+        "the current candidate is the latest proposed",
+        read(work, &id)?.candidate,
+        oid(CANDIDATE),
+    )?;
+    for disposition in [
+        accepted(OLDER),
+        rejected(OLDER, RejectCategory::Incorrect),
+        accepted(BASE),
+    ] {
+        same(
+            "a disposition of another candidate",
+            record(work, &id, disposition),
+            refused(DispositionRefusal::CandidateMismatch),
+        )?;
+    }
+    same("dispositions recorded", work.recorded, 0)?;
+    same(
+        "the current candidate",
+        record(work, &id, accepted(CANDIDATE)),
+        Ok(accepted(CANDIDATE)),
+    )
+}
+
+/// `not_verified`: an acceptance without a pass, whether the check has not
+/// run, failed, was inconclusive or erred; a rejection is allowed whatever
+/// the verdict. Beside them, a pass accepts.
+fn probe_not_verified(work: &mut Ledger) -> Result<(), String> {
+    let unverified = [
+        (None, Some("the check has not run")),
+        (Some(Outcome::Fail), None),
+        (Some(Outcome::Inconclusive), Some("the time budget ran out")),
+        (Some(Outcome::Error), None),
+    ];
+    for (n, (verdict, reason)) in unverified.into_iter().enumerate() {
+        let id = work.open(&format!("c-unverified-{n}"), receiver());
+        work.propose(&id, CANDIDATE, verdict, reason);
+        same(
+            "accept is available",
+            read(work, &id)?.admits_acceptance(),
+            false,
+        )?;
+        same(
+            &format!("an acceptance on {verdict:?}"),
+            record(work, &id, accepted(CANDIDATE)),
+            refused(DispositionRefusal::NotVerified),
+        )?;
+        let rejection = rejected(CANDIDATE, RejectCategory::InsufficientEvidence);
+        same(
+            &format!("a rejection on {verdict:?}"),
+            record(work, &id, rejection.clone()),
+            Ok(rejection),
+        )?;
+    }
+    let id = work.open("c-pass", receiver());
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    same(
+        "accept is available",
+        read(work, &id)?.admits_acceptance(),
+        true,
+    )?;
+    same(
+        "an acceptance on a pass",
+        record(work, &id, accepted(CANDIDATE)),
+        Ok(accepted(CANDIDATE)),
+    )
+}
+
+/// `already_decided`: once a disposition stands, a different one is
+/// refused, a rejection with another reason included, and the standing
+/// record is unchanged.
+fn probe_already_decided(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-decided", receiver());
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    let standing = rejected(CANDIDATE, RejectCategory::Incorrect);
+    same(
+        "the first disposition",
+        record(work, &id, standing.clone()),
+        Ok(standing.clone()),
+    )?;
+    let mut with_text = standing.clone();
+    if let Disposition::Rejected { reason, .. } = &mut with_text {
+        reason.text = Some(ShortText::new("flaky on the second run").unwrap());
+    }
+    for other in [
+        accepted(CANDIDATE),
+        rejected(CANDIDATE, RejectCategory::NeedsRevision),
+        with_text,
+    ] {
+        same(
+            "a different disposition",
+            record(work, &id, other),
+            refused(DispositionRefusal::AlreadyDecided),
+        )?;
+    }
+    same(
+        "the standing record",
+        read(work, &id)?.disposition,
+        Some(standing),
+    )?;
+    same("dispositions recorded", work.recorded, 1)
+}
+
+/// The identical repeat: it answers the original record and records
+/// nothing new, for an acceptance and for a rejection. Before any decision
+/// (a timeout records nothing) the disposition reads awaiting acceptance.
+fn probe_repeat(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-repeat", receiver());
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    let pending = read(work, &id)?.disposition;
+    same("undecided", pending.clone(), None)?;
+    same(
+        "the undecided reading",
+        Disposition::reading_of(pending.as_ref()),
+        "awaiting acceptance",
+    )?;
+    let decision = accepted(CANDIDATE);
+    for attempt in ["first", "repeat"] {
+        same(
+            attempt,
+            record(work, &id, decision.clone()),
+            Ok(decision.clone()),
+        )?;
+    }
+    let other = work.open("c-repeat-reject", receiver());
+    work.propose(&other, CANDIDATE, Some(Outcome::Fail), None);
+    let rejection = rejected(CANDIDATE, RejectCategory::NeedsRevision);
+    for attempt in ["first rejection", "repeated rejection"] {
+        same(
+            attempt,
+            record(work, &other, rejection.clone()),
+            Ok(rejection.clone()),
+        )?;
+    }
+    same("dispositions recorded", work.recorded, 2)
+}
+
+/// The scope rule: another principal's or another session's scope, and an
+/// unknown commission, are not found from both methods, and nothing is
+/// recorded.
+fn probe_scope(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-scope", receiver());
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    for other in [
+        WorkScope {
+            principal: "someone-else".to_owned(),
+            ..scope()
+        },
+        WorkScope {
+            session: session("rk_01ARZ3NDEKTSV4RRFFQ69G5FAW"),
+            ..scope()
+        },
+    ] {
+        same(
+            "a verdict read from another scope",
+            work.verdict(&other, &id),
+            Err(WorkError::NotFound),
+        )?;
+        same(
+            "a disposition from another scope",
+            work.record_disposition(&other, &id, accepted(CANDIDATE)),
+            Err(WorkError::NotFound),
+        )?;
+    }
+    let unknown = commission("c-unknown");
+    same(
+        "an unknown commission's verdict",
+        work.verdict(&scope(), &unknown),
+        Err(WorkError::NotFound),
+    )?;
+    same(
+        "an unknown commission's disposition",
+        record(work, &unknown, accepted(CANDIDATE)),
+        Err(WorkError::NotFound),
+    )?;
+    same("dispositions recorded", work.recorded, 0)
+}
+
+/// The probe holds on the reference ledger and goes red on the ledger that
+/// drops `rule`.
+fn proves(probe: fn(&mut Ledger) -> Result<(), String>, rule: Broken) {
+    probe(&mut Ledger::default()).expect("the reference ledger keeps the rule");
+    let sabotaged = probe(&mut Ledger::broken(rule));
+    assert!(
+        sabotaged.is_err(),
+        "a ledger that drops {rule:?} must fail the probe"
+    );
+}
+
+#[test]
+fn a_disposition_by_anyone_but_the_named_receiver_is_not_receiver() {
+    proves(
+        probe_not_receiver,
+        Broken::Refusal(DispositionRefusal::NotReceiver),
+    );
+}
+
+#[test]
+fn a_disposition_of_any_but_the_current_candidate_is_candidate_mismatch() {
+    proves(
+        probe_candidate_mismatch,
+        Broken::Refusal(DispositionRefusal::CandidateMismatch),
+    );
+}
+
+#[test]
+fn an_acceptance_without_a_pass_is_not_verified_and_a_rejection_is_not() {
+    proves(
+        probe_not_verified,
+        Broken::Refusal(DispositionRefusal::NotVerified),
+    );
+}
+
+#[test]
+fn a_different_disposition_after_one_stands_is_already_decided() {
+    proves(
+        probe_already_decided,
+        Broken::Refusal(DispositionRefusal::AlreadyDecided),
+    );
+}
+
+#[test]
+fn an_identical_repeat_answers_the_original_record() {
+    proves(probe_repeat, Broken::Repeat);
+}
+
+#[test]
+fn another_scope_and_an_unknown_commission_are_not_found_from_both_methods() {
+    proves(probe_scope, Broken::Scope);
+}
+
+#[test]
+fn a_rework_is_a_new_commission_and_the_rejection_stands() {
+    let mut work = Ledger::default();
+    let first = work.open("c-1", receiver());
+    work.propose(&first, OLDER, Some(Outcome::Fail), None);
+    let rework = rejected(OLDER, RejectCategory::NeedsRevision);
+    assert_eq!(
+        record(&mut work, &first, rework.clone()),
+        Ok(rework.clone())
+    );
+    let second = work.revise(&first, "c-2");
+    assert_ne!(second, first, "a rework mints a new id");
+    assert_eq!(work.verdict(&scope(), &second), Ok(None));
+    work.propose(&second, CANDIDATE, Some(Outcome::Pass), None);
+    let revised = read(&mut work, &second).unwrap();
+    assert_eq!(revised.revision_of, Some(first.clone()));
+    assert_eq!(revised.disposition, None);
+    // The rejected candidate keeps its record under the old id.
+    let old = read(&mut work, &first).unwrap();
+    assert_eq!(old.candidate, oid(OLDER));
+    assert_eq!(old.disposition, Some(rework));
+    assert_eq!(old.revision_of, None);
+    // The revision's candidate is decided under the new id only.
+    assert_eq!(
+        record(&mut work, &first, accepted(CANDIDATE)),
+        refused(DispositionRefusal::CandidateMismatch)
+    );
+    assert_eq!(
+        record(&mut work, &second, accepted(CANDIDATE)),
+        Ok(accepted(CANDIDATE))
+    );
+}
+
+#[test]
+fn a_candidate_verdict_keeps_its_field_rules() {
+    let good = CandidateVerdict {
+        candidate: oid(CANDIDATE),
+        verdict: Some(verdict_on(CANDIDATE, Outcome::Pass)),
+        unverified_reason: None,
+        disposition: Some(accepted(CANDIDATE)),
+        revision_of: None,
+    };
+    assert_eq!(good.check(), Ok(()));
+    let reason = || Some(ShortText::new("the time budget ran out").unwrap());
+    // Allowed beside the good record: a reason with no verdict or an
+    // inconclusive one, and a rejection whatever the verdict.
+    let allowed: Vec<Mutate<CandidateVerdict>> = vec![
+        Box::new(move |v: &mut CandidateVerdict| {
+            v.verdict = None;
+            v.unverified_reason = reason();
+            v.disposition = None;
+        }),
+        Box::new(move |v: &mut CandidateVerdict| {
+            v.verdict = Some(verdict_on(CANDIDATE, Outcome::Inconclusive));
+            v.unverified_reason = reason();
+            v.disposition = Some(rejected(CANDIDATE, RejectCategory::Other));
+        }),
+        Box::new(|v: &mut CandidateVerdict| {
+            v.verdict = Some(verdict_on(CANDIDATE, Outcome::Fail));
+            v.disposition = Some(rejected(CANDIDATE, RejectCategory::Incorrect));
+        }),
+    ];
+    for change in allowed {
+        let mut record = good.clone();
+        change(&mut record);
+        assert_eq!(record.check(), Ok(()), "{record:?}");
+    }
+    let broken: Vec<(Mutate<CandidateVerdict>, CandidateVerdictFault)> = vec![
+        (
+            Box::new(|v: &mut CandidateVerdict| v.verdict = Some(verdict_on(OLDER, Outcome::Pass))),
+            CandidateVerdictFault::VerdictForAnotherCandidate,
+        ),
+        (
+            Box::new(move |v: &mut CandidateVerdict| v.unverified_reason = reason()),
+            CandidateVerdictFault::UnverifiedReasonWithAResult,
+        ),
+        (
+            Box::new(move |v: &mut CandidateVerdict| {
+                v.verdict = Some(verdict_on(CANDIDATE, Outcome::Fail));
+                v.unverified_reason = reason();
+                v.disposition = None;
+            }),
+            CandidateVerdictFault::UnverifiedReasonWithAResult,
+        ),
+        (
+            Box::new(|v: &mut CandidateVerdict| v.disposition = Some(accepted(OLDER))),
+            CandidateVerdictFault::DispositionForAnotherCandidate,
+        ),
+        (
+            Box::new(|v: &mut CandidateVerdict| {
+                v.verdict = Some(verdict_on(CANDIDATE, Outcome::Fail))
+            }),
+            CandidateVerdictFault::AcceptedWithoutAPass,
+        ),
+        (
+            Box::new(|v: &mut CandidateVerdict| v.verdict = None),
+            CandidateVerdictFault::AcceptedWithoutAPass,
+        ),
+    ];
+    for (change, fault) in broken {
+        let mut record = good.clone();
+        change(&mut record);
+        assert_eq!(record.check(), Err(fault), "{record:?}");
+    }
+}
+
+#[test]
+fn the_commission_wire_and_the_refusal_words() {
+    // A commission id is a bounded token, checked built and decoded.
+    assert_eq!(
+        serde_json::to_value(commission("c-1")).unwrap(),
+        json!("c-1")
+    );
+    assert_eq!(
+        serde_json::from_value::<CommissionId>(json!("c-1")).unwrap(),
+        commission("c-1")
+    );
+    let long = "c".repeat(129);
+    for bad in ["", "two words", "quote\"d", long.as_str()] {
+        assert!(CommissionId::new(bad).is_err(), "{bad:?}");
+        assert!(
+            serde_json::from_value::<CommissionId>(json!(bad)).is_err(),
+            "{bad:?}"
+        );
+    }
+    // The four refusal words, frozen, and their place in WorkError.
+    let words: Vec<&str> = DispositionRefusal::ALL
+        .iter()
+        .map(|refusal| refusal.wire())
+        .collect();
+    assert_eq!(
+        words,
+        [
+            "candidate_mismatch",
+            "not_receiver",
+            "not_verified",
+            "already_decided"
+        ]
+    );
+    for refusal in DispositionRefusal::ALL {
+        let error = WorkError::Disposition(*refusal);
+        let value = serde_json::to_value(&error).unwrap();
+        assert_eq!(value, json!({ "disposition": refusal.wire() }));
+        assert_eq!(serde_json::from_value::<WorkError>(value).unwrap(), error);
+        assert_eq!(
+            error.to_string(),
+            format!("disposition refused: {}", refusal.wire())
+        );
+    }
+    assert!(serde_json::from_value::<WorkError>(json!({ "disposition": "rework" })).is_err());
+    // The record: every member present, "not run" spelled by absence and
+    // never by a word, and unknown members refused.
+    let unrun = CandidateVerdict {
+        candidate: oid(CANDIDATE),
+        verdict: None,
+        unverified_reason: Some(ShortText::new("the check has not run").unwrap()),
+        disposition: None,
+        revision_of: Some(commission("c-0")),
+    };
+    let value = serde_json::to_value(&unrun).unwrap();
+    assert_eq!(
+        value,
+        json!({
+            "candidate": CANDIDATE,
+            "verdict": null,
+            "unverified_reason": "the check has not run",
+            "disposition": null,
+            "revision_of": "c-0",
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<CandidateVerdict>(value.clone()).unwrap(),
+        unrun
+    );
+    let mut worded = value.clone();
+    worded["verdict"] = json!("not_checked");
+    assert!(serde_json::from_value::<CandidateVerdict>(worded).is_err());
+    let mut extra = value;
+    extra["outcome"] = json!("pass");
+    assert!(serde_json::from_value::<CandidateVerdict>(extra).is_err());
+    let decided = CandidateVerdict {
+        verdict: Some(verdict_on(CANDIDATE, Outcome::Pass)),
+        unverified_reason: None,
+        disposition: Some(accepted(CANDIDATE)),
+        revision_of: None,
+        ..unrun
+    };
+    let text = serde_json::to_string(&decided).unwrap();
+    assert_eq!(
+        serde_json::from_str::<CandidateVerdict>(&text).unwrap(),
+        decided
+    );
 }

@@ -32,13 +32,26 @@
 //! an attempt id (`docs/architecture/verified-workspace-changes.md`,
 //! "Lookup before an AttemptId exists" and "Retry means the same request";
 //! hypervibe #135).
+//!
+//! Work also holds commissions: a task with a named receiver, under the
+//! same [`WorkScope`] rule. [`WorkPort::verdict`] reads a commission's
+//! current candidate with its verdict and the receiver's disposition
+//! ([`CandidateVerdict`]), and [`WorkPort::record_disposition`] records
+//! that disposition, or refuses it with a typed [`DispositionRefusal`]
+//! (E1b, agreed with hypervibe-service). The disposition is
+//! [`crate::eval::Disposition`], the one definition; Work defines no kind
+//! list of its own.
+
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ident::{Generation, OperationId};
+use crate::eval::{Disposition, Outcome, Verdict};
+use crate::ident::{BoundError, Generation, Id, OperationId, ShortText};
 use crate::identity::PrincipalRef;
 use crate::model::wire_enum;
 use crate::ports::capability::DescriptorRef;
+use crate::ports::checkout::GitObjectId;
 use crate::ports::identity::NativeSessionId;
 use crate::tools::effect::{ExecutionContext, IsolationMechanism, ResolvedEffect};
 use crate::tools::footprint::RequestFootprint;
@@ -621,6 +634,220 @@ pub enum WorkError {
     /// ran for this request.
     #[error("conflicting operation")]
     Conflicting,
+    /// Work refused to record a disposition, for the typed reason
+    /// ([`WorkPort::record_disposition`]). Nothing was recorded.
+    #[error("disposition refused: {0}")]
+    Disposition(DispositionRefusal),
+}
+
+/// A commission, as Work names it: one task with a named receiver, held in
+/// one [`WorkScope`] (E1b, agreed with hypervibe-service). The id is a
+/// bounded token ([`Id`]), checked when it is built and when it is
+/// decoded; its wire form is the text.
+///
+/// A rework is a new commission. A rejection that asks for a revision
+/// ([`Disposition::asks_for_revision`], the `needs_revision` category) makes
+/// Work mint a NEW id, whose [`CandidateVerdict::revision_of`] names the
+/// commission it revises. The rejected candidate keeps its `Rejected`
+/// record unchanged under the old id.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CommissionId(Id);
+
+impl CommissionId {
+    /// Validate and wrap `value`: a token of at most
+    /// [`ID_MAX_BYTES`](crate::ident::ID_MAX_BYTES) bytes.
+    pub fn new(value: &str) -> Result<Self, BoundError> {
+        Id::new(value).map(Self)
+    }
+
+    /// The validated text.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl TryFrom<&str> for CommissionId {
+    type Error = BoundError;
+
+    fn try_from(value: &str) -> Result<Self, BoundError> {
+        Self::new(value)
+    }
+}
+
+impl fmt::Display for CommissionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What Work holds for a commission's current candidate: the verdict on it
+/// and the receiver's disposition of it ([`WorkPort::verdict`]; E1b, agreed
+/// with hypervibe-service). The field rules, which
+/// [`CandidateVerdict::check`] holds a record to:
+///
+/// - "Current" means the latest candidate proposed within the commission.
+///   A disposition settles the commission: a later candidate is a rework,
+///   made under a new commission id ([`CommissionId`]).
+/// - `verdict: None` reads "not run". It is never stored as a word: no
+///   [`Outcome`] spells it.
+/// - When a verdict is present, `verdict.candidate == candidate`.
+/// - `unverified_reason` is present only when `verdict` is `None` or its
+///   outcome is [`Outcome::Inconclusive`].
+/// - `disposition: None` reads "awaiting acceptance"
+///   ([`Disposition::reading_of`]). A present disposition names this
+///   candidate, and an `Accepted` one stands only on a `pass`.
+/// - `revision_of` names the commission this one revises, so the chain of
+///   reworks is readable.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateVerdict {
+    /// The current candidate, by its digest: the latest one proposed within
+    /// the commission.
+    pub candidate: GitObjectId,
+    /// The verdict on the candidate. `None` reads "not run".
+    pub verdict: Option<Verdict>,
+    /// Why the candidate has no verified result, for a person: only beside
+    /// no verdict or an inconclusive one.
+    pub unverified_reason: Option<ShortText>,
+    /// The receiver's disposition of the candidate. `None` reads "awaiting
+    /// acceptance"; a decision timeout leaves it `None`.
+    pub disposition: Option<Disposition>,
+    /// The commission this one revises, for a rework.
+    pub revision_of: Option<CommissionId>,
+}
+
+/// Why a [`CandidateVerdict`] breaks its field rules
+/// ([`CandidateVerdict::check`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CandidateVerdictFault {
+    /// The verdict binds another candidate.
+    #[error("verdict_for_another_candidate")]
+    VerdictForAnotherCandidate,
+    /// An unverified reason beside a verdict that is not inconclusive.
+    #[error("unverified_reason_with_a_result")]
+    UnverifiedReasonWithAResult,
+    /// The disposition names another candidate.
+    #[error("disposition_for_another_candidate")]
+    DispositionForAnotherCandidate,
+    /// An `Accepted` disposition without a `pass` on the candidate.
+    #[error("accepted_without_a_pass")]
+    AcceptedWithoutAPass,
+}
+
+/// What [`admit_disposition`] decides for a disposition Work was asked to
+/// record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DispositionAdmission {
+    /// Record it: it is the candidate's first disposition.
+    Record,
+    /// It is the disposition that already stands: answer the original
+    /// record and record nothing.
+    Repeat,
+}
+
+impl CandidateVerdict {
+    /// The verdict's outcome; `None` reads "not run".
+    pub fn outcome(&self) -> Option<Outcome> {
+        self.verdict.as_ref().map(|verdict| verdict.outcome)
+    }
+
+    /// Whether the receiver may accept the candidate: its verdict is a
+    /// `pass`. A rejection is open whatever the verdict. The Result card
+    /// enables Accept on this alone.
+    pub fn admits_acceptance(&self) -> bool {
+        self.outcome() == Some(Outcome::Pass)
+    }
+
+    /// Check the field rules (the type's documentation).
+    pub fn check(&self) -> Result<(), CandidateVerdictFault> {
+        if self
+            .verdict
+            .as_ref()
+            .is_some_and(|verdict| verdict.candidate != self.candidate)
+        {
+            return Err(CandidateVerdictFault::VerdictForAnotherCandidate);
+        }
+        if self.unverified_reason.is_some()
+            && self
+                .outcome()
+                .is_some_and(|outcome| outcome != Outcome::Inconclusive)
+        {
+            return Err(CandidateVerdictFault::UnverifiedReasonWithAResult);
+        }
+        if let Some(disposition) = &self.disposition {
+            if *disposition.candidate() != self.candidate {
+                return Err(CandidateVerdictFault::DispositionForAnotherCandidate);
+            }
+            if disposition.is_accepted() && !self.admits_acceptance() {
+                return Err(CandidateVerdictFault::AcceptedWithoutAPass);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Judge a disposition Work was asked to record for a commission: the
+/// rules of [`WorkPort::record_disposition`] after its scope check, in
+/// their order. `current` is the commission's current candidate (`None`
+/// before the first one), `receiver` the receiver the commission names and
+/// `principal` the caller's [`WorkScope::principal`]. A Work owner may call
+/// it, so its rules cannot drift from the port's.
+///
+/// 1. `not_receiver`: `disposition.receiver()` is not `receiver` exactly
+///    (kind, id and organization), or `principal` is not `receiver`'s id.
+/// 2. The disposition that already stands, sent again:
+///    [`DispositionAdmission::Repeat`].
+/// 3. `candidate_mismatch`: it names another candidate than the current
+///    one, an older one included; before the first candidate, every
+///    disposition.
+/// 4. `already_decided`: another disposition already stands.
+/// 5. `not_verified`: an `Accepted` without a `pass` on the current
+///    candidate. A rejection is allowed whatever the verdict.
+pub fn admit_disposition(
+    current: Option<&CandidateVerdict>,
+    receiver: &PrincipalRef,
+    principal: &str,
+    disposition: &Disposition,
+) -> Result<DispositionAdmission, DispositionRefusal> {
+    if disposition.receiver() != receiver || principal != receiver.id.as_str() {
+        return Err(DispositionRefusal::NotReceiver);
+    }
+    let Some(current) = current else {
+        return Err(DispositionRefusal::CandidateMismatch);
+    };
+    if current.disposition.as_ref() == Some(disposition) {
+        return Ok(DispositionAdmission::Repeat);
+    }
+    if *disposition.candidate() != current.candidate {
+        return Err(DispositionRefusal::CandidateMismatch);
+    }
+    if current.disposition.is_some() {
+        return Err(DispositionRefusal::AlreadyDecided);
+    }
+    if disposition.is_accepted() && !current.admits_acceptance() {
+        return Err(DispositionRefusal::NotVerified);
+    }
+    Ok(DispositionAdmission::Record)
+}
+
+wire_enum! {
+    /// Why Work refuses to record a disposition
+    /// ([`WorkPort::record_disposition`]; the E1b refusal reasons from
+    /// hypervibe-service, accepted). Nothing is recorded on a refusal.
+    pub enum DispositionRefusal {
+        /// The disposition names another candidate than the commission's
+        /// current one, an older candidate included.
+        CandidateMismatch = "candidate_mismatch",
+        /// The disposition's receiver is not the commission's named
+        /// receiver exactly (kind, id and organization), or the caller's
+        /// principal is not that receiver.
+        NotReceiver = "not_receiver",
+        /// An `Accepted` disposition without a `pass` on that candidate.
+        NotVerified = "not_verified",
+        /// Another disposition already stands.
+        AlreadyDecided = "already_decided",
+    }
 }
 
 /// The Work port (decision A21). Every call is synchronous and returns at
@@ -657,4 +884,48 @@ pub trait WorkPort {
 
     /// Read an attempt's status.
     fn status(&mut self, attempt: &AttemptId) -> Result<AttemptStatus, WorkError>;
+
+    /// The current candidate of `commission` in `scope`, with its verdict
+    /// and the receiver's disposition ([`CandidateVerdict`], whose
+    /// documentation holds the field rules). `Ok(None)` means the
+    /// commission has no candidate yet. An unknown commission, and one
+    /// another scope holds, are both [`WorkError::NotFound`], so the answer
+    /// leaks nothing (the rule of [`WorkPort::lookup`]).
+    fn verdict(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+    ) -> Result<Option<CandidateVerdict>, WorkError>;
+
+    /// Record the receiver's disposition of `commission`'s current
+    /// candidate, and answer the record that stands.
+    ///
+    /// * An unknown commission, and one another scope holds, are
+    ///   [`WorkError::NotFound`], before any other rule.
+    /// * `not_receiver`: `disposition.receiver()` must equal the
+    ///   commission's named receiver exactly (kind, id and organization),
+    ///   AND `scope.principal` must equal that receiver's id.
+    /// * An identical repeat answers `Ok` with the original record and
+    ///   records nothing new, so a caller whose call timed out sends the
+    ///   same disposition again.
+    /// * `candidate_mismatch`: the disposition names another candidate than
+    ///   the current one; an older candidate, after a newer one was
+    ///   proposed, included. Before the first candidate, every disposition
+    ///   is refused so.
+    /// * `already_decided`: a different disposition already stands.
+    /// * `not_verified`: applies to `Accepted` only, without a `pass` on
+    ///   that candidate. A rejection is allowed whatever the verdict.
+    ///
+    /// Each refusal is [`WorkError::Disposition`], names the first rule
+    /// broken in this order ([`admit_disposition`]) and records
+    /// nothing. A timeout records nothing: a receiver who does not decide
+    /// leaves the disposition `None`, and nothing decides in their place.
+    /// A rejection that asks for a revision leads to a new commission id
+    /// ([`CommissionId`]).
+    fn record_disposition(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+        disposition: Disposition,
+    ) -> Result<Disposition, WorkError>;
 }
