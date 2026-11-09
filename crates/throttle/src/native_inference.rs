@@ -20,9 +20,18 @@
 //! line, in stream order. `ServedModel` comes first; `TextDelta`,
 //! `ReasoningDelta`, `ToolCall` and `OpaqueReasoning { block_ref }` follow as
 //! the provider streams them (an opaque block's reference is issued the
-//! moment custody stores it); the last line is `Completed(InferenceOutcome)`
-//! with the controls receipt and every attempt's cost basis, or `Failed`, or
-//! `Interrupted` when the provider's stream ended before `message_stop`.
+//! moment custody stores it). `Attempt(AttemptFact)` reports each attempt
+//! the serve loop made as it settles (BEY-7675): the attempts that ended
+//! before the serving response's head (a non-2xx status, no head at all, or
+//! a stream replaced before content) right after `ServedModel`, the serving
+//! attempt once its body ends, every one before the terminal line and each
+//! with its cost basis (`unknown` for an attempt that ended at the header
+//! stage). The last line is `Completed(InferenceOutcome)` with the controls
+//! receipt and the same facts in `outcome.attempts`, the authoritative list,
+//! or `Failed`, or `Interrupted` when the provider's stream ended before
+//! `message_stop`. A dispatched request the serve loop answers with another
+//! status (not a capacity refusal) reads its attempts' lines and one
+//! `Failed`.
 //!
 //! A request refused before dispatch answers its registered status with a
 //! body that **is** the port's `InferenceError` (the client decodes it as
@@ -116,9 +125,14 @@ pub const EVENT_STREAM_MEDIA_TYPE: &str = "application/x-ndjson";
 pub const REQUEST_MAX_BYTES: usize = hv_contracts::ports::inference::INFERENCE_REQUEST_MAX_BYTES;
 
 /// How long the route waits, after the provider's stream ends, for the serve
-/// loop to record the serving attempt. Past it, the attempts it has not seen
-/// are reported without a cost basis (unknown), never as free.
+/// loop to record the serving attempt. Past it, the route reports the
+/// attempts it has seen; the serving attempt's fact is then absent, so its
+/// cost reads unknown, never free.
 pub const ATTEMPT_RECORD_WAIT: Duration = Duration::from_secs(2);
+
+/// The terminal reason of an attempt the serve loop replaced before any
+/// content reached the route (a failed event-stream prefix).
+pub const REPLACED_BEFORE_CONTENT: &str = "replaced_before_content";
 
 /// The file every native-route refusal is registered against.
 pub const REFUSAL_FILE: &str = "src/native_inference.rs";
@@ -459,7 +473,7 @@ pub struct NativeAttempt {
     pub paid: bool,
     /// The model the attempt recorded.
     pub model: String,
-    /// Its HTTP status.
+    /// Its HTTP status; 0 when no response head arrived.
     pub status: u16,
     /// Its duration, in milliseconds.
     pub duration_ms: u64,
@@ -473,6 +487,48 @@ pub struct NativeAttempt {
     pub before: (Option<f64>, Option<f64>),
     /// The same after the attempt.
     pub after: (Option<f64>, Option<f64>),
+    /// The serve loop replaced it before any content reached the route
+    /// (`lineage.parked`): it is not the serving attempt.
+    pub parked: bool,
+    /// `Some` when it ended at the header stage, before any body the route
+    /// reads: its terminal reason (`http_<status>`, `timeout` or
+    /// `transport`). The body tap never measured it, so its cost basis is
+    /// `unknown`.
+    pub header_stage: Option<String>,
+}
+
+impl NativeAttempt {
+    /// Whether this is the serving attempt's record: a 2xx body the route
+    /// read, neither replaced before content nor ended at the header stage.
+    pub fn serves(&self) -> bool {
+        self.header_stage.is_none() && !self.parked && (200..300).contains(&self.status)
+    }
+}
+
+/// An attempt of a native-route request that ended at the header stage, as
+/// the serve loop saw it (BEY-7675): a non-2xx status, or no response head
+/// at all. The forwarder's `Refusal` usage fact for the same attempt
+/// (DEF-724), when the composition has a usage sink, is keyed
+/// `<request id>/a<attempt_ordinal>`; the attempt's fact numbers it
+/// `attempt_ordinal + 1`.
+#[derive(Clone, Copy, Debug)]
+pub struct HeaderStageEnd<'a> {
+    /// The serve loop's request id.
+    pub request_id: &'a str,
+    /// The serve loop's zero-based attempt ordinal.
+    pub attempt_ordinal: usize,
+    /// The account's name (never on the wire).
+    pub account: &'a str,
+    /// Dispatched on the paid lane.
+    pub paid: bool,
+    /// The model sent upstream.
+    pub model: &'a str,
+    /// The response status; `None` when no head arrived.
+    pub status: Option<u16>,
+    /// No head arrived because the request's time budget ran out.
+    pub timed_out: bool,
+    /// When it was dispatched, in milliseconds.
+    pub started_ms: u64,
 }
 
 /// The request-scoped context of one native-route request, carried into the
@@ -547,22 +603,60 @@ impl NativeRouteContext {
                 .copied()
                 .unwrap_or((None, None)),
             after,
+            parked: lineage.parked,
+            header_stage: None,
         };
+        self.push(attempt);
+    }
+
+    /// Record an attempt that ended at the header stage (BEY-7675): the
+    /// body tap never sees it, so the serve loop reports it here, at
+    /// `now_ms`, with its cost basis unknown, never free.
+    pub fn observe_header_stage(&self, end: &HeaderStageEnd<'_>, now_ms: u64) {
+        let reason = match (end.status, end.timed_out) {
+            (Some(status), _) => format!("http_{status}"),
+            (None, true) => "timeout".to_owned(),
+            (None, false) => "transport".to_owned(),
+        };
+        self.push(NativeAttempt {
+            request_id: end.request_id.to_owned(),
+            upstream_attempt: u16::try_from(end.attempt_ordinal.saturating_add(1))
+                .unwrap_or(u16::MAX),
+            account: end.account.to_owned(),
+            paid: end.paid,
+            model: end.model.to_owned(),
+            status: end.status.unwrap_or(0),
+            duration_ms: now_ms.saturating_sub(end.started_ms),
+            recorded_ms: now_ms,
+            settlement: crate::inference_outcome::SettlementStatus::Unknown,
+            settled_micros: None,
+            before: (None, None),
+            after: (None, None),
+            parked: false,
+            header_stage: Some(reason),
+        });
+    }
+
+    fn push(&self, attempt: NativeAttempt) {
         self.attempts.lock().push(attempt);
         self.recorded.notify_one();
     }
 
+    /// The attempts recorded so far, in record order.
+    pub fn attempts(&self) -> Vec<NativeAttempt> {
+        self.attempts.lock().clone()
+    }
+
     /// The attempts recorded so far, waiting up to `wait` for the serving
-    /// (2xx) attempt.
+    /// attempt's record ([`NativeAttempt::serves`]); an attempt replaced
+    /// before content, or one that ended at the header stage, does not end
+    /// the wait.
     pub async fn attempts_after(&self, wait: Duration) -> Vec<NativeAttempt> {
         let deadline = tokio::time::Instant::now() + wait;
         loop {
             {
                 let attempts = self.attempts.lock();
-                if attempts
-                    .iter()
-                    .any(|attempt| (200..300).contains(&attempt.status))
-                {
+                if attempts.iter().any(NativeAttempt::serves) {
                     return attempts.clone();
                 }
             }
@@ -589,8 +683,17 @@ fn ppm(fraction: f64) -> Option<u32> {
 /// micros (on the fact); a subscription attempt reports the window
 /// utilisation it moved, and its allocated fee as unknown, because the edge
 /// does not compute the subscription allocation (Throttle's economics does,
-/// platform-side).
+/// platform-side). An attempt that ended at the header stage was never
+/// measured: its basis is `unknown`, with no fee and no movement, never
+/// free (BEY-7675).
 pub fn cost_basis(attempt: &NativeAttempt) -> AttemptCostBasis {
+    if attempt.header_stage.is_some() {
+        return AttemptCostBasis {
+            basis: CostBasisKind::Unknown,
+            allocated_fee: None,
+            quota_movement: QuotaMovements::default(),
+        };
+    }
     if attempt.paid {
         return AttemptCostBasis {
             basis: CostBasisKind::Paid,
@@ -620,8 +723,9 @@ pub fn cost_basis(attempt: &NativeAttempt) -> AttemptCostBasis {
 }
 
 /// One recorded attempt as the port's attempt fact. `serving` is the
-/// decoder's usage for the serving attempt; every other attempt's counters
-/// are unknown.
+/// decoder's usage, which only the serving attempt
+/// ([`NativeAttempt::serves`]) carries as its counters; every other
+/// attempt's counters are unknown.
 pub fn attempt_fact(
     attempt: &NativeAttempt,
     number: u32,
@@ -629,7 +733,7 @@ pub fn attempt_fact(
     serving: Option<&Usage>,
 ) -> AttemptFact {
     use crate::inference_outcome::SettlementStatus as Observed;
-    let served = (200..300).contains(&attempt.status);
+    let served = attempt.serves();
     let settled_micros = match attempt.settlement {
         Observed::Exact | Observed::Conservative => attempt
             .settled_micros
@@ -664,13 +768,42 @@ pub fn attempt_fact(
         } else {
             CapacityClass::Subscription
         }),
-        terminal_reason: (!served).then(|| format!("http_{}", attempt.status)),
+        terminal_reason: (!served).then(|| terminal_reason(attempt)),
         started_unix_ms: Some(attempt.recorded_ms.saturating_sub(attempt.duration_ms)),
         duration_ms: Some(attempt.duration_ms),
         counters,
         settled_micros,
         cost_basis: Some(cost_basis(attempt)),
     }
+}
+
+/// Why an attempt that is not the serving one ended: its header-stage
+/// reason, [`REPLACED_BEFORE_CONTENT`], or its status.
+fn terminal_reason(attempt: &NativeAttempt) -> String {
+    match &attempt.header_stage {
+        Some(reason) => reason.clone(),
+        None if attempt.parked => REPLACED_BEFORE_CONTENT.to_owned(),
+        None => format!("http_{}", attempt.status),
+    }
+}
+
+/// Every recorded attempt as the port's attempt fact, in record order: the
+/// facts the stream reports as `Attempt` events and `Completed` lists in
+/// `outcome.attempts`. `usage` is the stream's; only the serving attempt
+/// carries it.
+pub fn attempt_facts(
+    attempts: &[NativeAttempt],
+    requested: &ModelRef,
+    usage: &Usage,
+) -> Vec<AttemptFact> {
+    attempts
+        .iter()
+        .enumerate()
+        .map(|(index, attempt)| {
+            let number = u32::try_from(index + 1).unwrap_or(u32::MAX);
+            attempt_fact(attempt, number, requested, Some(usage))
+        })
+        .collect()
 }
 
 /// The outcome of a completed call: the served model and usage the stream
@@ -684,14 +817,7 @@ pub fn outcome(
     now_ms: u64,
 ) -> InferenceOutcome {
     let usage = decoder.usage();
-    let facts: Vec<AttemptFact> = attempts
-        .iter()
-        .enumerate()
-        .map(|(index, attempt)| {
-            let number = u32::try_from(index + 1).unwrap_or(u32::MAX);
-            attempt_fact(attempt, number, &request.model, Some(&usage))
-        })
-        .collect();
+    let facts = attempt_facts(attempts, &request.model, &usage);
     let paid: Vec<&AttemptFact> = facts
         .iter()
         .filter(|fact| fact.capacity_class == Some(CapacityClass::Overflow))
@@ -719,10 +845,7 @@ pub fn outcome(
         .filter(|entry| entry.control == Control::Betas)
         .filter_map(|entry| entry.item.as_ref().map(|item| item.as_str().to_owned()))
         .collect();
-    let serving = attempts
-        .iter()
-        .rev()
-        .find(|attempt| (200..300).contains(&attempt.status));
+    let serving = attempts.iter().rev().find(|attempt| attempt.serves());
     InferenceOutcome {
         served_model: decoder.served_model_ref(),
         usage,
@@ -820,8 +943,6 @@ fn reasoning_ref_at(request: &InferenceRequest, index: u32) -> Option<Id> {
         })
 }
 
-/// Stores each opaque block as the stream reaches it and turns decoder
-/// steps into NDJSON lines.
 /// The status a request-log row carries when the native route's caller hung
 /// up before the response head (the conventional "client closed request").
 pub const CLIENT_CLOSED_STATUS: u16 = 499;
@@ -919,49 +1040,85 @@ impl Drop for HeadGuard {
 /// same event). A dedicated reason is Integration's follow-up in the port.
 pub const LINE_BOUND_REASON: &str = "stream_interrupted";
 
+/// Log an event refused by the line bound.
+fn warn_line_bound(refused: LineTooLarge) {
+    tracing::warn!(
+        bound = INFERENCE_EVENT_LINE_MAX_BYTES,
+        kind = refused.kind,
+        bytes = refused.bytes,
+        reason = LINE_BOUND_REASON,
+        "an hv.inference/1 event would pass the INFERENCE_EVENT_LINE_MAX_BYTES line bound; the stream ends with a typed Failed"
+    );
+}
+
+/// `facts` as `Attempt` lines, in order, up to the first that no line can
+/// carry within the bound, which is returned (the stream then ends).
+fn attempt_lines(facts: &[AttemptFact]) -> (Vec<u8>, Option<LineTooLarge>) {
+    let mut out = Vec::new();
+    for fact in facts {
+        match lines(&InferenceEvent::Attempt(fact.clone())) {
+            Ok(lines) => out.extend(lines.concat()),
+            Err(refused) => return (out, Some(refused)),
+        }
+    }
+    (out, None)
+}
+
+/// Stores each opaque block as the stream reaches it and turns decoder
+/// steps into NDJSON lines.
 struct Emitter {
     custody: Option<Arc<ReasoningCustody>>,
     principal: String,
     session: Option<String>,
     scope: Option<String>,
     fallback_model: String,
-    /// A terminal `Failed` was written: nothing follows it.
-    failed: bool,
+    /// The stream's terminal `Failed`, held until every attempt's fact is
+    /// on the stream: no other event follows it.
+    failed: Option<InferenceEvent>,
     /// The stream was ended here (the line bound), so the provider's stream
     /// is abandoned rather than read to its end.
     cut: bool,
 }
 
 impl Emitter {
-    /// `event` as its lines, or, for an event no line can carry within the
-    /// bound, the stream's typed end.
-    fn encode(&mut self, event: &InferenceEvent) -> Vec<u8> {
+    /// End the stream at the line bound: its terminal is the bound's
+    /// `Failed`, unless a provider failure is already held.
+    fn refuse(&mut self, refused: LineTooLarge) {
+        warn_line_bound(refused);
+        self.failed.get_or_insert(InferenceEvent::Failed {
+            reason: LINE_BOUND_REASON.to_owned(),
+            retryable: false,
+        });
+        self.cut = true;
+    }
+
+    /// `event` as its lines; `None` for an event no line can carry within
+    /// the bound, which ends the stream.
+    fn encode(&mut self, event: &InferenceEvent) -> Option<Vec<u8>> {
         match lines(event) {
-            Ok(lines) => lines.concat(),
+            Ok(lines) => Some(lines.concat()),
             Err(refused) => {
-                tracing::warn!(
-                    bound = INFERENCE_EVENT_LINE_MAX_BYTES,
-                    kind = refused.kind,
-                    bytes = refused.bytes,
-                    reason = LINE_BOUND_REASON,
-                    "an hv.inference/1 event would pass the INFERENCE_EVENT_LINE_MAX_BYTES line bound; the stream ends with a typed Failed"
-                );
-                self.failed = true;
-                self.cut = true;
-                line(&InferenceEvent::Failed {
-                    reason: LINE_BOUND_REASON.to_owned(),
-                    retryable: false,
-                })
+                self.refuse(refused);
+                None
             }
         }
     }
 
+    /// `facts` as `Attempt` lines (BEY-7675), whatever terminal is held.
+    fn report(&mut self, facts: &[AttemptFact]) -> Vec<u8> {
+        let (out, refused) = attempt_lines(facts);
+        if let Some(refused) = refused {
+            self.refuse(refused);
+        }
+        out
+    }
+
     fn emit(&mut self, step: Step, served_model: Option<&str>) -> Option<Vec<u8>> {
-        if self.failed {
+        if self.failed.is_some() {
             return None;
         }
         match step {
-            Step::Event(event) => Some(self.encode(&event)),
+            Step::Event(event) => self.encode(&event),
             Step::Opaque(bytes) => {
                 // No session: no reference is issued (fail closed). The
                 // readable deltas already reached the client.
@@ -977,11 +1134,11 @@ impl Emitter {
                     session,
                 };
                 match custody.store(&key, &bytes, crate::state::now_ms_pub()) {
-                    Ok(block_ref) => Some(self.encode(&InferenceEvent::OpaqueReasoning {
+                    Ok(block_ref) => self.encode(&InferenceEvent::OpaqueReasoning {
                         bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
                         reasoning_scope: self.scope.clone(),
                         block_ref,
-                    })),
+                    }),
                     Err(error) => {
                         tracing::warn!(%error, "reasoning block not taken into custody; no reference issued");
                         None
@@ -990,15 +1147,38 @@ impl Emitter {
             }
             Step::Stop => None,
             Step::Failed { reason, retryable } => {
-                self.failed = true;
-                Some(line(&InferenceEvent::Failed { reason, retryable }))
+                self.failed = Some(InferenceEvent::Failed { reason, retryable });
+                None
             }
         }
     }
 }
 
+/// The `Attempt` lines of the attempts that settled before the serving
+/// response's head and are not on the stream yet: every one recorded after
+/// the first `reported`, up to the serving attempt's own record, whose
+/// counters wait for the whole stream.
+fn report_settled(
+    emitter: &mut Emitter,
+    context: &NativeRouteContext,
+    requested: &ModelRef,
+    reported: &mut usize,
+) -> Vec<u8> {
+    let attempts = context.attempts();
+    let start = (*reported).min(attempts.len());
+    let end = attempts[start..]
+        .iter()
+        .position(NativeAttempt::serves)
+        .map_or(attempts.len(), |at| start + at);
+    // None of these is the serving attempt: the stream's usage is not theirs.
+    let facts = attempt_facts(&attempts[..end], requested, &Usage::default());
+    *reported = end;
+    emitter.report(&facts[start..])
+}
+
 /// The `200` NDJSON response for a dispatched request: the provider's SSE
-/// stream decoded event by event, then the terminal line.
+/// stream decoded event by event, each attempt's fact as it settles, then
+/// the terminal line.
 pub fn stream_response(
     upstream: Response,
     request: InferenceRequest,
@@ -1015,52 +1195,73 @@ pub fn stream_response(
             .map(|session| session.as_str().to_owned()),
         scope: request.reasoning_scope.clone(),
         fallback_model: request.model.model.as_str().to_owned(),
-        failed: false,
+        failed: None,
         cut: false,
     };
     // After the head every failure is one terminal `Failed` line, the last
-    // line of the stream: never a second status.
+    // line of the stream: never a second status. Every attempt's fact comes
+    // before it (BEY-7675).
     let stream = async_stream::stream! {
         let mut data = upstream.into_body().into_data_stream();
         let mut decoder = SseDecoder::new(&request.model);
-        'read: while let Some(chunk) = data.next().await {
-            let Ok(chunk) = chunk else { break };
-            for step in decoder.push(&chunk) {
+        // How many of the context's attempts the stream has reported.
+        let mut reported = 0usize;
+        let mut open = true;
+        while open && !emitter.cut {
+            let steps = match data.next().await {
+                Some(Ok(chunk)) => decoder.push(&chunk),
+                // The provider's stream ended (or failed): what remains.
+                _ => {
+                    open = false;
+                    decoder.finish()
+                }
+            };
+            for step in steps {
+                let head = matches!(step, Step::Event(InferenceEvent::ServedModel(_)));
                 let served = decoder.served_model().map(str::to_owned);
                 if let Some(bytes) = emitter.emit(step, served.as_deref()) {
                     yield Ok::<Bytes, std::convert::Infallible>(Bytes::from(bytes));
                 }
+                if head && !emitter.cut {
+                    // The attempts that ended before this response's head
+                    // follow `ServedModel`, which stays first.
+                    let bytes = report_settled(&mut emitter, &context, &request.model, &mut reported);
+                    if !bytes.is_empty() {
+                        yield Ok(Bytes::from(bytes));
+                    }
+                }
                 if emitter.cut {
-                    break 'read;
+                    break;
                 }
             }
         }
-        if !emitter.cut {
-            for step in decoder.finish() {
-                let served = decoder.served_model().map(str::to_owned);
-                if let Some(bytes) = emitter.emit(step, served.as_deref()) {
-                    yield Ok(Bytes::from(bytes));
-                }
-            }
-        }
-        // Release the serve loop's body so it records the attempt, then wait
-        // for that record (bounded).
+        // Release the serve loop's body so it records the serving attempt,
+        // then wait for that record (bounded) and report every attempt not
+        // yet on the stream before the terminal line.
         drop(data);
-        if !emitter.failed {
-            let terminal = if decoder.stopped() {
-                let attempts = context.attempts_after(ATTEMPT_RECORD_WAIT).await;
-                InferenceEvent::Completed(outcome(
-                    &request,
-                    &decoder,
-                    &context,
-                    &attempts,
-                    crate::state::now_ms_pub(),
-                ))
-            } else {
-                InferenceEvent::Interrupted
-            };
-            yield Ok(Bytes::from(emitter.encode(&terminal)));
+        let attempts = context.attempts_after(ATTEMPT_RECORD_WAIT).await;
+        let facts = attempt_facts(&attempts, &request.model, &decoder.usage());
+        let bytes = emitter.report(&facts[reported.min(facts.len())..]);
+        if !bytes.is_empty() {
+            yield Ok(Bytes::from(bytes));
         }
+        let terminal = match emitter.failed.take() {
+            Some(failed) => failed,
+            None if decoder.stopped() => InferenceEvent::Completed(outcome(
+                &request,
+                &decoder,
+                &context,
+                &attempts,
+                crate::state::now_ms_pub(),
+            )),
+            None => InferenceEvent::Interrupted,
+        };
+        let last = match emitter.encode(&terminal) {
+            Some(bytes) => bytes,
+            // A `Completed` no line can carry: the bound's `Failed` instead.
+            None => line(emitter.failed.as_ref().unwrap_or(&terminal)),
+        };
+        yield Ok(Bytes::from(last));
     };
     let mut response = Response::new(Body::from_stream(stream));
     response.headers_mut().insert(
@@ -1071,13 +1272,30 @@ pub fn stream_response(
 }
 
 /// A dispatched request whose serve loop answered something other than a
-/// stream or a capacity refusal: one `Failed` line.
-pub fn failed_response(status: StatusCode) -> Response {
-    let event = InferenceEvent::Failed {
-        reason: format!("upstream_status_{}", status.as_u16()),
-        retryable: status.is_server_error(),
+/// stream or a capacity refusal: the fact of every attempt it made, as
+/// `Attempt` lines (BEY-7675), then one `Failed` line.
+pub fn failed_response(
+    status: StatusCode,
+    request: &InferenceRequest,
+    context: &NativeRouteContext,
+) -> Response {
+    let facts = attempt_facts(&context.attempts(), &request.model, &Usage::default());
+    let (mut body, refused) = attempt_lines(&facts);
+    let event = match refused {
+        Some(refused) => {
+            warn_line_bound(refused);
+            InferenceEvent::Failed {
+                reason: LINE_BOUND_REASON.to_owned(),
+                retryable: false,
+            }
+        }
+        None => InferenceEvent::Failed {
+            reason: format!("upstream_status_{}", status.as_u16()),
+            retryable: status.is_server_error(),
+        },
     };
-    let mut response = Response::new(Body::from(line(&event)));
+    body.extend(line(&event));
+    let mut response = Response::new(Body::from(body));
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         axum::http::HeaderValue::from_static(EVENT_STREAM_MEDIA_TYPE),
@@ -1129,6 +1347,8 @@ mod tests {
             settled_micros: None,
             before: (Some(0.10), None),
             after: (Some(0.12), None),
+            parked: false,
+            header_stage: None,
         }
     }
 
