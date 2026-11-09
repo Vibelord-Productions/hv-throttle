@@ -397,9 +397,9 @@ fn reassign() -> InboxReassign {
 /// One accepted fixture: its document kind and its value.
 #[derive(Clone, Debug, PartialEq)]
 enum Golden {
-    Routed(RoutedPrompt),
+    Routed(Box<RoutedPrompt>),
     Reassign(InboxReassign),
-    Row(IndexRow),
+    Row(Box<IndexRow>),
 }
 
 impl Golden {
@@ -425,11 +425,13 @@ impl Golden {
     /// Decode `bytes` as this fixture's document kind.
     fn decode(&self, bytes: &[u8]) -> Golden {
         match self {
-            Golden::Routed(_) => Golden::Routed(serde_json::from_slice(bytes).expect("routing")),
+            Golden::Routed(_) => {
+                Golden::Routed(Box::new(serde_json::from_slice(bytes).expect("routing")))
+            }
             Golden::Reassign(_) => {
                 Golden::Reassign(serde_json::from_slice(bytes).expect("reassign"))
             }
-            Golden::Row(_) => Golden::Row(index::decode(bytes).expect("row")),
+            Golden::Row(_) => Golden::Row(Box::new(index::decode(bytes).expect("row"))),
         }
     }
 }
@@ -441,33 +443,57 @@ fn goldens() -> BTreeMap<&'static str, Golden> {
     BTreeMap::from([
         (
             "routing-routed.json",
-            Golden::Routed(RoutedPrompt::new(id("p-0001"), positive(3), routed())),
+            Golden::Routed(Box::new(RoutedPrompt::new(
+                id("p-0001"),
+                positive(3),
+                routed(),
+            ))),
         ),
         (
             "routing-keep-waiting.json",
-            Golden::Routed(RoutedPrompt::new(id("req-7"), positive(1), keep_waiting())),
+            Golden::Routed(Box::new(RoutedPrompt::new(
+                id("req-7"),
+                positive(1),
+                keep_waiting(),
+            ))),
         ),
         (
             "routing-service.json",
-            Golden::Routed(RoutedPrompt::new(id("p-0002"), positive(1), service())),
+            Golden::Routed(Box::new(RoutedPrompt::new(
+                id("p-0002"),
+                positive(1),
+                service(),
+            ))),
         ),
         ("inbox-reassign.json", Golden::Reassign(reassign())),
         (
             "index-row-host-open.json",
-            Golden::Row(host_row(None, OBSERVED_UNIX_MS)),
+            Golden::Row(Box::new(host_row(None, OBSERVED_UNIX_MS))),
         ),
-        ("index-row-host-answered.json", Golden::Row(answered_row())),
-        ("index-row-lane-local.json", Golden::Row(lane_local())),
-        ("index-row-host-input.json", Golden::Row(input_row())),
+        (
+            "index-row-host-answered.json",
+            Golden::Row(Box::new(answered_row())),
+        ),
+        (
+            "index-row-lane-local.json",
+            Golden::Row(Box::new(lane_local())),
+        ),
+        (
+            "index-row-host-input.json",
+            Golden::Row(Box::new(input_row())),
+        ),
         (
             "index-row-engine-launched.json",
-            Golden::Row(engine_launched()),
+            Golden::Row(Box::new(engine_launched())),
         ),
         (
             "index-row-engine-standalone.json",
-            Golden::Row(engine_standalone()),
+            Golden::Row(Box::new(engine_standalone())),
         ),
-        ("index-row-service.json", Golden::Row(service_row())),
+        (
+            "index-row-service.json",
+            Golden::Row(Box::new(service_row())),
+        ),
     ])
 }
 
@@ -1892,7 +1918,7 @@ fn every_routing_detector_bites_on_its_planted_fault() {
 fn the_stability_detectors_bite_on_planted_drift() {
     let dir = std::env::temp_dir().join(format!("hv-decision-drift-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    let golden = Golden::Row(host_row(None, OBSERVED_UNIX_MS));
+    let golden = Golden::Row(Box::new(host_row(None, OBSERVED_UNIX_MS)));
     let files = BTreeMap::from([("row.json".to_owned(), golden.text())]);
     write_all(&dir, &files);
     assert!(compare(&dir, &files, "HV_NO_SUCH_BLESS", "HV_NO_SUCH_OUT", "x").is_empty());
