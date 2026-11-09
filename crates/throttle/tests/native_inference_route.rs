@@ -1309,7 +1309,9 @@ async fn tool_schemas_reach_the_provider_verbatim_and_malformed_ones_never_dispa
     // Not JSON, and JSON that is not an object: refused before dispatch.
     for text_of_schema in ["not json", r#"[{"type":"object"}]"#, "\"object\""] {
         let calls_before = daemon.upstream.len();
-        let mut refused = served.clone();
+        // Its own operation: under the served call's operation another
+        // payload is an `operation_conflict` (L24 A02).
+        let mut refused = under_a_fresh_operation(&served);
         refused.tools = vec![tool("shell", None), tool("read", Some(text_of_schema))];
         let reply = infer(&daemon.socket, &encode(&refused)).await;
         assert_eq!(
