@@ -15,8 +15,10 @@
 //! (the betas, the 1M beta included) is stripped `catalogue_unknown` and
 //! never sent, and the serve loop's fast-mode self-heal reaches the receipt;
 //! the outcome reports each attempt's cost basis (subscription quota
-//! movement, allocated fee unknown); the route never answers on a TCP
-//! listener.
+//! movement, allocated fee unknown); a frame one byte over the port's
+//! `INFERENCE_REQUEST_MAX_BYTES` is refused `413 native_request_too_large`
+//! before any upstream byte and one at the bound is served; the route never
+//! answers on a TCP listener.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -33,6 +35,7 @@ use hv_contracts::ports::inference::{
     CatalogDocument, CatalogRevision, Control, CostBasisKind, InferenceError, InferenceEvent,
     InferenceOutcome, InferenceRefusal, InferenceRequest, OptionScalar, Part, PromptMessage,
     PromptRole, Provenance, QuotaWindow, ReasoningDisposition, ReasoningOrigin, StripReason,
+    INFERENCE_REQUEST_MAX_BYTES,
 };
 use throttle::config::{AccountConfig, Config, ServerConfig};
 use throttle::credential::Credential;
@@ -430,6 +433,38 @@ async fn infer(socket: &Path, body: &[u8]) -> Reply {
     stream.write_all(body).await.unwrap();
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).await.unwrap();
+    reply_of(&raw)
+}
+
+/// [`infer`] for a frame the daemon may answer before it has read all of
+/// it: the body is written from its own task, whose write errors are
+/// ignored, and the reply is read until the daemon closes. The write half
+/// stays open until the reply is read (no half-close).
+async fn infer_frame(socket: &Path, body: Vec<u8>) -> Reply {
+    let stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    let (mut reader, mut writer) = stream.into_split();
+    let head = format!(
+        "POST /hv.inference/1/infer HTTP/1.1\r\nhost: hv-inferenced\r\ncontent-type: {MEDIA_TYPE}\r\naccept: {MEDIA_TYPE}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    let write = tokio::spawn(async move {
+        let _ = writer.write_all(head.as_bytes()).await;
+        let _ = writer.write_all(&body).await;
+        writer
+    });
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(read) => raw.extend_from_slice(&chunk[..read]),
+        }
+    }
+    drop(write.await);
+    reply_of(&raw)
+}
+
+fn reply_of(raw: &[u8]) -> Reply {
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
     let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
     let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
@@ -1003,6 +1038,56 @@ async fn strips_reach_the_receipt_and_refusals_come_before_dispatch() {
     let healed = String::from_utf8_lossy(&daemon.upstream.get(calls_before + 1).body).into_owned();
     assert!(first.contains("\"speed\":\"fast\""), "{first}");
     assert!(!healed.contains("\"speed\""), "{healed}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_request_frame_bound_is_the_ports_and_is_judged_before_dispatch() {
+    let daemon = start_daemon().await;
+    let calls_before = daemon.upstream.len();
+    // A valid request padded with JSON whitespace to exactly the port's
+    // frame bound, and the same frame one byte longer.
+    let base = encode(&request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, "list files")],
+        None,
+    ));
+    assert!(base.len() < INFERENCE_REQUEST_MAX_BYTES);
+    let mut at_bound = base;
+    at_bound.resize(INFERENCE_REQUEST_MAX_BYTES, b' ');
+    assert_eq!(at_bound.len(), 34_604_096);
+    let mut over = at_bound.clone();
+    over.push(b' ');
+
+    // One byte over: 413 native_request_too_large, before any upstream byte.
+    let refused = infer_frame(&daemon.socket, over).await;
+    assert_eq!(
+        refused.status,
+        413,
+        "{}",
+        String::from_utf8_lossy(&refused.body)
+    );
+    let error: InferenceError = serde_json::from_slice(&refused.body).unwrap();
+    assert!(
+        matches!(&error, InferenceError::NotAdmitted { reason } if reason.starts_with("native_request_too_large")),
+        "{error:?}"
+    );
+    assert_eq!(
+        daemon.upstream.len(),
+        calls_before,
+        "an oversized frame is refused before any upstream byte"
+    );
+
+    // At the bound: decoded and served.
+    let served = infer_frame(&daemon.socket, at_bound).await;
+    assert_eq!(
+        served.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&served.body)
+    );
+    completed(&decode_events(&served));
+    assert_eq!(daemon.upstream.len(), calls_before + 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

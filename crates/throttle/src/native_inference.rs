@@ -105,11 +105,13 @@ pub const MEDIA_TYPE: &str = "application/vnd.hypervibe.inference.v1+json";
 /// The response media type: one event per line.
 pub const EVENT_STREAM_MEDIA_TYPE: &str = "application/x-ndjson";
 
-/// The largest request body, in bytes: the bound PR 1 leaves to the
-/// transport. Attachments are carried inline, so a request is bounded well
-/// above one message; the serve loop's ingress manifest bounds the rendered
-/// Anthropic body again.
-pub const REQUEST_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// The largest request frame, in bytes: the port's
+/// [`INFERENCE_REQUEST_MAX_BYTES`](hv_contracts::ports::inference::INFERENCE_REQUEST_MAX_BYTES)
+/// (34,604,096), the transport bound both ends enforce on the one frame a
+/// request is. A larger body is refused `413 native_request_too_large`
+/// before it is decoded and before any upstream byte; the serve loop's
+/// ingress manifest bounds the rendered Anthropic body again.
+pub const REQUEST_MAX_BYTES: usize = hv_contracts::ports::inference::INFERENCE_REQUEST_MAX_BYTES;
 
 /// How long the route waits, after the provider's stream ends, for the serve
 /// loop to record the serving attempt. Past it, the attempts it has not seen
