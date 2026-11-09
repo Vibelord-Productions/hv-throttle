@@ -235,9 +235,9 @@ impl SettledCall {
         fact.provider = Some("anthropic".to_owned());
         fact.model = self.model.clone();
         fact.attempt = i32::try_from(attempt.number).ok();
-        fact.http_status = (attempt.status != 0)
-            .then(|| i16::try_from(attempt.status).ok())
-            .flatten();
+        fact.http_status = i16::try_from(attempt.status)
+            .ok()
+            .filter(|status| *status != 0);
         fact.refusal_reason = Some(
             attempt
                 .reason
