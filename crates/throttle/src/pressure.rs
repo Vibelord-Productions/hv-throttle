@@ -1252,6 +1252,139 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
 
+    /// BEY-7767: exercise the serving queue, not a model of the limiter.
+    /// Polling each future once fixes bank order without scheduler sleeps.
+    #[tokio::test]
+    async fn bey_7767_adaptive_recovery_fills_waiters_in_round_robin_order() {
+        let controller = one_stream(4);
+        for _ in 0..3 {
+            controller.record_overflow_burst_429();
+        }
+        let held = controller.try_acquire_overflow().unwrap();
+        let far = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut a1 = Box::pin(controller.acquire_overflow_until(Some("a"), far));
+        let mut a2 = Box::pin(controller.acquire_overflow_until(Some("a"), far));
+        let mut b = Box::pin(controller.acquire_overflow_until(Some("b"), far));
+        assert!(futures_util::poll!(&mut a1).is_pending());
+        assert!(futures_util::poll!(&mut a2).is_pending());
+        assert!(futures_util::poll!(&mut b).is_pending());
+        assert_eq!(controller.snapshot().overflow_adaptive_limit, 1.0);
+
+        controller.record_overflow_success();
+        assert_eq!(controller.snapshot().overflow_in_flight, 1);
+        controller.record_overflow_success();
+        let recovered = controller.snapshot();
+        assert_eq!(recovered.overflow_adaptive_limit, 2.0);
+        assert_eq!(
+            (recovered.overflow_in_flight, recovered.overflow_queue_depth),
+            (2, 2),
+            "recovery must hand newly available capacity to parked requests"
+        );
+        assert!(controller.try_acquire_overflow().is_none());
+        let a1 = a1.await.unwrap();
+        assert!(futures_util::poll!(&mut a2).is_pending());
+        assert!(futures_util::poll!(&mut b).is_pending());
+
+        controller.record_overflow_success();
+        controller.record_overflow_success();
+        assert!(futures_util::poll!(&mut a2).is_pending());
+        let b = b.await.unwrap();
+        controller.record_overflow_success();
+        controller.record_overflow_success();
+        let a2 = a2.await.unwrap();
+        for _ in 0..10 {
+            controller.record_overflow_success();
+        }
+        assert_eq!(controller.snapshot().overflow_adaptive_limit, 4.0);
+        assert!(controller.try_acquire_overflow().is_none());
+        drop((held, a1, b, a2));
+        assert_eq!(controller.snapshot().overflow_queue_depth, 0);
+        assert_eq!(controller.snapshot().overflow_in_flight, 0);
+        assert_eq!(controller.inner.overflow_admission.snapshot().0, 0);
+    }
+
+    #[tokio::test]
+    async fn bey_7767_cancelled_handoff_keeps_zero_active_queue_moving() {
+        let controller = one_stream(1);
+        let held = controller.try_acquire_overflow().unwrap();
+        let far = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut cancelled = Box::pin(controller.acquire_overflow_until(Some("a"), far));
+        let mut next = Box::pin(controller.acquire_overflow_until(Some("b"), far));
+        assert!(futures_util::poll!(&mut cancelled).is_pending());
+        assert!(futures_util::poll!(&mut next).is_pending());
+        drop(held); // The oneshot owns the last permit; no request is running.
+        drop(cancelled); // Cancel before the future accepts its handoff.
+        let recovered = controller.snapshot();
+        assert_eq!(
+            (recovered.overflow_in_flight, recovered.overflow_queue_depth),
+            (1, 0),
+            "cancellation must return the handed permit through the fair bank"
+        );
+        let next = next.await.unwrap();
+        drop(next);
+        assert_eq!(controller.snapshot().overflow_in_flight, 0);
+        assert_eq!(controller.inner.overflow_admission.snapshot().0, 0);
+    }
+
+    #[tokio::test]
+    async fn bey_7767_cancellation_before_handoff_preserves_live_waiters() {
+        let controller = one_stream(1);
+        let held = controller.try_acquire_overflow().unwrap();
+        let far = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut cancelled = Box::pin(controller.acquire_overflow_until(Some("a"), far));
+        let mut next = Box::pin(controller.acquire_overflow_until(Some("b"), far));
+        assert!(futures_util::poll!(&mut cancelled).is_pending());
+        assert!(futures_util::poll!(&mut next).is_pending());
+        drop(cancelled);
+        assert_eq!(controller.snapshot().overflow_queue_depth, 1);
+        assert_eq!(controller.inner.overflow_admission.snapshot().0, 1);
+        drop(held);
+        drop(next.await.unwrap());
+        assert_eq!(controller.snapshot().overflow_in_flight, 0);
+        assert_eq!(controller.inner.overflow_admission.snapshot().0, 0);
+    }
+
+    #[tokio::test]
+    async fn bey_7767_cancelled_handoff_respects_a_cut_with_waiters() {
+        let controller = one_stream(2);
+        let held = controller.try_acquire_overflow().unwrap();
+        let other = controller.try_acquire_overflow().unwrap();
+        let far = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut cancelled = Box::pin(controller.acquire_overflow_until(Some("a"), far));
+        let mut next = Box::pin(controller.acquire_overflow_until(Some("b"), far));
+        assert!(futures_util::poll!(&mut cancelled).is_pending());
+        assert!(futures_util::poll!(&mut next).is_pending());
+        drop(held);
+        controller.set_overflow_limit(1);
+        drop(cancelled);
+        controller.record_overflow_success();
+        assert_eq!(controller.snapshot().overflow_in_flight, 1);
+        assert_eq!(controller.snapshot().overflow_queue_depth, 1);
+        assert!(futures_util::poll!(&mut next).is_pending());
+        drop(other);
+        drop(next.await.unwrap());
+        assert_eq!(controller.snapshot().overflow_in_flight, 0);
+        assert_eq!(controller.inner.overflow_admission.snapshot().0, 0);
+    }
+
+    #[tokio::test]
+    async fn bey_7767_recovery_does_not_extend_a_parked_deadline() {
+        let controller = one_stream(2);
+        controller.record_overflow_burst_429();
+        let held = controller.try_acquire_overflow().unwrap();
+        let soon = tokio::time::Instant::now() + Duration::from_millis(10);
+        let mut expired = Box::pin(controller.acquire_overflow_until(Some("a"), soon));
+        assert!(futures_util::poll!(&mut expired).is_pending());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(matches!(expired.await, Err(AcquireError::QueueTimeout)));
+        controller.record_overflow_success();
+        controller.record_overflow_success();
+        assert_eq!(controller.snapshot().overflow_queue_depth, 0);
+        assert_eq!(controller.snapshot().overflow_queue_timeout_total, 1);
+        drop(held);
+        assert_eq!(controller.inner.overflow_admission.snapshot().0, 0);
+    }
+
     /// BEY-7216 (2): a waiter stays in the bank until it owns both the
     /// stream and the adaptive permit, which the releaser hands over in bank
     /// order; a newcomer never takes a permit ahead of it, and every waiter
