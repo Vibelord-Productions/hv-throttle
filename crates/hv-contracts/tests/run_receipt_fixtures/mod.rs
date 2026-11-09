@@ -9,7 +9,7 @@ use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::RequestClass;
 use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::inference::Usage;
-use hv_contracts::ports::work::AttemptId;
+use hv_contracts::ports::work::RunAttemptId;
 use hv_contracts::run_receipt::*;
 
 /// A cgroup with no memory event, as a passing buildctl receipt records it.
@@ -37,8 +37,8 @@ pub fn name(text: &str) -> Name {
     Name::new(text).expect("fixture name")
 }
 
-pub fn attempt_id(n: u32) -> AttemptId {
-    AttemptId(format!("att-{n}"))
+pub fn attempt_id(n: u32) -> RunAttemptId {
+    RunAttemptId(format!("att-{n}"))
 }
 
 pub fn events(text: &str) -> MemoryEvents {
