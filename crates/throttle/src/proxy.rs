@@ -15426,6 +15426,7 @@ impl Dialect for AnthropicDialect {
                     timeout: upstream_budget,
                 };
                 let attempt_dispatched = tokio::time::Instant::now();
+                let attempt_started_ms = now_ms();
                 let forwarded = s
                     .forwarder
                     .forward_once_attributed_within(
@@ -15464,6 +15465,35 @@ impl Dialect for AnthropicDialect {
                 // The attempt consumed the shared budget up to its outcome
                 // (response headers or a transport failure).
                 upstream_budget = upstream_budget.saturating_sub(attempt_dispatched.elapsed());
+                // BEY-7675: the native route reports every attempt, and the
+                // body tap records only a 2xx body. An attempt that ends here
+                // (a non-2xx status, or no head at all) is reported to the
+                // route now, its cost basis unknown.
+                if let Some(context) = native.as_ref() {
+                    let ended = match &forwarded {
+                        Ok(response) if response.status().is_success() => None,
+                        Ok(response) => Some((Some(response.status().as_u16()), false)),
+                        Err(error) => Some((
+                            None,
+                            crate::forwarder::transport_timeout_stage(error).is_some(),
+                        )),
+                    };
+                    if let Some((status, timed_out)) = ended {
+                        context.observe_header_stage(
+                            &crate::native_inference::HeaderStageEnd {
+                                request_id: &request_id,
+                                attempt_ordinal,
+                                account: &account_name,
+                                paid: is_overflow,
+                                model: &log_model,
+                                status,
+                                timed_out,
+                                started_ms: attempt_started_ms,
+                            },
+                            now_ms(),
+                        );
+                    }
+                }
                 let response = match forwarded {
                     Ok(response) => response,
                     Err(e) if acct_is_responses => {
@@ -21396,7 +21426,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         );
     }
     if !status.is_success() {
-        return native::failed_response(status);
+        return native::failed_response(status, &request, &context);
     }
     native::stream_response(response, request, context, custody, principal.principal)
 }
