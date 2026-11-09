@@ -1,0 +1,1 @@
+{"capacity":{"cause":"concurrency","scope":"person","retry_after_ms":1500,"detail":"2 requests in flight, the per-person cap"}}
