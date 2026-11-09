@@ -1,0 +1,75 @@
+{
+  "claims": [
+    "C10"
+  ],
+  "final_turn_state": "completed",
+  "gaps": [],
+  "hidden_text": [],
+  "items": [
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "approval.answer"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-13",
+      "kind": "result",
+      "must_hide": [
+        "evidence"
+      ],
+      "must_show": [
+        "awaiting acceptance",
+        "refs/hyper/select-window",
+        "cost $0.42"
+      ],
+      "risk_flags": [],
+      "status": "awaiting_approval",
+      "status_role": "status-approval"
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "approval.answer"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-14",
+      "kind": "result",
+      "must_hide": [
+        "pass"
+      ],
+      "must_show": [
+        "not checked",
+        "blocked: no worker",
+        "decided: rejected",
+        "reason: insufficient evidence",
+        "cost pending"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "approval.answer"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-15",
+      "kind": "result",
+      "must_hide": [
+        "pass"
+      ],
+      "must_show": [
+        "inconclusive",
+        "cost unknown"
+      ],
+      "risk_flags": [],
+      "status": "interrupted",
+      "status_role": "status-error"
+    }
+  ],
+  "stream": "result_cards"
+}
