@@ -33,7 +33,10 @@
 //! * [`messaging`] is the generic inbox of harness model HC-4 item 2, which
 //!   the engine implements and the host side calls (PRD RKT-LN-3);
 //! * [`identity`] registers a session with the one registry that mints
-//!   aliases and reports metadata-only observations (PRD section 5B.19);
+//!   aliases and reports metadata-only observations (PRD section 5B.19),
+//!   and asks a team server who a platform session is
+//!   ([`identity::SessionIntrospectionPort`], over the documents of
+//!   [`crate::identity::introspection`]);
 //! * [`context`] appends the engine's durable records to the context store
 //!   and reads them back for recovery (PRD section 5B.6, RKT-RT-7);
 //! * [`settings`] reads resolved setting values over the descriptor model of
@@ -56,6 +59,9 @@
 //!   one row's identity, open it only for a scope that admits its kind,
 //!   rotate its KEK without opening it and wipe it, with no I/O or clock in
 //!   the contract. `throttle-platform`'s `custody` module implements it.
+//! * [`lease`] is Throttle's metadata-only credential lease owner port: it
+//!   mints, renews, revokes and lists records whose material is a redacted
+//!   marker.
 //!
 //! The ports are feature-free and synchronous: a node or control build can
 //! name them without the `conv-rocket-app` body protocol, and they need no
@@ -82,6 +88,7 @@ pub mod hooks;
 pub mod identity;
 pub mod inference;
 pub mod instructions;
+pub mod lease;
 pub mod messaging;
 pub mod policy;
 pub mod secrets;
