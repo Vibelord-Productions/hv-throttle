@@ -7,7 +7,9 @@ arithmetic over supplied rates (`money`), the usage observation types and
 the physical-account keys they name (`usage`, `account_identity`), the
 refusal codes and document (`refusal`), the admitted-attempt carrier header
 (`attempt`), the run receipt and its pure join (`run_receipt`), the
-installation contracts, the version report every root prints and the machine folder's location rule (`installation`, `installation::version`, `installation::home`), bounded wire
+installation contracts, the machine folder's location rule and the version
+report every root prints (`installation`, `installation::home`,
+`installation::version`), bounded wire
 values (`ident`), model references and contract enums (`model`), the
 evaluation contracts for one candidate (`eval`: `EvalCase`, `EvalRun` and
 `Verdict`, with pure checks that refuse a mismatched source revision, a
