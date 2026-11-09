@@ -6,10 +6,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use hv_contracts::ident::{Generation, OperationId};
+use hv_contracts::ports::identity::NativeSessionId;
 use hv_contracts::ports::work::{
     AttemptControl, AttemptId, AttemptSpec, AttemptStatus, DispatchError, ExecutionError,
-    ExecutionPort, Observation, Taken,
+    ExecutionPort, Observation, Taken, WorkScope,
 };
+use hv_contracts::tools::effect::IsolationMechanism;
 
 /// One ledger record: the spec it was dispatched with and whether it settled.
 #[derive(Clone)]
@@ -31,7 +33,7 @@ impl ExecutionPort for Toy {
         if let Some(record) = ledger.get(attempt) {
             return if record.spec == *spec {
                 Ok(Taken {
-                    isolation: "none".into(),
+                    isolation: IsolationMechanism::None,
                 })
             } else {
                 Err(DispatchError::Conflicting)
@@ -47,7 +49,7 @@ impl ExecutionPort for Toy {
         );
         *self.runs.lock().expect("runs") += 1;
         Ok(Taken {
-            isolation: "none".into(),
+            isolation: IsolationMechanism::None,
         })
     }
 
@@ -81,6 +83,10 @@ impl ExecutionPort for Toy {
 fn spec(command: &str) -> AttemptSpec {
     AttemptSpec {
         operation_id: OperationId::new("0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d").expect("id"),
+        scope: WorkScope {
+            principal: "owner".into(),
+            session: NativeSessionId::parse("rk_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("session"),
+        },
         generation: Generation(1),
         thread: "t-1".into(),
         turn: "u-1".into(),
@@ -89,6 +95,16 @@ fn spec(command: &str) -> AttemptSpec {
         command: command.into(),
         cwd: None,
         descriptor: None,
+        payload: None,
+        footprint: None,
+        arguments_digest: None,
+        context: None,
+        env_refs: Vec::new(),
+        credential_refs: Vec::new(),
+        effect_digest: None,
+        approval: None,
+        policy_revision: None,
+        inline_output_max_bytes: None,
     }
 }
 
@@ -97,11 +113,11 @@ fn dispatch_is_idempotent_by_attempt_id_and_refuses_another_spec() {
     let executor = Toy::default();
     let attempt = AttemptId("a-1".into());
     let taken = executor.dispatch(&attempt, &spec("ls")).expect("taken");
-    assert_eq!(taken.isolation, "none");
+    assert_eq!(taken.isolation, IsolationMechanism::None);
     assert_eq!(
         executor.dispatch(&attempt, &spec("ls")),
         Ok(Taken {
-            isolation: "none".into()
+            isolation: IsolationMechanism::None
         }),
         "a repeat answers Ok again"
     );
