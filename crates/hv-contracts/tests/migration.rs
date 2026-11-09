@@ -9,7 +9,9 @@ use hv_contracts::ident::{
     Token,
 };
 use hv_contracts::installation::migration::*;
-use hv_contracts::installation::{ContractError, DoctorRow, DoctorState, Document, SetupOutcome};
+use hv_contracts::installation::{
+    Change, ChangeKind, ContractError, DoctorRow, DoctorState, Document, SetupOutcome, SetupResult,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -763,6 +765,59 @@ fn a_step_result_names_its_target() {
             .check_against(&plan)
         )
         .contains("not in the plan")
+    );
+}
+
+/// A38 keeps the migration exits at A32's 0, 2, 3, 4 and 5: a step is atomic,
+/// so an owner never answers "refused after a change" (7) or "accepted and
+/// still finishing" (6). Those belong to the setup operation around the
+/// steps: the activation owner maps a refusal that follows a change it
+/// recorded (an earlier step applied) to 7.
+#[test]
+fn migration_exits_stay_within_a38_and_compose_into_a32() {
+    let outcomes = [
+        StepOutcome::Applied { writer_schema: 5 },
+        StepOutcome::AlreadyApplied { writer_schema: 5 },
+        StepOutcome::Refused {
+            reason: RefusalReason::PreconditionFailed,
+            detail: short("schema 4 expected"),
+        },
+        StepOutcome::Unknown {
+            detail: short("connection lost after commit"),
+        },
+        StepOutcome::NeedsDecision {
+            decision: decision(2),
+        },
+    ];
+    for outcome in outcomes {
+        let code = step_result("control-sqlite@5", outcome.clone()).exit_code();
+        assert!(
+            [0, 3, 4, 5].contains(&code),
+            "{outcome:?} exits {code}, outside A38"
+        );
+        assert_ne!(code, SetupOutcome::EXIT_NOT_READY);
+        assert_ne!(code, SetupOutcome::EXIT_REFUSED_CHANGED);
+    }
+    for owner_exit in [6, 7] {
+        for document in [Some(0), Some(3), Some(4), Some(5)] {
+            assert_eq!(
+                reconcile_exit(owner_exit, document),
+                SetupOutcome::EXIT_UNKNOWN,
+                "an owner exiting {owner_exit} breaks the contract"
+            );
+        }
+    }
+    let after_an_applied_step = SetupOutcome {
+        result: SetupResult::Refused,
+        operation_id: OP.into(),
+        changes: vec![Change {
+            kind: ChangeKind::MigrationApplied,
+            target: "control-sqlite@4".into(),
+        }],
+    };
+    assert_eq!(
+        after_an_applied_step.exit_code(),
+        SetupOutcome::EXIT_REFUSED_CHANGED
     );
 }
 

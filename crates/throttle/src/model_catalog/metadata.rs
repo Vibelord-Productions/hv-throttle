@@ -167,7 +167,7 @@ fn parse_registry(text: &str) -> Result<Index> {
             .revision
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-        || registry.retrieved_at != "2026-10-16"
+        || registry.retrieved_at != RETRIEVED_AT
         || registry.source_url != "https://models.dev/api.json"
     {
         bail!("incompatible maintained model metadata");
@@ -209,6 +209,30 @@ fn parse_registry(text: &str) -> Result<Index> {
         }
     }
     Ok(index)
+}
+
+/// When the maintained metadata was read from its source (`source_url`),
+/// `YYYY-MM-DD`. The registry is refused unless it says exactly this.
+pub(super) const RETRIEVED_AT: &str = "2026-10-16";
+
+/// The maintained metadata's pin revision, 64 lowercase hex digits: the
+/// `revision` the registry carries, read only once the registry itself has
+/// validated. A catalogue entry's limits cite it (`hv_inference::catalog::
+/// controls::LimitsSource::Inventory`).
+pub(super) fn pinned_revision() -> Result<&'static str> {
+    #[derive(Deserialize)]
+    struct Pin {
+        revision: String,
+    }
+    static PIN: OnceLock<std::result::Result<String, String>> = OnceLock::new();
+    registry()?;
+    PIN.get_or_init(|| {
+        serde_json::from_str::<Pin>(include_str!("metadata.json"))
+            .map(|pin| pin.revision)
+            .map_err(|_| "invalid maintained model metadata".to_owned())
+    })
+    .as_deref()
+    .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
 fn registry() -> Result<&'static Index> {
