@@ -650,7 +650,11 @@ fn a_disposition_names_the_receipts_candidate() {
         })
     );
     assert_eq!(
-        to_value(&assembled(run(vec![attempt(1, &[])]), Vec::new(), Vec::new()))["disposition"],
+        to_value(&assembled(
+            run(vec![attempt(1, &[])]),
+            Vec::new(),
+            Vec::new()
+        ))["disposition"],
         json!({
             "kind": "accepted",
             "receiver": { "kind": "person", "id": "p-7611", "org": "org-1" },

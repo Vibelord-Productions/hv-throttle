@@ -354,7 +354,10 @@ pub fn assemble(
     let mut admitted: BTreeMap<Id, (usize, JobPurpose)> = BTreeMap::new();
     for record in attempts {
         let number = record.attempt.number().get();
-        if slots.last().is_some_and(|slot: &Slot| slot.number == number) {
+        if slots
+            .last()
+            .is_some_and(|slot: &Slot| slot.number == number)
+        {
             return Err(ReceiptError::DuplicateAttemptNumber { number });
         }
         let index = slots.len();
