@@ -3,13 +3,43 @@
   "prompt_id": "p-0001",
   "revision": 3,
   "routing": {
-    "audience": {"role": "owners"},
+    "audience": {
+      "role": "owners"
+    },
     "deadline_unix_ms": 1762703600000,
-    "escalation": [{"audience": {"role": "coordinator:hypervibe"}, "after_s": 600}, {"audience": {"role": "fleet"}, "after_s": 1800}],
+    "escalation": [
+      {
+        "audience": {
+          "role": "coordinator:hypervibe"
+        },
+        "after_s": 600
+      },
+      {
+        "audience": {
+          "role": "fleet"
+        },
+        "after_s": 1200
+      }
+    ],
     "escalation_cap_s": 3600,
-    "fallback": {"option": "deny"},
-    "authority": {"host": "host-a"},
-    "link": {"lane": {"lane": {"authority": "lanes", "workspace_id": "hypervibe", "lane_id": "rocket"}, "host": "host-a"}},
-    "mirror": {"issue": "BEY-7598"}
+    "fallback": {
+      "option": "deny"
+    },
+    "authority": {
+      "host": "host-a"
+    },
+    "link": {
+      "lane": {
+        "lane": {
+          "authority": "lanes",
+          "workspace_id": "hypervibe",
+          "lane_id": "rocket"
+        },
+        "host": "host-a"
+      }
+    },
+    "mirror": {
+      "issue": "BEY-7598"
+    }
   }
 }

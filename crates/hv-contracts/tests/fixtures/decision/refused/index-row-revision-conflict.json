@@ -13,7 +13,7 @@
   "lane_label": "rocket",
   "host_id": "host-a",
   "kind": "permission",
-  "title": "Run the migration against main?",
+  "title": "Run the migration against main now?",
   "question_count": 1,
   "options": [
     {
@@ -37,10 +37,10 @@
   "undoable": false,
   "effect": "If you approve: main moves to 4f2a91c",
   "expires_at_unix_ms": null,
-  "routing": null,
-  "state": "open",
+  "phase": "open",
+  "close_cause": null,
   "answered_via": null,
-  "option_id": "deny",
+  "option_id": null,
   "superseded_by": null,
   "opened_at_unix_ms": 1762699000000,
   "revision_at_unix_ms": 1762699500000,

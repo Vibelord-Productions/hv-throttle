@@ -1,5 +1,6 @@
 //! The decisions-index row and its publisher contract (LNS-FR-16, XC-14,
-//! HVS-FR-94; owner-decisions plan G3; agreed with Rocket!).
+//! HVS-FR-94; owner-decisions plan G3; agreed with Rocket! and folded into
+//! the service's decisions-index contract).
 //!
 //! An [`IndexRow`] is what a decision authority tells the service's
 //! decisions index about one decision item at one revision. hv-agent (engine
@@ -16,17 +17,33 @@
 //! host's `last_seen` are never in a published row. Member spellings follow
 //! pull request 149's decision item (`PromptView`, `PromptOption`,
 //! `PromptClosed`): options are `{option_id, label, role}`, the prompt-level
-//! `recommended`, `effect` as the item's display text, and the close words of
-//! `PromptCloseCause` less `host_gone` (which the platform alone mints), with
-//! `answered_via`, `option_id` and `superseded_by` on the close that owns
-//! them.
+//! `recommended`, `effect` as the item's display text, and a closed row's
+//! `close_cause` is one of pull request 149's `PromptCloseCause` words
+//! (`host_gone` included for the set, never published: the platform alone
+//! mints it; there is no `withdrawn`: an explicit withdrawal closes as
+//! `cancelled`),
+//! with `answered_via`, `option_id` and `superseded_by` on the cause that
+//! owns them.
 //!
 //! The row carries decision text, the first question's text and its option
 //! labels, and never terminal content (LNS-NFR-08): no screen bytes, no
 //! transcript and no conversation body.
 //!
-//! A row without a routing block (`routing: null`) is a lane-local item: the
-//! index takes its audience to be the lane's owner principal.
+//! A row without a routing block is a lane-local item: the index takes its
+//! audience to be the lane's owner principal. `routing` is then omitted from
+//! the encoding, and a `"routing": null` member is refused on decode.
+//!
+//! # Bounds
+//!
+//! A row is at most [`INDEX_ROW_MAX_BYTES`] (16 KiB, four lanes2 text
+//! bounds) encoded. Its texts have their own registered limits inside that
+//! bound, each derived from a lanes2 bound: the title
+//! ([`INDEX_TITLE_MAX_BYTES`]), each option label
+//! ([`INDEX_OPTION_LABEL_MAX_BYTES`]) and `blocks` and `effect`
+//! ([`INDEX_NOTE_MAX_BYTES`]). A row with every member at its limit and no
+//! character that JSON escapes fits the row bound (a test builds it); a
+//! publisher shortens a longer source text with [`clip`], and a row whose
+//! escaped encoding still exceeds the bound is refused [`TOO_LARGE`].
 //!
 //! # The key
 //!
@@ -36,15 +53,18 @@
 //!   by hv-agent and keyed by the native session id and the request id;
 //! - `{"kind": "host", "lane", "prompt"}`: a host item, published by the
 //!   Lanes host and keyed by the lane's [`LaneIdentity`] and the prompt id;
-//! - `{"kind": "service", "module", "item"}`: a service item, published by
-//!   the service module that raised it.
+//! - `{"kind": "service", "module", "item"}`: a service item, written by
+//!   the service itself in the unit of work of its decision, never
+//!   published through `action.inbox.publish`.
 //!
 //! A key of none of these forms is refused on decode. Every row also carries
 //! its `revision`. An engine row carries `lane` when Lanes launched the
 //! engine, and `null` for a standalone engine (Just me); a host row's lane is
 //! in its key, so its `lane` member is `null`
 //! ([`IndexRowInvalid::LaneOutsideKey`]), and it names its publishing
-//! installation in `host_id`.
+//! installation in `host_id`, as does an engine row whose lane a Lanes host
+//! carries. Only a service row names the `service` authority, and only an
+//! engine row is a `result`.
 //!
 //! The host key needs no native generation. lanes-core keeps one record per
 //! (lane, prompt id) across generations: a prompt id seen again in a new
@@ -60,31 +80,36 @@
 //!
 //! 1. **One row per prompt revision, the closing one included.** A publisher
 //!    publishes a row when an item opens or moves to a new revision, and one
-//!    more when it closes ([`IndexState`]).
+//!    more when it closes (`phase: closed` with its `close_cause`).
 //! 2. **At least once, from an outbox.** A row is written to the publisher's
 //!    outbox when the authority's state changes and is offered until the
 //!    index acknowledges it; the outbox, not the caller, retries.
 //! 3. **Idempotent by a derived operation id.** [`IndexRow::publish_id`] is
-//!    a pure function of `(key, revision, phase)`, where the phase is `open`
-//!    or `closed`. In the Lanes host a prompt closes at the revision it was
-//!    open at (lanes-core's close names "the revision clients saw open"), and
-//!    a reopen takes the next revision with phase `open`. A close at the open
-//!    revision is therefore legal and supersedes that revision's open phase;
-//!    `(key, revision)` alone would make the close row a duplicate of its
-//!    open row. A repeat of either row has the same id. The index applies a
-//!    row once per id and keeps, per key, the row with the greatest
-//!    `(revision, phase)` ([`IndexRow::supersedes`]).
+//!    a pure function of `(key, revision, phase)`. In the Lanes host a prompt
+//!    closes at the revision it was open at (lanes-core's close names "the
+//!    revision clients saw open"), and a reopen takes the next revision with
+//!    phase `open`. A close at the open revision is therefore legal and
+//!    supersedes that revision's open phase; `(key, revision)` alone would
+//!    make the close row a duplicate of its open row. A repeat of either row
+//!    has the same id. The index applies a row once per id and keeps, per
+//!    key, the row with the greatest `(revision, phase)`
+//!    ([`IndexRow::supersedes`]). The same id with other content (every
+//!    member but `observed_at_unix_ms` compared, [`judge_republish`]) is
+//!    refused [`REVISION_CONFLICT`]: two rows under one id is a publisher
+//!    defect.
 //! 4. **`index_unavailable` retries with backoff from the outbox.** A
 //!    publisher treats [`INDEX_UNAVAILABLE`] (and a transport failure) as
 //!    retryable: the row stays in the outbox and is offered again after the
-//!    publisher's backoff, a registered setting of its owner.
+//!    publisher's backoff, a registered setting of its owner. [`TOO_LARGE`],
+//!    [`INVALID_ROW`] and [`REVISION_CONFLICT`] are not retried.
 //! 5. **Publishing never blocks or fails the turn or custody.** The decision
 //!    stays local and authoritative (the engine's compare-and-set, the
 //!    host's custody); the index is derived. An index outage delays rows; it
 //!    never delays, refuses or rolls back an answer.
 //! 6. **Each authority publishes only its own items** ([`IndexKey::publisher`]):
-//!    hv-agent publishes engine rows, the Lanes host host rows and a service
-//!    module service rows, so nothing is published twice when several run.
+//!    hv-agent publishes engine rows and the Lanes host host rows; the
+//!    service writes service rows itself. Nothing is published twice when
+//!    several run.
 //! 7. **Spelling.** Members are snake_case; timestamps are integer Unix
 //!    milliseconds with the `_unix_ms` suffix.
 //!
@@ -98,22 +123,71 @@
 
 use std::num::NonZeroU64;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::envelope::{Authority, LaneIdentity, Routing, RoutingInvalid};
 use crate::ident::{
-    BoundedVec, Digest, Id, Label, Limit, Name, PROMPT_OPTIONS_MAX, PROMPT_QUESTIONS_MAX, ShortText,
+    BoundError, BoundedVec, Digest, Id, LABEL_MAX_BYTES, Label, Limit, Name, PROMPT_OPTIONS_MAX,
+    PROMPT_QUESTIONS_MAX, TEXT_MAX_BYTES, Text,
 };
 use crate::model::WireEnum;
 
 /// The index's refusal a publisher retries with backoff from its outbox.
 pub const INDEX_UNAVAILABLE: &str = "index_unavailable";
 
-/// The largest encoded row [`decode`] reads, in bytes: a key, a title and
-/// three other texts of at most 4096 bytes each, at most
-/// [`PROMPT_OPTIONS_MAX`] options and one routing block stay well below it.
-pub const INDEX_ROW_MAX_BYTES: usize = 64 * 1024;
+/// The index's refusal of a row over [`INDEX_ROW_MAX_BYTES`] or a member
+/// over its limit; the detail names the bound. Not retried.
+pub const TOO_LARGE: &str = "too_large";
+
+/// The index's refusal of a row that does not decode or breaks a row rule.
+/// Not retried.
+pub const INVALID_ROW: &str = "invalid_row";
+
+/// The index's refusal of a row whose publish id it already holds with other
+/// content. Not retried.
+pub const REVISION_CONFLICT: &str = "revision_conflict";
+
+/// The largest encoded row, in bytes: four lanes2 text bounds, 16 KiB.
+pub const INDEX_ROW_MAX_BYTES: usize = 4 * TEXT_MAX_BYTES;
+
+/// The largest title (the first question's text), in bytes: a quarter of the
+/// lanes2 text bound. The list truncates it again for display.
+pub const INDEX_TITLE_MAX_BYTES: usize = TEXT_MAX_BYTES / 4;
+
+/// The largest option label, in bytes: a quarter of the lanes2 label bound,
+/// so the [`PROMPT_OPTIONS_MAX`] options of a full row fit the row bound.
+pub const INDEX_OPTION_LABEL_MAX_BYTES: usize = LABEL_MAX_BYTES / 4;
+
+/// The largest `blocks` or `effect` text, in bytes: a quarter of the lanes2
+/// text bound.
+pub const INDEX_NOTE_MAX_BYTES: usize = TEXT_MAX_BYTES / 4;
+
+/// A row's title.
+pub type Title = Text<INDEX_TITLE_MAX_BYTES>;
+
+/// An option's label in a row.
+pub type OptionLabel = Text<INDEX_OPTION_LABEL_MAX_BYTES>;
+
+/// A row's `blocks` or `effect` text.
+pub type Note = Text<INDEX_NOTE_MAX_BYTES>;
+
+/// `text` within `MAX` bytes: unchanged when it fits, else cut at the last
+/// character boundary that leaves room for `…` and ended with it. Both
+/// publishers shorten a source text this way, so one item clips alike on
+/// every surface. Refuses an empty text or one with a control character
+/// other than newline and tab, as [`Text`] does.
+pub fn clip<const MAX: usize>(text: &str) -> Result<Text<MAX>, BoundError> {
+    if text.len() <= MAX {
+        return Text::new(text);
+    }
+    let ellipsis = "\u{2026}";
+    let mut end = MAX.saturating_sub(ellipsis.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    Text::new(&format!("{}{ellipsis}", &text[..end]))
+}
 
 /// The key of one decision item: one form per authority (module
 /// documentation).
@@ -134,7 +208,7 @@ pub enum IndexKey {
         /// The prompt id.
         prompt: Id,
     },
-    /// A service-authority item, published by the service module that
+    /// A service-authority item, written by the service for the module that
     /// raised it.
     Service {
         /// The service module.
@@ -151,8 +225,19 @@ pub enum Publisher {
     Engine,
     /// The Lanes host, for host rows.
     Host,
-    /// A service module, for service rows.
+    /// The service itself, which writes service rows (never published).
     Service,
+}
+
+impl Publisher {
+    /// The key form's wire word.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Engine => "engine",
+            Self::Host => "host",
+            Self::Service => "service",
+        }
+    }
 }
 
 impl IndexKey {
@@ -175,17 +260,21 @@ pub enum DecisionKind {
     Question,
     /// A permission (approve or reject).
     Permission,
-    /// A Work result to accept or reject.
+    /// Free input: the owner's list never answers it inline; it shows
+    /// "answer in the lane" and Jump.
+    Input,
+    /// A Work result to accept or reject (engine rows only).
     Result,
 }
 
 impl WireEnum for DecisionKind {
-    const ALL: &'static [Self] = &[Self::Question, Self::Permission, Self::Result];
+    const ALL: &'static [Self] = &[Self::Question, Self::Permission, Self::Input, Self::Result];
 
     fn wire(self) -> &'static str {
         match self {
             Self::Question => "question",
             Self::Permission => "permission",
+            Self::Input => "input",
             Self::Result => "result",
         }
     }
@@ -224,8 +313,8 @@ impl WireEnum for OptionRole {
 pub struct IndexOption {
     /// The option's id; an answer binds it.
     pub option_id: Id,
-    /// Its display label.
-    pub label: Label,
+    /// Its display label, at most [`INDEX_OPTION_LABEL_MAX_BYTES`].
+    pub label: OptionLabel,
     /// Which answer it is; `null` when the source does not say.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub role: Option<OptionRole>,
@@ -258,14 +347,37 @@ impl WireEnum for AnsweredVia {
     }
 }
 
-/// Where an item stands at the row's revision: `open`, or closed with one of
-/// pull request 149's `PromptCloseCause` words other than `host_gone`, which
-/// only the platform mints. An explicit withdrawal closes as `cancelled`.
+/// Whether the item is open at the row's revision. The publish id keys on
+/// it (contract rule 3); it orders `open` before `closed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// The item is open at the revision.
+    Open,
+    /// The item closed at the revision.
+    Closed,
+}
+
+impl WireEnum for Phase {
+    const ALL: &'static [Self] = &[Self::Open, Self::Closed];
+
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Closed => "closed",
+        }
+    }
+}
+
+/// Why a closed item closed: pull request 149's `PromptCloseCause`, the
+/// set the decisions-index contract names. There is no `withdrawn`: an
+/// explicit withdrawal is `cancelled`. `host_gone` is in the set because
+/// the platform mints it for a host that left; no publisher sends it and
+/// the index never mints it, so a published row carrying it is refused
+/// ([`IndexRowInvalid::HostGoneNotPublished`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum IndexState {
-    /// Waiting for an answer.
-    Open,
+pub enum CloseCause {
     /// Answered.
     Answered,
     /// Replaced by a newer item.
@@ -278,60 +390,53 @@ pub enum IndexState {
     GenerationEnded,
     /// The lane left the host's inventory.
     LaneGone,
+    /// The host left and did not come back within the platform's grace
+    /// (platform-minted; never published).
+    HostGone,
     /// The host could not read the lane's screen, so it cannot verify an
     /// answer for it.
     CaptureUnavailable,
 }
 
-impl WireEnum for IndexState {
+impl WireEnum for CloseCause {
     const ALL: &'static [Self] = &[
-        Self::Open,
         Self::Answered,
         Self::Superseded,
         Self::Expired,
         Self::Cancelled,
         Self::GenerationEnded,
         Self::LaneGone,
+        Self::HostGone,
         Self::CaptureUnavailable,
     ];
 
     fn wire(self) -> &'static str {
         match self {
-            Self::Open => "open",
             Self::Answered => "answered",
             Self::Superseded => "superseded",
             Self::Expired => "expired",
             Self::Cancelled => "cancelled",
             Self::GenerationEnded => "generation_ended",
             Self::LaneGone => "lane_gone",
+            Self::HostGone => "host_gone",
             Self::CaptureUnavailable => "capture_unavailable",
         }
     }
 }
 
-impl IndexState {
-    /// The row's phase: `open`, or `closed` for every closing state.
-    pub fn phase(self) -> Phase {
-        match self {
-            Self::Open => Phase::Open,
-            _ => Phase::Closed,
-        }
-    }
-}
-
-/// The phase that [`IndexRow::publish_id`] folds in beside the key and the
-/// revision (contract rule 3). It orders `open` before `closed`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
-    /// The item is open at the revision.
-    Open,
-    /// The item closed at the revision.
-    Closed,
+/// Decode a member that may be omitted but is never `null`: present means
+/// a value.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 /// One decisions-index row (module documentation). Every member is present
-/// on the wire; a member that may be empty is `null`.
+/// on the wire, a member that may be empty as `null`, except `routing`,
+/// which is omitted for a lane-local item and never `null`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IndexRow {
@@ -353,8 +458,8 @@ pub struct IndexRow {
     pub host_id: Option<Id>,
     /// What the item asks for.
     pub kind: DecisionKind,
-    /// The first question's text, at most the item's text bound.
-    pub title: ShortText,
+    /// The first question's text, at most [`INDEX_TITLE_MAX_BYTES`].
+    pub title: Title,
     /// How many questions the item asks, one to four; an item with more
     /// than one opens in its lane.
     pub question_count: Limit<PROMPT_QUESTIONS_MAX>,
@@ -363,33 +468,42 @@ pub struct IndexRow {
     /// The agent's pick among `options`, never preselected.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub recommended: Option<Id>,
-    /// What waits on the answer.
+    /// What waits on the answer, at most [`INDEX_NOTE_MAX_BYTES`].
     #[serde(deserialize_with = "crate::ident::nullable")]
-    pub blocks: Option<ShortText>,
+    pub blocks: Option<Note>,
     /// Whether the approved effect can be undone.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub undoable: Option<bool>,
     /// What an approval does, as display text ("If you approve: main moves
-    /// to 4f2a91c"); an A47 class for it is later work.
+    /// to 4f2a91c"), at most [`INDEX_NOTE_MAX_BYTES`]; an A47 class for it
+    /// is later work.
     #[serde(deserialize_with = "crate::ident::nullable")]
-    pub effect: Option<ShortText>,
+    pub effect: Option<Note>,
     /// When the authority stops waiting, in Unix milliseconds.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub expires_at_unix_ms: Option<NonZeroU64>,
     /// The routing block that applies at this revision (the
-    /// `lanes.routing/1` sibling's); `null` is a lane-local item, whose
-    /// audience the index takes to be the lane's owner principal.
-    #[serde(deserialize_with = "crate::ident::nullable")]
+    /// `lanes.routing/1` sibling's). Omitted for a lane-local item, whose
+    /// audience the index takes to be the lane's owner principal; never
+    /// `null`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     pub routing: Option<Routing>,
-    /// Open, or how it closed.
-    pub state: IndexState,
-    /// Where it was answered (an `answered` row only).
+    /// Open or closed at this revision.
+    pub phase: Phase,
+    /// Why it closed: present exactly when `phase` is `closed`.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub close_cause: Option<CloseCause>,
+    /// Where it was answered (an `answered` close only).
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub answered_via: Option<AnsweredVia>,
-    /// The option the answer chose (an `answered` row only).
+    /// The option the answer chose (an `answered` close only).
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub option_id: Option<Id>,
-    /// The item that replaced it (a `superseded` row only).
+    /// The item that replaced it (a `superseded` close only).
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub superseded_by: Option<Id>,
     /// When the item first opened, in Unix milliseconds.
@@ -401,18 +515,19 @@ pub struct IndexRow {
     pub observed_at_unix_ms: u64,
 }
 
-/// A rule a decoded row breaks. [`IndexRowInvalid::code`] is the wire word a
-/// refusal names and the refused fixture's file name carries.
+/// A rule a decoded row breaks. [`IndexRowInvalid::code`] names the rule;
+/// the index answers every one [`INVALID_ROW`] with that detail.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum IndexRowInvalid {
     /// A host row carries a `lane` member: its key names the lane.
     #[error("a host row names its lane in its key, so its lane member is null")]
     LaneOutsideKey,
-    /// A host row does not name its publishing installation.
-    #[error("a host row names its host_id")]
+    /// A host row, or an engine row with a lane, does not name its
+    /// publishing installation.
+    #[error("a host row and an engine row with a lane name their host_id")]
     HostIdMissing,
-    /// The row offers no option.
-    #[error("a row offers at least one option")]
+    /// A row other than `input` offers no option.
+    #[error("a row offers at least one option unless it asks for input")]
     OptionsEmpty,
     /// `recommended` names no offered option.
     #[error("recommended option {option} is not one of the row's options")]
@@ -420,17 +535,26 @@ pub enum IndexRowInvalid {
         /// The option.
         option: String,
     },
-    /// A close member on a row of another state.
-    #[error("{member} belongs to a {state} row")]
-    ClosedMemberWithoutItsState {
+    /// A `result` row that is not an engine row.
+    #[error("only an engine row is a result")]
+    ResultOutsideEngine,
+    /// `close_cause` is present on an open row or absent on a closed one.
+    #[error("close_cause is present exactly when the phase is closed")]
+    CloseCauseMismatch,
+    /// A published row closed `host_gone`, which only the platform mints.
+    #[error("host_gone is never published")]
+    HostGoneNotPublished,
+    /// A close member on a row of another close cause.
+    #[error("{member} belongs to a {cause} close")]
+    ClosedMemberWithoutItsCause {
         /// The member.
         member: &'static str,
-        /// The state it belongs to.
-        state: &'static str,
+        /// The close cause it belongs to.
+        cause: &'static str,
     },
     /// The routing authority is not the key's: an engine row is decided by
-    /// the engine of its own session, a host row by its own host or the
-    /// service, a service row by the service.
+    /// the engine of its own session, a host row by its own host, a service
+    /// row by the service.
     #[error("the routing authority disagrees with the {publisher} key")]
     AuthorityDisagrees {
         /// The key's form.
@@ -442,14 +566,18 @@ pub enum IndexRowInvalid {
 }
 
 impl IndexRowInvalid {
-    /// The refusal's wire word.
+    /// The rule's word: the detail of an [`INVALID_ROW`] refusal and the
+    /// refused fixture's file name.
     pub fn code(&self) -> &'static str {
         match self {
             Self::LaneOutsideKey => "lane_outside_key",
             Self::HostIdMissing => "host_id_missing",
             Self::OptionsEmpty => "options_empty",
             Self::RecommendedNotOffered { .. } => "recommended_not_offered",
-            Self::ClosedMemberWithoutItsState { .. } => "closed_member_without_its_state",
+            Self::ResultOutsideEngine => "result_outside_engine",
+            Self::CloseCauseMismatch => "close_cause_mismatch",
+            Self::HostGoneNotPublished => "host_gone_not_published",
+            Self::ClosedMemberWithoutItsCause { .. } => "closed_member_without_its_cause",
             Self::AuthorityDisagrees { .. } => "authority_disagrees",
             Self::Routing(invalid) => invalid.code(),
         }
@@ -460,12 +588,14 @@ impl IndexRowInvalid {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum IndexRowError {
     /// More than [`INDEX_ROW_MAX_BYTES`] bytes.
-    #[error("an index row of {len} bytes exceeds {INDEX_ROW_MAX_BYTES}")]
+    #[error("an index row of {len} bytes exceeds the {max}-byte row bound")]
     TooLarge {
         /// The length.
         len: usize,
+        /// The bound, [`INDEX_ROW_MAX_BYTES`].
+        max: usize,
     },
-    /// Not a row's shape.
+    /// Not a row's shape, or a member over its limit.
     #[error("not an index row: {detail}")]
     Decode {
         /// Serde's message.
@@ -474,6 +604,34 @@ pub enum IndexRowError {
     /// A rule the row breaks.
     #[error(transparent)]
     Invalid(#[from] IndexRowInvalid),
+}
+
+impl IndexRowError {
+    /// The index's refusal code: [`TOO_LARGE`] for the row bound or a
+    /// member over its limit (the detail names the bound), [`INVALID_ROW`]
+    /// for any other decode refusal and every rule.
+    pub fn refusal(&self) -> &'static str {
+        match self {
+            Self::TooLarge { .. } => TOO_LARGE,
+            Self::Decode { detail } if is_over_limit(detail) => TOO_LARGE,
+            Self::Decode { .. } | Self::Invalid(_) => INVALID_ROW,
+        }
+    }
+}
+
+/// Whether a serde message is a member over its byte or item limit (the
+/// `bound:` text of [`BoundError::TooLong`] or [`BoundError::TooMany`];
+/// serde appends the position).
+fn is_over_limit(detail: &str) -> bool {
+    let Some(from) = detail.find("bound: ") else {
+        return false;
+    };
+    let rest = &detail[from..];
+    let text = rest.find(" at line ").map_or(rest, |end| &rest[..end]);
+    matches!(
+        BoundError::from_message(text),
+        Some(BoundError::TooLong { .. } | BoundError::TooMany { .. })
+    )
 }
 
 /// The input [`IndexRow::publish_id`] hashes: compact JSON of the key, the
@@ -487,11 +645,6 @@ struct PublishIdInput<'a> {
 }
 
 impl IndexRow {
-    /// The row's phase.
-    pub fn phase(&self) -> Phase {
-        self.state.phase()
-    }
-
     /// The row's lane: the key's for a host row, the `lane` member
     /// otherwise (absent for a standalone engine).
     pub fn lane(&self) -> Option<&LaneIdentity> {
@@ -506,7 +659,7 @@ impl IndexRow {
         let input = PublishIdInput {
             key: &self.key,
             revision: self.revision.get(),
-            phase: self.phase(),
+            phase: self.phase,
         };
         // A key of bounded tokens and two scalars always serializes.
         serde_json::to_vec(&input).unwrap_or_default()
@@ -526,26 +679,36 @@ impl IndexRow {
     /// Whether this row replaces `earlier` in the index: the same key at a
     /// greater `(revision, phase)`.
     pub fn supersedes(&self, earlier: &IndexRow) -> bool {
-        self.key == earlier.key
-            && (self.revision, self.phase()) > (earlier.revision, earlier.phase())
+        self.key == earlier.key && (self.revision, self.phase) > (earlier.revision, earlier.phase)
     }
 
-    /// The row's rules, in [`IndexRowInvalid::code`] order: a host row's
-    /// `lane` is `null` and its `host_id` present; at least one option, and a
-    /// `recommended` that names one; `answered_via` and `option_id` only on
-    /// an `answered` row and `superseded_by` only on a `superseded` row; an
-    /// embedded routing block keeps the context-free routing rules and an
-    /// authority that agrees with the key.
+    /// The row's rules: a host row's `lane` is `null` and its `host_id`
+    /// present, as is an engine row's `host_id` when it has a lane; only an
+    /// engine row is a `result`; at least one option unless the row asks for
+    /// `input`, and a `recommended` that names one; `close_cause` exactly on
+    /// a closed row and never `host_gone`; `answered_via` and `option_id`
+    /// only on an `answered` close and `superseded_by` only on a
+    /// `superseded` one; an embedded routing block keeps the context-free
+    /// routing rules and an authority that agrees with the key.
     pub fn check(&self) -> Result<(), IndexRowInvalid> {
-        if let IndexKey::Host { .. } = self.key {
-            if self.lane.is_some() {
-                return Err(IndexRowInvalid::LaneOutsideKey);
+        match self.key {
+            IndexKey::Host { .. } => {
+                if self.lane.is_some() {
+                    return Err(IndexRowInvalid::LaneOutsideKey);
+                }
+                if self.host_id.is_none() {
+                    return Err(IndexRowInvalid::HostIdMissing);
+                }
             }
-            if self.host_id.is_none() {
+            IndexKey::Engine { .. } if self.lane.is_some() && self.host_id.is_none() => {
                 return Err(IndexRowInvalid::HostIdMissing);
             }
+            _ => {}
         }
-        if self.options.is_empty() {
+        if self.kind == DecisionKind::Result && self.key.publisher() != Publisher::Engine {
+            return Err(IndexRowInvalid::ResultOutsideEngine);
+        }
+        if self.options.is_empty() && self.kind != DecisionKind::Input {
             return Err(IndexRowInvalid::OptionsEmpty);
         }
         if let Some(recommended) = &self.recommended
@@ -558,8 +721,15 @@ impl IndexRow {
                 option: recommended.as_str().to_owned(),
             });
         }
-        let answered = self.state == IndexState::Answered;
-        for (member, present, owner, state) in [
+        if (self.phase == Phase::Closed) != self.close_cause.is_some() {
+            return Err(IndexRowInvalid::CloseCauseMismatch);
+        }
+        if self.close_cause == Some(CloseCause::HostGone) {
+            return Err(IndexRowInvalid::HostGoneNotPublished);
+        }
+        let answered = self.close_cause == Some(CloseCause::Answered);
+        let superseded = self.close_cause == Some(CloseCause::Superseded);
+        for (member, present, owner, cause) in [
             (
                 "answered_via",
                 self.answered_via.is_some(),
@@ -570,12 +740,12 @@ impl IndexRow {
             (
                 "superseded_by",
                 self.superseded_by.is_some(),
-                self.state == IndexState::Superseded,
+                superseded,
                 "superseded",
             ),
         ] {
             if present && !owner {
-                return Err(IndexRowInvalid::ClosedMemberWithoutItsState { member, state });
+                return Err(IndexRowInvalid::ClosedMemberWithoutItsCause { member, cause });
             }
         }
         if let Some(routing) = &self.routing {
@@ -591,25 +761,56 @@ impl IndexRow {
             (IndexKey::Host { .. }, Authority::Host(host)) => {
                 self.host_id.as_ref().is_none_or(|id| id == host)
             }
-            (IndexKey::Host { .. } | IndexKey::Service { .. }, Authority::Service) => true,
+            (IndexKey::Service { .. }, Authority::Service) => true,
             _ => false,
         };
         if agrees {
-            return Ok(());
+            Ok(())
+        } else {
+            Err(IndexRowInvalid::AuthorityDisagrees {
+                publisher: self.key.publisher().as_str(),
+            })
         }
-        let publisher = match self.key.publisher() {
-            Publisher::Engine => "engine",
-            Publisher::Host => "host",
-            Publisher::Service => "service",
-        };
-        Err(IndexRowInvalid::AuthorityDisagrees { publisher })
+    }
+}
+
+/// What the index does with `incoming` when it holds `stored` (contract
+/// rule 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Republish {
+    /// The publish ids differ: not a republish.
+    Distinct,
+    /// The same content under the same id: a replay, which changes nothing.
+    Replay,
+    /// Other content under the same id: refused [`REVISION_CONFLICT`].
+    Conflict,
+}
+
+/// Judge `incoming` against `stored`: the same publish id with the same
+/// content, every member but `observed_at_unix_ms` compared, is a replay;
+/// with other content, a conflict.
+pub fn judge_republish(stored: &IndexRow, incoming: &IndexRow) -> Republish {
+    if stored.publish_id() != incoming.publish_id() {
+        return Republish::Distinct;
+    }
+    let observed = IndexRow {
+        observed_at_unix_ms: stored.observed_at_unix_ms,
+        ..incoming.clone()
+    };
+    if observed == *stored {
+        Republish::Replay
+    } else {
+        Republish::Conflict
     }
 }
 
 /// Decode and check one row of at most [`INDEX_ROW_MAX_BYTES`] bytes.
 pub fn decode(bytes: &[u8]) -> Result<IndexRow, IndexRowError> {
     if bytes.len() > INDEX_ROW_MAX_BYTES {
-        return Err(IndexRowError::TooLarge { len: bytes.len() });
+        return Err(IndexRowError::TooLarge {
+            len: bytes.len(),
+            max: INDEX_ROW_MAX_BYTES,
+        });
     }
     let row: IndexRow = serde_json::from_slice(bytes).map_err(|error| IndexRowError::Decode {
         detail: error.to_string(),
@@ -625,7 +826,10 @@ pub fn encode(row: &IndexRow) -> Result<Vec<u8>, IndexRowError> {
         detail: error.to_string(),
     })?;
     if bytes.len() > INDEX_ROW_MAX_BYTES {
-        return Err(IndexRowError::TooLarge { len: bytes.len() });
+        return Err(IndexRowError::TooLarge {
+            len: bytes.len(),
+            max: INDEX_ROW_MAX_BYTES,
+        });
     }
     Ok(bytes)
 }

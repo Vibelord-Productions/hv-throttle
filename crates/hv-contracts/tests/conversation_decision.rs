@@ -1,7 +1,8 @@
 //! The Lanes-owned decision documents of `hv_contracts::conversation`: the
 //! routing block and its `lanes.routing/1` sibling, the
-//! `command.inbox.reassign` payload and the decisions-index row
-//! (LNS-FR-15, LNS-FR-16, LNS-FR-18; owner-decisions plan G1, G3 and G8).
+//! `command.inbox.reassign` payload, the lane identity's single home and the
+//! decisions-index row (LNS-FR-15, LNS-FR-16, LNS-FR-18; owner-decisions
+//! plan G1, G3 and G8; the service's decisions-index contract).
 //!
 //! - The accepted fixtures under `tests/fixtures/decision/accepted/` are
 //!   exactly what the builders below render (`HV_CONFORMANCE_BLESS=1`
@@ -10,8 +11,9 @@
 //!   re-encodes to its own bytes and validates against the export.
 //! - The refused fixtures under `tests/fixtures/decision/refused/` are hand
 //!   written, and each is refused for exactly the reason [`REFUSED`] names:
-//!   a routing rule, a row rule or a decode refusal. A decode refusal is
-//!   refused by the export too; a rule refusal has a valid shape.
+//!   a routing rule, a row rule, a decode refusal or a revision conflict. A
+//!   decode refusal is refused by the export too; a rule refusal has a
+//!   valid shape.
 //! - The export under `schema/conversation/decision/` is exactly what
 //!   `decision_schema::documents` renders (`HV_SCHEMA_BLESS=1` rewrites it;
 //!   `HV_SCHEMA_OUT=<dir>` copies it to `<dir>/conversation-decision/`) and
@@ -21,8 +23,8 @@
 //!
 //! The routing fixtures are judged in one context: the prompt offers
 //! `allow_once`, `allow_always` and `deny`; the policy path is
-//! `coordinator:hypervibe` at 600 s then `fleet` at 1800 s under a 3600 s
-//! cap; the validating host is `host-a`.
+//! `coordinator:hypervibe` after 600 s, then `fleet` 1200 s later, under a
+//! 3600 s cap; the validating host is `host-a`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -36,13 +38,18 @@ use hv_contracts::conversation::envelope::{
     Routing, RoutingContext, RoutingInvalid, is_role_address,
 };
 use hv_contracts::conversation::index::{
-    self, AnsweredVia, DecisionKind, INDEX_UNAVAILABLE, IndexKey, IndexOption, IndexRow,
-    IndexRowError, IndexRowInvalid, IndexState, OptionRole, Phase, Publisher,
+    self, AnsweredVia, CloseCause, DecisionKind, INDEX_NOTE_MAX_BYTES,
+    INDEX_OPTION_LABEL_MAX_BYTES, INDEX_ROW_MAX_BYTES, INDEX_TITLE_MAX_BYTES, INDEX_UNAVAILABLE,
+    INVALID_ROW, IndexKey, IndexOption, IndexRow, IndexRowError, IndexRowInvalid, Note,
+    OptionLabel, OptionRole, Phase, Publisher, REVISION_CONFLICT, Republish, TOO_LARGE, Title,
+    clip, judge_republish,
 };
 use hv_contracts::ident::{
-    BoundedVec, Id, Label, Limit, Name, PROMPT_QUESTIONS_MAX, ShortText, is_token_byte,
+    BoundedVec, Id, Label, Limit, Name, PROMPT_OPTIONS_MAX, PROMPT_QUESTIONS_MAX, Text,
+    is_token_byte,
 };
 use hv_contracts::identity::{GrantSubject, SubjectKind};
+use hv_contracts::model::WireEnum;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -51,7 +58,10 @@ use serde_json::{Value, json};
 
 /// When the fixture rows were observed: 9 November 2026, 14:53:20 UTC.
 const OBSERVED_UNIX_MS: u64 = 1_762_700_000_000;
-/// The routed fixture's deadline, an hour later.
+/// When the fixture items first opened, and when their revision was made.
+const OPENED_UNIX_MS: u64 = 1_762_699_000_000;
+const REVISION_UNIX_MS: u64 = 1_762_699_500_000;
+/// The routed fixture's deadline.
 const DEADLINE_UNIX_MS: u64 = 1_762_703_600_000;
 /// The options the fixture prompts offer.
 const OPTIONS: [&str; 3] = ["allow_once", ALLOW_ALWAYS, "deny"];
@@ -82,6 +92,10 @@ fn role(text: &str) -> Audience {
     Audience::role(text).expect("fixture role")
 }
 
+fn subject(kind: SubjectKind, id: &str) -> Audience {
+    Audience::Subject(GrantSubject::new(kind, id, "acme").expect("fixture subject"))
+}
+
 fn step(audience: &str, after_s: u32) -> EscalationStep {
     EscalationStep {
         audience: role(audience),
@@ -95,7 +109,7 @@ fn steps(list: Vec<EscalationStep>) -> BoundedVec<EscalationStep, ESCALATION_STE
 
 fn policy() -> EscalationPolicy {
     EscalationPolicy::new(
-        vec![step("coordinator:hypervibe", 600), step("fleet", 1800)],
+        vec![step("coordinator:hypervibe", 600), step("fleet", 1200)],
         seconds(3600),
     )
     .expect("the fixture policy")
@@ -112,13 +126,11 @@ fn context(policy: &EscalationPolicy) -> RoutingContext<'_> {
 /// A host item routed to a team, escalating along the whole policy path.
 fn routed() -> Routing {
     Routing {
-        audience: Audience::Subject(
-            GrantSubject::new(SubjectKind::Team, "core", "acme").expect("team"),
-        ),
+        audience: subject(SubjectKind::Team, "core"),
         deadline_unix_ms: Some(positive(DEADLINE_UNIX_MS)),
         escalation: steps(vec![
             step("coordinator:hypervibe", 600),
-            step("fleet", 1800),
+            step("fleet", 1200),
         ]),
         escalation_cap_s: Some(seconds(3600)),
         fallback: Fallback::Option(id("deny")),
@@ -136,9 +148,7 @@ fn routed() -> Routing {
 /// An engine item for one person that keeps waiting and never escalates.
 fn keep_waiting() -> Routing {
     Routing {
-        audience: Audience::Subject(
-            GrantSubject::new(SubjectKind::Person, "christian", "acme").expect("person"),
-        ),
+        audience: subject(SubjectKind::Person, "christian"),
         deadline_unix_ms: None,
         escalation: BoundedVec::empty(),
         escalation_cap_s: None,
@@ -163,28 +173,36 @@ fn service() -> Routing {
     }
 }
 
-/// When the fixture items first opened, and when their revision was made.
-const OPENED_UNIX_MS: u64 = 1_762_699_000_000;
-const REVISION_UNIX_MS: u64 = 1_762_699_500_000;
-
-fn text(value: &str) -> ShortText {
-    ShortText::new(value).expect("fixture text")
+fn title(value: &str) -> Title {
+    Title::new(value).expect("fixture title")
 }
 
-fn label(value: &str) -> Label {
-    Label::new(value).expect("fixture label")
+fn note(value: &str) -> Note {
+    Note::new(value).expect("fixture note")
 }
 
-fn option(option_id: &str, text: &str, role: Option<OptionRole>) -> IndexOption {
+fn option(option_id: &str, label: &str, role: Option<OptionRole>) -> IndexOption {
     IndexOption {
         option_id: id(option_id),
-        label: label(text),
+        label: OptionLabel::new(label).expect("fixture label"),
         role,
     }
 }
 
+fn options(list: Vec<IndexOption>) -> BoundedVec<IndexOption, PROMPT_OPTIONS_MAX> {
+    BoundedVec::new(list).expect("fixture options")
+}
+
 fn questions(count: u32) -> Limit<PROMPT_QUESTIONS_MAX> {
     Limit::new(count).expect("fixture question count")
+}
+
+fn phase_of(close: Option<CloseCause>) -> Phase {
+    if close.is_some() {
+        Phase::Closed
+    } else {
+        Phase::Open
+    }
 }
 
 fn host_key() -> IndexKey {
@@ -194,30 +212,30 @@ fn host_key() -> IndexKey {
     }
 }
 
-/// A full host row: a permission routed to a team.
-fn host_row(state: IndexState, observed_at_unix_ms: u64) -> IndexRow {
+/// A full host row: a permission routed to a team, open or closed.
+fn host_row(close: Option<CloseCause>, observed_at_unix_ms: u64) -> IndexRow {
     IndexRow {
         key: host_key(),
         revision: positive(3),
         lane: None,
-        lane_label: Some(label("rocket")),
+        lane_label: Some(Label::new("rocket").expect("label")),
         host_id: Some(id(THIS_HOST)),
         kind: DecisionKind::Permission,
-        title: text("Run the migration against main?"),
+        title: title("Run the migration against main?"),
         question_count: questions(1),
-        options: BoundedVec::new(vec![
+        options: options(vec![
             option("allow_once", "Allow once", Some(OptionRole::Approve)),
             option(ALLOW_ALWAYS, "Allow always", Some(OptionRole::Approve)),
             option("deny", "Deny", Some(OptionRole::Reject)),
-        ])
-        .expect("options"),
+        ]),
         recommended: Some(id("allow_once")),
-        blocks: Some(text("The deploy of 4f2a91c waits on the answer.")),
+        blocks: Some(note("The deploy of 4f2a91c waits on the answer.")),
         undoable: Some(false),
-        effect: Some(text("If you approve: main moves to 4f2a91c")),
+        effect: Some(note("If you approve: main moves to 4f2a91c")),
         expires_at_unix_ms: Some(positive(DEADLINE_UNIX_MS)),
         routing: Some(routed()),
-        state,
+        phase: phase_of(close),
+        close_cause: close,
         answered_via: None,
         option_id: None,
         superseded_by: None,
@@ -232,7 +250,7 @@ fn answered_row() -> IndexRow {
     IndexRow {
         answered_via: Some(AnsweredVia::Desk),
         option_id: Some(id("allow_once")),
-        ..host_row(IndexState::Answered, OBSERVED_UNIX_MS + 42_000)
+        ..host_row(Some(CloseCause::Answered), OBSERVED_UNIX_MS + 42_000)
     }
 }
 
@@ -245,19 +263,32 @@ fn lane_local() -> IndexRow {
         },
         revision: positive(1),
         kind: DecisionKind::Question,
-        title: text("Which branch should the fix land on?"),
-        options: BoundedVec::new(vec![
+        title: title("Which branch should the fix land on?"),
+        options: options(vec![
             option("tools-e2e", "tools-e2e", None),
             option("main", "main", None),
-        ])
-        .expect("options"),
+        ]),
         recommended: None,
         blocks: None,
         undoable: None,
         effect: None,
         expires_at_unix_ms: None,
         routing: None,
-        ..host_row(IndexState::Open, OBSERVED_UNIX_MS)
+        ..host_row(None, OBSERVED_UNIX_MS)
+    }
+}
+
+/// A host item that asks for free input: no options, answered in the lane.
+fn input_row() -> IndexRow {
+    IndexRow {
+        key: IndexKey::Host {
+            lane: lane(),
+            prompt: id("p-0004"),
+        },
+        kind: DecisionKind::Input,
+        title: title("Describe the failing test."),
+        options: BoundedVec::empty(),
+        ..lane_local()
     }
 }
 
@@ -270,23 +301,23 @@ fn engine_launched() -> IndexRow {
         },
         revision: positive(1),
         lane: Some(lane()),
-        lane_label: Some(label("rocket")),
+        lane_label: Some(Label::new("rocket").expect("label")),
         host_id: Some(id(THIS_HOST)),
         kind: DecisionKind::Result,
-        title: text("Accept the Work result for the migration fix?"),
+        title: title("Accept the Work result for the migration fix?"),
         question_count: questions(1),
-        options: BoundedVec::new(vec![
+        options: options(vec![
             option("accept", "Accept", Some(OptionRole::Approve)),
             option("reject", "Reject", Some(OptionRole::Reject)),
-        ])
-        .expect("options"),
+        ]),
         recommended: None,
-        blocks: Some(text("The candidate waits for acceptance.")),
+        blocks: Some(note("The candidate waits for acceptance.")),
         undoable: Some(true),
-        effect: Some(text("Accepting records the disposition on the Work item.")),
+        effect: Some(note("Accepting records the disposition on the Work item.")),
         expires_at_unix_ms: None,
         routing: Some(keep_waiting()),
-        state: IndexState::Open,
+        phase: Phase::Open,
+        close_cause: None,
         answered_via: None,
         option_id: None,
         superseded_by: None,
@@ -308,20 +339,20 @@ fn engine_standalone() -> IndexRow {
         lane_label: None,
         host_id: None,
         kind: DecisionKind::Question,
-        title: text("Which database should the tests use?"),
+        title: title("Which database should the tests use?"),
         question_count: questions(2),
-        options: BoundedVec::new(vec![
+        options: options(vec![
             option("postgres", "PostgreSQL", None),
             option("sqlite", "SQLite", None),
-        ])
-        .expect("options"),
+        ]),
         recommended: Some(id("postgres")),
         blocks: None,
         undoable: None,
         effect: None,
         expires_at_unix_ms: Some(positive(DEADLINE_UNIX_MS)),
         routing: None,
-        state: IndexState::Expired,
+        phase: Phase::Closed,
+        close_cause: Some(CloseCause::Expired),
         answered_via: None,
         option_id: None,
         superseded_by: None,
@@ -338,22 +369,16 @@ fn service_row() -> IndexRow {
             module: name("work"),
             item: id("w-17"),
         },
-        revision: positive(2),
         lane: Some(lane()),
-        host_id: None,
-        kind: DecisionKind::Question,
-        title: text("Close the stale Work item w-17?"),
-        options: BoundedVec::new(vec![
+        title: title("Close the stale Work item w-17?"),
+        options: options(vec![
             option("close", "Close it", Some(OptionRole::Approve)),
             option("keep", "Keep it", Some(OptionRole::Reject)),
-        ])
-        .expect("options"),
+        ]),
         recommended: None,
-        blocks: None,
         undoable: Some(true),
-        effect: None,
         routing: Some(service()),
-        state: IndexState::Cancelled,
+        close_cause: Some(CloseCause::Cancelled),
         ..engine_standalone()
     }
 }
@@ -409,7 +434,9 @@ impl Golden {
     }
 }
 
-/// The accepted fixtures, by file name.
+/// The accepted fixtures, by file name: three siblings, the payload, and a
+/// full host row (open and answered), a lane-local row, an input row, a
+/// full engine row, a standalone engine row and a service row.
 fn goldens() -> BTreeMap<&'static str, Golden> {
     BTreeMap::from([
         (
@@ -427,10 +454,11 @@ fn goldens() -> BTreeMap<&'static str, Golden> {
         ("inbox-reassign.json", Golden::Reassign(reassign())),
         (
             "index-row-host-open.json",
-            Golden::Row(host_row(IndexState::Open, OBSERVED_UNIX_MS)),
+            Golden::Row(host_row(None, OBSERVED_UNIX_MS)),
         ),
         ("index-row-host-answered.json", Golden::Row(answered_row())),
         ("index-row-lane-local.json", Golden::Row(lane_local())),
+        ("index-row-host-input.json", Golden::Row(input_row())),
         (
             "index-row-engine-launched.json",
             Golden::Row(engine_launched()),
@@ -555,8 +583,8 @@ fn accepted_fixtures_match_their_builders() {
 
 /// Byte stability: every checked-in accepted fixture decodes to its
 /// builder's value, re-encodes to its own bytes and validates against the
-/// export, and every routing block in it passes every rule in the fixture
-/// context.
+/// export, every row passes its rules and fits the row bound, and every
+/// routing block in it passes every rule in the fixture context.
 #[test]
 fn accepted_fixtures_decode_re_encode_and_validate() {
     let policy = policy();
@@ -573,8 +601,15 @@ fn accepted_fixtures_decode_re_encode_and_validate() {
         assert!(errors.is_empty(), "{file}:\n{}", errors.join("\n"));
         let routing = match &golden {
             Golden::Routed(sibling) => Some(&sibling.routing),
-            Golden::Row(row) => row.routing.as_ref(),
-            Golden::Reassign(_) => None,
+            Golden::Row(row) => {
+                let bytes = index::encode(row).expect("a fixture row encodes");
+                assert!(bytes.len() <= INDEX_ROW_MAX_BYTES, "{file}");
+                row.routing.as_ref()
+            }
+            Golden::Reassign(payload) => {
+                assert_eq!(payload.check(), Ok(()), "{file}");
+                None
+            }
         };
         if let Some(routing) = routing {
             assert_eq!(routing.validate(&context(&policy)), Ok(()), "{file}");
@@ -585,14 +620,21 @@ fn accepted_fixtures_decode_re_encode_and_validate() {
 /// What a refused fixture is refused for.
 #[derive(Clone, Copy, Debug)]
 enum Expect {
-    /// A rule with this code.
+    /// A rule with this code; a row rule is refused `invalid_row`.
     Rule(&'static str),
-    /// A decode refusal whose message holds this text.
-    Decode(&'static str),
+    /// A decode refusal whose message holds `text`; for a row, the index
+    /// answers `refusal`.
+    Decode {
+        text: &'static str,
+        refusal: Option<&'static str>,
+    },
+    /// A valid row whose publish id an accepted fixture holds with other
+    /// content: refused `revision_conflict`.
+    Conflict(&'static str),
 }
 
 /// Every refused fixture and its one reason.
-const REFUSED: [(&str, Expect); 16] = [
+const REFUSED: [(&str, Expect); 22] = [
     (
         "routing-escalation-lengthened.json",
         Expect::Rule("escalation_lengthened"),
@@ -600,10 +642,6 @@ const REFUSED: [(&str, Expect); 16] = [
     (
         "routing-fallback-not-offered.json",
         Expect::Rule("fallback_not_offered"),
-    ),
-    (
-        "routing-after-not-rising.json",
-        Expect::Rule("after_not_rising"),
     ),
     (
         "routing-after-past-cap.json",
@@ -622,28 +660,61 @@ const REFUSED: [(&str, Expect); 16] = [
         Expect::Rule("role_address_malformed"),
     ),
     (
+        "routing-audience-kind-refused.json",
+        Expect::Rule("audience_kind_refused"),
+    ),
+    (
         "routing-route-not-absolute.json",
         Expect::Rule("route_not_absolute"),
     ),
     (
         "inbox-reassign-no-revision.json",
-        Expect::Decode("missing field `revision`"),
+        Expect::Decode {
+            text: "missing field `revision`",
+            refusal: None,
+        },
     ),
     (
         "index-row-neither-key-form.json",
-        Expect::Decode("unknown variant `lane`"),
+        Expect::Decode {
+            text: "unknown variant `lane`",
+            refusal: Some(INVALID_ROW),
+        },
+    ),
+    (
+        "index-row-routing-null.json",
+        Expect::Decode {
+            text: "invalid type: null",
+            refusal: Some(INVALID_ROW),
+        },
     ),
     (
         "index-row-title-over-bound.json",
-        Expect::Decode("4097 bytes exceed the 4096-byte bound"),
+        Expect::Decode {
+            text: "1025 bytes exceed the 1024-byte bound",
+            refusal: Some(TOO_LARGE),
+        },
+    ),
+    (
+        "index-row-option-label-over-bound.json",
+        Expect::Decode {
+            text: "65 bytes exceed the 64-byte bound",
+            refusal: Some(TOO_LARGE),
+        },
     ),
     (
         "index-row-options-over-bound.json",
-        Expect::Decode("33 items exceed the bound of 32"),
+        Expect::Decode {
+            text: "33 items exceed the bound of 32",
+            refusal: Some(TOO_LARGE),
+        },
     ),
     (
         "index-row-question-count-over-bound.json",
-        Expect::Decode("5 is outside 1..=4"),
+        Expect::Decode {
+            text: "5 is outside 1..=4",
+            refusal: Some(INVALID_ROW),
+        },
     ),
     (
         "index-row-lane-outside-key.json",
@@ -654,37 +725,67 @@ const REFUSED: [(&str, Expect); 16] = [
         Expect::Rule("authority_disagrees"),
     ),
     (
-        "index-row-closed-member-without-its-state.json",
-        Expect::Rule("closed_member_without_its_state"),
+        "index-row-host-names-service-authority.json",
+        Expect::Rule("authority_disagrees"),
+    ),
+    (
+        "index-row-closed-member-without-its-cause.json",
+        Expect::Rule("closed_member_without_its_cause"),
+    ),
+    (
+        "index-row-close-cause-mismatch.json",
+        Expect::Rule("close_cause_mismatch"),
+    ),
+    (
+        "index-row-host-gone.json",
+        Expect::Rule("host_gone_not_published"),
+    ),
+    (
+        "index-row-revision-conflict.json",
+        Expect::Conflict("index-row-host-open.json"),
     ),
 ];
 
-/// The refusal of one refused fixture: `Ok(code)` for a rule, `Err(message)`
-/// for a decode refusal, `None` if it was accepted.
-fn refusal(file: &str, bytes: &[u8]) -> Option<Result<&'static str, String>> {
+/// How one refused fixture was refused.
+#[derive(Debug)]
+enum Found {
+    /// Accepted.
+    Accepted,
+    /// A rule: its code, and for a row the index's refusal.
+    Rule(&'static str, Option<&'static str>),
+    /// A decode refusal: the message, and for a row the index's refusal.
+    Decode(String, Option<&'static str>),
+}
+
+fn refusal(file: &str, bytes: &[u8]) -> Found {
     let policy = policy();
     if file.starts_with("routing-") {
         let sibling: RoutedPrompt = match serde_json::from_slice(bytes) {
             Ok(sibling) => sibling,
-            Err(error) => return Some(Err(error.to_string())),
+            Err(error) => return Found::Decode(error.to_string(), None),
         };
-        return sibling
-            .routing
-            .validate(&context(&policy))
-            .err()
-            .map(|invalid| Ok(invalid.code()));
+        return match sibling.routing.validate(&context(&policy)) {
+            Ok(()) => Found::Accepted,
+            Err(invalid) => Found::Rule(invalid.code(), None),
+        };
     }
     if file.starts_with("inbox-reassign-") {
         let payload: InboxReassign = match serde_json::from_slice(bytes) {
             Ok(payload) => payload,
-            Err(error) => return Some(Err(error.to_string())),
+            Err(error) => return Found::Decode(error.to_string(), None),
         };
-        return payload.check().err().map(|invalid| Ok(invalid.code()));
+        return match payload.check() {
+            Ok(()) => Found::Accepted,
+            Err(invalid) => Found::Rule(invalid.code(), None),
+        };
     }
     match index::decode(bytes) {
-        Ok(_) => None,
-        Err(IndexRowError::Invalid(invalid)) => Some(Ok(invalid.code())),
-        Err(other) => Some(Err(other.to_string())),
+        Ok(_) => Found::Accepted,
+        Err(IndexRowError::Invalid(invalid)) => {
+            let refusal = IndexRowError::Invalid(invalid.clone()).refusal();
+            Found::Rule(invalid.code(), Some(refusal))
+        }
+        Err(other) => Found::Decode(other.to_string(), Some(other.refusal())),
     }
 }
 
@@ -700,8 +801,10 @@ fn schema_of(file: &str) -> Value {
 
 /// Each refused fixture is refused for exactly its named reason: a rule
 /// refusal has a valid shape (the export accepts it, so the rule is the
-/// type's), and a decode refusal is refused by the export too. The table
-/// and the directory list the same files.
+/// type's) and a row rule is answered `invalid_row`; a decode refusal is
+/// refused by the export too and answered `too_large` or `invalid_row`; a
+/// conflict is a valid row that an accepted fixture's publish id holds with
+/// other content. The table and the directory list the same files.
 #[test]
 fn each_refused_fixture_is_refused_for_its_named_reason() {
     let listed: BTreeSet<&str> = REFUSED.iter().map(|(file, _)| *file).collect();
@@ -712,27 +815,50 @@ fn each_refused_fixture_is_refused_for_its_named_reason() {
         .collect();
     let on_disk: BTreeSet<&str> = on_disk.iter().map(String::as_str).collect();
     assert_eq!(listed, on_disk, "the table lists every refused fixture");
+    let accepted = goldens();
     for (file, expect) in REFUSED {
         let bytes = fs::read(fixture_dir("refused").join(file)).expect("fixture");
         let value: Value = serde_json::from_slice(&bytes).expect("JSON");
         let valid_shape = valid(&schema_of(file), &value);
         match (expect, refusal(file, &bytes)) {
-            (Expect::Rule(code), Some(Ok(found))) => {
+            (Expect::Rule(code), Found::Rule(found, row_refusal)) => {
                 assert_eq!(found, code, "{file}");
                 assert!(valid_shape, "{file}: a rule refusal keeps a valid shape");
+                if file.starts_with("index-row-") {
+                    assert_eq!(row_refusal, Some(INVALID_ROW), "{file}");
+                }
             }
-            (Expect::Decode(text), Some(Err(message))) => {
+            (Expect::Decode { text, refusal }, Found::Decode(message, row_refusal)) => {
                 assert!(message.contains(text), "{file}: {message}");
+                assert_eq!(row_refusal, refusal, "{file}");
                 assert!(!valid_shape, "{file}: the export accepts a decode refusal");
+            }
+            (Expect::Conflict(with), Found::Accepted) => {
+                assert!(valid_shape, "{file}");
+                let incoming = index::decode(&bytes).expect("a valid row");
+                let Some(Golden::Row(stored)) = accepted.get(with) else {
+                    panic!("{with} is an accepted row");
+                };
+                assert_eq!(
+                    judge_republish(stored, &incoming),
+                    Republish::Conflict,
+                    "{file} against {with}: answered {REVISION_CONFLICT}"
+                );
             }
             (expect, found) => panic!("{file}: expected {expect:?}, found {found:?}"),
         }
     }
-    // The fixtures named by the owner-decisions plan G1 are among them.
+    // The fixtures the owner-decisions plan G1 and the service's settlement
+    // name are among them.
     for named in [
         "routing-escalation-lengthened.json",
         "routing-fallback-not-offered.json",
-        "routing-after-not-rising.json",
+        "index-row-neither-key-form.json",
+        "index-row-routing-null.json",
+        "index-row-title-over-bound.json",
+        "index-row-options-over-bound.json",
+        "index-row-host-names-service-authority.json",
+        "index-row-revision-conflict.json",
     ] {
         assert!(listed.contains(named), "{named}");
     }
@@ -752,7 +878,7 @@ fn routed_item_round_trips() {
     );
     let back: RoutedPrompt = serde_json::from_str(&text).expect("decode");
     assert_eq!(back, sibling);
-    let row = host_row(IndexState::Open, OBSERVED_UNIX_MS);
+    let row = host_row(None, OBSERVED_UNIX_MS);
     assert_eq!(row.routing.as_ref(), Some(&back.routing));
     let wrong_schema = text.replace(ROUTING_SCHEMA, "lanes.routing/2");
     assert!(serde_json::from_str::<RoutedPrompt>(&wrong_schema).is_err());
@@ -766,8 +892,8 @@ fn with_path(path: Vec<EscalationStep>) -> Routing {
 }
 
 /// G1 `escalation_only_shortens`: a prefix of the policy path, or a step
-/// that fires sooner, is accepted; an extra step, another audience, a later
-/// step or a higher cap lengthens it.
+/// with a shorter delay, is accepted; an extra step, another audience, a
+/// longer delay or a higher cap lengthens it.
 #[test]
 fn escalation_only_shortens() {
     let policy = policy();
@@ -784,17 +910,16 @@ fn escalation_only_shortens() {
             "{shorter:?}"
         );
     }
-    let lengthened = [
+    for longer in [
         vec![
             step("coordinator:hypervibe", 600),
-            step("fleet", 1800),
-            step("coordinator:ops", 2400),
+            step("fleet", 1200),
+            step("coordinator:ops", 60),
         ],
         vec![step("fleet", 600)],
         vec![step("coordinator:hypervibe", 601)],
-        vec![step("coordinator:hypervibe", 600), step("fleet", 1801)],
-    ];
-    for longer in lengthened {
+        vec![step("coordinator:hypervibe", 600), step("fleet", 1201)],
+    ] {
         let found = with_path(longer.clone()).validate(&context);
         assert!(
             matches!(found, Err(RoutingInvalid::EscalationLengthened { .. })),
@@ -809,16 +934,86 @@ fn escalation_only_shortens() {
         raised.validate(&context).map_err(|invalid| invalid.code()),
         Err("escalation_lengthened")
     );
-    let past_policy_cap = with_path(vec![
-        step("coordinator:hypervibe", 600),
-        step("fleet", 3601),
-    ]);
-    let no_cap = Routing {
-        escalation_cap_s: None,
-        ..past_policy_cap
+}
+
+/// The decisions-index contract section 6.1: a delay counts from the
+/// revision that opened the current wait, so step `i` applies the sum of
+/// the delays through `i` after the open, and the cap bounds that sum.
+/// Delays need not rise.
+#[test]
+fn the_cap_bounds_the_sum_of_the_delays() {
+    let policy = EscalationPolicy::new(
+        vec![step("coordinator:hypervibe", 1200), step("fleet", 600)],
+        seconds(1800),
+    )
+    .expect("a falling delay is a valid path");
+    assert_eq!(policy.cap_s(), seconds(1800));
+    assert_eq!(
+        EscalationPolicy::new(
+            vec![step("coordinator:hypervibe", 1200), step("fleet", 601)],
+            seconds(1800),
+        ),
+        Err(RoutingInvalid::AfterPastCap {
+            index: 1,
+            at_s: 1801,
+            cap_s: 1800
+        })
+    );
+    let own_cap = Routing {
+        escalation_cap_s: Some(seconds(1799)),
+        ..with_path(vec![
+            step("coordinator:hypervibe", 600),
+            step("fleet", 1200),
+        ])
     };
     assert_eq!(
-        no_cap.validate(&context).map_err(|invalid| invalid.code()),
+        own_cap.check_shape().map_err(|invalid| invalid.code()),
+        Err("after_past_cap")
+    );
+    let fourth = Routing {
+        escalation_cap_s: Some(seconds(u32::MAX)),
+        ..with_path(vec![
+            step("fleet", u32::MAX),
+            step("fleet", u32::MAX),
+            step("fleet", 1),
+        ])
+    };
+    assert_eq!(
+        fourth.check_shape(),
+        Err(RoutingInvalid::AfterPastCap {
+            index: 1,
+            at_s: 2 * u64::from(u32::MAX),
+            cap_s: u32::MAX
+        }),
+        "the sum never overflows"
+    );
+    let unfilled = Routing {
+        escalation_cap_s: None,
+        ..with_path(vec![
+            step("coordinator:hypervibe", 600),
+            step("fleet", 1200),
+        ])
+    };
+    assert_eq!(unfilled.check_shape(), Ok(()), "no cap yet: no cap rule");
+    let past_policy = Routing {
+        escalation_cap_s: None,
+        ..with_path(vec![
+            step("coordinator:hypervibe", 600),
+            step("fleet", 1200),
+        ])
+    };
+    let tight = EscalationPolicy::new(
+        vec![step("coordinator:hypervibe", 600), step("fleet", 1200)],
+        seconds(1800),
+    )
+    .expect("policy");
+    let tighter = EscalationPolicy::new(vec![step("coordinator:hypervibe", 600)], seconds(1000))
+        .expect("policy");
+    assert_eq!(past_policy.validate(&context(&tight)), Ok(()));
+    assert_eq!(
+        past_policy
+            .validate(&context(&tighter))
+            .map_err(|invalid| invalid.code()),
         Err("after_past_cap"),
         "without its own cap a block is held to the policy's"
     );
@@ -859,8 +1054,9 @@ fn fallback_is_offered_or_keep_waiting() {
 }
 
 /// G1 `absent_routing_is_a_local_item`: with no sibling for the prompt at
-/// or below its revision, the item is lane-local and its row carries
-/// `routing: null`; a sibling applies from its revision until a newer one.
+/// or below its revision, the item is lane-local; its row omits `routing`,
+/// and a row that spells it `null` is refused `invalid_row`. A sibling
+/// applies from its revision until a newer one.
 #[test]
 fn absent_routing_is_a_local_item() {
     let siblings = vec![
@@ -878,18 +1074,14 @@ fn absent_routing_is_a_local_item() {
     assert_eq!(at(4), Some(3));
     assert_eq!(at(5), Some(5));
     assert_eq!(at(9), Some(5));
-    let local = IndexRow {
-        routing: None,
-        ..host_row(IndexState::Open, OBSERVED_UNIX_MS)
-    };
+    let local = lane_local();
     assert_eq!(local.check(), Ok(()));
-    let text = serde_json::to_string(&local).expect("serialize");
-    assert!(text.contains("\"routing\":null"), "{text}");
-    let missing = text.replace(",\"routing\":null", "");
-    assert!(
-        serde_json::from_str::<IndexRow>(&missing).is_err(),
-        "a lane-local row spells routing as null, never by absence"
-    );
+    let text = String::from_utf8(index::encode(&local).expect("encode")).expect("utf-8");
+    assert!(!text.contains("routing"), "omitted, never null: {text}");
+    assert_eq!(index::decode(text.as_bytes()).expect("decode"), local);
+    let null = text.replacen('{', "{\"routing\":null,", 1);
+    let refused = index::decode(null.as_bytes()).expect_err("null routing");
+    assert_eq!(refused.refusal(), INVALID_ROW, "{refused}");
 }
 
 /// XC-23 / ruling 25: the host fills `escalation_cap_s` from policy when
@@ -944,8 +1136,11 @@ fn a_host_item_names_this_host() {
     assert_eq!(service().validate(&elsewhere), Ok(()));
 }
 
+/// A role audience is `fleet` or a board's coordinator; a subject audience
+/// is a person, a team or a workspace, never a device, a machine or a lane
+/// agent (decisions-index contract section 2.6).
 #[test]
-fn role_audiences_are_fleet_or_a_board_coordinator() {
+fn audiences_are_roles_people_teams_or_workspaces() {
     for good in [
         "fleet",
         "coordinator:hypervibe",
@@ -953,6 +1148,7 @@ fn role_audiences_are_fleet_or_a_board_coordinator() {
         "coordinator:a.b_c",
     ] {
         assert!(is_role_address(good), "{good}");
+        assert_eq!(role(good).check(), Ok(()), "{good}");
     }
     for bad in [
         "owners",
@@ -969,17 +1165,36 @@ fn role_audiences_are_fleet_or_a_board_coordinator() {
             "{bad}"
         );
     }
-    let long = format!("coordinator:{}", "b".repeat(65));
-    assert!(!is_role_address(&long));
+    assert!(!is_role_address(&format!("coordinator:{}", "b".repeat(65))));
+    for kind in [
+        SubjectKind::Person,
+        SubjectKind::Team,
+        SubjectKind::Workspace,
+    ] {
+        assert_eq!(subject(kind, "x").check(), Ok(()), "{kind}");
+    }
+    for kind in [
+        SubjectKind::Device,
+        SubjectKind::Machine,
+        SubjectKind::LaneAgent,
+    ] {
+        assert_eq!(
+            subject(kind, "x").check(),
+            Err(RoutingInvalid::AudienceKindRefused {
+                kind: kind.as_str()
+            }),
+            "{kind}"
+        );
+    }
 }
 
 #[test]
 fn a_policy_is_a_valid_path() {
     assert!(EscalationPolicy::new(vec![], seconds(1)).is_ok());
     assert_eq!(
-        EscalationPolicy::new(vec![step("fleet", 600), step("fleet", 600)], seconds(3600))
+        EscalationPolicy::new(vec![step("owners", 600)], seconds(3600))
             .map_err(|invalid| invalid.code()),
-        Err("after_not_rising")
+        Err("role_address_malformed")
     );
     assert_eq!(
         EscalationPolicy::new(vec![step("fleet", 600)], seconds(300))
@@ -1000,7 +1215,7 @@ fn a_policy_is_a_valid_path() {
 }
 
 /// LNS-FR-18 / G8: the re-audience payload round-trips, names the revision
-/// the item opens at next, and refuses a malformed role.
+/// the item opens at next, and refuses a malformed audience.
 #[test]
 fn reassign_round_trips_and_moves_the_revision() {
     let payload = reassign();
@@ -1026,6 +1241,14 @@ fn reassign_round_trips_and_moves_the_revision() {
         malformed.check().map_err(|invalid| invalid.code()),
         Err("role_address_malformed")
     );
+    let machine = InboxReassign {
+        to: subject(SubjectKind::Machine, "worker-1"),
+        ..reassign()
+    };
+    assert_eq!(
+        machine.check().map_err(|invalid| invalid.code()),
+        Err("audience_kind_refused")
+    );
     let zero = text.replace("\"revision\":3", "\"revision\":0");
     assert!(serde_json::from_str::<InboxReassign>(&zero).is_err());
 }
@@ -1039,7 +1262,7 @@ fn reassign_round_trips_and_moves_the_revision() {
 /// id.
 #[test]
 fn open_and_close_rows_of_one_revision_have_different_publish_ids() {
-    let open = host_row(IndexState::Open, OBSERVED_UNIX_MS);
+    let open = host_row(None, OBSERVED_UNIX_MS);
     let answered = answered_row();
     assert_eq!(
         String::from_utf8(open.publish_id_input()).expect("utf-8"),
@@ -1058,7 +1281,7 @@ fn open_and_close_rows_of_one_revision_have_different_publish_ids() {
         "sha256:82c4625c85c6eef12b9e93c948b5f17dfcc03a763da103415c6eb75809bb3f7c"
     );
     assert_ne!(open.publish_id(), answered.publish_id());
-    let repeat = host_row(IndexState::Open, OBSERVED_UNIX_MS + 7);
+    let repeat = host_row(None, OBSERVED_UNIX_MS + 7);
     assert_eq!(
         repeat.publish_id(),
         open.publish_id(),
@@ -1066,27 +1289,20 @@ fn open_and_close_rows_of_one_revision_have_different_publish_ids() {
     );
     let again = IndexRow {
         routing: None,
-        ..host_row(IndexState::Answered, OBSERVED_UNIX_MS + 99)
+        ..host_row(Some(CloseCause::Answered), OBSERVED_UNIX_MS + 99)
     };
     assert_eq!(
         again.publish_id(),
         answered.publish_id(),
         "a repeated close row"
     );
-    // Every closing state is one phase: a close is one row per revision.
-    for state in [
-        IndexState::Answered,
-        IndexState::Superseded,
-        IndexState::Expired,
-        IndexState::Cancelled,
-        IndexState::GenerationEnded,
-        IndexState::LaneGone,
-        IndexState::CaptureUnavailable,
-    ] {
-        assert_eq!(state.phase(), Phase::Closed);
+    // Every close cause is one phase: a close is one row per revision.
+    for cause in CloseCause::ALL.iter().copied() {
         assert_eq!(
-            host_row(state, OBSERVED_UNIX_MS).publish_id(),
-            answered.publish_id()
+            host_row(Some(cause), OBSERVED_UNIX_MS).publish_id(),
+            answered.publish_id(),
+            "{}",
+            cause.wire()
         );
     }
     let next = IndexRow {
@@ -1097,12 +1313,12 @@ fn open_and_close_rows_of_one_revision_have_different_publish_ids() {
 }
 
 /// The index keeps the greatest `(revision, phase)` per key: a close
-/// supersedes its open, a later revision supersedes both, nothing
-/// supersedes a row of another key.
+/// supersedes its open, a reopen at the next revision supersedes both,
+/// nothing supersedes a row of another key.
 #[test]
 fn a_row_supersedes_by_revision_then_phase() {
-    let open = host_row(IndexState::Open, OBSERVED_UNIX_MS);
-    let answered = host_row(IndexState::Answered, OBSERVED_UNIX_MS);
+    let open = host_row(None, OBSERVED_UNIX_MS);
+    let answered = answered_row();
     let reopened = IndexRow {
         revision: positive(4),
         ..open.clone()
@@ -1114,201 +1330,421 @@ fn a_row_supersedes_by_revision_then_phase() {
     assert!(!engine_launched().supersedes(&open));
 }
 
-/// Contract rule 6: each key form has one publisher, and the row's lane is
-/// the key's for a host row and the member for an engine row.
+/// Contract rule 3: the same publish id with the same content (only
+/// `observed_at_unix_ms` may differ) is a replay; with other content, a
+/// `revision_conflict`; another id is not a republish.
+#[test]
+fn a_republish_of_one_id_is_a_replay_or_a_revision_conflict() {
+    let stored = host_row(None, OBSERVED_UNIX_MS);
+    let later = host_row(None, OBSERVED_UNIX_MS + 5_000);
+    assert_eq!(judge_republish(&stored, &later), Republish::Replay);
+    let other = IndexRow {
+        title: title("Run the migration against main now?"),
+        ..stored.clone()
+    };
+    assert_eq!(judge_republish(&stored, &other), Republish::Conflict);
+    assert_eq!(
+        judge_republish(&stored, &answered_row()),
+        Republish::Distinct
+    );
+    assert_eq!(REVISION_CONFLICT, "revision_conflict");
+}
+
+/// Contract rule 6 and the key forms: each key form has one publisher (the
+/// service writes its own rows), the row's lane is the key's for a host
+/// row and the member otherwise, and each key spells as the contract says.
 #[test]
 fn each_key_form_has_one_publisher() {
     assert_eq!(host_key().publisher(), Publisher::Host);
     assert_eq!(engine_launched().key.publisher(), Publisher::Engine);
-    let open = host_row(IndexState::Open, OBSERVED_UNIX_MS);
+    assert_eq!(service_row().key.publisher(), Publisher::Service);
+    let open = host_row(None, OBSERVED_UNIX_MS);
     assert_eq!(open.lane(), Some(&lane()));
     assert_eq!(engine_launched().lane(), Some(&lane()));
     assert_eq!(engine_standalone().lane(), None);
-    let engine_key: Value = serde_json::to_value(engine_launched().key).expect("value");
+    assert_eq!(service_row().lane(), Some(&lane()));
+    let spelled = |key: IndexKey| serde_json::to_value(key).expect("value");
     assert_eq!(
-        engine_key,
+        spelled(engine_launched().key),
         json!({"kind": "engine", "session": "sess-01", "request": "req-7"})
     );
-    let host: Value = serde_json::to_value(host_key()).expect("value");
     assert_eq!(
-        host,
+        spelled(host_key()),
         json!({
             "kind": "host",
             "lane": {"authority": "lanes", "workspace_id": "hypervibe", "lane_id": "rocket"},
             "prompt": "p-0001"
         })
     );
-    let service: Value = serde_json::to_value(service_row().key).expect("value");
     assert_eq!(
-        service,
+        spelled(service_row().key),
         json!({"kind": "service", "module": "work", "item": "w-17"})
     );
-    assert_eq!(service_row().key.publisher(), Publisher::Service);
-    assert_eq!(service_row().lane(), Some(&lane()));
     assert_eq!(INDEX_UNAVAILABLE, "index_unavailable");
 }
 
-/// The row rules: a host row's lane is null and its host named; at least
-/// one option and a recommended option among them; each close member only
-/// on its state; the routing authority agrees with the key (an engine row's
-/// is its own session's engine, a host row's its own host or the service, a
-/// service row's the service); an embedded block keeps the context-free
-/// routing rules.
+/// A faulty row, by case: the edit of a valid row and the rule word its
+/// detector must report.
+type PlantedRow = (&'static str, fn() -> IndexRow, &'static str);
+
+/// Prove every row detector: each planted fault is refused by exactly the
+/// rule that names it, answered `invalid_row`, and every valid fixture row
+/// passes.
 #[test]
-fn the_row_rules_hold_the_key_and_the_authority_together() {
-    let open = host_row(IndexState::Open, OBSERVED_UNIX_MS);
+fn every_row_detector_bites_on_its_planted_fault() {
     for row in [
-        open.clone(),
+        host_row(None, OBSERVED_UNIX_MS),
         answered_row(),
         lane_local(),
+        input_row(),
         engine_launched(),
         engine_standalone(),
         service_row(),
+        IndexRow {
+            superseded_by: Some(id("p-0002")),
+            ..host_row(Some(CloseCause::Superseded), OBSERVED_UNIX_MS)
+        },
     ] {
         assert_eq!(row.check(), Ok(()), "{:?}", row.key);
     }
-    let code = |row: IndexRow| row.check().map_err(|invalid| invalid.code());
-    assert_eq!(
-        code(IndexRow {
-            lane: Some(lane()),
-            ..open.clone()
-        }),
-        Err("lane_outside_key")
-    );
-    assert_eq!(
-        code(IndexRow {
-            host_id: None,
-            ..open.clone()
-        }),
-        Err("host_id_missing")
-    );
-    assert_eq!(
-        code(IndexRow {
-            options: BoundedVec::empty(),
-            ..open.clone()
-        }),
-        Err("options_empty")
-    );
-    assert_eq!(
-        code(IndexRow {
-            recommended: Some(id("approve_all")),
-            ..open.clone()
-        }),
-        Err("recommended_not_offered")
-    );
-    for closed_member in [
-        IndexRow {
-            answered_via: Some(AnsweredVia::Phone),
-            ..open.clone()
-        },
-        IndexRow {
-            option_id: Some(id("deny")),
-            ..host_row(IndexState::Expired, OBSERVED_UNIX_MS)
-        },
-        IndexRow {
-            superseded_by: Some(id("p-0002")),
-            ..answered_row()
-        },
-    ] {
-        assert_eq!(code(closed_member), Err("closed_member_without_its_state"));
+    let planted: [PlantedRow; 15] = [
+        (
+            "a host row with a lane member",
+            || IndexRow {
+                lane: Some(lane()),
+                ..host_row(None, OBSERVED_UNIX_MS)
+            },
+            "lane_outside_key",
+        ),
+        (
+            "a host row without its host",
+            || IndexRow {
+                host_id: None,
+                ..host_row(None, OBSERVED_UNIX_MS)
+            },
+            "host_id_missing",
+        ),
+        (
+            "an engine row with a lane and no host",
+            || IndexRow {
+                host_id: None,
+                ..engine_launched()
+            },
+            "host_id_missing",
+        ),
+        (
+            "a result on a host row",
+            || IndexRow {
+                kind: DecisionKind::Result,
+                ..host_row(None, OBSERVED_UNIX_MS)
+            },
+            "result_outside_engine",
+        ),
+        (
+            "a question without options",
+            || IndexRow {
+                options: BoundedVec::empty(),
+                recommended: None,
+                ..host_row(None, OBSERVED_UNIX_MS)
+            },
+            "options_empty",
+        ),
+        (
+            "a recommendation nobody offers",
+            || IndexRow {
+                recommended: Some(id("approve_all")),
+                ..host_row(None, OBSERVED_UNIX_MS)
+            },
+            "recommended_not_offered",
+        ),
+        (
+            "a closed row without its cause",
+            || IndexRow {
+                phase: Phase::Closed,
+                ..host_row(None, OBSERVED_UNIX_MS)
+            },
+            "close_cause_mismatch",
+        ),
+        (
+            "an open row with a cause",
+            || IndexRow {
+                phase: Phase::Open,
+                ..answered_row()
+            },
+            "close_cause_mismatch",
+        ),
+        (
+            "a published host_gone",
+            || host_row(Some(CloseCause::HostGone), OBSERVED_UNIX_MS),
+            "host_gone_not_published",
+        ),
+        (
+            "answered_via on an open row",
+            || IndexRow {
+                answered_via: Some(AnsweredVia::Phone),
+                ..host_row(None, OBSERVED_UNIX_MS)
+            },
+            "closed_member_without_its_cause",
+        ),
+        (
+            "option_id on an expired row",
+            || IndexRow {
+                option_id: Some(id("deny")),
+                ..host_row(Some(CloseCause::Expired), OBSERVED_UNIX_MS)
+            },
+            "closed_member_without_its_cause",
+        ),
+        (
+            "an engine authority on a host row",
+            || IndexRow {
+                routing: Some(keep_waiting()),
+                ..host_row(None, OBSERVED_UNIX_MS)
+            },
+            "authority_disagrees",
+        ),
+        (
+            "the service authority on a host row",
+            || IndexRow {
+                routing: Some(service()),
+                ..host_row(None, OBSERVED_UNIX_MS)
+            },
+            "authority_disagrees",
+        ),
+        (
+            "another session's engine",
+            || IndexRow {
+                routing: Some(Routing {
+                    authority: Authority::Engine(id("sess-99")),
+                    ..keep_waiting()
+                }),
+                ..engine_launched()
+            },
+            "authority_disagrees",
+        ),
+        (
+            "a routing block of the wrong shape",
+            || IndexRow {
+                routing: Some(Routing {
+                    link: Link::Route("w/x".try_into().expect("route")),
+                    ..routed()
+                }),
+                ..host_row(None, OBSERVED_UNIX_MS)
+            },
+            "route_not_absolute",
+        ),
+    ];
+    for (case, plant, code) in planted {
+        let row = plant();
+        let refused: IndexRowInvalid = row.check().expect_err(case);
+        assert_eq!(refused.code(), code, "{case}");
+        assert_eq!(
+            IndexRowError::Invalid(refused).refusal(),
+            INVALID_ROW,
+            "{case}"
+        );
+        assert!(
+            index::encode(&row).is_err(),
+            "{case}: encode checks the rules"
+        );
     }
-    let superseded = IndexRow {
-        superseded_by: Some(id("p-0002")),
-        ..host_row(IndexState::Superseded, OBSERVED_UNIX_MS)
-    };
-    assert_eq!(superseded.check(), Ok(()));
-    let service_on_host = IndexRow {
-        routing: Some(service()),
-        ..open.clone()
-    };
-    assert_eq!(
-        service_on_host.check(),
-        Ok(()),
-        "a host carries service items"
-    );
     for disagreeing in [
         IndexRow {
-            routing: Some(keep_waiting()),
-            ..open.clone()
-        },
-        IndexRow {
             host_id: Some(id("host-b")),
-            ..open.clone()
-        },
-        IndexRow {
-            routing: Some(Routing {
-                authority: Authority::Engine(id("sess-99")),
-                ..keep_waiting()
-            }),
-            ..engine_launched()
-        },
-        IndexRow {
-            routing: Some(routed()),
-            ..engine_launched()
+            ..host_row(None, OBSERVED_UNIX_MS)
         },
         IndexRow {
             routing: Some(routed()),
             ..service_row()
         },
+        IndexRow {
+            routing: Some(service()),
+            ..engine_launched()
+        },
     ] {
-        assert_eq!(code(disagreeing), Err("authority_disagrees"));
-    }
-    assert_eq!(
-        code(IndexRow {
-            routing: Some(with_path(vec![step("fleet", 900), step("fleet", 900)])),
-            ..open.clone()
-        }),
-        Err("after_not_rising")
-    );
-    let twice = IndexRow {
-        lane: Some(lane()),
-        ..open.clone()
-    };
-    assert!(
-        index::encode(&twice).is_err(),
-        "encode checks the rules too"
-    );
-    let bytes = index::encode(&open).expect("encode");
-    assert_eq!(index::decode(&bytes).expect("decode"), open);
-    let oversized = vec![b' '; index::INDEX_ROW_MAX_BYTES + 1];
-    assert!(matches!(
-        index::decode(&oversized),
-        Err(IndexRowError::TooLarge { .. })
-    ));
-    let mut every = IndexRowInvalid::LaneOutsideKey;
-    assert_eq!(every.code(), "lane_outside_key");
-    every = IndexRowInvalid::Routing(RoutingInvalid::FallbackAllowAlways);
-    assert_eq!(every.code(), "fallback_allow_always");
-}
-
-/// The row is bounded by pull request 149's limits: the title by the text
-/// bound, the options by the option bound, the question count by the
-/// question bound; each over-bound value is refused on decode.
-#[test]
-fn the_row_keeps_the_decision_item_bounds() {
-    let mut value =
-        serde_json::to_value(host_row(IndexState::Open, OBSERVED_UNIX_MS)).expect("value");
-    value["title"] = json!("t".repeat(4096));
-    assert!(serde_json::from_value::<IndexRow>(value.clone()).is_ok());
-    value["title"] = json!("t".repeat(4097));
-    assert!(serde_json::from_value::<IndexRow>(value.clone()).is_err());
-    value["title"] = json!("Run it?");
-    let option = json!({"option_id": "o", "label": "O", "role": null});
-    value["options"] = Value::Array(vec![option.clone(); 32]);
-    assert!(serde_json::from_value::<IndexRow>(value.clone()).is_ok());
-    value["options"] = Value::Array(vec![option; 33]);
-    assert!(serde_json::from_value::<IndexRow>(value.clone()).is_err());
-    value["options"] = json!([{"option_id": "o", "label": "O", "role": null}]);
-    value["recommended"] = Value::Null;
-    for (count, accepted) in [(0, false), (1, true), (4, true), (5, false)] {
-        value["question_count"] = json!(count);
         assert_eq!(
-            serde_json::from_value::<IndexRow>(value.clone()).is_ok(),
-            accepted,
-            "question_count {count}"
+            disagreeing.check().map_err(|invalid| invalid.code()),
+            Err("authority_disagrees")
         );
     }
+}
+
+/// The row's bounds: the title, each option label, `blocks` and `effect`
+/// have their registered limits inside the row bound, the options and the
+/// question count keep pull request 149's limits, and each over-bound value
+/// is refused on decode, answered `too_large` for a length or a count.
+#[test]
+fn the_row_keeps_its_limits() {
+    assert_eq!(INDEX_ROW_MAX_BYTES, 16 * 1024);
+    assert_eq!(
+        (
+            INDEX_TITLE_MAX_BYTES,
+            INDEX_OPTION_LABEL_MAX_BYTES,
+            INDEX_NOTE_MAX_BYTES
+        ),
+        (1024, 64, 1024)
+    );
+    let base = serde_json::to_value(lane_local()).expect("value");
+    let decode = |value: &Value| index::decode(&serde_json::to_vec(value).expect("bytes"));
+    for (member, limit) in [
+        ("title", INDEX_TITLE_MAX_BYTES),
+        ("blocks", INDEX_NOTE_MAX_BYTES),
+        ("effect", INDEX_NOTE_MAX_BYTES),
+    ] {
+        let mut value = base.clone();
+        value[member] = json!("t".repeat(limit));
+        assert!(decode(&value).is_ok(), "{member} at its limit");
+        value[member] = json!("t".repeat(limit + 1));
+        let refused = decode(&value).expect_err(member);
+        assert_eq!(refused.refusal(), TOO_LARGE, "{member}: {refused}");
+    }
+    let mut value = base.clone();
+    value["options"][0]["label"] = json!("l".repeat(INDEX_OPTION_LABEL_MAX_BYTES));
+    assert!(decode(&value).is_ok());
+    value["options"][0]["label"] = json!("l".repeat(INDEX_OPTION_LABEL_MAX_BYTES + 1));
+    assert_eq!(decode(&value).expect_err("label").refusal(), TOO_LARGE);
+    let mut value = base.clone();
+    let option = json!({"option_id": "o", "label": "O", "role": null});
+    value["options"] = Value::Array(vec![option.clone(); PROMPT_OPTIONS_MAX]);
+    assert!(decode(&value).is_ok());
+    value["options"] = Value::Array(vec![option; PROMPT_OPTIONS_MAX + 1]);
+    assert_eq!(decode(&value).expect_err("options").refusal(), TOO_LARGE);
+    let mut value = base;
+    for (count, accepted) in [(0, false), (1, true), (4, true), (5, false)] {
+        value["question_count"] = json!(count);
+        match decode(&value) {
+            Ok(_) => assert!(accepted, "question_count {count}"),
+            Err(refused) => {
+                assert!(!accepted, "question_count {count}");
+                assert_eq!(refused.refusal(), INVALID_ROW, "question_count {count}");
+            }
+        }
+    }
     assert_eq!(PROMPT_QUESTIONS_MAX, 4);
+}
+
+/// A row with every member at its limit and no character JSON escapes fits
+/// the row bound; the same row with texts JSON must escape does not, and is
+/// refused `too_large` naming the bound by both the encoder and the
+/// decoder.
+#[test]
+fn a_full_row_fits_the_row_bound_and_a_larger_one_is_too_large() {
+    let worst = worst_row('t');
+    let bytes = index::encode(&worst).expect("the full row fits");
+    assert!(
+        bytes.len() <= INDEX_ROW_MAX_BYTES,
+        "{} bytes over the bound",
+        bytes.len()
+    );
+    let escaped = worst_row('"');
+    let refused = index::encode(&escaped).expect_err("escaped texts grow past the bound");
+    assert_eq!(refused.refusal(), TOO_LARGE);
+    assert!(
+        refused
+            .to_string()
+            .contains(&INDEX_ROW_MAX_BYTES.to_string()),
+        "the detail names the bound: {refused}"
+    );
+    let raw = serde_json::to_vec(&escaped).expect("bytes");
+    assert!(raw.len() > INDEX_ROW_MAX_BYTES);
+    assert!(matches!(
+        index::decode(&raw),
+        Err(IndexRowError::TooLarge {
+            max: INDEX_ROW_MAX_BYTES,
+            ..
+        })
+    ));
+}
+
+/// Every member at its limit: an engine key and lane (the longest key),
+/// the longest kind, cause and channel words, 32 options and a routing
+/// block of four steps; the texts made of `fill`.
+fn worst_row(fill: char) -> IndexRow {
+    let token = |c: char, n: usize| c.to_string().repeat(n);
+    let text = |n: usize| fill.to_string().repeat(n);
+    let wide_lane =
+        LaneIdentity::new(&token('a', 64), &token('w', 128), &token('l', 128)).expect("lane");
+    let session = id(&token('s', 128));
+    let wide = || {
+        Audience::Subject(
+            GrantSubject::new(SubjectKind::Workspace, &token('i', 128), &token('g', 128))
+                .expect("subject"),
+        )
+    };
+    let routing = Routing {
+        audience: wide(),
+        deadline_unix_ms: Some(positive(u64::MAX)),
+        escalation: steps(
+            (0..ESCALATION_STEPS_MAX)
+                .map(|_| EscalationStep {
+                    audience: wide(),
+                    after_s: seconds(u32::MAX / 4),
+                })
+                .collect(),
+        ),
+        escalation_cap_s: Some(seconds(u32::MAX)),
+        fallback: Fallback::Option(id(&token('o', 128))),
+        authority: Authority::Engine(session.clone()),
+        link: Link::Lane(LaneLink {
+            lane: wide_lane.clone(),
+            host: id(&token('h', 128)),
+        }),
+        mirror: Some(LinearRef {
+            issue: name(&token('m', 64)),
+        }),
+    };
+    IndexRow {
+        key: IndexKey::Engine {
+            session,
+            request: id(&token('r', 128)),
+        },
+        revision: positive(u64::MAX),
+        lane: Some(wide_lane),
+        lane_label: Some(Label::new(&text(256)).expect("label")),
+        host_id: Some(id(&token('h', 128))),
+        kind: DecisionKind::Permission,
+        title: Title::new(&text(INDEX_TITLE_MAX_BYTES)).expect("title"),
+        question_count: questions(4),
+        options: options(
+            (0..PROMPT_OPTIONS_MAX)
+                .map(|_| IndexOption {
+                    option_id: id(&token('o', 128)),
+                    label: OptionLabel::new(&text(INDEX_OPTION_LABEL_MAX_BYTES)).expect("label"),
+                    role: Some(OptionRole::Approve),
+                })
+                .collect(),
+        ),
+        recommended: Some(id(&token('o', 128))),
+        blocks: Some(Note::new(&text(INDEX_NOTE_MAX_BYTES)).expect("blocks")),
+        undoable: Some(false),
+        effect: Some(Note::new(&text(INDEX_NOTE_MAX_BYTES)).expect("effect")),
+        expires_at_unix_ms: Some(positive(u64::MAX)),
+        routing: Some(routing),
+        phase: Phase::Closed,
+        close_cause: Some(CloseCause::Answered),
+        answered_via: Some(AnsweredVia::Conversation),
+        option_id: Some(id(&token('o', 128))),
+        superseded_by: None,
+        opened_at_unix_ms: u64::MAX,
+        revision_at_unix_ms: u64::MAX,
+        observed_at_unix_ms: u64::MAX,
+    }
+}
+
+/// Both publishers shorten a source text with `clip`: unchanged when it
+/// fits, else cut at a character boundary and ended with an ellipsis,
+/// within the limit.
+#[test]
+fn clip_shortens_at_a_character_boundary() {
+    let fits: Text<8> = clip("abcdefgh").expect("fits");
+    assert_eq!(fits.as_str(), "abcdefgh");
+    let cut: Text<8> = clip("abcdefghij").expect("cut");
+    assert_eq!(cut.as_str(), "abcde\u{2026}");
+    let wide: Text<8> = clip("\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}").expect("cut");
+    assert_eq!(wide.as_str(), "\u{e9}\u{e9}\u{2026}");
+    assert!(wide.as_str().len() <= 8);
+    assert!(clip::<8>("").is_err());
+    let title: Title = clip(&"q".repeat(5000)).expect("a long question");
+    assert_eq!(title.as_str().len(), INDEX_TITLE_MAX_BYTES);
 }
 
 /// The single home of the lane identity (coordinator ruling Q1): its wire
@@ -1391,9 +1827,9 @@ fn every_routing_detector_bites_on_its_planted_fault() {
             "role_address_malformed",
         ),
         (
-            "a step that does not rise",
-            |r| r.escalation = steps(vec![step("coordinator:hypervibe", 600), step("fleet", 600)]),
-            "after_not_rising",
+            "a device as the audience",
+            |r| r.audience = subject(SubjectKind::Device, "phone-1"),
+            "audience_kind_refused",
         ),
         (
             "a relative route",
@@ -1401,7 +1837,7 @@ fn every_routing_detector_bites_on_its_planted_fault() {
             "route_not_absolute",
         ),
         (
-            "a step past its own cap",
+            "a step applied past its own cap",
             |r| r.escalation_cap_s = Some(seconds(1000)),
             "after_past_cap",
         ),
@@ -1410,8 +1846,8 @@ fn every_routing_detector_bites_on_its_planted_fault() {
             |r| {
                 r.escalation = steps(vec![
                     step("coordinator:hypervibe", 600),
-                    step("fleet", 1800),
-                    step("fleet", 1900),
+                    step("fleet", 1200),
+                    step("fleet", 100),
                 ]);
             },
             "escalation_lengthened",
@@ -1450,13 +1886,13 @@ fn every_routing_detector_bites_on_its_planted_fault() {
 }
 
 /// Prove the byte-stability detector: a fixture whose bytes differ from its
-/// builder's (a reordered member, a changed value) is reported, and a
-/// changed key or revision moves the pinned publish id.
+/// builder's is reported, an extra file is reported, and a changed key or
+/// revision moves the pinned publish id.
 #[test]
 fn the_stability_detectors_bite_on_planted_drift() {
     let dir = std::env::temp_dir().join(format!("hv-decision-drift-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    let golden = Golden::Row(host_row(IndexState::Open, OBSERVED_UNIX_MS));
+    let golden = Golden::Row(host_row(None, OBSERVED_UNIX_MS));
     let files = BTreeMap::from([("row.json".to_owned(), golden.text())]);
     write_all(&dir, &files);
     assert!(compare(&dir, &files, "HV_NO_SUCH_BLESS", "HV_NO_SUCH_OUT", "x").is_empty());
@@ -1476,11 +1912,11 @@ fn the_stability_detectors_bite_on_planted_drift() {
             lane: lane(),
             prompt: id("p-0002"),
         },
-        ..host_row(IndexState::Open, OBSERVED_UNIX_MS)
+        ..host_row(None, OBSERVED_UNIX_MS)
     };
     assert_ne!(
         moved.publish_id(),
-        host_row(IndexState::Open, OBSERVED_UNIX_MS).publish_id()
+        host_row(None, OBSERVED_UNIX_MS).publish_id()
     );
 }
 
@@ -1509,8 +1945,9 @@ const ALLOWED: &[&str] = &[
     "x-lanes-alphabet",
 ];
 
-/// Every subset rule `schema` breaks, with its path.
-fn subset_violations(schema: &Value, path: &str, out: &mut Vec<String>) {
+/// Every subset rule `schema` breaks, with its path. `optional` names the
+/// members of the top-level object that may be omitted.
+fn subset_violations(schema: &Value, path: &str, optional: &[&str], out: &mut Vec<String>) {
     let Some(map) = schema.as_object() else {
         out.push(format!("{path}: schema is not an object"));
         return;
@@ -1538,10 +1975,10 @@ fn subset_violations(schema: &Value, path: &str, out: &mut Vec<String>) {
                 .into_iter()
                 .flatten()
             {
-                if !required.contains(name.as_str()) {
+                if !required.contains(name.as_str()) && !optional.contains(&name.as_str()) {
                     out.push(format!("{path}: member {name} is not required"));
                 }
-                subset_violations(sub, &format!("{path}/{name}"), out);
+                subset_violations(sub, &format!("{path}/{name}"), &[], out);
             }
         }
         Some("string") if !map.contains_key("enum") && !map.contains_key("const") => {
@@ -1557,7 +1994,7 @@ fn subset_violations(schema: &Value, path: &str, out: &mut Vec<String>) {
                 out.push(format!("{path}: array without maxItems"));
             }
             if let Some(items) = map.get("items") {
-                subset_violations(items, &format!("{path}/items"), out);
+                subset_violations(items, &format!("{path}/items"), &[], out);
             }
         }
         _ => {}
@@ -1569,26 +2006,39 @@ fn subset_violations(schema: &Value, path: &str, out: &mut Vec<String>) {
         .flatten()
         .enumerate()
     {
-        subset_violations(option, &format!("{path}/oneOf/{index}"), out);
+        subset_violations(option, &format!("{path}/oneOf/{index}"), &[], out);
     }
 }
 
+/// The export stays inside the lanes2 subset; the one member a document may
+/// omit is the row's `routing`, which the export does not require and never
+/// allows as `null`.
 #[test]
 fn the_export_stays_inside_the_subset() {
     for (file, document) in decision_schema::documents() {
         assert_eq!(document["$schema"], decision_schema::DIALECT, "{file}");
         assert_eq!(document["$id"], file, "{file}");
+        let optional: &[&str] = if file == decision_schema::INDEX_ROW_FILE {
+            &decision_schema::OPTIONAL_MEMBERS
+        } else {
+            &[]
+        };
         let mut problems = Vec::new();
-        subset_violations(&document, file, &mut problems);
+        subset_violations(&document, file, optional, &mut problems);
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
+    let row = decision_schema::index_row_document();
+    let required = row["required"].as_array().expect("required");
+    assert!(!required.contains(&json!("routing")));
+    assert!(required.contains(&json!("phase")) && required.contains(&json!("close_cause")));
+    assert!(!valid(&row["properties"]["routing"], &Value::Null));
     let planted = json!({
         "type": "object",
         "properties": { "loose": { "type": "string" } },
         "required": []
     });
     let mut caught = Vec::new();
-    subset_violations(&planted, "", &mut caught);
+    subset_violations(&planted, "", &[], &mut caught);
     for expected in [
         "object without additionalProperties",
         "member loose is not required",
@@ -1601,12 +2051,12 @@ fn the_export_stays_inside_the_subset() {
     }
 }
 
-/// The validator refuses what the decoder refuses, edit by edit, on the
-/// accepted fixtures' values.
+/// The validator refuses what the decoder refuses, edit by edit, on an
+/// accepted row's value.
 #[test]
 fn the_validator_refuses_what_the_decoder_refuses() {
     type Edit = (&'static str, fn(&mut Value));
-    let edits: [Edit; 7] = [
+    let edits: [Edit; 9] = [
         ("an unknown routing member", |v| {
             v["routing"]["audience_hint"] = json!("x");
         }),
@@ -1617,7 +2067,7 @@ fn the_validator_refuses_what_the_decoder_refuses() {
                 .remove("mirror");
         }),
         ("a zero step", |v| {
-            v["routing"]["escalation"][0]["after_s"] = json!(0)
+            v["routing"]["escalation"][0]["after_s"] = json!(0);
         }),
         ("a fallback word outside the set", |v| {
             v["routing"]["fallback"] = json!("apply_default");
@@ -1628,11 +2078,21 @@ fn the_validator_refuses_what_the_decoder_refuses() {
         ("an unknown key form", |v| {
             v["key"]["kind"] = json!("lane");
         }),
-        ("a state outside the set", |v| v["state"] = json!("closed")),
+        ("the retired state member", |v| {
+            v["state"] = json!("open");
+        }),
+        ("a phase outside the set", |v| {
+            v["phase"] = json!("withdrawn")
+        }),
+        ("a null routing", |v| v["routing"] = Value::Null),
     ];
     let row_schema = decision_schema::index_row_document();
-    let base = serde_json::to_value(host_row(IndexState::Open, OBSERVED_UNIX_MS)).expect("value");
+    let base = serde_json::to_value(host_row(None, OBSERVED_UNIX_MS)).expect("value");
     assert!(valid(&row_schema, &base), "the baseline validates");
+    let mut local = serde_json::to_value(lane_local()).expect("value");
+    assert!(valid(&row_schema, &local), "an omitted routing validates");
+    local["routing"] = Value::Null;
+    assert!(!valid(&row_schema, &local));
     for (case, edit) in edits {
         let mut value = base.clone();
         edit(&mut value);
@@ -1643,6 +2103,10 @@ fn the_validator_refuses_what_the_decoder_refuses() {
         );
     }
     assert_round_trip_shape(&reassign(), &decision_schema::inbox_reassign_document());
+    assert_round_trip_shape(
+        &RoutedPrompt::new(id("p-0001"), positive(3), routed()),
+        &decision_schema::routing_document(),
+    );
 }
 
 fn assert_round_trip_shape<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(
@@ -1732,6 +2196,9 @@ fn validate(schema: &Value, instance: &Value, path: &str, errors: &mut Vec<Strin
             {
                 errors.push(format!("{path}: {value} out of range"));
             }
+        }
+        Some("boolean") if !instance.is_boolean() => {
+            errors.push(format!("{path}: not a boolean"));
         }
         Some("null") if !instance.is_null() => errors.push(format!("{path}: not null")),
         Some("array") => {

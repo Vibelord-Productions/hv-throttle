@@ -5,7 +5,9 @@
 //! subset the run receipt and `rocket.app/1` exports use (draft 2020-12;
 //! every object strict and every member required, a member that may be
 //! empty is `oneOf [<schema>, {"type": "null"}]`, every string with an
-//! alphabet and a byte bound, every array with `maxItems`).
+//! alphabet and a byte bound, every array with `maxItems`). The one
+//! exception is the row's `routing`, which a lane-local row omits and never
+//! spells `null` ([`OPTIONAL_MEMBERS`]).
 //!
 //! The schema states the shape only, as serde decodes it; the routing and
 //! row rules ([`super::envelope::Routing::validate`],
@@ -18,10 +20,13 @@
 use serde_json::{Map, Value, json};
 
 use super::envelope::{ESCALATION_STEPS_MAX, ROUTING_SCHEMA};
-use super::index::{AnsweredVia, DecisionKind, IndexState, OptionRole};
+use super::index::{
+    AnsweredVia, CloseCause, DecisionKind, INDEX_NOTE_MAX_BYTES, INDEX_OPTION_LABEL_MAX_BYTES,
+    INDEX_TITLE_MAX_BYTES, OptionRole, Phase,
+};
 use crate::ident::{
     ALPHABET_TEXT, ALPHABET_TOKEN, ID_MAX_BYTES, LABEL_MAX_BYTES, NAME_MAX_BYTES,
-    PROMPT_OPTIONS_MAX, PROMPT_QUESTIONS_MAX, TEXT_MAX_BYTES,
+    PROMPT_OPTIONS_MAX, PROMPT_QUESTIONS_MAX,
 };
 use crate::identity::SubjectKind;
 use crate::model::WireEnum;
@@ -37,6 +42,10 @@ pub const INBOX_REASSIGN_FILE: &str = "inbox_reassign.schema.json";
 
 /// The decisions-index row's file name.
 pub const INDEX_ROW_FILE: &str = "index_row.schema.json";
+
+/// The members of the row a document may omit, never spell `null`: only
+/// `routing`, absent for a lane-local item. Every other member is required.
+pub const OPTIONAL_MEMBERS: [&str; 1] = ["routing"];
 
 fn token(max: usize) -> Value {
     json!({
@@ -56,24 +65,18 @@ fn name() -> Value {
     token(NAME_MAX_BYTES)
 }
 
-fn label() -> Value {
+fn text(max: usize) -> Value {
     json!({
         "type": "string",
         "minLength": 1,
-        "maxLength": LABEL_MAX_BYTES,
-        "x-lanes-max-bytes": LABEL_MAX_BYTES,
+        "maxLength": max,
+        "x-lanes-max-bytes": max,
         "x-lanes-alphabet": ALPHABET_TEXT
     })
 }
 
-fn short_text() -> Value {
-    json!({
-        "type": "string",
-        "minLength": 1,
-        "maxLength": TEXT_MAX_BYTES,
-        "x-lanes-max-bytes": TEXT_MAX_BYTES,
-        "x-lanes-alphabet": ALPHABET_TEXT
-    })
+fn label() -> Value {
+    text(LABEL_MAX_BYTES)
 }
 
 fn positive_u32() -> Value {
@@ -213,7 +216,7 @@ fn index_key() -> Value {
 fn index_option() -> Value {
     object(vec![
         ("option_id", id()),
-        ("label", label()),
+        ("label", text(INDEX_OPTION_LABEL_MAX_BYTES)),
         ("role", nullable(wire::<OptionRole>())),
     ])
 }
@@ -259,37 +262,40 @@ pub fn inbox_reassign_document() -> Value {
 
 /// The decisions-index row.
 pub fn index_row_document() -> Value {
-    titled(
-        object(vec![
-            ("key", index_key()),
-            ("revision", positive_u64()),
-            ("lane", nullable(lane_identity())),
-            ("lane_label", nullable(label())),
-            ("host_id", nullable(id())),
-            ("kind", wire::<DecisionKind>()),
-            ("title", short_text()),
-            (
-                "question_count",
-                json!({ "type": "integer", "minimum": 1, "maximum": PROMPT_QUESTIONS_MAX }),
-            ),
-            ("options", array(index_option(), PROMPT_OPTIONS_MAX)),
-            ("recommended", nullable(id())),
-            ("blocks", nullable(short_text())),
-            ("undoable", nullable(json!({ "type": "boolean" }))),
-            ("effect", nullable(short_text())),
-            ("expires_at_unix_ms", nullable(positive_u64())),
-            ("routing", nullable(routing())),
-            ("state", wire::<IndexState>()),
-            ("answered_via", nullable(wire::<AnsweredVia>())),
-            ("option_id", nullable(id())),
-            ("superseded_by", nullable(id())),
-            ("opened_at_unix_ms", unix_ms()),
-            ("revision_at_unix_ms", unix_ms()),
-            ("observed_at_unix_ms", unix_ms()),
-        ]),
-        INDEX_ROW_FILE,
-        "Decisions-index row (LNS-FR-16)",
-    )
+    let mut row = object(vec![
+        ("key", index_key()),
+        ("revision", positive_u64()),
+        ("lane", nullable(lane_identity())),
+        ("lane_label", nullable(label())),
+        ("host_id", nullable(id())),
+        ("kind", wire::<DecisionKind>()),
+        ("title", text(INDEX_TITLE_MAX_BYTES)),
+        (
+            "question_count",
+            json!({ "type": "integer", "minimum": 1, "maximum": PROMPT_QUESTIONS_MAX }),
+        ),
+        ("options", array(index_option(), PROMPT_OPTIONS_MAX)),
+        ("recommended", nullable(id())),
+        ("blocks", nullable(text(INDEX_NOTE_MAX_BYTES))),
+        ("undoable", nullable(json!({ "type": "boolean" }))),
+        ("effect", nullable(text(INDEX_NOTE_MAX_BYTES))),
+        ("expires_at_unix_ms", nullable(positive_u64())),
+        ("routing", routing()),
+        ("phase", wire::<Phase>()),
+        ("close_cause", nullable(wire::<CloseCause>())),
+        ("answered_via", nullable(wire::<AnsweredVia>())),
+        ("option_id", nullable(id())),
+        ("superseded_by", nullable(id())),
+        ("opened_at_unix_ms", unix_ms()),
+        ("revision_at_unix_ms", unix_ms()),
+        ("observed_at_unix_ms", unix_ms()),
+    ]);
+    // The one member a row may omit: `routing`, absent for a lane-local
+    // item and never null (OPTIONAL_MEMBERS).
+    if let Some(Value::Array(required)) = row.get_mut("required") {
+        required.retain(|member| !OPTIONAL_MEMBERS.contains(&member.as_str().unwrap_or_default()));
+    }
+    titled(row, INDEX_ROW_FILE, "Decisions-index row (LNS-FR-16)")
 }
 
 /// Every exported document, by file name.

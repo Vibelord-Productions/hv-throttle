@@ -17,15 +17,24 @@
 //! filled by the host from policy (XC-23 decision, ruling 25), not a
 //! host-only value.
 //!
-//! The rules ([`Routing::validate`]): an escalation step fires strictly after
-//! the one before it and never past the cap; a producer's escalation path is
-//! a prefix-shortening of the policy path, so a producer may drop trailing
-//! steps or fire a step sooner, never add a step, change a step's audience,
-//! fire later or raise the cap; a fallback is `keep_waiting` (the default) or
-//! one of the options the prompt offers, and never `allow_always`; an
-//! `authority: host` item names the host that validates it; a role audience
-//! is `fleet` or `coordinator:<board>` (the address provider's role ids); a
-//! route link is an absolute path. Serde, the schema export and the
+//! An escalation step's `after_s` counts from the revision that opened the
+//! current wait: the item's open for the first step, the revision that
+//! applied the previous step for each later one (the service's
+//! decisions-index contract, section 6.1, where only a re-audience takes a
+//! new revision of an open item). Step `i` therefore applies the sum of the
+//! delays through `i` seconds after the open, and `escalation_cap_s` bounds
+//! that sum.
+//!
+//! The rules ([`Routing::validate`]): no step applies past the cap; a
+//! producer's escalation path is a prefix-shortening of the policy path, so a
+//! producer may drop trailing steps or shorten a step's delay, never add a
+//! step, change a step's audience, lengthen a delay or raise the cap; a
+//! fallback is `keep_waiting` (the default) or one of the options the prompt
+//! offers, and never `allow_always`; an `authority: host` item names the host
+//! that validates it; a role audience is `fleet` or `coordinator:<board>`
+//! (the address provider's role ids), and a subject audience is a person, a
+//! team or a workspace (a device, a machine or a lane agent is never an
+//! audience); a route link is an absolute path. Serde, the schema export and the
 //! generated decoders carry the shape only; these rules are refused by
 //! [`Routing::validate`] with a named [`RoutingInvalid`] code, so the three
 //! agree on what decodes.
@@ -61,7 +70,7 @@ use serde::{Deserialize, Serialize};
 use crate::ident::{
     BoundError, BoundedVec, Id, LABEL_MAX_BYTES, Label, NAME_MAX_BYTES, Name, Token,
 };
-use crate::identity::GrantSubject;
+use crate::identity::{GrantSubject, SubjectKind};
 
 /// The sibling document's schema id.
 pub const ROUTING_SCHEMA: &str = "lanes.routing/1";
@@ -140,12 +149,25 @@ impl Audience {
     }
 
     /// Refuse a role audience outside the role grammar
-    /// ([`is_role_address`]).
+    /// ([`is_role_address`]) and a subject that is never an audience: a
+    /// device, a machine or a lane agent (decisions-index contract section
+    /// 2.6). A person, a team and a workspace pass; whether the index offers
+    /// one yet is the index's answer, not a shape rule.
     pub fn check(&self) -> Result<(), RoutingInvalid> {
         match self {
             Self::Role(role) if !is_role_address(role.as_str()) => {
                 Err(RoutingInvalid::RoleAddressMalformed {
                     role: role.as_str().to_owned(),
+                })
+            }
+            Self::Subject(subject)
+                if matches!(
+                    subject.kind,
+                    SubjectKind::Device | SubjectKind::Machine | SubjectKind::LaneAgent
+                ) =>
+            {
+                Err(RoutingInvalid::AudienceKindRefused {
+                    kind: subject.kind.as_str(),
                 })
             }
             _ => Ok(()),
@@ -173,14 +195,18 @@ fn is_board_name(board: &str) -> bool {
         })
 }
 
-/// One escalation step: after `after_s` seconds without an answer, counted
-/// from the item's open, the item moves to `audience`.
+/// One escalation step: after `after_s` more seconds without an answer, the
+/// item moves to `audience`. The delay counts from the revision that opened
+/// the current wait (the open, or the revision that applied the previous
+/// step), so the step applies the sum of the delays through it seconds after
+/// the open.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EscalationStep {
     /// The audience the item moves to.
     pub audience: Audience,
-    /// Seconds after the open, at least one.
+    /// Seconds after the revision that opened the current wait, at least
+    /// one.
     pub after_s: NonZeroU32,
 }
 
@@ -281,8 +307,8 @@ pub struct EscalationPolicy {
 
 impl EscalationPolicy {
     /// The policy of `path` under `cap_s`, refusing a path that is longer
-    /// than [`ESCALATION_STEPS_MAX`], names a malformed role, does not rise
-    /// strictly or fires past the cap.
+    /// than [`ESCALATION_STEPS_MAX`], names a malformed role or an audience
+    /// kind that is never an audience, or applies a step past the cap.
     pub fn new(path: Vec<EscalationStep>, cap_s: NonZeroU32) -> Result<Self, RoutingInvalid> {
         if path.len() > ESCALATION_STEPS_MAX {
             return Err(RoutingInvalid::EscalationLengthened {
@@ -329,21 +355,19 @@ pub enum RoutingInvalid {
         /// The role as written.
         role: String,
     },
-    /// An escalation step does not fire strictly after the step before it.
-    #[error("escalation step {index} fires at {after_s} s, not after the step before it")]
-    AfterNotRising {
-        /// The step's index.
-        index: usize,
-        /// Its seconds.
-        after_s: u32,
+    /// A subject audience of a kind that is never an audience.
+    #[error("a {kind} is never an audience")]
+    AudienceKindRefused {
+        /// The subject's kind.
+        kind: &'static str,
     },
-    /// An escalation step fires past the cap.
-    #[error("escalation step {index} fires at {after_s} s, past the cap of {cap_s} s")]
+    /// An escalation step applies past the cap.
+    #[error("escalation step {index} applies {at_s} s after the open, past the cap of {cap_s} s")]
     AfterPastCap {
         /// The step's index.
         index: usize,
-        /// Its seconds.
-        after_s: u32,
+        /// When it applies, in seconds after the open.
+        at_s: u64,
         /// The cap.
         cap_s: u32,
     },
@@ -382,7 +406,7 @@ impl RoutingInvalid {
     /// Every code, in rule order.
     pub const CODES: [&'static str; 8] = [
         "role_address_malformed",
-        "after_not_rising",
+        "audience_kind_refused",
         "route_not_absolute",
         "after_past_cap",
         "escalation_lengthened",
@@ -395,7 +419,7 @@ impl RoutingInvalid {
     pub fn code(&self) -> &'static str {
         match self {
             Self::RoleAddressMalformed { .. } => "role_address_malformed",
-            Self::AfterNotRising { .. } => "after_not_rising",
+            Self::AudienceKindRefused { .. } => "audience_kind_refused",
             Self::RouteNotAbsolute { .. } => "route_not_absolute",
             Self::AfterPastCap { .. } => "after_past_cap",
             Self::EscalationLengthened { .. } => "escalation_lengthened",
@@ -406,40 +430,33 @@ impl RoutingInvalid {
     }
 }
 
-/// Every step's role, then strictly rising seconds.
+/// Every step's audience ([`Audience::check`]).
 fn check_path(path: &[EscalationStep]) -> Result<(), RoutingInvalid> {
     for step in path {
         step.audience.check()?;
     }
-    let mut last = 0_u32;
+    Ok(())
+}
+
+/// No step applies past `cap_s` seconds after the open: step `i` applies at
+/// the sum of the delays through `i`.
+fn check_cap(path: &[EscalationStep], cap_s: NonZeroU32) -> Result<(), RoutingInvalid> {
+    let mut at_s = 0_u64;
     for (index, step) in path.iter().enumerate() {
-        let after_s = step.after_s.get();
-        if after_s <= last {
-            return Err(RoutingInvalid::AfterNotRising { index, after_s });
+        at_s += u64::from(step.after_s.get());
+        if at_s > u64::from(cap_s.get()) {
+            return Err(RoutingInvalid::AfterPastCap {
+                index,
+                at_s,
+                cap_s: cap_s.get(),
+            });
         }
-        last = after_s;
     }
     Ok(())
 }
 
-/// No step past `cap_s`.
-fn check_cap(path: &[EscalationStep], cap_s: NonZeroU32) -> Result<(), RoutingInvalid> {
-    match path
-        .iter()
-        .enumerate()
-        .find(|(_, step)| step.after_s > cap_s)
-    {
-        Some((index, step)) => Err(RoutingInvalid::AfterPastCap {
-            index,
-            after_s: step.after_s.get(),
-            cap_s: cap_s.get(),
-        }),
-        None => Ok(()),
-    }
-}
-
 /// `path` is a prefix-shortening of `policy`: no more steps, the same
-/// audience at each position, and no step later than the policy's.
+/// audience at each position, and no delay longer than the policy's.
 fn check_shortens(
     path: &[EscalationStep],
     policy: &[EscalationStep],
@@ -458,7 +475,7 @@ fn check_shortens(
         if step.after_s > allowed.after_s {
             return Err(RoutingInvalid::EscalationLengthened {
                 why: format!(
-                    "step {index} fires at {} s, after the policy's {} s",
+                    "step {index} waits {} s, longer than the policy's {} s",
                     step.after_s, allowed.after_s
                 ),
             });
@@ -468,9 +485,10 @@ fn check_shortens(
 }
 
 impl Routing {
-    /// The rules that need no context: every role audience, strictly rising
-    /// steps, an absolute route and, when the block carries a cap, no step
-    /// past it. The index checks rows with these ([`super::index::IndexRow::check`]).
+    /// The rules that need no context: every audience (role grammar and
+    /// audience kinds), an absolute route and, when the block carries a
+    /// cap, no step applied past it. The index checks rows with these
+    /// ([`super::index::IndexRow::check`]).
     pub fn check_shape(&self) -> Result<(), RoutingInvalid> {
         self.audience.check()?;
         check_path(&self.escalation)?;
