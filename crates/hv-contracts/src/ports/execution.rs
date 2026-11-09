@@ -45,6 +45,7 @@
 
 use super::work::{AttemptControl, AttemptId, AttemptSpec, AttemptStatus};
 use crate::ident::{BoundError, Name};
+use crate::tools::effect::IsolationMechanism;
 
 /// The id of the executor ledger a Work owner hands attempts to, for
 /// example the node executor's `Executor::ledger_id()`: a random 128-bit
@@ -82,10 +83,14 @@ impl ExecutorId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Taken {
     /// The isolation the executor runs this attempt under, which Work
-    /// records in the attempt's receipt: `none` on v1 "Just me", a container
-    /// when policy asks for one, the node's containment on a team node. Only
-    /// the executor knows it, and it can differ per attempt.
-    pub isolation: String,
+    /// records in the attempt's receipt (`AttemptReceipt::isolation`). Only
+    /// the executor knows it, and it can differ per attempt. It is the
+    /// typed word the declared context and the receipt use, so the
+    /// executor, Work and the engine's resolver spell it one way: `none` on
+    /// v1 "Just me"; a container when policy asks for one and the node's
+    /// containment on a team node join [`IsolationMechanism`] as new words
+    /// when they land.
+    pub isolation: IsolationMechanism,
 }
 
 /// Why a hand-off did not end with the executor holding the attempt.
