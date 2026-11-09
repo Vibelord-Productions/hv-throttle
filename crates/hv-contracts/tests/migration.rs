@@ -1353,6 +1353,8 @@ fn a_migration_digest_reads_crlf_as_lf_in_bare_lowercase_hex() {
         migration_sha256(""),
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
+    // The plain SHA-256 of the text the helper must hash.
+    let plain = |text: &str| hex::encode(<sha2::Sha256 as sha2::Digest>::digest(text.as_bytes()));
     for (text, read_as) in [
         ("a\r\nb", "a\nb"),
         ("a\rb\r\n", "a\rb\n"),
@@ -1361,11 +1363,7 @@ fn a_migration_digest_reads_crlf_as_lf_in_bare_lowercase_hex() {
         ("a\r", "a\r"),
         ("\n\r", "\n\r"),
     ] {
-        assert_eq!(
-            migration_sha256(text),
-            migration_sha256(read_as),
-            "{text:?}"
-        );
+        assert_eq!(migration_sha256(text), plain(read_as), "{text:?}");
         assert_eq!(
             migration_sha256(text),
             migration_sha256(text.replace("\r\n", "\n")),
