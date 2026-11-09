@@ -276,3 +276,33 @@ impl fmt::Display for GrantSubject {
         )
     }
 }
+
+crate::model::wire_enum! {
+    /// What a caller asks Throttle's local signer for (decision A48): the
+    /// purposes of the `session` and `sign` operations on hv-inferenced's
+    /// remote-client socket. The set is closed; an unknown purpose is refused.
+    ///
+    /// The five purposes are those of Throttle's team specification,
+    /// revision 6. The signer admits a purpose only for an executable the installed
+    /// ReleaseSet names for it ([`crate::installation::Artifact::signer_purposes`]),
+    /// identified by its digest, and only for the route prefixes its route
+    /// table gives that purpose. Peer uid alone admits nothing: every process
+    /// of one user shares it.
+    pub enum SigningPurpose {
+        /// Model calls to the team server's inference route.
+        Inference = "inference",
+        /// Attaching to a session on another machine through the Lanes
+        /// relay (`hyper session attach --remote`).
+        AttachRemote = "attach-remote",
+        /// Reading the team's usage from the team server's usage routes.
+        Usage = "usage",
+        /// Team administration on the team server through the
+        /// `throttle-rc` helper: teams, organizations, devices, worker
+        /// tokens, and `config set` and `config show`.
+        PlatformAdmin = "platform-admin",
+        /// The session's own routes: read, renew and delete the current
+        /// session, the user, and its authorization and permissions. Only
+        /// Throttle's own processes declare it.
+        Session = "session",
+    }
+}
