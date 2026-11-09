@@ -564,7 +564,9 @@ pub struct PermissionRule {
 }
 
 /// An agent definition (PRD RKT-CF-6). Model and effort are preferences
-/// inside the allowed set; tools and permissions only tighten.
+/// inside the allowed set; tools and permissions only tighten. It names
+/// actions, never MCP servers: its MCP subset is the `external.mcp` ActionIds
+/// in its tools.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentDefinition {
@@ -576,17 +578,15 @@ pub struct AgentDefinition {
     pub model: Option<ModelRef>,
     /// A preferred effort, inside the allowed set.
     pub effort: Option<String>,
-    /// The tools it may use, by name: narrowing only.
+    /// The tools it may use, by name: narrowing only. A per-agent MCP subset
+    /// (PRD RKT-CF-6) is the `external.mcp` ActionIds listed here.
+    /// `hv-capabilities` hosts MCP servers (A44) and resolves which hosted
+    /// contribution serves each action, so the definition names no server.
     pub tools: Vec<String>,
     /// Its permission rules: tightening only.
     pub permissions: Vec<PermissionRule>,
     /// Its instructions.
     pub prompt: String,
-    /// The MCP servers it may use, by contribution id: a per-agent subset
-    /// (PRD RKT-CF-6). `hv-capabilities` hosts MCP servers, not the engine
-    /// (A44), and the engine reaches their `external.mcp` actions only
-    /// through `CapabilityPort`.
-    pub mcp_servers: Vec<String>,
 }
 
 impl AgentDefinition {
@@ -615,9 +615,9 @@ impl ProfileAgent {
     /// The request class of every profile agent call.
     pub const REQUEST_CLASS: RequestClass = RequestClass::Profile;
 
-    /// The built-in definition: role `research`, the contract tool list,
-    /// no permissions of its own, no MCP server. It never gains file, shell
-    /// or network tools.
+    /// The built-in definition: role `research`, the contract tool list and
+    /// no permissions of its own. It never gains file, shell, network or
+    /// `external.mcp` tools.
     pub fn definition() -> AgentDefinition {
         AgentDefinition {
             name: PROFILE_AGENT.to_owned(),
@@ -630,7 +630,6 @@ impl ProfileAgent {
                 .collect(),
             permissions: Vec::new(),
             prompt: "Change configuration through the config tools only.".to_owned(),
-            mcp_servers: Vec::new(),
         }
     }
 }

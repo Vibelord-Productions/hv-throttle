@@ -39,6 +39,9 @@ const CONTROL_KEYS: &[&str] = &[
 
 const DIGEST: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
+/// An action `hv-capabilities` imports from an MCP server (A44).
+const MCP_ACTION: &str = "external.mcp.search.query";
+
 fn header(id: &str, tier: Tier) -> ContributionHeader {
     ContributionHeader {
         id: id.to_owned(),
@@ -65,14 +68,13 @@ fn agent() -> AgentDefinition {
             effort: Some(Name::new("high").unwrap()),
         }),
         effort: Some("high".to_owned()),
-        tools: vec!["read".to_owned()],
+        tools: vec!["read".to_owned(), MCP_ACTION.to_owned()],
         permissions: vec![PermissionRule {
             tool: "shell".to_owned(),
             specifier: "cargo test".to_owned(),
             decision: RuleDecision::Ask,
         }],
         prompt: "Review the diff.".to_owned(),
-        mcp_servers: vec!["pkg/search".to_owned()],
     }
 }
 
@@ -304,8 +306,41 @@ fn mcp_server_is_not_an_engine_kind() {
         }
     });
     assert!(serde_json::from_value::<Contribution>(server).is_err());
-    // An agent still names the MCP servers it may use, by contribution id.
-    assert_eq!(agent().mcp_servers, ["pkg/search"]);
+}
+
+#[test]
+fn an_agent_names_mcp_actions_never_servers() {
+    // Rocket!'s ruling on RKT-CF-6: a per-agent MCP subset is `external.mcp`
+    // ActionIds in the tool list. hv-capabilities resolves which hosted
+    // contribution serves each action, so the definition names no server.
+    let definition = agent();
+    assert!(definition.tools.iter().any(|t| t == MCP_ACTION));
+    assert_eq!(definition.check(), Ok(()));
+    let contribution = Contribution::Agent(AgentContribution {
+        header: header("pkg/agent", Tier::Declarative),
+        definition: definition.clone(),
+    });
+    assert_eq!(check_contribution(&contribution), Ok(()));
+    let keys = keys_of(&definition);
+    assert!(keys.contains("tools"), "{keys:?}");
+    assert!(!keys.contains("mcp_servers"), "{keys:?}");
+
+    // A definition that names MCP servers does not decode, alone or inside
+    // a contribution.
+    let mut named = serde_json::to_value(&definition).unwrap();
+    named["mcp_servers"] = serde_json::json!(["pkg/search"]);
+    let decoded = serde_json::from_value::<AgentDefinition>(named.clone());
+    assert!(decoded.is_err());
+    let mut wrapped = serde_json::to_value(&contribution).unwrap();
+    wrapped["agent"]["definition"] = named;
+    let decoded = serde_json::from_value::<Contribution>(wrapped);
+    assert!(decoded.is_err());
+
+    // The profile agent never gains one.
+    let mut profile = ProfileAgent::definition();
+    profile.tools.push(MCP_ACTION.to_owned());
+    let refused = ContributionError::ProfileAgentTool(MCP_ACTION.to_owned());
+    assert_eq!(profile.check(), Err(refused));
 }
 
 #[test]

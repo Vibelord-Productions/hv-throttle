@@ -47,6 +47,8 @@ other owners. Its `ContributionKind` is the engine-hosted subset of the
 `hv-capabilities`, not the engine. The declarative and process tiers allow
 the kinds the table lists, a selector preference is declarative, and the
 script and WASM tiers allow nothing until their decision rows exist (A45).
+An agent definition names actions, never MCP servers: its MCP subset is the
+`external.mcp` ActionIds in its tools (RKT-CF-6).
 `docs/architecture/rocket-interfaces.md` indexes every Rocket! interface, its
 owner and its state.
 
