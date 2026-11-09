@@ -55,7 +55,7 @@
 //! - `store.page_max_bytes = 16777216`
 //!
 //! Stream ids, collections and keys are tokens of at most
-//! [`ID_MAX_BYTES`](crate::ident::ID_MAX_BYTES) bytes of visible ASCII other
+//! [`ID_MAX_BYTES`] bytes of visible ASCII other
 //! than `"` and `\` ([`crate::ident::Token`]).
 //!
 //! The port is feature-free and synchronous, like the other ports.

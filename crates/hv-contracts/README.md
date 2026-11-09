@@ -6,7 +6,8 @@ command descriptors and handler port (`command`), the money types and
 arithmetic over supplied rates (`money`), the usage observation types and
 the physical-account keys they name (`usage`, `account_identity`), the
 refusal codes and document (`refusal`), the admitted-attempt carrier header
-(`attempt`), the installation contracts (`installation`), bounded wire
+(`attempt`), the run receipt and its pure join (`run_receipt`), the
+installation contracts (`installation`), bounded wire
 values (`ident`), model references and contract enums (`model`), the
 evaluation contracts for one candidate (`eval`: `EvalCase`, `EvalRun` and
 `Verdict`, with pure checks that refuse a mismatched source revision, a
@@ -88,3 +89,20 @@ fails on any difference. To regenerate both the schema export and the kit,
 run
 `HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR/schema HV_CONFORMANCE_BLESS=1 HV_CONFORMANCE_OUT=$BUILD_ARTIFACT_DIR/conformance cargo test -p hv-contracts --all-features --test schema_drift --test conformance_fixtures`
 through buildctl, then copy the fetched files into place and commit them.
+
+## The run receipt
+
+`run_receipt` is `hypervibe.run-receipt/1`, one commissioned run's full
+cost (BEY-7611, HV-06), and `run_receipt::assemble`, the pure join of the
+service store's run and attempts, hv-inference's usage facts and Reactor's
+job receipts. Every cost line is settled, estimated or unknown, and an
+unknown cost never reads as zero. Its verdict is `eval::Outcome`; its
+display maps for the verdict and the disposition are pinned to
+`tokens/glyphs.json`. `docs/architecture/run-receipt.md` states
+the rules and what each store adapter must expose. The schema export is
+`schema/run-receipt/` and the golden receipts are
+`conformance/run-receipt/`; `tests/run_receipt_export.rs` regenerates both
+and fails on any difference. To regenerate, run
+`HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR/schema HV_CONFORMANCE_BLESS=1 HV_CONFORMANCE_OUT=$BUILD_ARTIFACT_DIR/conformance cargo test -p hv-contracts --test run_receipt_export`
+through buildctl, then copy the fetched `run-receipt/` files into place and
+commit them.
