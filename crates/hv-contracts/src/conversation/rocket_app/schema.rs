@@ -77,6 +77,7 @@ use crate::ident::{
     OPERATION_ID_BYTES, Opaque, OperationId, PAGE_MAX_ITEMS, PROMPT_OPTIONS_MAX, Revision,
     ShortText, TABLE_COLUMNS_MAX, Text, Token,
 };
+use crate::identity::{PrincipalKind, PrincipalRef};
 use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
 use crate::ports::checkout::GitObjectId;
 
@@ -1140,7 +1141,33 @@ impl WireSchema for ResultRequest {
             required::<BoundedVec<Label, LIST_MAX>>("limitations"),
             required::<ResultCost>("cost"),
             required_nullable::<ContentRef>("diff"),
+            required::<PrincipalRef>("producer"),
+            required_nullable::<PrincipalRef>("receiver"),
         ])
+    }
+}
+
+/// A principal reference (`hv_contracts::identity::PrincipalRef`), as the
+/// Result card names its producer and its receiver.
+impl WireSchema for PrincipalRef {
+    fn schema() -> Value {
+        object(vec![
+            required::<PrincipalKind>("kind"),
+            required::<Id>("id"),
+            required::<Id>("org"),
+        ])
+    }
+}
+
+/// The kind of a principal (`hv_contracts::identity::PrincipalKind`), in
+/// its wire order.
+impl WireSchema for PrincipalKind {
+    fn schema() -> Value {
+        let names: Vec<Value> = PrincipalKind::ALL
+            .iter()
+            .map(|kind| Value::from(kind.as_str()))
+            .collect();
+        json!({ "type": "string", "enum": names })
     }
 }
 
