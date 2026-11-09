@@ -36,6 +36,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "HV-INST-01, the installer's: a document is walked as JSON for unresolved placeholders",
     ),
     (
+        "crates/hv-contracts/src/run_receipt/schema.rs",
+        "HV-06, the run receipt's: the `hypervibe.run-receipt/1` schema export builds JSON Schema documents",
+    ),
+    (
         "crates/hv-engine/src/config.rs",
         "SPEC-TOOLS section 10.2: the one typed read of a resolved setting",
     ),
