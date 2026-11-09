@@ -9,6 +9,10 @@
 //!
 //! * [`work`] submits, controls and reads one attempt (decision A21: one Work
 //!   port joins Reactor and node execution, registered in `hv-contracts`);
+//! * [`execution`] is the one executor port under Work (the one-bus design):
+//!   Work dispatches, controls and observes an attempt; the executor records
+//!   it durably before any effect and is idempotent by attempt id. Its types
+//!   are re-exported from [`work`];
 //! * [`inference`] starts one model call through Throttle and reads its
 //!   events, and reads the qualified model catalog through its one catalogue
 //!   read port (PRD RKT-TH-0: inference goes through Throttle only), with the
@@ -59,6 +63,7 @@
 pub mod capability;
 pub mod checkout;
 pub mod context;
+pub mod execution;
 pub mod identity;
 pub mod inference;
 pub mod instructions;

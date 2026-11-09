@@ -75,7 +75,8 @@ where
 }
 
 /// Define a [`WireEnum`] with its serde impls and its `Display` (the wire
-/// spelling). Its exported schema is listed in `rocket_app::schema`.
+/// spelling). A `rocket.app/1` enum's exported schema is listed in
+/// `rocket_app::schema`; the run receipt's in `run_receipt::schema`.
 macro_rules! wire_enum {
     (
         $(#[$meta:meta])*
