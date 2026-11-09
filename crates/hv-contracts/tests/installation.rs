@@ -184,7 +184,7 @@ fn an_executable_lists_each_signer_purpose_once() {
     let hyper = find(&|a| a.public_executable.as_deref() == Some("hyper"));
     assert_eq!(
         release.artifacts[hyper].signer_purposes,
-        [SigningPurpose::AttachRemote]
+        [SigningPurpose::AttachRemote, SigningPurpose::Usage]
     );
     let helper = find(&|a| a.helper.as_deref() == Some("throttle-rc"));
     assert_eq!(
@@ -209,7 +209,7 @@ fn an_executable_lists_each_signer_purpose_once() {
 
     let unknown = edit(
         &text,
-        r#"signer_purposes = ["attach-remote"]"#,
+        r#"signer_purposes = ["attach-remote", "usage"]"#,
         r#"signer_purposes = ["helper"]"#,
     );
     assert!(
