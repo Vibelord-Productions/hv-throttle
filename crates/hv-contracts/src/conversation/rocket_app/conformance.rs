@@ -44,6 +44,10 @@ wire_enum! {
         C8 = "C8",
         /// Input ownership and dispositions.
         C9 = "C9",
+        /// Result cards: verdict words, an undecided pass awaiting
+        /// acceptance, a not-checked verdict with its blocking reason, and
+        /// answers from another client.
+        C10 = "C10",
     }
 }
 
