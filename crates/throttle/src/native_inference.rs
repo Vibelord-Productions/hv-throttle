@@ -30,8 +30,9 @@
 //! part), `not_admitted` (reason `<code>: <detail>`) for a refused peer, a
 //! presented credential or an invalid request, `unreachable` for a request
 //! that is not on the socket's routes or a disabled route, and `capacity` for
-//! a pool with no capacity, which keeps the serve loop's `429` and
-//! `Retry-After`. The rows are [`REFUSALS`], registered in
+//! a pool with no capacity: status [`CAPACITY_STATUS`] (`503`, never `429`;
+//! coordinator ruling XC-01, THR-FR-31) with the serve loop's `Retry-After`.
+//! The classic edge keeps its `429`. The rows are [`REFUSALS`], registered in
 //! `refusal_taxonomy`.
 //!
 //! `GET /hv.inference/1/catalog` with `Accept: application/vnd.hypervibe.inference.v1+json`
@@ -141,8 +142,9 @@ const fn site(status: u16, code: &'static str) -> NativeRefusalRow {
 }
 
 /// Every refusal the native route emits, one status per code. The five
-/// `InferenceRefusal` rows come first; a pool with no capacity is not a row
-/// (it keeps the serve loop's own typed `429` as `InferenceError::Capacity`).
+/// `InferenceRefusal` rows come first; a pool with no capacity is not a row:
+/// Capacity is 503 on the native route, never 429 ([`capacity_response`]);
+/// the classic edge keeps its 429.
 pub const REFUSALS: &[NativeRefusalRow] = &[
     site(422, "reasoning_route_unavailable"),
     site(422, "reasoning_block_unavailable"),
@@ -287,9 +289,15 @@ pub fn accepts_v1(headers: &HeaderMap) -> bool {
         .any(|media| media.trim().eq_ignore_ascii_case(MEDIA_TYPE))
 }
 
-/// A pool with no capacity, keeping the serve loop's status and
-/// `Retry-After` (seconds) as the typed `InferenceError::Capacity`.
-pub fn capacity_response(status: StatusCode, headers: &HeaderMap, detail: &str) -> Response {
+/// The status of the native route's `InferenceError::Capacity`: `503`, never
+/// `429` (coordinator ruling XC-01, THR-FR-31). The classic `/v1/messages`
+/// edge keeps its typed `429`.
+pub const CAPACITY_STATUS: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+
+/// A pool with no capacity: [`CAPACITY_STATUS`] with the serve loop's
+/// `Retry-After` (seconds) and the port's typed `InferenceError::Capacity`
+/// body, whose `retry_after_ms` is that header in milliseconds.
+pub fn capacity_response(headers: &HeaderMap, detail: &str) -> Response {
     let retry_after_ms = headers
         .get(header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
@@ -303,7 +311,7 @@ pub fn capacity_response(status: StatusCode, headers: &HeaderMap, detail: &str) 
     };
     let body = serde_json::to_vec(&error).unwrap_or_default();
     let mut response = Response::new(Body::from(body));
-    *response.status_mut() = status;
+    *response.status_mut() = CAPACITY_STATUS;
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         axum::http::HeaderValue::from_static("application/json"),
@@ -1173,9 +1181,29 @@ mod tests {
         assert_eq!(off, InferenceError::Unreachable);
         let mut headers = HeaderMap::new();
         headers.insert(header::RETRY_AFTER, "7".parse().unwrap());
-        let capacity = capacity_response(StatusCode::BAD_GATEWAY, &headers, "5h window full");
-        assert_eq!(capacity.status(), StatusCode::BAD_GATEWAY);
+        let capacity = capacity_response(&headers, "5h window full");
+        assert_eq!(capacity_problems(&capacity), Vec::<String>::new());
         assert_eq!(capacity.headers()[header::RETRY_AFTER], "7");
+        // Twin: the classic edge's 429 is refused by the same check.
+        let mut classic = capacity_response(&headers, "5h window full");
+        *classic.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+        assert!(!capacity_problems(&classic).is_empty());
+    }
+
+    /// Why `response` is not the native route's capacity answer: `503`,
+    /// never `429`, with a `Retry-After` header.
+    fn capacity_problems(response: &Response) -> Vec<String> {
+        let mut problems = Vec::new();
+        if response.status() != StatusCode::SERVICE_UNAVAILABLE {
+            problems.push(format!("status {} is not 503", response.status()));
+        }
+        if response.status() == StatusCode::TOO_MANY_REQUESTS {
+            problems.push("a 429 on the native route".to_owned());
+        }
+        if !response.headers().contains_key(header::RETRY_AFTER) {
+            problems.push("no Retry-After".to_owned());
+        }
+        problems
     }
 
     #[test]

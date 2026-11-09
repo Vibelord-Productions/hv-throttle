@@ -22,7 +22,8 @@
 //! one byte over the port's
 //! `INFERENCE_REQUEST_MAX_BYTES` is refused `413 native_request_too_large`
 //! before any upstream byte and one at the bound is served; the route never
-//! answers on a TCP listener.
+//! answers on a TCP listener; a pool with no capacity answers `503`, never
+//! `429`, with its `Retry-After`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -349,6 +350,11 @@ impl Drop for Daemon {
 }
 
 async fn start_daemon() -> Daemon {
+    start_daemon_with(|_| {}).await
+}
+
+/// [`start_daemon`] with `tweak` applied to the daemon's configuration.
+async fn start_daemon_with(tweak: impl FnOnce(&mut Config)) -> Daemon {
     let scratch = tempfile::tempdir().unwrap();
     let paths = RuntimePaths::from_roots(
         &PRODUCTION_IDENTITY,
@@ -363,7 +369,11 @@ async fn start_daemon() -> Daemon {
     let shared: throttle::usage_fact::SharedUsageFactSink = sink.clone();
     let runtime = Arc::new(throttle::proxy::Runtime::new());
     let (app, _) = throttle::proxy::create_proxy_app_with_telemetry_and_tokens(
-        config(url),
+        {
+            let mut configured = config(url);
+            tweak(&mut configured);
+            configured
+        },
         state.clone(),
         None,
         None,
@@ -441,6 +451,8 @@ async fn catalog(socket: &Path) -> CatalogDocument {
 
 struct Reply {
     status: u16,
+    /// The response head, lowercased.
+    head: String,
     body: Vec<u8>,
 }
 
@@ -527,7 +539,7 @@ fn reply_of(raw: &[u8]) -> Reply {
     } else {
         rest.to_vec()
     };
-    Reply { status, body }
+    Reply { status, head, body }
 }
 
 fn decode_events(reply: &Reply) -> Vec<InferenceEvent> {
@@ -1337,6 +1349,101 @@ async fn after_the_head_a_failure_is_one_terminal_failed_line_and_never_a_second
         .count();
     assert_eq!(terminals, 1, "{events:?}");
     assert!(reply.body.ends_with(b"\n"));
+}
+
+/// Why `reply` is not the native route's capacity answer: `503` (never
+/// `429`; coordinator ruling XC-01, THR-FR-31), a `Retry-After` header, and
+/// the port's `Capacity` body carrying that header in milliseconds.
+fn capacity_problems(reply: &Reply) -> Vec<String> {
+    let mut problems = Vec::new();
+    if reply.status != 503 {
+        problems.push(format!("status {} is not 503", reply.status));
+    }
+    let retry_after = reply
+        .head
+        .lines()
+        .find_map(|line| line.strip_prefix("retry-after:"))
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    if retry_after.is_none() {
+        problems.push("no Retry-After".to_owned());
+    }
+    match serde_json::from_slice::<InferenceError>(&reply.body) {
+        Ok(InferenceError::Capacity { retry_after_ms, .. }) => {
+            if retry_after_ms != retry_after.map(|seconds| seconds * 1000) {
+                problems.push(format!(
+                    "retry_after_ms {retry_after_ms:?} is not the header's {retry_after:?} s"
+                ));
+            }
+        }
+        other => problems.push(format!("not a Capacity body: {other:?}")),
+    }
+    problems
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pool_capacity_refusal_on_the_native_socket_answers_503_never_429() {
+    // One admission ticket in the whole pool.
+    let daemon = start_daemon_with(|config| {
+        let traffic = &mut config.pools.claude.traffic_control;
+        traffic.max_in_flight = 1;
+        traffic.max_in_flight_per_trace = 1;
+        traffic.queue_capacity = 0;
+    })
+    .await;
+    let calls_before = daemon.upstream.len();
+    // The first call takes it, and the provider holds that call.
+    let held = encode(&request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, HOLD_BEFORE_HEAD)],
+        None,
+    ));
+    let mut holder = tokio::net::UnixStream::connect(&daemon.socket)
+        .await
+        .unwrap();
+    let head = format!(
+        "POST /hv.inference/1/infer HTTP/1.1\r\nhost: hv-inferenced\r\ncontent-type: {MEDIA_TYPE}\r\naccept: {MEDIA_TYPE}\r\ncontent-length: {}\r\n\r\n",
+        held.len()
+    );
+    holder.write_all(head.as_bytes()).await.unwrap();
+    holder.write_all(&held).await.unwrap();
+    wait_until("the provider to hold the first call", || {
+        daemon.upstream.len() == calls_before + 1
+    })
+    .await;
+
+    // The next call finds the pool full: the serve loop's typed capacity
+    // refusal, answered on the native socket as 503 with its Retry-After.
+    let reply = infer(
+        &daemon.socket,
+        &encode(&request(
+            daemon.revision,
+            sonnet(),
+            vec![text(PromptRole::User, "list files")],
+            None,
+        )),
+    )
+    .await;
+    assert_eq!(
+        capacity_problems(&reply),
+        Vec::<String>::new(),
+        "{} {}",
+        reply.head,
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert_eq!(
+        daemon.upstream.len(),
+        calls_before + 1,
+        "the refused call reached no provider"
+    );
+    // Twin: the same answer with the classic edge's 429 is refused here.
+    let classic = Reply {
+        status: 429,
+        head: reply.head.replacen(" 503 ", " 429 ", 1),
+        body: reply.body.clone(),
+    };
+    assert!(!capacity_problems(&classic).is_empty());
+    drop(holder);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

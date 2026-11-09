@@ -1433,8 +1433,8 @@ mod tests {
     // rows, each `(status, code, file)`, one status per code. Every native
     // emission takes its status from `native_inference::REFUSALS` (the
     // `NativeRefusal::site` lookup), so this root registry pins the table. A
-    // pool with no capacity is never a row: it keeps the serve loop's own
-    // typed 429 as the port's `Capacity` start error.
+    // pool with no capacity is never a row: Capacity is 503 on the native
+    // route, never 429; the classic edge keeps its 429.
     // ------------------------------------------------------------------
 
     /// Every native-route refusal `(status, code, file)`, exactly once.

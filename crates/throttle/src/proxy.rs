@@ -21373,10 +21373,11 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     head.disarm();
     let status = response.status();
     // The serve loop's own typed capacity refusal (or the provider's 429),
-    // carried as the port's `Capacity` start error with its Retry-After.
+    // carried as the port's `Capacity` start error with its Retry-After:
+    // Capacity is 503 on the native route, never 429; the classic edge keeps
+    // its 429.
     if status == StatusCode::TOO_MANY_REQUESTS {
         return native::capacity_response(
-            status,
             response.headers(),
             "the pool has no capacity for this call now",
         );
