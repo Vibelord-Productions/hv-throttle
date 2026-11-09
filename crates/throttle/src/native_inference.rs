@@ -1581,7 +1581,14 @@ mod tests {
             serde_json::json!(defaults.allowed_peer_uids)
         );
         let integer = |key: &str| match &descriptor(key).value_type {
-            hv_contracts::settings::ValueType::Integer { min, max } => (*min, *max),
+            // Static ranges only: none of Throttle's keys declares a cross-key
+            // bound (settings model v3), so a bound here fails the pin.
+            hv_contracts::settings::ValueType::Integer {
+                min,
+                max,
+                lower_from: None,
+                upper_from: None,
+            } => (*min, *max),
             other => panic!("{key} is {other:?}"),
         };
         let widen =
