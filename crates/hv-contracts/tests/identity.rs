@@ -299,3 +299,45 @@ mod team_ref {
         assert_eq!(team().to_string(), "team:team-7@org-1");
     }
 }
+
+mod membership_role {
+    use std::str::FromStr;
+
+    use hv_contracts::identity::{MembershipRole, UnknownRole};
+
+    #[test]
+    fn the_closed_order_is_member_admin_owner() {
+        let roles = [
+            MembershipRole::Member,
+            MembershipRole::Admin,
+            MembershipRole::Owner,
+        ];
+        let mut sorted = [
+            MembershipRole::Owner,
+            MembershipRole::Member,
+            MembershipRole::Admin,
+        ];
+        sorted.sort();
+        assert_eq!(sorted, roles);
+        for (role, spelling) in roles.into_iter().zip(["member", "admin", "owner"]) {
+            assert_eq!(role.to_string(), spelling);
+            assert_eq!(MembershipRole::parse(spelling), Ok(role));
+            assert_eq!(MembershipRole::from_str(spelling), Ok(role));
+        }
+    }
+
+    #[test]
+    fn an_unknown_spelling_is_a_typed_refusal() {
+        for refused in ["", "Member", "ADMIN", "owner ", "superuser", "admins"] {
+            assert_eq!(
+                MembershipRole::parse(refused),
+                Err(UnknownRole(refused.to_owned())),
+                "{refused:?} parsed"
+            );
+        }
+        assert_eq!(
+            UnknownRole("superuser".to_owned()).to_string(),
+            "\"superuser\" is not an organization role: member, admin or owner"
+        );
+    }
+}

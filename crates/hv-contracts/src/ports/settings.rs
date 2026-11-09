@@ -37,10 +37,12 @@
 //!
 //! The expected revision is the layer's, which
 //! [`SettingsWritePort::revision`] reads; it is not the read port's chain
-//! revision. As the one writer does, a write based on an older revision is
-//! rebased field by field where each key's edit merge allows it
-//! ([`SettingsWritten::rebased`]), and refused
-//! [`SettingsWriteRefusal::StaleRevision`] otherwise. A retry of the same
+//! revision. A write based on an older revision is rebased only where that
+//! layer's merge rule allows it ([`SettingsWritten::rebased`]), and some
+//! layers allow none: the profile layers the in-process writer holds rebase
+//! field by field under each key's edit merge, while the team layer (S3) is
+//! a strict compare-and-set. Anything not rebased is refused
+//! [`SettingsWriteRefusal::StaleRevision`]. A retry of the same
 //! operation id with the same values answers the first revision
 //! ([`SettingsWritten::replayed`]); the same id with other values is
 //! [`SettingsWriteRefusal::OperationConflict`].
@@ -176,7 +178,8 @@ pub struct SettingsWritten {
     /// True when this was a retry, answered with its first revision.
     pub replayed: bool,
     /// True when the expected revision was older than the layer's and the
-    /// write was rebased onto it.
+    /// layer's merge rule rebased the write onto it. A strict
+    /// compare-and-set layer, such as the team layer, never sets it.
     pub rebased: bool,
 }
 
@@ -279,6 +282,17 @@ pub trait SettingsWritePort {
 
     /// Set every entry of `write` in its layer, all or nothing, and answer
     /// the layer's new revision.
+    ///
+    /// # Rebase
+    ///
+    /// When `expected_revision` is older than the layer's, the write is
+    /// rebased only where that layer's merge rule allows it, and some
+    /// layers allow none. A profile layer of the in-process writer rebases
+    /// field by field under each key's edit merge; the team layer (S3) is a
+    /// strict compare-and-set and refuses any older revision
+    /// [`SettingsWriteRefusal::StaleRevision`]. A caller never assumes a
+    /// rebase: it reads [`SettingsWritten::rebased`], and on a refusal it
+    /// reads the layer again.
     ///
     /// # Errors
     ///
