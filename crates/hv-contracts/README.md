@@ -7,7 +7,7 @@ arithmetic over supplied rates (`money`), the usage observation types and
 the physical-account keys they name (`usage`, `account_identity`), the
 refusal codes and document (`refusal`), the admitted-attempt carrier header
 (`attempt`), the run receipt and its pure join (`run_receipt`), the
-installation contracts (`installation`), bounded wire
+installation contracts and the version report every root prints (`installation`, `installation::version`), bounded wire
 values (`ident`), model references and contract enums (`model`), the
 evaluation contracts for one candidate (`eval`: `EvalCase`, `EvalRun` and
 `Verdict`, with pure checks that refuse a mismatched source revision, a
@@ -83,7 +83,12 @@ exemptions.
 
 The drift tests compare serde field and variant names with
 `tests/fixtures/rocket-contract-values.json`, a verbatim copy of the Rocket!
-settings registry's contract values at bw-tools `3f5742997d`.
+settings registry's contract values at bw-tools `3f5742997d`. They read it,
+and `tests/fixtures/settings-registry.contract.json`, through
+`tests/contract_values`, which applies the amendments overlay
+(`tests/contract_values/amendments.json`): the words carried ahead of the
+registry, each with its authority and ticket. The pinned copies stay
+verbatim, and a test checks that neither holds an overlay word.
 
 ## The `conv-rocket-app` feature
 

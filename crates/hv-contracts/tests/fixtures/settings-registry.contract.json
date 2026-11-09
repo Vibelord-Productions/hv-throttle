@@ -1,5 +1,5 @@
 {
-  "source": "bwllaming/bw-tools 3f5742997d, docs/contracts/rocket/settings-registry.json, contract.values: the contract values rocket.app/1 spells, copied unchanged. A registry change is a deliberate change of this file. Changed ahead of the bw-tools registry: exec.exit_reasons gains inference_refused (Rocket! inference controls sketch, revision 4, 8 November 2026; BEY-7522).",
+  "source": "bwllaming/bw-tools 3f5742997d, docs/contracts/rocket/settings-registry.json, contract.values: the contract values rocket.app/1 spells, copied unchanged. A registry change is a deliberate change of this file.",
   "values": {
     "request_class": {
       "owner": "rocket",
@@ -64,7 +64,6 @@
         "throttle_unreachable",
         "binding_refused",
         "pool_refused",
-        "inference_refused",
         "client_not_admitted",
         "composition_refused",
         "pinned_route_unavailable",
