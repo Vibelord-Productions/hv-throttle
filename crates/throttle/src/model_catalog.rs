@@ -2082,7 +2082,7 @@ mod tests {
             .filter(|path| {
                 let source = std::fs::read_to_string(path).unwrap();
                 let relative = path
-                    .strip_prefix(&src)
+                    .strip_prefix(src.as_path())
                     .ok()
                     .and_then(|relative| relative.to_str())
                     .unwrap_or_default()

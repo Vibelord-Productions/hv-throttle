@@ -1384,7 +1384,7 @@ fn every_new_document_fits_its_bound_at_its_worst() {
 fn the_event_line_bound_is_the_one_bus_codec_line_cap() {
     // One MiB, newline included; the request frame is the larger bound.
     assert_eq!(INFERENCE_EVENT_LINE_MAX_BYTES, 1_048_576);
-    assert!(INFERENCE_EVENT_LINE_MAX_BYTES < INFERENCE_REQUEST_MAX_BYTES);
+    const { assert!(INFERENCE_EVENT_LINE_MAX_BYTES < INFERENCE_REQUEST_MAX_BYTES) };
 }
 
 #[test]
