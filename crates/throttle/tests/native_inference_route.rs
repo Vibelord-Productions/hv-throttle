@@ -1210,7 +1210,8 @@ async fn the_request_frame_bound_is_the_ports_and_is_judged_before_dispatch() {
     assert_eq!(daemon.upstream.len(), calls_before + 1);
 }
 
-/// A tool's descriptor schema reaches the provider as written (BEY-7457); a tool
+/// A tool's descriptor schema reaches the provider with every member and
+/// value kept (BEY-7457), member order and number text normalized; a tool
 /// without one takes any object; schema text that is not a JSON object is
 /// refused `400 native_request_invalid`, naming the tool, before any
 /// upstream byte.
