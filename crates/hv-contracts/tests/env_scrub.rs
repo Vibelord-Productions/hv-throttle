@@ -166,12 +166,14 @@ fn the_pinned_registry_does_not_carry_the_proposal_yet() {
     // When a re-pinned copy carries the key, this goes red: compare the
     // registry's words with TOOLS_ENV_SCRUB_KEYS then, and retire the
     // proposal note instead of keeping two lists.
-    let pinned = contract_values::pinned_values();
+    // The amended copies are supersets of the verbatim ones, so neither the
+    // registry nor this repository's amendments overlay carries the key.
+    let values = contract_values::values();
     assert!(
-        pinned.get(SCRUB_KEYS_KEY).is_none(),
+        values.get(SCRUB_KEYS_KEY).is_none(),
         "the registry now carries {SCRUB_KEYS_KEY}"
     );
-    let registry = contract_values::pinned_registry();
+    let registry = contract_values::registry();
     assert!(
         !contract_values::all_keys(&registry).contains(SCRUB_KEYS_KEY),
         "the registry copy now carries {SCRUB_KEYS_KEY}"
