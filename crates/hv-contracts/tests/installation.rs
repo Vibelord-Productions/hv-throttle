@@ -3,15 +3,19 @@
 
 use hv_contracts::installation::{
     ActivationReceipt, Bootstrap, Change, ChangeKind, ContractError, DoctorReport, DoctorState,
-    Document, InstallationPolicy, LocalInstallation, NodeBootstrap, ReleaseSet, SetupOutcome,
-    SetupResult, TrustPolicy, UNRESOLVED,
+    Document, InstallationPolicy, LocalInstallation, NodeBootstrap, Publication, ReleaseSet,
+    ReleaseSigning, SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED,
 };
 use serde::de::DeserializeOwned;
 
 fn example(name: &str) -> String {
+    example_file(&format!("{name}.toml.example"))
+}
+
+fn example_file(file: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/operations/examples")
-        .join(format!("{name}.toml.example"));
+        .join(file);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
@@ -160,6 +164,111 @@ fn a_release_set_names_artifacts_once() {
     let mut empty: ReleaseSet = parse(&text);
     empty.artifacts.clear();
     assert!(invalid(empty.check()).contains("no artifact"));
+}
+
+/// The internal (unsigned) release-set example with its build-time values
+/// filled in, as the packaging recipe writes them.
+fn internal_release_set() -> (String, ReleaseSet) {
+    let mut text = example_file("release-set-internal.json.example");
+    for (marker, value) in [
+        ("UNRESOLVED_REVISION_PREFIX", "277102c85fba"),
+        (
+            "UNRESOLVED_SOURCE_REVISION",
+            "277102c85fbaaeeedbf33c6eb109d43b5db89c8d",
+        ),
+        ("UNRESOLVED_JOB_ID", "hv-reactor-j13-1"),
+        ("UNRESOLVED_DIGEST_PREFIX", "4f4b14680547"),
+        (
+            "UNRESOLVED_ARTIFACT_DIGEST",
+            "4f4b146805470000000000000000000000000000000000000000000000000000",
+        ),
+        ("UNRESOLVED_GLIBC", "2.34"),
+        ("UNRESOLVED_NEEDED", "libc.so.6,libgcc_s.so.1"),
+    ] {
+        assert!(
+            text.contains(marker),
+            "the example no longer holds {marker}"
+        );
+        text = text.replace(marker, value);
+    }
+    let set = serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse: {e}"));
+    (text, set)
+}
+
+#[test]
+fn the_internal_example_is_not_a_release_until_its_build_fills_it() {
+    let open: ReleaseSet =
+        serde_json::from_str(&example_file("release-set-internal.json.example")).expect("parse");
+    open.check().expect("structure");
+    assert!(open.signing.is_unsigned());
+    assert!(matches!(
+        open.check_unsigned(),
+        Err(ContractError::Unresolved { .. })
+    ));
+    let (_, built) = internal_release_set();
+    built
+        .check_unsigned()
+        .expect("a built internal release set");
+    assert_eq!(built.signing, ReleaseSigning::unsigned());
+    assert!(built.publication.is_none());
+}
+
+#[test]
+fn an_unsigned_release_set_says_so_everywhere_and_carries_no_signature() {
+    let (text, set) = internal_release_set();
+    assert_eq!(UNSIGNED, "none", "the wire spelling of unsigned");
+    assert!(text.contains("\"format\": \"none\""), "{text}");
+    let mut partial = set.clone();
+    partial.signing.format = "minisign".into();
+    assert!(invalid(partial.check()).contains("every signing field"));
+    let mut enveloped = set.clone();
+    enveloped.publication = Some(Publication {
+        payload_digest: "sha256:00".into(),
+        signature: "AAAA".into(),
+    });
+    assert!(invalid(enveloped.check()).contains("no publication envelope"));
+    // A signed set takes the signature route, never the unsigned one.
+    let signed: ReleaseSet = parse(&resolve_all(&example("release-set")));
+    signed.check_resolved().expect("a resolved signed set");
+    assert!(!signed.signing.is_unsigned());
+    assert!(invalid(signed.check_unsigned()).contains("trust policy"));
+}
+
+#[test]
+fn an_unsigned_release_set_pins_sha256_digests_and_full_commits() {
+    let (_, set) = internal_release_set();
+    let hex = "4f4b146805470000000000000000000000000000000000000000000000000000";
+    for digest in [
+        "sha256:4f4b14680547".to_owned(),
+        hex.to_owned(),
+        format!("sha512:{hex}"),
+        format!("sha256:{}", hex.to_uppercase()),
+        format!("sha256:{hex}0"),
+    ] {
+        let mut bad = set.clone();
+        bad.artifacts[0].digest = digest.clone();
+        assert!(
+            invalid(bad.check_unsigned()).contains("64 lowercase hex"),
+            "{digest}"
+        );
+    }
+    for revision in [
+        "277102c8",
+        "HEAD",
+        "277102C85FBAAEEEDBF33C6EB109D43B5DB89C8D",
+    ] {
+        let mut bad = set.clone();
+        bad.artifacts[0].source_revision = revision.into();
+        assert!(
+            invalid(bad.check_unsigned()).contains("full Git commit"),
+            "{revision}"
+        );
+    }
+    let mut sha256_repo = set.clone();
+    sha256_repo.artifacts[0].source_revision = hex.into();
+    sha256_repo
+        .check_unsigned()
+        .expect("a SHA-256 repository's commit id");
 }
 
 #[test]
@@ -403,13 +512,117 @@ fn setup_exit_codes_and_what_changed() {
     let refused = outcome(SetupResult::Refused, vec![]);
     assert_eq!(refused.exit_code(), 3);
     assert!(refused.nothing_changed());
-    let partial = outcome(SetupResult::Refused, config);
+    let partial = outcome(SetupResult::Refused, config.clone());
     assert_eq!(
         partial.exit_code(),
-        5,
+        7,
         "a refusal after a recorded change is not 'nothing changed'"
     );
     assert!(!partial.nothing_changed());
     assert_eq!(outcome(SetupResult::Unknown, vec![]).exit_code(), 4);
     assert_eq!(outcome(SetupResult::NeedsDecision, vec![]).exit_code(), 5);
+    assert_eq!(outcome(SetupResult::NotReady, vec![]).exit_code(), 6);
+}
+
+/// Decision A32's seven exits, one per ending, and the constants that name
+/// them.
+#[test]
+fn every_a32_exit_has_exactly_one_ending() {
+    let outcome = |result, changes: Vec<Change>| SetupOutcome {
+        result,
+        operation_id: "operation:setup-1".into(),
+        changes,
+    };
+    let staged = || {
+        vec![Change {
+            kind: ChangeKind::ArtifactsStaged,
+            target: "~/.hyper/versions/r1".into(),
+        }]
+    };
+    let endings = [
+        (
+            outcome(SetupResult::Ready, vec![]),
+            SetupOutcome::EXIT_READY,
+            0,
+        ),
+        (
+            outcome(SetupResult::Usage, vec![]),
+            SetupOutcome::EXIT_USAGE,
+            2,
+        ),
+        (
+            outcome(SetupResult::Refused, vec![]),
+            SetupOutcome::EXIT_REFUSED_UNCHANGED,
+            3,
+        ),
+        (
+            outcome(SetupResult::Unknown, staged()),
+            SetupOutcome::EXIT_UNKNOWN,
+            4,
+        ),
+        (
+            outcome(SetupResult::NeedsDecision, staged()),
+            SetupOutcome::EXIT_NEEDS_DECISION,
+            5,
+        ),
+        (
+            outcome(SetupResult::NotReady, staged()),
+            SetupOutcome::EXIT_NOT_READY,
+            6,
+        ),
+        (
+            outcome(SetupResult::Refused, staged()),
+            SetupOutcome::EXIT_REFUSED_CHANGED,
+            7,
+        ),
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    for (ending, constant, code) in &endings {
+        assert_eq!(constant, code, "{ending:?}");
+        assert_eq!(ending.exit_code(), *code, "{ending:?}");
+        assert!(seen.insert(*code), "exit {code} has two endings");
+    }
+    assert_eq!(seen.len(), 7);
+}
+
+#[test]
+fn a_refusal_after_any_change_is_never_3_or_5() {
+    for kind in [
+        ChangeKind::ConfigWritten,
+        ChangeKind::ArtifactsStaged,
+        ChangeKind::ActivationSwitched,
+        ChangeKind::MigrationApplied,
+        ChangeKind::ServiceRegistered,
+    ] {
+        let refused = SetupOutcome {
+            result: SetupResult::Refused,
+            operation_id: "operation:setup-1".into(),
+            changes: vec![Change {
+                kind,
+                target: "~/.hyper".into(),
+            }],
+        };
+        let code = refused.exit_code();
+        assert_eq!(code, SetupOutcome::EXIT_REFUSED_CHANGED, "{kind:?}");
+        assert_ne!(code, SetupOutcome::EXIT_REFUSED_UNCHANGED);
+        assert_ne!(code, SetupOutcome::EXIT_NEEDS_DECISION);
+    }
+}
+
+#[test]
+fn not_ready_is_a_kebab_case_word_on_the_wire() {
+    let outcome = SetupOutcome {
+        result: SetupResult::NotReady,
+        operation_id: "operation:setup-1".into(),
+        changes: vec![],
+    };
+    let text = serde_json::to_string(&outcome).expect("encode");
+    assert!(text.contains(r#""result":"not-ready""#), "{text}");
+    let back: SetupOutcome = serde_json::from_str(&text).expect("decode");
+    assert_eq!(back, outcome);
+    let refused: SetupOutcome = serde_json::from_str(
+        r#"{"result":"refused","operation_id":"op","changes":[{"kind":"config-written","target":"x"}]}"#,
+    )
+    .expect("decode");
+    assert_eq!(refused.exit_code(), 7);
 }
