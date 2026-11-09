@@ -20,20 +20,6 @@
                 {
                   "additionalProperties": false,
                   "properties": {
-                    "attempt": {
-                      "oneOf": [
-                        {
-                          "maxLength": 128,
-                          "minLength": 1,
-                          "type": "string",
-                          "x-lanes-alphabet": "token",
-                          "x-lanes-max-bytes": 128
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ]
-                    },
                     "cost": {
                       "oneOf": [
                         {
@@ -84,6 +70,7 @@
                             "reason": {
                               "enum": [
                                 "no_usage_fact",
+                                "pending_fact",
                                 "not_priced",
                                 "no_job_receipt",
                                 "not_rated",
@@ -103,14 +90,11 @@
                         }
                       ]
                     },
-                    "fact": {
+                    "fact_seq": {
                       "oneOf": [
                         {
-                          "maxLength": 128,
-                          "minLength": 1,
-                          "type": "string",
-                          "x-lanes-alphabet": "token",
-                          "x-lanes-max-bytes": 128
+                          "minimum": 0,
+                          "type": "integer"
                         },
                         {
                           "type": "null"
@@ -128,6 +112,20 @@
                           "type": "string",
                           "x-lanes-alphabet": "token",
                           "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "operation_id": {
+                      "oneOf": [
+                        {
+                          "maxLength": 36,
+                          "minLength": 36,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 36
                         },
                         {
                           "type": "null"
@@ -153,6 +151,37 @@
                             "webfetch",
                             "probe",
                             "profile"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "request_id": {
+                      "oneOf": [
+                        {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 128
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sent": {
+                      "oneOf": [
+                        {
+                          "enum": [
+                            "in_flight",
+                            "completed",
+                            "failed",
+                            "interrupted",
+                            "refused"
                           ],
                           "type": "string"
                         },
@@ -232,8 +261,10 @@
                   },
                   "required": [
                     "kind",
-                    "fact",
-                    "attempt",
+                    "operation_id",
+                    "request_id",
+                    "fact_seq",
+                    "sent",
                     "request_class",
                     "model",
                     "tokens",
@@ -294,6 +325,7 @@
                             "reason": {
                               "enum": [
                                 "no_usage_fact",
+                                "pending_fact",
                                 "not_priced",
                                 "no_job_receipt",
                                 "not_rated",
@@ -548,6 +580,17 @@
             "x-lanes-alphabet": "token",
             "x-lanes-max-bytes": 36
           },
+          "operations": {
+            "items": {
+              "maxLength": 36,
+              "minLength": 36,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 36
+            },
+            "maxItems": 4096,
+            "type": "array"
+          },
           "state": {
             "enum": [
               "queued",
@@ -619,6 +662,7 @@
           "operation_id",
           "number",
           "state",
+          "operations",
           "lines",
           "totals"
         ],
@@ -803,26 +847,16 @@
         }
       ]
     },
+    "facts_through": {
+      "minimum": 0,
+      "type": "integer"
+    },
     "orphans": {
       "items": {
         "oneOf": [
           {
             "additionalProperties": false,
             "properties": {
-              "attempt": {
-                "oneOf": [
-                  {
-                    "maxLength": 128,
-                    "minLength": 1,
-                    "type": "string",
-                    "x-lanes-alphabet": "token",
-                    "x-lanes-max-bytes": 128
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
               "cost": {
                 "oneOf": [
                   {
@@ -873,6 +907,7 @@
                       "reason": {
                         "enum": [
                           "no_usage_fact",
+                          "pending_fact",
                           "not_priced",
                           "no_job_receipt",
                           "not_rated",
@@ -892,14 +927,11 @@
                   }
                 ]
               },
-              "fact": {
+              "fact_seq": {
                 "oneOf": [
                   {
-                    "maxLength": 128,
-                    "minLength": 1,
-                    "type": "string",
-                    "x-lanes-alphabet": "token",
-                    "x-lanes-max-bytes": 128
+                    "minimum": 0,
+                    "type": "integer"
                   },
                   {
                     "type": "null"
@@ -917,6 +949,20 @@
                     "type": "string",
                     "x-lanes-alphabet": "token",
                     "x-lanes-max-bytes": 64
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "operation_id": {
+                "oneOf": [
+                  {
+                    "maxLength": 36,
+                    "minLength": 36,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 36
                   },
                   {
                     "type": "null"
@@ -942,6 +988,37 @@
                       "webfetch",
                       "probe",
                       "profile"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "request_id": {
+                "oneOf": [
+                  {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string",
+                    "x-lanes-alphabet": "token",
+                    "x-lanes-max-bytes": 128
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "sent": {
+                "oneOf": [
+                  {
+                    "enum": [
+                      "in_flight",
+                      "completed",
+                      "failed",
+                      "interrupted",
+                      "refused"
                     ],
                     "type": "string"
                   },
@@ -1021,8 +1098,10 @@
             },
             "required": [
               "kind",
-              "fact",
-              "attempt",
+              "operation_id",
+              "request_id",
+              "fact_seq",
+              "sent",
               "request_class",
               "model",
               "tokens",
@@ -1083,6 +1162,7 @@
                       "reason": {
                         "enum": [
                           "no_usage_fact",
+                          "pending_fact",
                           "not_priced",
                           "no_job_receipt",
                           "not_rated",
@@ -1453,6 +1533,7 @@
     "verdict",
     "unverified_reason",
     "disposition",
+    "facts_through",
     "attempts",
     "orphans",
     "totals"

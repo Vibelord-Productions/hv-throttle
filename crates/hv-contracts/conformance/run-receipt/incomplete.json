@@ -10,17 +10,24 @@
   "verdict": null,
   "unverified_reason": "no_candidate",
   "disposition": null,
+  "facts_through": 40,
   "attempts": [
     {
       "attempt": "att-1",
       "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000001",
       "number": 1,
       "state": "failed",
+      "operations": [
+        "018f6b1e-7c3a-7d4e-9f00-00000000100b",
+        "018f6b1e-7c3a-7d4e-9f00-00000000100c"
+      ],
       "lines": [
         {
           "kind": "inference",
-          "fact": "req-0011",
-          "attempt": "att-1",
+          "operation_id": "018f6b1e-7c3a-7d4e-9f00-00000000100b",
+          "request_id": "req-0011",
+          "fact_seq": 11,
+          "sent": null,
           "request_class": "main",
           "model": "fable-5.1",
           "tokens": {
@@ -37,8 +44,10 @@
         },
         {
           "kind": "inference",
-          "fact": "req-0012",
-          "attempt": "att-1",
+          "operation_id": "018f6b1e-7c3a-7d4e-9f00-00000000100c",
+          "request_id": "req-0012",
+          "fact_seq": 12,
+          "sent": null,
           "request_class": "main",
           "model": null,
           "tokens": {
@@ -93,11 +102,14 @@
       "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000002",
       "number": 2,
       "state": "completed",
+      "operations": [],
       "lines": [
         {
           "kind": "inference",
-          "fact": null,
-          "attempt": "att-2",
+          "operation_id": null,
+          "request_id": null,
+          "fact_seq": null,
+          "sent": null,
           "request_class": null,
           "model": null,
           "tokens": {
@@ -161,11 +173,18 @@
       "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000003",
       "number": 3,
       "state": "running",
+      "operations": [
+        "018f6b1e-7c3a-7d4e-9f00-00000000101f",
+        "018f6b1e-7c3a-7d4e-9f00-000000001020",
+        "018f6b1e-7c3a-7d4e-9f00-000000001021"
+      ],
       "lines": [
         {
           "kind": "inference",
-          "fact": "req-0031",
-          "attempt": "att-3",
+          "operation_id": "018f6b1e-7c3a-7d4e-9f00-00000000101f",
+          "request_id": "req-0031",
+          "fact_seq": 31,
+          "sent": null,
           "request_class": "main",
           "model": "fable-5.1",
           "tokens": {
@@ -179,6 +198,46 @@
             "state": "estimated",
             "micros": 20500,
             "basis": "list_price"
+          }
+        },
+        {
+          "kind": "inference",
+          "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000001020",
+          "request_id": "req-0032",
+          "fact_seq": null,
+          "sent": "completed",
+          "request_class": null,
+          "model": null,
+          "tokens": {
+            "input_tokens": null,
+            "output_tokens": null,
+            "cache_read_tokens": null,
+            "cache_write_tokens": null,
+            "reasoning_tokens": null
+          },
+          "cost": {
+            "state": "unknown",
+            "reason": "pending_fact"
+          }
+        },
+        {
+          "kind": "inference",
+          "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000001021",
+          "request_id": null,
+          "fact_seq": null,
+          "sent": null,
+          "request_class": null,
+          "model": null,
+          "tokens": {
+            "input_tokens": null,
+            "output_tokens": null,
+            "cache_read_tokens": null,
+            "cache_write_tokens": null,
+            "reasoning_tokens": null
+          },
+          "cost": {
+            "state": "unknown",
+            "reason": "no_usage_fact"
           }
         },
         {
@@ -204,7 +263,7 @@
         "settled_lines": 0,
         "estimated_micros": 20500,
         "estimated_lines": 1,
-        "unknown_lines": 1,
+        "unknown_lines": 3,
         "complete": false
       }
     }
@@ -212,8 +271,10 @@
   "orphans": [
     {
       "kind": "inference",
-      "fact": "req-0001",
-      "attempt": null,
+      "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000001001",
+      "request_id": "req-0001",
+      "fact_seq": 1,
+      "sent": null,
       "request_class": "workflow",
       "model": "fable-5.1",
       "tokens": {
@@ -234,7 +295,7 @@
     "settled_lines": 2,
     "estimated_micros": 27700,
     "estimated_lines": 2,
-    "unknown_lines": 5,
+    "unknown_lines": 7,
     "complete": false
   }
 }
