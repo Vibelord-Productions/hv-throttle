@@ -416,20 +416,15 @@ impl fmt::Display for JobState {
 /// A key that may be absent, present as `null`, or present with a value.
 /// Used with `#[serde(default, skip_serializing_if = "Field::is_absent")]`,
 /// it round-trips all three spellings of an additive key.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Field<T> {
     /// The key is absent.
+    #[default]
     Absent,
     /// The key is present and `null`.
     Null,
     /// The key is present with a value.
     Value(T),
-}
-
-impl<T> Default for Field<T> {
-    fn default() -> Self {
-        Field::Absent
-    }
 }
 
 impl<T> Field<T> {
