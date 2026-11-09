@@ -20,7 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use hv_contracts::ident::is_token_byte;
-use hv_contracts::run_receipt::{RunReceipt, assemble, decode, schema};
+use hv_contracts::run_receipt::{RunReceipt, decode, schema};
 use run_receipt_fixtures::{complete_run, incomplete_run, rejected_run};
 use serde_json::{Value, json};
 
@@ -52,8 +52,8 @@ fn goldens() -> BTreeMap<String, (RunReceipt, String)> {
         ("rejected.json", rejected_run()),
     ]
     .into_iter()
-    .map(|(name, (run, usage, jobs))| {
-        let receipt = assemble(run, usage, jobs).expect("the fixture assembles");
+    .map(|(name, records)| {
+        let receipt = records.assemble().expect("the fixture assembles");
         let text = golden(&receipt);
         (name.to_owned(), (receipt, text))
     })
@@ -417,7 +417,7 @@ type Sabotage = (&'static str, &'static str, fn(&mut Value));
 fn the_validator_refuses_what_the_decoder_refuses() {
     let schema = schema::document();
     let goldens = goldens();
-    let edits: [Sabotage; 7] = [
+    let edits: [Sabotage; 9] = [
         ("incomplete.json", "an amount on an unknown line", |v| {
             v["attempts"][1]["lines"][0]["cost"]["micros"] = json!(0);
         }),
@@ -432,6 +432,16 @@ fn the_validator_refuses_what_the_decoder_refuses() {
         }),
         ("incomplete.json", "an unknown member", |v| {
             v["totals"]["total_micros"] = json!(0);
+        }),
+        (
+            "incomplete.json",
+            "a sent outcome outside the vocabulary",
+            |v| {
+                v["attempts"][2]["lines"][1]["sent"] = json!("lost");
+            },
+        ),
+        ("incomplete.json", "a negative watermark", |v| {
+            v["facts_through"] = json!(-1);
         }),
         ("rejected.json", "an unknown rejection category", |v| {
             v["disposition"]["reason"] = json!("too_slow");

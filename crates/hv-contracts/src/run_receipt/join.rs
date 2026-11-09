@@ -2,19 +2,25 @@
 //! store and Reactor's job receipts in; one [`RunReceipt`] or a typed
 //! [`ReceiptError`] out.
 //!
-//! The join keys are identities the owners already issue. A usage fact joins
-//! the attempt it names: the Work attempt id that the attempt carrier header
-//! carried when Throttle admitted the dispatch. A job receipt joins the
-//! attempt whose Work record names its job id. Records are sorted before
-//! they are joined, so the receipt and any error do not depend on the order
-//! the stores returned them in.
+//! The join keys are identities the owners already issue (throttle-runtime's
+//! team spec, `docs/implementation/inference/team-prs-5-8.md` section 4, and
+//! the coordinator's ruling on it). A usage fact joins its request on
+//! `operation_id` (`InferenceRequest.operation_id`, stable across retries),
+//! refined by `request_id` (`InferenceOutcome.request_id`) once the outcome
+//! echoed it. Facts group to attempts because Work's record lists each
+//! attempt's operation ids. What was sent comes from hv-inferenced's client
+//! journal on the commissioning machine. A job receipt joins the attempt
+//! whose Work record names its job id. Records are sorted before they are
+//! joined, so the receipt and any error do not depend on the order the
+//! stores returned them in.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     AttemptCost, AttemptState, CostLine, CostTotals, Disposition, ErrorCause, ErrorClass,
     EstimateBasis, JobOutcome, JobPurpose, JobState, LineCost, MemoryEvents, RUN_RECEIPT_LINES_MAX,
-    RUN_RECEIPT_SCHEMA, ReceiptError, RunIdentity, RunReceipt, UnknownReason, UnverifiedReason,
+    RUN_RECEIPT_SCHEMA, ReceiptError, RunIdentity, RunReceipt, SentOutcome, UnknownReason,
+    UnverifiedReason,
 };
 use crate::eval::Outcome;
 use crate::ident::{BoundedVec, Id, Name, OperationId};
@@ -56,6 +62,10 @@ pub struct AttemptRecord {
     /// Where the attempt is: `AttemptState::from` Work's
     /// [`AttemptStatus`](crate::ports::work::AttemptStatus).
     pub state: AttemptState,
+    /// The operation ids of the model calls Work records for the attempt
+    /// (`InferenceRequest.operation_id`). Usage facts and journal rows
+    /// group to the attempt through them.
+    pub operations: Vec<OperationId>,
     /// The build and verification jobs Work admitted for the attempt.
     pub jobs: Vec<JobRef>,
 }
@@ -69,15 +79,27 @@ pub struct JobRef {
     pub purpose: JobPurpose,
 }
 
-/// One usage fact as hv-inference's usage store holds it (Throttle's
-/// `UsageFact`, A34).
+/// The usage read a receipt is assembled from: hv-inference's usage facts for
+/// the run's operations, and the watermark the reader states it read up to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageRead {
+    /// The `fact_seq` the read reached; every fact is at or below it.
+    pub facts_through: u64,
+    /// The facts read.
+    pub facts: Vec<UsageRecord>,
+}
+
+/// One usage fact as hv-inference's usage store holds it
+/// (DM-HVI-USAGE-FACT, `hv_inference.usage_facts`, A34).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageRecord {
-    /// The fact's id (Throttle's `event_id`, the ingest dedup key).
-    pub fact: Id,
-    /// The Work attempt the dispatch was admitted under; `None` for a call
-    /// made under no attempt.
-    pub attempt: Option<AttemptId>,
+    /// The fact's place in its organization's monotonic `fact_seq`: its
+    /// identity, and what the watermark counts.
+    pub fact_seq: u64,
+    /// The call's operation id: the join key.
+    pub operation_id: OperationId,
+    /// Throttle's request id.
+    pub request_id: Id,
     /// Why the call was made, when the store records it.
     pub request_class: Option<RequestClass>,
     /// The served model, when known.
@@ -108,6 +130,18 @@ impl UsageRecord {
             },
         }
     }
+}
+
+/// One row of hv-inferenced's client journal on the commissioning machine: a
+/// request it sent, which is what makes a missing fact `pending_fact`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JournalRecord {
+    /// The call's operation id.
+    pub operation_id: OperationId,
+    /// Throttle's request id, once the outcome echoed it.
+    pub request_id: Option<Id>,
+    /// What the journal says about the request.
+    pub outcome: SentOutcome,
 }
 
 /// One job receipt as Reactor's store holds it.
@@ -226,30 +260,56 @@ struct Slot {
     operation_id: OperationId,
     number: u32,
     state: AttemptState,
+    operations: Vec<OperationId>,
     lines: Vec<CostLine>,
 }
 
-/// Join the run, its usage facts and its job receipts into one receipt.
+/// An inference line with no usage fact: `pending_fact` for a sent request,
+/// `no_usage_fact` for a call nothing was seen of.
+fn factless(
+    operation_id: Option<OperationId>,
+    request_id: Option<Id>,
+    sent: Option<SentOutcome>,
+    reason: UnknownReason,
+) -> CostLine {
+    CostLine::Inference {
+        operation_id,
+        request_id,
+        fact_seq: None,
+        sent,
+        request_class: None,
+        model: None,
+        tokens: Usage::default(),
+        cost: LineCost::Unknown { reason },
+    }
+}
+
+/// Join the run, the usage read, the client journal and the job receipts
+/// into one receipt.
 ///
 /// Every attempt appears, by ascending number. A usage fact joins the
-/// attempt it names; one that names no attempt of the run is an orphan. A
-/// job receipt joins the attempt that admitted its job; one that no attempt
-/// names is an orphan. An attempt that no usage fact names gets an
-/// inference line of unknown cost (`no_usage_fact`), and a job with no
-/// receipt gets a job line of unknown cost (`no_job_receipt`). Lines are
-/// sorted, totals computed with checked sums, and the result passes
-/// [`RunReceipt::check`].
+/// attempt that lists its operation; one whose operation no attempt lists is
+/// an orphan. A journal row with no fact for its request (by `request_id`
+/// once echoed, else by `operation_id`) is a `pending_fact` line. A listed
+/// operation with neither a fact nor a journal row is a `no_usage_fact`
+/// line, and an attempt that lists no operation and that no fact names gets
+/// one stand-in `no_usage_fact` line. A job receipt joins the attempt that
+/// admitted its job; one that no attempt names is an orphan, and a job with
+/// no receipt gets a `no_job_receipt` line. Lines are sorted, totals
+/// computed with checked sums, and the result passes [`RunReceipt::check`].
 ///
-/// Refused, never repaired: a repeated attempt id, attempt number, fact id
-/// or job id; a job named by two attempts; a reported error cause that does
-/// not refine its class; an out-of-bound attempt id; more than
-/// [`RUN_RECEIPT_LINES_MAX`] lines; a total outside the microdollar range;
-/// a verdict without a candidate; a disposition on another candidate. With no
-/// verdict, the receipt's [`UnverifiedReason`] says whether there was a
-/// candidate to check.
+/// Refused, never repaired: a repeated attempt id, attempt number, operation,
+/// `fact_seq`, journal row or job id; a fact above the read's watermark; a
+/// journal row and a fact that share a request id but not an operation; a
+/// reported error cause that does not refine its class; an out-of-bound
+/// attempt id; more than [`RUN_RECEIPT_LINES_MAX`] lines; a total outside
+/// the microdollar range; a verdict without a candidate; a disposition on
+/// another candidate. With no verdict, the receipt's [`UnverifiedReason`]
+/// says whether there was a candidate to check.
 pub fn assemble(
     run: RunRecord,
-    mut usage: Vec<UsageRecord>,
+    usage: UsageRead,
+    mut journal: Vec<JournalRecord>,
     mut jobs: Vec<JobRecord>,
 ) -> Result<RunReceipt, ReceiptError> {
     let RunRecord {
@@ -262,6 +322,10 @@ pub fn assemble(
         disposition,
         mut attempts,
     } = run;
+    let UsageRead {
+        facts_through,
+        mut facts,
+    } = usage;
 
     attempts.sort_by(|a, b| {
         a.number
@@ -269,7 +333,8 @@ pub fn assemble(
             .then_with(|| a.attempt.cmp(&b.attempt))
     });
     let mut slots = Vec::with_capacity(attempts.len());
-    let mut by_attempt: BTreeMap<String, usize> = BTreeMap::new();
+    let mut by_attempt: BTreeSet<String> = BTreeSet::new();
+    let mut owner: BTreeMap<OperationId, usize> = BTreeMap::new();
     let mut admitted: BTreeMap<Id, (usize, JobPurpose)> = BTreeMap::new();
     for record in attempts {
         if slots
@@ -281,10 +346,19 @@ pub fn assemble(
             });
         }
         let index = slots.len();
-        if by_attempt.insert(record.attempt.0.clone(), index).is_some() {
+        if !by_attempt.insert(record.attempt.0.clone()) {
             return Err(ReceiptError::DuplicateAttempt {
                 attempt: record.attempt.0,
             });
+        }
+        let mut operations = record.operations;
+        operations.sort();
+        for operation in &operations {
+            if owner.insert(operation.clone(), index).is_some() {
+                return Err(ReceiptError::DuplicateOperation {
+                    operation: operation.to_string(),
+                });
+            }
         }
         let mut refs = record.jobs;
         refs.sort_by(|a, b| a.job.as_str().cmp(b.job.as_str()));
@@ -303,36 +377,93 @@ pub fn assemble(
             operation_id: record.operation_id,
             number: record.number,
             state: record.state,
+            operations,
             lines: Vec::new(),
         });
     }
 
-    let mut orphans = Vec::new();
-    usage.sort_by(|a, b| a.fact.as_str().cmp(b.fact.as_str()));
-    if let Some(pair) = usage.windows(2).find(|pair| pair[0].fact == pair[1].fact) {
+    facts.sort_by_key(|fact| fact.fact_seq);
+    if let Some(pair) = facts
+        .windows(2)
+        .find(|pair| pair[0].fact_seq == pair[1].fact_seq)
+    {
         return Err(ReceiptError::DuplicateFact {
-            fact: pair[0].fact.to_string(),
+            fact_seq: pair[0].fact_seq,
         });
     }
-    for record in usage {
-        let cost = record.cost();
-        let joined = record
-            .attempt
-            .as_ref()
-            .and_then(|attempt| by_attempt.get(&attempt.0).copied());
-        let attempt = match joined {
-            Some(index) => Some(slots[index].attempt.clone()),
-            None => record.attempt.as_ref().map(attempt_id).transpose()?,
+    if let Some(fact) = facts.iter().find(|fact| fact.fact_seq > facts_through) {
+        return Err(ReceiptError::FactAboveWatermark {
+            fact_seq: fact.fact_seq,
+            facts_through,
+        });
+    }
+    let fact_operations: BTreeSet<OperationId> =
+        facts.iter().map(|fact| fact.operation_id.clone()).collect();
+    let fact_requests: BTreeMap<String, OperationId> = facts
+        .iter()
+        .map(|fact| (fact.request_id.to_string(), fact.operation_id.clone()))
+        .collect();
+
+    let mut orphans = Vec::new();
+    let mut seen_operations: BTreeSet<OperationId> = fact_operations.clone();
+    journal.sort_by(|a, b| {
+        a.operation_id.cmp(&b.operation_id).then_with(|| {
+            a.request_id
+                .as_ref()
+                .map(Id::as_str)
+                .cmp(&b.request_id.as_ref().map(Id::as_str))
+        })
+    });
+    if let Some(pair) = journal.windows(2).find(|pair| {
+        pair[0].operation_id == pair[1].operation_id && pair[0].request_id == pair[1].request_id
+    }) {
+        return Err(ReceiptError::DuplicateJournalEntry {
+            operation: pair[0].operation_id.to_string(),
+        });
+    }
+    for row in journal {
+        let has_fact = match &row.request_id {
+            Some(request) => match fact_requests.get(request.as_str()) {
+                Some(operation) if *operation == row.operation_id => true,
+                Some(_) => {
+                    return Err(ReceiptError::JournalFactMismatch {
+                        request_id: request.to_string(),
+                    });
+                }
+                None => false,
+            },
+            None => fact_operations.contains(&row.operation_id),
         };
+        seen_operations.insert(row.operation_id.clone());
+        if has_fact {
+            continue;
+        }
+        let index = owner.get(&row.operation_id).copied();
+        let line = factless(
+            Some(row.operation_id),
+            row.request_id,
+            Some(row.outcome),
+            UnknownReason::PendingFact,
+        );
+        match index {
+            Some(index) => slots[index].lines.push(line),
+            None => orphans.push(line),
+        }
+    }
+    for fact in facts {
+        let cost = fact.cost();
+        let index = owner.get(&fact.operation_id).copied();
         let line = CostLine::Inference {
-            fact: Some(record.fact),
-            attempt,
-            request_class: record.request_class,
-            model: record.model,
-            tokens: record.tokens,
+            operation_id: Some(fact.operation_id),
+            request_id: Some(fact.request_id),
+            fact_seq: Some(fact.fact_seq),
+            sent: None,
+            request_class: fact.request_class,
+            model: fact.model,
+            tokens: fact.tokens,
             cost,
         };
-        match joined {
+        match index {
             Some(index) => slots[index].lines.push(line),
             None => orphans.push(line),
         }
@@ -380,21 +511,27 @@ pub fn assemble(
         }
     }
     for slot in &mut slots {
+        let unseen: Vec<OperationId> = slot
+            .operations
+            .iter()
+            .filter(|operation| !seen_operations.contains(*operation))
+            .cloned()
+            .collect();
+        for operation in unseen {
+            slot.lines.push(factless(
+                Some(operation),
+                None,
+                None,
+                UnknownReason::NoUsageFact,
+            ));
+        }
         let has_inference = slot
             .lines
             .iter()
             .any(|line| matches!(line, CostLine::Inference { .. }));
         if !has_inference {
-            slot.lines.push(CostLine::Inference {
-                fact: None,
-                attempt: Some(slot.attempt.clone()),
-                request_class: None,
-                model: None,
-                tokens: Usage::default(),
-                cost: LineCost::Unknown {
-                    reason: UnknownReason::NoUsageFact,
-                },
-            });
+            slot.lines
+                .push(factless(None, None, None, UnknownReason::NoUsageFact));
         }
     }
 
@@ -412,6 +549,7 @@ pub fn assemble(
             operation_id: slot.operation_id,
             number: slot.number,
             state: slot.state,
+            operations: bounded("attempt operations", slot.operations)?,
             lines: bounded("attempt lines", slot.lines)?,
             totals,
         });
@@ -439,6 +577,7 @@ pub fn assemble(
         candidate_revision,
         verdict,
         disposition,
+        facts_through,
         attempts: bounded("attempts", costs)?,
         orphans: bounded("orphans", orphans)?,
         totals,

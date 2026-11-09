@@ -7,7 +7,9 @@
 mod run_receipt_fixtures;
 
 use hv_contracts::eval::Outcome;
-use hv_contracts::ident::{BoundError, ID_MAX_BYTES, NAME_MAX_BYTES, ShortText, TEXT_MAX_BYTES};
+use hv_contracts::ident::{
+    BoundError, ID_MAX_BYTES, NAME_MAX_BYTES, OperationId, ShortText, TEXT_MAX_BYTES,
+};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::{RequestClass, WireEnum};
 use hv_contracts::money::MicroDollars;
@@ -17,8 +19,12 @@ use hv_contracts::run_receipt::*;
 use run_receipt_fixtures::*;
 use serde_json::{Value, json};
 
-fn assembled(run: RunRecord, usage: Vec<UsageRecord>, jobs: Vec<JobRecord>) -> RunReceipt {
-    assemble(run, usage, jobs).expect("the records assemble")
+fn assembled(run: RunRecord, facts: Vec<UsageRecord>, jobs: Vec<JobRecord>) -> RunReceipt {
+    join(run, facts, jobs).expect("the records assemble")
+}
+
+fn built(records: Records) -> RunReceipt {
+    records.assemble().expect("the records assemble")
 }
 
 fn lines(attempt: &AttemptCost) -> &[CostLine] {
@@ -56,8 +62,10 @@ fn an_attempt_without_usage_shows_an_unknown_inference_cost() {
     let only = &receipt.attempts[0];
     assert_eq!(only.lines.len(), 1);
     let CostLine::Inference {
-        fact,
-        attempt,
+        operation_id,
+        request_id,
+        fact_seq,
+        sent,
         tokens,
         cost,
         ..
@@ -65,8 +73,8 @@ fn an_attempt_without_usage_shows_an_unknown_inference_cost() {
     else {
         panic!("an inference line");
     };
-    assert_eq!(*fact, None);
-    assert_eq!(attempt.as_ref().map(|id| id.as_str()), Some("att-1"));
+    assert_eq!(*operation_id, None, "a stand-in line names no call");
+    assert_eq!((request_id, fact_seq, sent), (&None, &None, &None));
     assert_eq!(*tokens, Usage::default(), "unknown tokens stay null");
     assert_eq!(*cost, unknown(UnknownReason::NoUsageFact));
     assert_eq!(cost.amount(), None);
@@ -98,7 +106,7 @@ fn each_record_maps_to_exactly_one_cost() {
         (None, Some(7), estimated(7, EstimateBasis::ListPrice)),
     ];
     for (settled_micros, list_micros, expected) in usage {
-        let record = fact("req-1", Some(1), settled_micros, list_micros);
+        let record = fact(1, 1, settled_micros, list_micros);
         assert_eq!(
             record.cost(),
             expected,
@@ -156,8 +164,8 @@ fn each_record_maps_to_exactly_one_cost() {
 #[test]
 fn a_settled_zero_is_a_reported_zero() {
     let receipt = assembled(
-        run(vec![attempt(1, &[])]),
-        vec![fact("req-1", Some(1), Some(0), None)],
+        run(vec![calls(attempt(1, &[]), [1])]),
+        vec![fact(1, 1, Some(0), None)],
         Vec::new(),
     );
     assert_eq!(receipt.totals.settled_micros, Some(MicroDollars(0)));
@@ -185,13 +193,16 @@ fn the_totals_never_turn_unknown_into_zero() {
             for c in fact_costs {
                 for j in job_costs {
                     let usage = vec![
-                        fact("req-a", Some(1), a.0, a.1),
-                        fact("req-b", Some(1), b.0, b.1),
-                        fact("req-c", None, c.0, c.1),
+                        fact(1, 1, a.0, a.1),
+                        fact(2, 2, b.0, b.1),
+                        fact(3, 3, c.0, c.1),
                     ];
                     let jobs = vec![job("job-1", JobState::Passed, Some(0), j.0, j.1)];
                     let receipt = assembled(
-                        run(vec![attempt(1, &[("job-1", JobPurpose::Build)])]),
+                        run(vec![calls(
+                            attempt(1, &[("job-1", JobPurpose::Build)]),
+                            [1, 2],
+                        )]),
                         usage,
                         jobs,
                     );
@@ -259,11 +270,11 @@ fn every_attempt_is_present_in_number_order() {
     let attempts = vec![
         attempt(3, &[("job-3", JobPurpose::Build)]),
         attempt(1, &[]),
-        attempt(2, &[("job-2", JobPurpose::Verification)]),
+        calls(attempt(2, &[("job-2", JobPurpose::Verification)]), [1]),
     ];
     let receipt = assembled(
         run(attempts),
-        vec![fact("req-1", Some(2), Some(50), None)],
+        vec![fact(1, 1, Some(50), None)],
         vec![job("job-3", JobState::Passed, Some(0), None, Some(8))],
     );
     let numbers: Vec<u32> = receipt.attempts.iter().map(|a| a.number).collect();
@@ -299,39 +310,52 @@ fn every_attempt_is_present_in_number_order() {
     assert_eq!(receipt.totals.unknown_lines, 3);
 }
 
-/// A usage fact that names no attempt, one that names an attempt of
-/// another run, and a job receipt no attempt admitted are kept as orphans
-/// and counted in the run's totals.
+/// A usage fact whose operation no attempt lists, a sent request whose
+/// operation no attempt lists, and a job receipt no attempt admitted are
+/// kept as orphans and counted in the run's totals.
 #[test]
 fn orphans_are_kept_and_counted() {
-    let receipt = assembled(
-        run(vec![attempt(1, &[])]),
-        vec![
-            fact("req-1", Some(1), Some(100), None),
-            fact("req-2", None, Some(10), None),
-            fact("req-3", Some(9), None, Some(5)),
-        ],
+    let receipt = assemble(
+        run(vec![calls(attempt(1, &[]), [1])]),
+        read(vec![
+            fact(1, 1, Some(100), None),
+            fact(2, 2, Some(10), None),
+            fact(3, 3, None, Some(5)),
+        ]),
+        vec![sent(4, None, SentOutcome::InFlight)],
         vec![job("job-x", JobState::Passed, Some(0), None, Some(7))],
-    );
+    )
+    .expect("the records assemble");
     assert_eq!(receipt.attempts[0].lines.len(), 1);
     let orphans = receipt.orphans.as_slice();
-    assert_eq!(orphans.len(), 3);
-    let CostLine::Inference { fact, attempt, .. } = &orphans[0] else {
-        panic!("an inference orphan");
+    assert_eq!(orphans.len(), 4);
+    let operations: Vec<Option<OperationId>> = orphans
+        .iter()
+        .filter_map(|line| match line {
+            CostLine::Inference { operation_id, .. } => Some(operation_id.clone()),
+            CostLine::Job { .. } => None,
+        })
+        .collect();
+    assert_eq!(operations, [Some(call(2)), Some(call(3)), Some(call(4))]);
+    let CostLine::Inference {
+        request_id,
+        fact_seq,
+        sent: outcome,
+        cost,
+        ..
+    } = &orphans[2]
+    else {
+        panic!("a pending orphan");
     };
-    assert_eq!(fact.as_ref().map(|f| f.as_str()), Some("req-2"));
-    assert_eq!(*attempt, None);
-    let CostLine::Inference { fact, attempt, .. } = &orphans[1] else {
-        panic!("an inference orphan");
-    };
-    assert_eq!(fact.as_ref().map(|f| f.as_str()), Some("req-3"));
-    assert_eq!(attempt.as_ref().map(|a| a.as_str()), Some("att-9"));
+    assert_eq!((request_id, fact_seq), (&None, &None));
+    assert_eq!(*outcome, Some(SentOutcome::InFlight));
+    assert_eq!(*cost, unknown(UnknownReason::PendingFact));
     let CostLine::Job {
         job,
         purpose,
         outcome,
         ..
-    } = &orphans[2]
+    } = &orphans[3]
     else {
         panic!("a job orphan");
     };
@@ -340,8 +364,8 @@ fn orphans_are_kept_and_counted() {
     assert!(outcome.is_some());
     assert_eq!(receipt.totals.settled_micros, Some(MicroDollars(110)));
     assert_eq!(receipt.totals.estimated_micros, Some(MicroDollars(12)));
-    assert_eq!(receipt.totals.unknown_lines, 0);
-    assert!(receipt.totals.complete);
+    assert_eq!(receipt.totals.unknown_lines, 1);
+    assert!(!receipt.totals.complete);
     assert_eq!(
         receipt.attempts[0].totals.settled_micros,
         Some(MicroDollars(100))
@@ -351,8 +375,8 @@ fn orphans_are_kept_and_counted() {
 /// The fixture runs' totals, attempt by attempt and for the run.
 #[test]
 fn the_totals_of_a_mixed_run() {
-    let (records, usage, jobs) = incomplete_run();
-    let receipt = assembled(records, usage, jobs);
+    let receipt = built(incomplete_run());
+    assert_eq!(receipt.facts_through, 40);
     let totals: Vec<Value> = receipt
         .attempts
         .iter()
@@ -366,13 +390,13 @@ fn the_totals_of_a_mixed_run() {
             json!({ "settled_micros": null, "settled_lines": 0, "estimated_micros": null,
                     "estimated_lines": 0, "unknown_lines": 3, "complete": false }),
             json!({ "settled_micros": null, "settled_lines": 0, "estimated_micros": 20_500,
-                    "estimated_lines": 1, "unknown_lines": 1, "complete": false }),
+                    "estimated_lines": 1, "unknown_lines": 3, "complete": false }),
         ]
     );
     assert_eq!(
         to_value(&receipt.totals),
         json!({ "settled_micros": 108_000, "settled_lines": 2, "estimated_micros": 27_700,
-                "estimated_lines": 2, "unknown_lines": 5, "complete": false })
+                "estimated_lines": 2, "unknown_lines": 7, "complete": false })
     );
     let reasons: Vec<UnknownReason> = receipt
         .lines()
@@ -388,12 +412,13 @@ fn the_totals_of_a_mixed_run() {
             UnknownReason::NoUsageFact,
             UnknownReason::NotRated,
             UnknownReason::NoJobReceipt,
+            UnknownReason::PendingFact,
+            UnknownReason::NoUsageFact,
             UnknownReason::Pending,
         ]
     );
 
-    let (records, usage, jobs) = complete_run();
-    let receipt = assembled(records, usage, jobs);
+    let receipt = built(complete_run());
     assert_eq!(
         to_value(&receipt.totals),
         json!({ "settled_micros": 182_400, "settled_lines": 1, "estimated_micros": 55_650,
@@ -435,27 +460,27 @@ fn the_attempt_state_follows_the_work_status() {
 /// The same records in any order give the same receipt and the same bytes.
 #[test]
 fn the_join_is_deterministic() {
-    for (records, usage, jobs) in [complete_run(), incomplete_run()] {
-        let expected =
-            encode(&assembled(records.clone(), usage.clone(), jobs.clone())).expect("encode");
+    for records in [complete_run(), incomplete_run()] {
+        let expected = encode(&built(records.clone())).expect("encode");
         for turn in 0..4 {
             let mut records = records.clone();
-            let mut usage = usage.clone();
-            let mut jobs = jobs.clone();
-            let (attempts, facts, receipts) = (
-                records.attempts.len().max(1),
-                usage.len().max(1),
-                jobs.len().max(1),
+            let (attempts, facts, rows, receipts) = (
+                records.run.attempts.len().max(1),
+                records.usage.facts.len().max(1),
+                records.journal.len().max(1),
+                records.jobs.len().max(1),
             );
-            records.attempts.reverse();
-            records.attempts.rotate_left(turn % attempts);
-            for attempt in &mut records.attempts {
+            records.run.attempts.reverse();
+            records.run.attempts.rotate_left(turn % attempts);
+            for attempt in &mut records.run.attempts {
                 attempt.jobs.reverse();
+                attempt.operations.reverse();
             }
-            usage.reverse();
-            usage.rotate_left(turn % facts);
-            jobs.rotate_right(turn % receipts);
-            let bytes = encode(&assembled(records, usage, jobs)).expect("encode");
+            records.usage.facts.reverse();
+            records.usage.facts.rotate_left(turn % facts);
+            records.journal.rotate_left(turn % rows);
+            records.jobs.rotate_right(turn % receipts);
+            let bytes = encode(&built(records)).expect("encode");
             assert_eq!(bytes, expected, "turn {turn}");
         }
     }
@@ -464,8 +489,8 @@ fn the_join_is_deterministic() {
 /// The receipt encodes and decodes to itself.
 #[test]
 fn a_receipt_round_trips() {
-    for (records, usage, jobs) in [complete_run(), incomplete_run()] {
-        let receipt = assembled(records, usage, jobs);
+    for records in [complete_run(), incomplete_run(), rejected_run()] {
+        let receipt = built(records);
         let bytes = encode(&receipt).expect("encode");
         assert_eq!(decode(&bytes).expect("decode"), receipt);
     }
@@ -477,19 +502,39 @@ fn a_receipt_round_trips() {
 #[test]
 fn duplicates_are_refused() {
     let one = || run(vec![attempt(1, &[("job-1", JobPurpose::Build)])]);
-    assert!(matches!(
-        assemble(
+    assert_eq!(
+        join(
             one(),
-            vec![
-                fact("req-1", Some(1), Some(1), None),
-                fact("req-1", None, Some(1), None),
-            ],
+            vec![fact(1, 1, Some(1), None), fact(1, 2, Some(1), None)],
             Vec::new(),
         ),
-        Err(ReceiptError::DuplicateFact { fact }) if fact == "req-1"
+        Err(ReceiptError::DuplicateFact { fact_seq: 1 })
+    );
+    assert!(matches!(
+        join(
+            run(vec![
+                calls(attempt(1, &[]), [1]),
+                calls(attempt(2, &[]), [1])
+            ]),
+            Vec::new(),
+            Vec::new(),
+        ),
+        Err(ReceiptError::DuplicateOperation { .. })
     ));
     assert!(matches!(
         assemble(
+            one(),
+            read(Vec::new()),
+            vec![
+                sent(1, Some("req-0001"), SentOutcome::Completed),
+                sent(1, Some("req-0001"), SentOutcome::Failed),
+            ],
+            Vec::new(),
+        ),
+        Err(ReceiptError::DuplicateJournalEntry { .. })
+    ));
+    assert!(matches!(
+        join(
             one(),
             Vec::new(),
             vec![
@@ -500,7 +545,7 @@ fn duplicates_are_refused() {
         Err(ReceiptError::DuplicateJob { job }) if job == "job-1"
     ));
     assert!(matches!(
-        assemble(
+        join(
             run(vec![
                 attempt(1, &[("job-1", JobPurpose::Build)]),
                 attempt(2, &[("job-1", JobPurpose::Verification)]),
@@ -513,13 +558,13 @@ fn duplicates_are_refused() {
     let mut twin = attempt(2, &[]);
     twin.attempt = attempt_id(1);
     assert!(matches!(
-        assemble(run(vec![attempt(1, &[]), twin]), Vec::new(), Vec::new()),
+        join(run(vec![attempt(1, &[]), twin]), Vec::new(), Vec::new()),
         Err(ReceiptError::DuplicateAttempt { attempt }) if attempt == "att-1"
     ));
     let mut same_number = attempt(7, &[]);
     same_number.number = 1;
     assert_eq!(
-        assemble(
+        join(
             run(vec![attempt(1, &[]), same_number]),
             Vec::new(),
             Vec::new()
@@ -564,19 +609,19 @@ fn a_disposition_names_the_receipts_candidate() {
     }
     records.disposition = Some(elsewhere);
     assert_eq!(
-        assemble(records.clone(), Vec::new(), Vec::new()),
+        join(records.clone(), Vec::new(), Vec::new()),
         Err(ReceiptError::DispositionCandidateMismatch)
     );
 
     records.candidate_revision = None;
     records.disposition = Some(accepted());
     assert_eq!(
-        assemble(records.clone(), Vec::new(), Vec::new()),
+        join(records.clone(), Vec::new(), Vec::new()),
         Err(ReceiptError::DispositionCandidateMismatch)
     );
     records.disposition = None;
     assert_eq!(
-        assemble(records.clone(), Vec::new(), Vec::new()),
+        join(records.clone(), Vec::new(), Vec::new()),
         Err(ReceiptError::VerdictWithoutCandidate),
         "a verdict is given on a candidate"
     );
@@ -630,43 +675,33 @@ fn the_bounds_refuse() {
     let mut long = attempt(1, &[]);
     long.attempt = AttemptId("a".repeat(ID_MAX_BYTES + 1));
     assert!(matches!(
-        assemble(run(vec![long]), Vec::new(), Vec::new()),
+        join(run(vec![long]), Vec::new(), Vec::new()),
         Err(ReceiptError::Bound {
             field: "attempt",
             error: BoundError::TooLong { .. }
         })
     ));
 
-    let facts = |n: usize| {
-        (0..n)
-            .map(|i| fact(&format!("req-{i:05}"), Some(1), Some(1), None))
+    let facts = |n: u32| {
+        (1..=n)
+            .map(|k| fact(u64::from(k), k, Some(1), None))
             .collect::<Vec<_>>()
     };
-    let full = assemble(
-        run(vec![attempt(1, &[])]),
-        facts(RUN_RECEIPT_LINES_MAX),
-        Vec::new(),
-    )
-    .expect("the bound itself is accepted");
+    let listing = |n: u32| run(vec![calls(attempt(1, &[]), 1..=n)]);
+    let most = RUN_RECEIPT_LINES_MAX as u32;
+    let full = join(listing(most), facts(most), Vec::new()).expect("the bound itself is accepted");
     assert_eq!(full.lines().count(), RUN_RECEIPT_LINES_MAX);
     assert_eq!(
-        assemble(
-            run(vec![attempt(1, &[])]),
-            facts(RUN_RECEIPT_LINES_MAX + 1),
-            Vec::new()
-        ),
+        join(listing(most + 1), facts(most + 1), Vec::new()),
         Err(ReceiptError::TooManyLines {
             lines: RUN_RECEIPT_LINES_MAX + 1
         })
     );
 
     assert_eq!(
-        assemble(
-            run(vec![attempt(1, &[])]),
-            vec![
-                fact("req-1", Some(1), Some(u64::MAX), None),
-                fact("req-2", Some(1), Some(1), None),
-            ],
+        join(
+            listing(2),
+            vec![fact(1, 1, Some(u64::MAX), None), fact(2, 2, Some(1), None)],
             Vec::new(),
         ),
         Err(ReceiptError::Overflow)
@@ -681,6 +716,128 @@ fn the_bounds_refuse() {
     );
 }
 
+/// A sent request with no fact at or below the watermark is `pending_fact`,
+/// never zero and never omitted; a read at a higher watermark completes it
+/// and supersedes the earlier receipt; a watermark that moves back, a fact
+/// above the read's watermark and a request that names two operations are
+/// refused.
+#[test]
+fn a_sent_request_stays_pending_until_a_higher_watermark() {
+    let records = run(vec![calls(attempt(1, &[]), [1, 2])]);
+    let journal = vec![
+        sent(1, Some("req-0001"), SentOutcome::Completed),
+        sent(2, None, SentOutcome::InFlight),
+    ];
+    let early = assemble(
+        records.clone(),
+        UsageRead {
+            facts_through: 5,
+            facts: vec![fact(5, 1, Some(100), None)],
+        },
+        journal.clone(),
+        Vec::new(),
+    )
+    .expect("the early read assembles");
+    assert_eq!(early.facts_through, 5);
+    let pending = &early.attempts[0].lines[1];
+    assert_eq!(
+        *pending,
+        CostLine::Inference {
+            operation_id: Some(call(2)),
+            request_id: None,
+            fact_seq: None,
+            sent: Some(SentOutcome::InFlight),
+            request_class: None,
+            model: None,
+            tokens: Usage::default(),
+            cost: unknown(UnknownReason::PendingFact),
+        }
+    );
+    assert_eq!(early.totals.settled_micros, Some(MicroDollars(100)));
+    assert_eq!(early.totals.unknown_lines, 1);
+    assert!(!early.totals.complete);
+
+    let later = assemble(
+        records.clone(),
+        UsageRead {
+            facts_through: 9,
+            facts: vec![fact(5, 1, Some(100), None), fact(9, 2, None, Some(40))],
+        },
+        journal.clone(),
+        Vec::new(),
+    )
+    .expect("the later read assembles");
+    assert!(later.totals.complete, "the later read completes it");
+    assert_eq!(later.supersedes(&early), Ok(true));
+    assert_eq!(later.supersedes(&later), Ok(false));
+    assert_eq!(
+        early.supersedes(&later),
+        Err(ReceiptError::WatermarkBehind {
+            previous: 9,
+            next: 5
+        })
+    );
+    let mut other = later.clone();
+    other.run.run = id("run-2");
+    assert_eq!(other.supersedes(&later), Err(ReceiptError::NotTheSameRun));
+
+    // A retry of call 1 with its own request id has no fact yet.
+    let mut retried = journal.clone();
+    retried.push(sent(1, Some("req-retry"), SentOutcome::Completed));
+    let receipt = assemble(
+        records.clone(),
+        read(vec![fact(5, 1, Some(100), None)]),
+        retried,
+        Vec::new(),
+    )
+    .expect("a retry assembles");
+    let reasons: Vec<Option<UnknownReason>> = receipt.attempts[0]
+        .lines
+        .iter()
+        .map(|line| match line.cost() {
+            LineCost::Unknown { reason } => Some(*reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            None,
+            Some(UnknownReason::PendingFact),
+            Some(UnknownReason::PendingFact)
+        ]
+    );
+
+    assert_eq!(
+        assemble(
+            records.clone(),
+            UsageRead {
+                facts_through: 4,
+                facts: vec![fact(5, 1, Some(100), None)],
+            },
+            Vec::new(),
+            Vec::new(),
+        ),
+        Err(ReceiptError::FactAboveWatermark {
+            fact_seq: 5,
+            facts_through: 4
+        })
+    );
+    assert!(matches!(
+        assemble(
+            records,
+            read(vec![fact(5, 1, Some(100), None)]),
+            vec![JournalRecord {
+                operation_id: call(2),
+                request_id: Some(id("req-0001")),
+                outcome: SentOutcome::Completed,
+            }],
+            Vec::new(),
+        ),
+        Err(ReceiptError::JournalFactMismatch { request_id }) if request_id == "req-0001"
+    ));
+}
+
 /// The largest receipt fits [`RUN_RECEIPT_MAX_BYTES`]: the most attempts,
 /// the most lines as inference lines (the largest kind) with every string at
 /// its bound and every token count at its largest. The amounts are as large
@@ -689,9 +846,15 @@ fn the_bounds_refuse() {
 fn the_largest_receipt_fits_its_bound() {
     let width =
         |prefix: &str, n: usize, max: usize| format!("{prefix}{n:0>w$}", w = max - prefix.len());
+    let listed = RUN_RECEIPT_LINES_MAX - 96;
+    let per_attempt = listed / RUN_RECEIPT_ATTEMPTS_MAX;
     let attempts: Vec<AttemptRecord> = (1..=RUN_RECEIPT_ATTEMPTS_MAX)
         .map(|n| {
-            let mut record = attempt(n as u32, &[]);
+            let first = (n - 1) * per_attempt;
+            let mut record = calls(
+                attempt(n as u32, &[]),
+                (first..first + per_attempt).map(|k| k as u32),
+            );
             record.attempt = AttemptId(width("a", n, ID_MAX_BYTES));
             record.state = AttemptState::Cancelled;
             record
@@ -699,27 +862,21 @@ fn the_largest_receipt_fits_its_bound() {
         .collect();
     let amount = u64::MAX / RUN_RECEIPT_LINES_MAX as u64;
     let usage: Vec<UsageRecord> = (0..RUN_RECEIPT_LINES_MAX)
-        .map(|i| {
-            let owner = if i < RUN_RECEIPT_LINES_MAX - 96 {
-                width("a", i % RUN_RECEIPT_ATTEMPTS_MAX + 1, ID_MAX_BYTES)
-            } else {
-                width("x", i, ID_MAX_BYTES)
-            };
-            UsageRecord {
-                fact: id(&width("f", i, ID_MAX_BYTES)),
-                attempt: Some(AttemptId(owner)),
-                request_class: Some(RequestClass::SideQuestion),
-                model: Some(name(&width("m", i, NAME_MAX_BYTES))),
-                tokens: Usage {
-                    input_tokens: Some(u64::MAX),
-                    output_tokens: Some(u64::MAX),
-                    cache_read_tokens: Some(u64::MAX),
-                    cache_write_tokens: Some(u64::MAX),
-                    reasoning_tokens: Some(u64::MAX),
-                },
-                settled_micros: None,
-                list_micros: Some(MicroDollars(amount)),
-            }
+        .map(|i| UsageRecord {
+            fact_seq: u64::MAX - i as u64,
+            operation_id: call(i as u32),
+            request_id: id(&width("r", i, ID_MAX_BYTES)),
+            request_class: Some(RequestClass::SideQuestion),
+            model: Some(name(&width("m", i, NAME_MAX_BYTES))),
+            tokens: Usage {
+                input_tokens: Some(u64::MAX),
+                output_tokens: Some(u64::MAX),
+                cache_read_tokens: Some(u64::MAX),
+                cache_write_tokens: Some(u64::MAX),
+                reasoning_tokens: Some(u64::MAX),
+            },
+            settled_micros: None,
+            list_micros: Some(MicroDollars(amount)),
         })
         .collect();
     let mut records = run(attempts);
@@ -741,7 +898,8 @@ fn the_largest_receipt_fits_its_bound() {
     let receipt = assembled(records, usage, Vec::new());
     assert_eq!(receipt.attempts.len(), RUN_RECEIPT_ATTEMPTS_MAX);
     assert_eq!(receipt.lines().count(), RUN_RECEIPT_LINES_MAX);
-    assert_eq!(receipt.orphans.len(), 96);
+    assert_eq!(receipt.orphans.len(), RUN_RECEIPT_LINES_MAX - listed);
+    assert_eq!(receipt.facts_through, u64::MAX);
     let bytes = encode(&receipt).expect("the largest receipt encodes");
     assert!(
         bytes.len() <= RUN_RECEIPT_MAX_BYTES,
@@ -814,7 +972,7 @@ fn a_reported_cause_must_refine_its_class() {
     );
     let run_records = run(vec![attempt(1, &[("job-1", JobPurpose::Build)])]);
     assert!(matches!(
-        assemble(run_records, Vec::new(), vec![record]),
+        join(run_records, Vec::new(), vec![record]),
         Err(ReceiptError::CauseWithoutClass { .. })
     ));
 
@@ -964,8 +1122,7 @@ fn memory_events_are_read_strictly_and_bounded() {
 // ------------------------------------------------------------ forged receipts
 
 fn forged(edit: impl FnOnce(&mut Value)) -> Result<RunReceipt, ReceiptError> {
-    let (records, usage, jobs) = incomplete_run();
-    let mut value = to_value(&assembled(records, usage, jobs));
+    let mut value = to_value(&built(incomplete_run()));
     edit(&mut value);
     decode(&serde_json::to_vec(&value).expect("bytes"))
 }
@@ -1053,25 +1210,65 @@ fn the_decoder_refuses_a_forged_receipt() {
         v["attempts"].as_array_mut().expect("attempts").reverse();
     })));
     assert!(is_invalid(forged(|v| {
-        v["orphans"][0]["attempt"] = json!("att-2");
+        v["orphans"][0]["operation_id"] = json!(call(11).as_str());
     })));
     assert!(is_invalid(forged(|v| {
-        v["attempts"][0]["lines"][0]["attempt"] = json!("att-2");
+        v["attempts"][0]["lines"][1]["operation_id"] = json!(call(31).as_str());
     })));
     assert!(is_invalid(forged(|v| {
         v["attempts"][2]["lines"][0]["cost"] =
             json!({ "state": "estimated", "micros": 1, "basis": "resource_rate" });
     })));
     assert!(is_invalid(forged(|v| {
-        v["attempts"][2]["lines"][1]["cost"] =
+        v["attempts"][2]["lines"][3]["cost"] =
             json!({ "state": "unknown", "reason": "not_priced" });
     })));
     assert!(is_invalid(forged(|v| {
         v["attempts"][0]["lines"][2]["purpose"] = Value::Null;
     })));
     assert!(matches!(
-        forged(|v| v["orphans"][0]["fact"] = json!("req-0011")),
-        Err(ReceiptError::DuplicateFact { .. })
+        forged(|v| v["orphans"][0]["fact_seq"] = json!(11)),
+        Err(ReceiptError::DuplicateFact { fact_seq: 11 })
+    ));
+
+    // Operations, pending facts and the watermark.
+    assert!(matches!(
+        forged(|v| v["facts_through"] = json!(5)),
+        Err(ReceiptError::FactAboveWatermark { .. })
+    ));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][2]["lines"][1]["cost"] = json!({ "state": "settled", "micros": 0 });
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][2]["lines"][1]["sent"] = Value::Null;
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][2]["lines"][1]["tokens"]["input_tokens"] = json!(5);
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][2]["lines"][2]["request_id"] = json!("req-0033");
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][2]["lines"]
+            .as_array_mut()
+            .expect("lines")
+            .remove(2);
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][2]["operations"]
+            .as_array_mut()
+            .expect("operations")
+            .remove(1);
+    })));
+    assert!(matches!(
+        forged(|v| {
+            let listed = v["attempts"][0]["operations"][0].clone();
+            v["attempts"][2]["operations"]
+                .as_array_mut()
+                .expect("operations")
+                .insert(0, listed);
+        }),
+        Err(ReceiptError::DuplicateOperation { .. })
     ));
     assert!(matches!(
         forged(|v| {
@@ -1083,8 +1280,7 @@ fn the_decoder_refuses_a_forged_receipt() {
 }
 
 fn forged_rejection(edit: impl FnOnce(&mut Value)) -> Result<RunReceipt, ReceiptError> {
-    let (records, usage, jobs) = rejected_run();
-    let mut value = to_value(&assembled(records, usage, jobs));
+    let mut value = to_value(&built(rejected_run()));
     edit(&mut value);
     decode(&serde_json::to_vec(&value).expect("bytes"))
 }
@@ -1160,6 +1356,7 @@ fn every_vocabulary_is_closed() {
     closed::<ErrorCause>();
     closed::<EstimateBasis>();
     closed::<UnknownReason>();
+    closed::<SentOutcome>();
 }
 
 // ------------------------------------------------------------ display

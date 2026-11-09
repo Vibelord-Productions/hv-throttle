@@ -7,10 +7,13 @@
 //!
 //! - the service store (`hv-control::work`): the run's identity, its base and
 //!   candidate revisions, the verdict, the receiver's disposition, and every
-//!   attempt with the build and verification jobs Work admitted for it;
-//! - hv-inference's usage store (A34): Throttle's usage facts, each naming the
-//!   attempt its dispatch was admitted under (the attempt carrier header,
-//!   [`crate::attempt::ATTEMPT_CARRIER_HEADER`]);
+//!   attempt with the operation ids of its model calls and the build and
+//!   verification jobs Work admitted for it;
+//! - hv-inference's usage store (A34): the usage facts, each with its
+//!   `operation_id`, `request_id` and `fact_seq`, read up to a stated
+//!   watermark that the receipt records once as `facts_through`;
+//! - hv-inferenced's client journal on the commissioning machine: the
+//!   requests it sent, so a sent request with no fact yet is `pending_fact`;
 //! - Reactor's job receipts: the job's state, `exit_code`, `oom_killed`,
 //!   `memory.events`, and the error class and cause of BEY-7534.
 //!
@@ -27,13 +30,19 @@
 //!   the settled sum, the estimated sum and the unknown line count apart; a
 //!   sum with no line behind it is `null`, never `0`, and a total is complete
 //!   only when no line is unknown.
-//! - **Every attempt shows its inference cost.** An attempt that no usage
-//!   fact names gets an inference line of unknown cost
-//!   ([`UnknownReason::NoUsageFact`]). A job that Work admitted for an
-//!   attempt and that has no job receipt gets a job line of unknown cost
-//!   ([`UnknownReason::NoJobReceipt`]).
-//! - **Nothing is dropped.** A usage fact or a job receipt that matches no
-//!   attempt of the run is kept as an orphan line and counts in the totals.
+//! - **Every call shows its cost.** A call Work lists that no fact and no
+//!   sent request covers, and an attempt that lists no call and that no fact
+//!   names, get an inference line of unknown cost
+//!   ([`UnknownReason::NoUsageFact`]). A sent request with no fact at or
+//!   below the watermark is unknown for [`UnknownReason::PendingFact`]. A
+//!   job that Work admitted and that has no job receipt gets a job line of
+//!   unknown cost ([`UnknownReason::NoJobReceipt`]).
+//! - **Nothing is dropped.** A usage fact, a sent request or a job receipt
+//!   that matches no attempt of the run is kept as an orphan line and counts
+//!   in the totals.
+//! - **The watermark only moves forward.** A receipt at a higher
+//!   `facts_through` supersedes one at a lower watermark, and a lower one is
+//!   refused ([`RunReceipt::supersedes`]).
 //! - **Not checked is not a pass.** A `null` verdict means no verdict
 //!   exists, and [`UnverifiedReason`] says why. Only [`Outcome::Pass`] is a
 //!   pass, and a verdict needs the candidate it was given on.
@@ -71,7 +80,10 @@ use crate::ports::work::AttemptStatus;
 pub mod join;
 pub mod schema;
 
-pub use join::{AttemptRecord, JobRecord, JobRef, RunRecord, UsageRecord, assemble, derive_error};
+pub use join::{
+    AttemptRecord, JobRecord, JobRef, JournalRecord, RunRecord, UsageRead, UsageRecord, assemble,
+    derive_error,
+};
 
 /// The schema every run receipt names.
 pub const RUN_RECEIPT_SCHEMA: &str = "hypervibe.run-receipt/1";
@@ -112,6 +124,11 @@ pub struct RunReceipt {
     /// decided yet, which reads "awaiting acceptance".
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub disposition: Option<Disposition>,
+    /// The watermark of the usage read the receipt was assembled from: the
+    /// `fact_seq` the reader states it read up to. A receipt at a higher
+    /// watermark supersedes one at a lower watermark
+    /// ([`RunReceipt::supersedes`]).
+    pub facts_through: u64,
     /// Every attempt of the run, by ascending number.
     pub attempts: BoundedVec<AttemptCost, RUN_RECEIPT_ATTEMPTS_MAX>,
     /// Usage facts and job receipts that match no attempt of the run.
@@ -241,6 +258,9 @@ pub struct AttemptCost {
     pub number: u32,
     /// Where the attempt is, as Work reports it.
     pub state: AttemptState,
+    /// The operation ids of the model calls Work lists for the attempt,
+    /// ascending: the keys its inference lines join on.
+    pub operations: BoundedVec<OperationId, RUN_RECEIPT_LINES_MAX>,
     /// The attempt's cost lines: at least one inference line, then its jobs.
     pub lines: BoundedVec<CostLine, RUN_RECEIPT_LINES_MAX>,
     /// The totals over this attempt's lines.
@@ -286,14 +306,23 @@ pub enum CostLine {
     /// Inference: one usage fact, or the unknown line of an attempt that no
     /// usage fact names.
     Inference {
-        /// The usage fact (Throttle's `event_id`); `null` only on the unknown
-        /// line of an attempt that no usage fact names.
+        /// The call's operation id (`InferenceRequest.operation_id`, stable
+        /// across retries), the join key; `null` only on the stand-in line
+        /// of an attempt that lists no call and that no usage fact names.
         #[serde(deserialize_with = "crate::ident::nullable")]
-        fact: Option<Id>,
-        /// The attempt the fact names. Under an attempt it is that attempt;
-        /// on an orphan it is what the fact named, or `null`.
+        operation_id: Option<OperationId>,
+        /// Throttle's request id (`InferenceOutcome.request_id`), once it is
+        /// known: from the fact, or from the client journal once echoed.
         #[serde(deserialize_with = "crate::ident::nullable")]
-        attempt: Option<Id>,
+        request_id: Option<Id>,
+        /// The usage fact's `fact_seq`, at or below the receipt's
+        /// `facts_through`; `null` when no usage fact was read for the line.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        fact_seq: Option<u64>,
+        /// The client journal's outcome of a sent request that has no fact
+        /// yet; `null` on every other line.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        sent: Option<SentOutcome>,
         /// Why the call was made, when the usage store records it.
         #[serde(deserialize_with = "crate::ident::nullable")]
         request_class: Option<RequestClass>,
@@ -329,20 +358,48 @@ impl CostLine {
         }
     }
 
-    /// The key lines are ordered by: inference lines by fact, then build
-    /// jobs, verification jobs and jobs of no stated purpose, each by job.
-    fn order_key(&self) -> (u8, Option<&str>) {
+    /// The key lines are ordered by: inference lines by operation id,
+    /// request id and `fact_seq`, then build jobs, verification jobs and jobs
+    /// of no stated purpose, each by job.
+    fn order_key(&self) -> (u8, Option<&str>, Option<&str>, Option<u64>) {
         match self {
-            CostLine::Inference { fact, .. } => (0, fact.as_ref().map(Id::as_str)),
+            CostLine::Inference {
+                operation_id,
+                request_id,
+                fact_seq,
+                ..
+            } => (
+                0,
+                operation_id.as_ref().map(OperationId::as_str),
+                request_id.as_ref().map(Id::as_str),
+                *fact_seq,
+            ),
             CostLine::Job { job, purpose, .. } => {
                 let rank = match purpose {
                     Some(JobPurpose::Build) => 1,
                     Some(JobPurpose::Verification) => 2,
                     None => 3,
                 };
-                (rank, Some(job.as_str()))
+                (rank, Some(job.as_str()), None, None)
             }
         }
+    }
+}
+
+wire_enum! {
+    /// What hv-inferenced's client journal on the commissioning machine says
+    /// about a request it sent.
+    pub enum SentOutcome {
+        /// Sent, and not ended yet.
+        InFlight = "in_flight",
+        /// The call completed.
+        Completed = "completed",
+        /// The call failed after it started.
+        Failed = "failed",
+        /// The stream was cut before the call finished.
+        Interrupted = "interrupted",
+        /// Throttle refused the call.
+        Refused = "refused",
     }
 }
 
@@ -635,8 +692,13 @@ wire_enum! {
 wire_enum! {
     /// Why a cost is unknown.
     pub enum UnknownReason {
-        /// No usage fact names the attempt. Inference lines.
+        /// No usage fact and no sent request is known for the call, or for
+        /// an attempt that lists no call. Inference lines.
         NoUsageFact = "no_usage_fact",
+        /// The client journal says the request was sent, and no usage fact
+        /// for it is at or below the receipt's `facts_through`. A read at a
+        /// higher watermark completes it. Inference lines.
+        PendingFact = "pending_fact",
         /// The usage fact has no settlement and no list price. Inference
         /// lines.
         NotPriced = "not_priced",
@@ -793,11 +855,51 @@ pub enum ReceiptError {
         number: u32,
     },
     /// One usage fact appears twice, which would count it twice.
-    #[error("run receipt: usage fact {fact} appears twice")]
+    #[error("run receipt: usage fact {fact_seq} appears twice")]
     DuplicateFact {
-        /// The fact id.
-        fact: String,
+        /// The fact's `fact_seq`.
+        fact_seq: u64,
     },
+    /// One model call is listed twice: by two attempts, or twice by one.
+    #[error("run receipt: operation {operation} is listed twice")]
+    DuplicateOperation {
+        /// The operation id.
+        operation: String,
+    },
+    /// The client journal holds one sent request twice.
+    #[error("run receipt: the journal holds operation {operation} twice")]
+    DuplicateJournalEntry {
+        /// The operation id.
+        operation: String,
+    },
+    /// A usage fact above the watermark the read states: the read is
+    /// inconsistent.
+    #[error("run receipt: usage fact {fact_seq} is above the watermark {facts_through}")]
+    FactAboveWatermark {
+        /// The fact's `fact_seq`.
+        fact_seq: u64,
+        /// The read's watermark.
+        facts_through: u64,
+    },
+    /// A journal row and a usage fact share a request id and name different
+    /// operations.
+    #[error("run receipt: request {request_id} names two operations")]
+    JournalFactMismatch {
+        /// The request id.
+        request_id: String,
+    },
+    /// A receipt whose watermark is below the previous one's: a store
+    /// inconsistency, refused rather than averaged away.
+    #[error("run receipt: the watermark moved back from {previous} to {next}")]
+    WatermarkBehind {
+        /// The previous receipt's `facts_through`.
+        previous: u64,
+        /// This receipt's `facts_through`.
+        next: u64,
+    },
+    /// Two receipts of different runs.
+    #[error("run receipt: the receipts describe different runs")]
+    NotTheSameRun,
     /// One job appears twice: named by two attempts, or with two receipts.
     #[error("run receipt: job {job} appears twice")]
     DuplicateJob {
@@ -918,7 +1020,22 @@ impl RunReceipt {
                     attempt: attempt.attempt.to_string(),
                 });
             }
-            check_lines(&attempt.lines, Some(&attempt.attempt), &mut seen)?;
+            if attempt.operations.windows(2).any(|pair| pair[0] >= pair[1]) {
+                return Err(invalid(format!(
+                    "attempt {}: its operations are not ascending and unique",
+                    attempt.attempt
+                )));
+            }
+            for operation in attempt.operations.iter() {
+                if !seen.operations.insert(operation.as_str()) {
+                    return Err(ReceiptError::DuplicateOperation {
+                        operation: operation.to_string(),
+                    });
+                }
+            }
+        }
+        for attempt in &self.attempts {
+            check_lines(&attempt.lines, Some(attempt), self.facts_through, &mut seen)?;
             if attempt.totals != CostTotals::of(attempt.lines.iter())? {
                 return Err(invalid(format!(
                     "attempt {}: the totals do not match its lines",
@@ -926,23 +1043,29 @@ impl RunReceipt {
                 )));
             }
         }
-        check_lines(&self.orphans, None, &mut seen)?;
-        for line in self.orphans.iter() {
-            if let CostLine::Inference {
-                attempt: Some(attempt),
-                ..
-            } = line
-                && seen.attempts.contains(attempt.as_str())
-            {
-                return Err(invalid(format!(
-                    "an orphan usage fact names attempt {attempt} of this run"
-                )));
-            }
-        }
+        check_lines(&self.orphans, None, self.facts_through, &mut seen)?;
         if self.totals != CostTotals::of(self.lines())? {
             return Err(invalid("the totals do not match the lines"));
         }
         Ok(())
+    }
+
+    /// Whether this receipt supersedes `previous`, a receipt of the same run
+    /// assembled earlier: `true` when its watermark is higher, `false` when
+    /// it is the same. A watermark lower than the previous one is a store
+    /// inconsistency and is refused ([`ReceiptError::WatermarkBehind`]), as
+    /// is a receipt of another run.
+    pub fn supersedes(&self, previous: &RunReceipt) -> Result<bool, ReceiptError> {
+        if self.run != previous.run {
+            return Err(ReceiptError::NotTheSameRun);
+        }
+        if self.facts_through < previous.facts_through {
+            return Err(ReceiptError::WatermarkBehind {
+                previous: previous.facts_through,
+                next: self.facts_through,
+            });
+        }
+        Ok(self.facts_through > previous.facts_through)
     }
 }
 
@@ -950,19 +1073,33 @@ impl RunReceipt {
 #[derive(Default)]
 struct Seen<'a> {
     attempts: BTreeSet<&'a str>,
-    facts: BTreeSet<&'a str>,
+    operations: BTreeSet<&'a str>,
+    facts: BTreeSet<u64>,
     jobs: BTreeSet<&'a str>,
 }
 
-/// The line rules: lines in order; under an attempt, at least one inference
-/// line, each naming that attempt, and a fact-less line only alone; a
-/// fact-less line is unknown for `no_usage_fact` and a job line without an
-/// outcome is unknown for `no_job_receipt`, and no other line uses those
-/// reasons; every basis and reason belongs to its line's kind; fact and job
-/// ids are unique.
+/// The line rules:
+///
+/// - lines are in order;
+/// - a fact line names its operation and request, is at or below the
+///   watermark, carries no journal outcome, and is never marked missing or
+///   pending;
+/// - a line without a fact carries no tokens and is either `pending_fact`
+///   (it names the operation and the journal's outcome) or `no_usage_fact`
+///   (no request and no outcome);
+/// - under an attempt, every inference line names one of the attempt's
+///   operations, every operation has a line, and an attempt that lists no
+///   operation and has no fact has exactly one stand-in line with no
+///   operation;
+/// - an orphan names an operation that no attempt lists;
+/// - a job line without an outcome is unknown for `no_job_receipt`, and no
+///   other line uses that reason; an orphan job has no purpose;
+/// - every basis and reason belongs to its line's kind;
+/// - `fact_seq` and job ids are unique.
 fn check_lines<'a>(
     lines: &'a [CostLine],
-    parent: Option<&Id>,
+    parent: Option<&'a AttemptCost>,
+    facts_through: u64,
     seen: &mut Seen<'a>,
 ) -> Result<(), ReceiptError> {
     if lines
@@ -972,44 +1109,104 @@ fn check_lines<'a>(
         return Err(invalid("cost lines are not in order"));
     }
     let mut inference = 0usize;
-    let mut factless = false;
+    let mut stand_in = false;
+    let mut covered: BTreeSet<&str> = BTreeSet::new();
     for line in lines {
         match line {
             CostLine::Inference {
-                fact,
-                attempt,
+                operation_id,
+                request_id,
+                fact_seq,
+                sent,
+                tokens,
                 cost,
                 ..
             } => {
                 inference += 1;
-                if parent.is_some() && attempt.as_ref() != parent {
-                    return Err(invalid("an inference line names another attempt"));
+                if let Some(operation) = operation_id {
+                    let listed = seen.operations.contains(operation.as_str());
+                    match parent {
+                        Some(attempt) if attempt.operations.binary_search(operation).is_err() => {
+                            return Err(invalid(format!(
+                                "attempt {}: a line names operation {operation}, which it does not list",
+                                attempt.attempt
+                            )));
+                        }
+                        None if listed => {
+                            return Err(invalid(format!(
+                                "an orphan names operation {operation}, which an attempt lists"
+                            )));
+                        }
+                        _ => {}
+                    }
+                    covered.insert(operation.as_str());
                 }
-                let no_usage = *cost
-                    == LineCost::Unknown {
-                        reason: UnknownReason::NoUsageFact,
-                    };
-                match fact {
-                    Some(fact) => {
-                        if !seen.facts.insert(fact.as_str()) {
+                match (fact_seq, cost) {
+                    (Some(fact_seq), cost) => {
+                        if !seen.facts.insert(*fact_seq) {
                             return Err(ReceiptError::DuplicateFact {
-                                fact: fact.to_string(),
+                                fact_seq: *fact_seq,
                             });
                         }
-                        if no_usage {
-                            return Err(invalid(format!("usage fact {fact} is marked as missing")));
+                        if *fact_seq > facts_through {
+                            return Err(ReceiptError::FactAboveWatermark {
+                                fact_seq: *fact_seq,
+                                facts_through,
+                            });
+                        }
+                        if operation_id.is_none() || request_id.is_none() || sent.is_some() {
+                            return Err(invalid(format!(
+                                "usage fact {fact_seq} must name its operation and request, and no journal outcome"
+                            )));
+                        }
+                        if matches!(
+                            cost,
+                            LineCost::Unknown {
+                                reason: UnknownReason::NoUsageFact | UnknownReason::PendingFact
+                            }
+                        ) {
+                            return Err(invalid(format!(
+                                "usage fact {fact_seq} is marked as missing"
+                            )));
                         }
                     }
-                    None => {
-                        if parent.is_none() {
-                            return Err(invalid("an orphan inference line names no usage fact"));
+                    (None, cost) => {
+                        if *tokens != Usage::default() {
+                            return Err(invalid("a line without a usage fact carries tokens"));
                         }
-                        if !no_usage {
-                            return Err(invalid(
-                                "an inference line without a usage fact is not unknown for no_usage_fact",
-                            ));
+                        match cost {
+                            LineCost::Unknown {
+                                reason: UnknownReason::PendingFact,
+                            } => {
+                                if operation_id.is_none() || sent.is_none() {
+                                    return Err(invalid(
+                                        "a pending line must name its operation and the journal's outcome",
+                                    ));
+                                }
+                            }
+                            LineCost::Unknown {
+                                reason: UnknownReason::NoUsageFact,
+                            } => {
+                                if request_id.is_some() || sent.is_some() {
+                                    return Err(invalid(
+                                        "a line for a call never seen names no request and no outcome",
+                                    ));
+                                }
+                                if operation_id.is_none() {
+                                    if parent.is_none() {
+                                        return Err(invalid(
+                                            "an orphan line must name its operation",
+                                        ));
+                                    }
+                                    stand_in = true;
+                                }
+                            }
+                            _ => {
+                                return Err(invalid(
+                                    "a line without a usage fact must be pending_fact or no_usage_fact",
+                                ));
+                            }
                         }
-                        factless = true;
                     }
                 }
                 check_kind(cost, true)?;
@@ -1055,13 +1252,29 @@ fn check_lines<'a>(
             }
         }
     }
-    if parent.is_some() && inference == 0 {
-        return Err(invalid("an attempt has no inference line"));
-    }
-    if factless && inference > 1 {
-        return Err(invalid(
-            "an inference line without a usage fact stands beside usage facts",
-        ));
+    if let Some(attempt) = parent {
+        if inference == 0 {
+            return Err(invalid(format!(
+                "attempt {} has no inference line",
+                attempt.attempt
+            )));
+        }
+        if stand_in && (inference > 1 || !attempt.operations.is_empty()) {
+            return Err(invalid(format!(
+                "attempt {}: a stand-in line stands beside its calls",
+                attempt.attempt
+            )));
+        }
+        if let Some(operation) = attempt
+            .operations
+            .iter()
+            .find(|operation| !covered.contains(operation.as_str()))
+        {
+            return Err(invalid(format!(
+                "attempt {}: operation {operation} has no line",
+                attempt.attempt
+            )));
+        }
     }
     Ok(())
 }
@@ -1075,7 +1288,9 @@ fn check_kind(cost: &LineCost, inference: bool) -> Result<(), ReceiptError> {
             inference
                 == matches!(
                     reason,
-                    UnknownReason::NoUsageFact | UnknownReason::NotPriced
+                    UnknownReason::NoUsageFact
+                        | UnknownReason::PendingFact
+                        | UnknownReason::NotPriced
                 )
         }
     };

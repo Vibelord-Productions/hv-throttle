@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use super::{
     AttemptState, ErrorCause, ErrorClass, EstimateBasis, JobPurpose, JobState,
     RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, RejectionReason,
-    UnknownReason, UnverifiedReason,
+    SentOutcome, UnknownReason, UnverifiedReason,
 };
 use crate::eval::Outcome;
 use crate::ident::{
@@ -203,8 +203,10 @@ fn cost_line() -> Value {
     json!({ "oneOf": [
         object(vec![
             ("kind", constant("inference")),
-            ("fact", nullable(id())),
-            ("attempt", nullable(id())),
+            ("operation_id", nullable(operation_id())),
+            ("request_id", nullable(id())),
+            ("fact_seq", nullable(unsigned())),
+            ("sent", nullable(wire::<SentOutcome>())),
             ("request_class", nullable(wire::<RequestClass>())),
             ("model", nullable(name())),
             ("tokens", tokens()),
@@ -237,6 +239,7 @@ fn attempt() -> Value {
         ("operation_id", operation_id()),
         ("number", count()),
         ("state", wire::<AttemptState>()),
+        ("operations", array(operation_id(), RUN_RECEIPT_LINES_MAX)),
         ("lines", array(cost_line(), RUN_RECEIPT_LINES_MAX)),
         ("totals", totals()),
     ])
@@ -259,6 +262,7 @@ pub fn document() -> Value {
         ("verdict", nullable(outcome())),
         ("unverified_reason", nullable(wire::<UnverifiedReason>())),
         ("disposition", nullable(disposition())),
+        ("facts_through", unsigned()),
         ("attempts", array(attempt(), RUN_RECEIPT_ATTEMPTS_MAX)),
         ("orphans", array(cost_line(), RUN_RECEIPT_LINES_MAX)),
         ("totals", totals()),
