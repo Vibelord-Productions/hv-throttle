@@ -5,9 +5,9 @@
 //! It holds operating-system mechanisms that several owners need and none
 //! should reimplement: the pre-exec primitives of a child command (a new
 //! session, the parent-death signal and liveness-descriptor inheritance), the
-//! in-process process-group kill and same-UID process-state hardening
-//! ([`process`]), and the monotonic and wall-clock readings behind a system
-//! clock ([`clock`]).
+//! in-process process-group signals (`SIGKILL` and `SIGTERM`) and same-UID
+//! process-state hardening ([`process`]), and the monotonic and wall-clock
+//! readings behind a system clock ([`clock`]).
 //!
 //! OS primitives only. The crate depends on no workspace crate, chooses no
 //! async runtime and carries no policy: it never constructs a child command,
