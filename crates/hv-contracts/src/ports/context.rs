@@ -5,8 +5,10 @@
 //! each record keeps `opaque`, `origin` and a payload, so adopting the
 //! records into the context store later is a replay, not a migration. The
 //! engine is the one writer of its own records; the store owner keeps them
-//! durable. That owner is `hv-engine::store` once it exists, or the Throttle
-//! context store once its milestones land; neither is in this cut.
+//! durable. On the control store port ([`crate::ports::store`]) the adapter
+//! is `hv_engine::context_log::StoreContextLog`: one stream per thread, each
+//! append a compare-and-set on the thread's head, which is the single-writer
+//! fence ([`StoreError::Conflict`]).
 //!
 //! The port is feature-free, so a record's payload is bounded bytes. The
 //! engine encodes each durable `rocket.app/1` event with the body codec
@@ -108,13 +110,39 @@ pub enum StoreError {
         /// The bound.
         max: u64,
     },
+    /// Another writer appended to the thread's log after this writer last
+    /// saw it: the compare-and-set on the log's head missed and nothing was
+    /// written. It is the single-writer fence, so a store refuses every
+    /// later append of this writer the same way instead of retrying; a
+    /// recovery reads the log again.
+    #[error("thread {thread:?} moved past {expected:?} (now {current:?}); nothing was written")]
+    Conflict {
+        /// The thread, or [`SESSION_THREAD`].
+        thread: String,
+        /// The head the append expected; `None` for an empty log.
+        expected: Option<u64>,
+        /// The head the store holds when it could say; `None` for an empty
+        /// log or a head it could not read.
+        current: Option<u64>,
+    },
+    /// The append may or may not have committed, and looking it up did not
+    /// settle it. Never a success: the store settles it before it takes
+    /// another append.
+    #[error("append outcome unknown: {reason}")]
+    Unknown {
+        /// Why, for a person.
+        reason: String,
+    },
 }
 
 /// The context store port.
 pub trait ContextStorePort {
     /// Append one record; the store assigns its `seq` and returns it. An
     /// append that cannot commit suspends new effects in the engine (PRD
-    /// section 5B.20, "Journal cannot commit").
+    /// section 5B.20, "Journal cannot commit"). A store with more than one
+    /// possible writer fences them by compare-and-set on the thread's head
+    /// and answers a lost race [`StoreError::Conflict`]; a store that cannot
+    /// state whether an append committed answers [`StoreError::Unknown`].
     fn append(&mut self, record: StoreRecord) -> Result<u64, StoreError>;
 
     /// At most `limit` records of `thread` after `after` (from the first
