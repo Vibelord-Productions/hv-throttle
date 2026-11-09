@@ -46,14 +46,20 @@ verdict or an inconclusive one, the `eval::Disposition` that stands and the
 commission it revises. `WorkPort::record_disposition` records the receiver's
 `eval::Disposition` or refuses it with `WorkError::Disposition` and one of
 four words (`DispositionRefusal`): `not_receiver`, `candidate_mismatch`,
-`already_decided` and `not_verified` (an acceptance without a `pass`; a
-rejection is allowed whatever the verdict). An identical repeat answers the
+`already_decided` and `not_verified` (an acceptance without a `pass` on that
+candidate, a `pass` bound to another candidate included; a rejection is
+allowed whatever the verdict). An identical repeat answers the
 original record, a timeout records nothing, another scope's commission is
 `NotFound` from both methods, and a rework is a new `CommissionId`.
 `admit_disposition` holds the rules in their order, so a Work owner cannot
 drift from them. `tests/ports_work_ext.rs` proves each refusal and the
 repeat on a reference ledger and shows each probe going red on a ledger
 that drops its rule.
+
+An elicitation form with a `secret` field
+(`McpElicitationRequest::asks_for_secret`) is never shown: the engine
+answers it with `ElicitationAnswer::Cancel` and then stops the call, since
+an answer lets the executor continue the same call.
 
 The inference port's documents are the ones the Throttle adapter and the
 engine exchange. A message of one text part is spelled `{role, text,

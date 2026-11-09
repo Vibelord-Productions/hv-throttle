@@ -1494,6 +1494,50 @@ fn a_candidate_verdict_keeps_its_field_rules() {
         change(&mut record);
         assert_eq!(record.check(), Err(fault), "{record:?}");
     }
+    // A pass bound to an older candidate, beside a newer current one,
+    // admits no acceptance: `admit_disposition` refuses one as
+    // `not_verified` on such a record, so a Work owner whose record drifted
+    // from the field rules still cannot accept without a pass on that
+    // candidate. A rejection stays open on it. Beside it, the same record
+    // with the pass bound to the current candidate admits the acceptance.
+    let principal = scope().principal;
+    let undecided = CandidateVerdict {
+        disposition: None,
+        ..good.clone()
+    };
+    assert!(undecided.admits_acceptance());
+    assert_eq!(
+        admit_disposition(
+            Some(&undecided),
+            &receiver(),
+            &principal,
+            &accepted(CANDIDATE)
+        ),
+        Ok(DispositionAdmission::Record)
+    );
+    let drifted = CandidateVerdict {
+        verdict: Some(verdict_on(OLDER, Outcome::Pass)),
+        ..undecided
+    };
+    assert_eq!(
+        drifted.check(),
+        Err(CandidateVerdictFault::VerdictForAnotherCandidate)
+    );
+    assert!(!drifted.admits_acceptance(), "{drifted:?}");
+    assert_eq!(
+        admit_disposition(
+            Some(&drifted),
+            &receiver(),
+            &principal,
+            &accepted(CANDIDATE)
+        ),
+        Err(DispositionRefusal::NotVerified)
+    );
+    let rejection = rejected(CANDIDATE, RejectCategory::Incorrect);
+    assert_eq!(
+        admit_disposition(Some(&drifted), &receiver(), &principal, &rejection),
+        Ok(DispositionAdmission::Record)
+    );
 }
 
 #[test]

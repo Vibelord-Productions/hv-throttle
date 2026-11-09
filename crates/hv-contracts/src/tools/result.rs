@@ -262,7 +262,8 @@ pub struct McpElicitationRequest {
 impl McpElicitationRequest {
     /// Whether the form asks for a secret: any of its fields is marked
     /// `secret`. The engine never shows such a request to a person; it
-    /// answers it with [`ElicitationAnswer::Cancel`] (the one-bus ruling:
+    /// answers it with [`ElicitationAnswer::Cancel`] and then stops the
+    /// call, because an answer lets the call continue (the one-bus ruling:
     /// leases never reach Rocket!, and no secret crosses it).
     pub fn asks_for_secret(&self) -> bool {
         self.fields.iter().any(|field| field.secret)
