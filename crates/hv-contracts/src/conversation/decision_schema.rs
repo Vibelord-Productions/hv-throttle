@@ -18,8 +18,11 @@
 use serde_json::{Map, Value, json};
 
 use super::envelope::{ESCALATION_STEPS_MAX, ROUTING_SCHEMA};
-use super::index::{DecisionKind, IndexState};
-use crate::ident::{ALPHABET_TEXT, ALPHABET_TOKEN, ID_MAX_BYTES, LABEL_MAX_BYTES, NAME_MAX_BYTES};
+use super::index::{AnsweredVia, DecisionKind, IndexState, OptionRole};
+use crate::ident::{
+    ALPHABET_TEXT, ALPHABET_TOKEN, ID_MAX_BYTES, LABEL_MAX_BYTES, NAME_MAX_BYTES,
+    PROMPT_OPTIONS_MAX, PROMPT_QUESTIONS_MAX, TEXT_MAX_BYTES,
+};
 use crate::identity::SubjectKind;
 use crate::model::WireEnum;
 
@@ -59,6 +62,16 @@ fn label() -> Value {
         "minLength": 1,
         "maxLength": LABEL_MAX_BYTES,
         "x-lanes-max-bytes": LABEL_MAX_BYTES,
+        "x-lanes-alphabet": ALPHABET_TEXT
+    })
+}
+
+fn short_text() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": TEXT_MAX_BYTES,
+        "x-lanes-max-bytes": TEXT_MAX_BYTES,
         "x-lanes-alphabet": ALPHABET_TEXT
     })
 }
@@ -189,7 +202,20 @@ fn index_key() -> Value {
             ("lane", lane_identity()),
             ("prompt", id()),
         ]),
+        object(vec![
+            ("kind", constant("service")),
+            ("module", name()),
+            ("item", id()),
+        ]),
     ]})
+}
+
+fn index_option() -> Value {
+    object(vec![
+        ("option_id", id()),
+        ("label", label()),
+        ("role", nullable(wire::<OptionRole>())),
+    ])
 }
 
 fn titled(schema: Value, file: &str, title: &str) -> Value {
@@ -238,10 +264,28 @@ pub fn index_row_document() -> Value {
             ("key", index_key()),
             ("revision", positive_u64()),
             ("lane", nullable(lane_identity())),
+            ("lane_label", nullable(label())),
+            ("host_id", nullable(id())),
             ("kind", wire::<DecisionKind>()),
-            ("state", wire::<IndexState>()),
-            ("observed_at_unix_ms", unix_ms()),
+            ("title", short_text()),
+            (
+                "question_count",
+                json!({ "type": "integer", "minimum": 1, "maximum": PROMPT_QUESTIONS_MAX }),
+            ),
+            ("options", array(index_option(), PROMPT_OPTIONS_MAX)),
+            ("recommended", nullable(id())),
+            ("blocks", nullable(short_text())),
+            ("undoable", nullable(json!({ "type": "boolean" }))),
+            ("effect", nullable(short_text())),
+            ("expires_at_unix_ms", nullable(positive_u64())),
             ("routing", nullable(routing())),
+            ("state", wire::<IndexState>()),
+            ("answered_via", nullable(wire::<AnsweredVia>())),
+            ("option_id", nullable(id())),
+            ("superseded_by", nullable(id())),
+            ("opened_at_unix_ms", unix_ms()),
+            ("revision_at_unix_ms", unix_ms()),
+            ("observed_at_unix_ms", unix_ms()),
         ]),
         INDEX_ROW_FILE,
         "Decisions-index row (LNS-FR-16)",

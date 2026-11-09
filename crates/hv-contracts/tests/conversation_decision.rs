@@ -36,10 +36,12 @@ use hv_contracts::conversation::envelope::{
     Routing, RoutingContext, RoutingInvalid, is_role_address,
 };
 use hv_contracts::conversation::index::{
-    self, DecisionKind, INDEX_UNAVAILABLE, IndexKey, IndexRow, IndexRowError, IndexRowInvalid,
-    IndexState, Phase, Publisher,
+    self, AnsweredVia, DecisionKind, INDEX_UNAVAILABLE, IndexKey, IndexOption, IndexRow,
+    IndexRowError, IndexRowInvalid, IndexState, OptionRole, Phase, Publisher,
 };
-use hv_contracts::ident::{BoundedVec, Id, Label, Name, is_token_byte};
+use hv_contracts::ident::{
+    BoundedVec, Id, Label, Limit, Name, PROMPT_QUESTIONS_MAX, ShortText, is_token_byte,
+};
 use hv_contracts::identity::{GrantSubject, SubjectKind};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -161,6 +163,30 @@ fn service() -> Routing {
     }
 }
 
+/// When the fixture items first opened, and when their revision was made.
+const OPENED_UNIX_MS: u64 = 1_762_699_000_000;
+const REVISION_UNIX_MS: u64 = 1_762_699_500_000;
+
+fn text(value: &str) -> ShortText {
+    ShortText::new(value).expect("fixture text")
+}
+
+fn label(value: &str) -> Label {
+    Label::new(value).expect("fixture label")
+}
+
+fn option(option_id: &str, text: &str, role: Option<OptionRole>) -> IndexOption {
+    IndexOption {
+        option_id: id(option_id),
+        label: label(text),
+        role,
+    }
+}
+
+fn questions(count: u32) -> Limit<PROMPT_QUESTIONS_MAX> {
+    Limit::new(count).expect("fixture question count")
+}
+
 fn host_key() -> IndexKey {
     IndexKey::Host {
         lane: lane(),
@@ -168,18 +194,74 @@ fn host_key() -> IndexKey {
     }
 }
 
+/// A full host row: a permission routed to a team.
 fn host_row(state: IndexState, observed_at_unix_ms: u64) -> IndexRow {
     IndexRow {
         key: host_key(),
         revision: positive(3),
         lane: None,
+        lane_label: Some(label("rocket")),
+        host_id: Some(id(THIS_HOST)),
         kind: DecisionKind::Permission,
-        state,
-        observed_at_unix_ms,
+        title: text("Run the migration against main?"),
+        question_count: questions(1),
+        options: BoundedVec::new(vec![
+            option("allow_once", "Allow once", Some(OptionRole::Approve)),
+            option(ALLOW_ALWAYS, "Allow always", Some(OptionRole::Approve)),
+            option("deny", "Deny", Some(OptionRole::Reject)),
+        ])
+        .expect("options"),
+        recommended: Some(id("allow_once")),
+        blocks: Some(text("The deploy of 4f2a91c waits on the answer.")),
+        undoable: Some(false),
+        effect: Some(text("If you approve: main moves to 4f2a91c")),
+        expires_at_unix_ms: Some(positive(DEADLINE_UNIX_MS)),
         routing: Some(routed()),
+        state,
+        answered_via: None,
+        option_id: None,
+        superseded_by: None,
+        opened_at_unix_ms: OPENED_UNIX_MS,
+        revision_at_unix_ms: REVISION_UNIX_MS,
+        observed_at_unix_ms,
     }
 }
 
+/// The same host item answered at the desk, at the revision it was open at.
+fn answered_row() -> IndexRow {
+    IndexRow {
+        answered_via: Some(AnsweredVia::Desk),
+        option_id: Some(id("allow_once")),
+        ..host_row(IndexState::Answered, OBSERVED_UNIX_MS + 42_000)
+    }
+}
+
+/// A host item with no routing block: lane-local.
+fn lane_local() -> IndexRow {
+    IndexRow {
+        key: IndexKey::Host {
+            lane: lane(),
+            prompt: id("p-0003"),
+        },
+        revision: positive(1),
+        kind: DecisionKind::Question,
+        title: text("Which branch should the fix land on?"),
+        options: BoundedVec::new(vec![
+            option("tools-e2e", "tools-e2e", None),
+            option("main", "main", None),
+        ])
+        .expect("options"),
+        recommended: None,
+        blocks: None,
+        undoable: None,
+        effect: None,
+        expires_at_unix_ms: None,
+        routing: None,
+        ..host_row(IndexState::Open, OBSERVED_UNIX_MS)
+    }
+}
+
+/// A full engine row: a Work result of an engine Lanes launched.
 fn engine_launched() -> IndexRow {
     IndexRow {
         key: IndexKey::Engine {
@@ -188,13 +270,33 @@ fn engine_launched() -> IndexRow {
         },
         revision: positive(1),
         lane: Some(lane()),
+        lane_label: Some(label("rocket")),
+        host_id: Some(id(THIS_HOST)),
         kind: DecisionKind::Result,
-        state: IndexState::Open,
-        observed_at_unix_ms: OBSERVED_UNIX_MS,
+        title: text("Accept the Work result for the migration fix?"),
+        question_count: questions(1),
+        options: BoundedVec::new(vec![
+            option("accept", "Accept", Some(OptionRole::Approve)),
+            option("reject", "Reject", Some(OptionRole::Reject)),
+        ])
+        .expect("options"),
+        recommended: None,
+        blocks: Some(text("The candidate waits for acceptance.")),
+        undoable: Some(true),
+        effect: Some(text("Accepting records the disposition on the Work item.")),
+        expires_at_unix_ms: None,
         routing: Some(keep_waiting()),
+        state: IndexState::Open,
+        answered_via: None,
+        option_id: None,
+        superseded_by: None,
+        opened_at_unix_ms: OPENED_UNIX_MS,
+        revision_at_unix_ms: OPENED_UNIX_MS,
+        observed_at_unix_ms: OBSERVED_UNIX_MS,
     }
 }
 
+/// A standalone engine's question (Just me): no lane, no routing, expired.
 fn engine_standalone() -> IndexRow {
     IndexRow {
         key: IndexKey::Engine {
@@ -203,10 +305,56 @@ fn engine_standalone() -> IndexRow {
         },
         revision: positive(2),
         lane: None,
+        lane_label: None,
+        host_id: None,
         kind: DecisionKind::Question,
-        state: IndexState::Expired,
-        observed_at_unix_ms: OBSERVED_UNIX_MS,
+        title: text("Which database should the tests use?"),
+        question_count: questions(2),
+        options: BoundedVec::new(vec![
+            option("postgres", "PostgreSQL", None),
+            option("sqlite", "SQLite", None),
+        ])
+        .expect("options"),
+        recommended: Some(id("postgres")),
+        blocks: None,
+        undoable: None,
+        effect: None,
+        expires_at_unix_ms: Some(positive(DEADLINE_UNIX_MS)),
         routing: None,
+        state: IndexState::Expired,
+        answered_via: None,
+        option_id: None,
+        superseded_by: None,
+        opened_at_unix_ms: OPENED_UNIX_MS,
+        revision_at_unix_ms: REVISION_UNIX_MS,
+        observed_at_unix_ms: OBSERVED_UNIX_MS,
+    }
+}
+
+/// A service item carried by a coordinator lane, withdrawn (`cancelled`).
+fn service_row() -> IndexRow {
+    IndexRow {
+        key: IndexKey::Service {
+            module: name("work"),
+            item: id("w-17"),
+        },
+        revision: positive(2),
+        lane: Some(lane()),
+        host_id: None,
+        kind: DecisionKind::Question,
+        title: text("Close the stale Work item w-17?"),
+        options: BoundedVec::new(vec![
+            option("close", "Close it", Some(OptionRole::Approve)),
+            option("keep", "Keep it", Some(OptionRole::Reject)),
+        ])
+        .expect("options"),
+        recommended: None,
+        blocks: None,
+        undoable: Some(true),
+        effect: None,
+        routing: Some(service()),
+        state: IndexState::Cancelled,
+        ..engine_standalone()
     }
 }
 
@@ -281,10 +429,8 @@ fn goldens() -> BTreeMap<&'static str, Golden> {
             "index-row-host-open.json",
             Golden::Row(host_row(IndexState::Open, OBSERVED_UNIX_MS)),
         ),
-        (
-            "index-row-host-answered.json",
-            Golden::Row(host_row(IndexState::Answered, OBSERVED_UNIX_MS + 42_000)),
-        ),
+        ("index-row-host-answered.json", Golden::Row(answered_row())),
+        ("index-row-lane-local.json", Golden::Row(lane_local())),
         (
             "index-row-engine-launched.json",
             Golden::Row(engine_launched()),
@@ -293,6 +439,7 @@ fn goldens() -> BTreeMap<&'static str, Golden> {
             "index-row-engine-standalone.json",
             Golden::Row(engine_standalone()),
         ),
+        ("index-row-service.json", Golden::Row(service_row())),
     ])
 }
 
@@ -445,7 +592,7 @@ enum Expect {
 }
 
 /// Every refused fixture and its one reason.
-const REFUSED: [(&str, Expect); 12] = [
+const REFUSED: [(&str, Expect); 16] = [
     (
         "routing-escalation-lengthened.json",
         Expect::Rule("escalation_lengthened"),
@@ -484,7 +631,19 @@ const REFUSED: [(&str, Expect); 12] = [
     ),
     (
         "index-row-neither-key-form.json",
-        Expect::Decode("unknown variant `service`"),
+        Expect::Decode("unknown variant `lane`"),
+    ),
+    (
+        "index-row-title-over-bound.json",
+        Expect::Decode("4097 bytes exceed the 4096-byte bound"),
+    ),
+    (
+        "index-row-options-over-bound.json",
+        Expect::Decode("33 items exceed the bound of 32"),
+    ),
+    (
+        "index-row-question-count-over-bound.json",
+        Expect::Decode("5 is outside 1..=4"),
     ),
     (
         "index-row-lane-outside-key.json",
@@ -493,6 +652,10 @@ const REFUSED: [(&str, Expect); 12] = [
     (
         "index-row-authority-disagrees.json",
         Expect::Rule("authority_disagrees"),
+    ),
+    (
+        "index-row-closed-member-without-its-state.json",
+        Expect::Rule("closed_member_without_its_state"),
     ),
 ];
 
@@ -877,7 +1040,7 @@ fn reassign_round_trips_and_moves_the_revision() {
 #[test]
 fn open_and_close_rows_of_one_revision_have_different_publish_ids() {
     let open = host_row(IndexState::Open, OBSERVED_UNIX_MS);
-    let answered = host_row(IndexState::Answered, OBSERVED_UNIX_MS + 42_000);
+    let answered = answered_row();
     assert_eq!(
         String::from_utf8(open.publish_id_input()).expect("utf-8"),
         r#"{"key":{"kind":"host","lane":{"authority":"lanes","workspace_id":"hypervibe","lane_id":"rocket"},"prompt":"p-0001"},"revision":3,"phase":"open"}"#
@@ -913,9 +1076,12 @@ fn open_and_close_rows_of_one_revision_have_different_publish_ids() {
     // Every closing state is one phase: a close is one row per revision.
     for state in [
         IndexState::Answered,
-        IndexState::Withdrawn,
-        IndexState::Expired,
         IndexState::Superseded,
+        IndexState::Expired,
+        IndexState::Cancelled,
+        IndexState::GenerationEnded,
+        IndexState::LaneGone,
+        IndexState::CaptureUnavailable,
     ] {
         assert_eq!(state.phase(), Phase::Closed);
         assert_eq!(
@@ -972,58 +1138,132 @@ fn each_key_form_has_one_publisher() {
             "prompt": "p-0001"
         })
     );
+    let service: Value = serde_json::to_value(service_row().key).expect("value");
+    assert_eq!(
+        service,
+        json!({"kind": "service", "module": "work", "item": "w-17"})
+    );
+    assert_eq!(service_row().key.publisher(), Publisher::Service);
+    assert_eq!(service_row().lane(), Some(&lane()));
     assert_eq!(INDEX_UNAVAILABLE, "index_unavailable");
 }
 
-/// The row rules: a host row's lane is null; the routing authority agrees
-/// with the key (an engine row's is its own session's engine; a host row's
-/// never an engine); an embedded block keeps the context-free routing rules.
+/// The row rules: a host row's lane is null and its host named; at least
+/// one option and a recommended option among them; each close member only
+/// on its state; the routing authority agrees with the key (an engine row's
+/// is its own session's engine, a host row's its own host or the service, a
+/// service row's the service); an embedded block keeps the context-free
+/// routing rules.
 #[test]
 fn the_row_rules_hold_the_key_and_the_authority_together() {
     let open = host_row(IndexState::Open, OBSERVED_UNIX_MS);
-    assert_eq!(open.check(), Ok(()));
+    for row in [
+        open.clone(),
+        answered_row(),
+        lane_local(),
+        engine_launched(),
+        engine_standalone(),
+        service_row(),
+    ] {
+        assert_eq!(row.check(), Ok(()), "{:?}", row.key);
+    }
+    let code = |row: IndexRow| row.check().map_err(|invalid| invalid.code());
+    assert_eq!(
+        code(IndexRow {
+            lane: Some(lane()),
+            ..open.clone()
+        }),
+        Err("lane_outside_key")
+    );
+    assert_eq!(
+        code(IndexRow {
+            host_id: None,
+            ..open.clone()
+        }),
+        Err("host_id_missing")
+    );
+    assert_eq!(
+        code(IndexRow {
+            options: BoundedVec::empty(),
+            ..open.clone()
+        }),
+        Err("options_empty")
+    );
+    assert_eq!(
+        code(IndexRow {
+            recommended: Some(id("approve_all")),
+            ..open.clone()
+        }),
+        Err("recommended_not_offered")
+    );
+    for closed_member in [
+        IndexRow {
+            answered_via: Some(AnsweredVia::Phone),
+            ..open.clone()
+        },
+        IndexRow {
+            option_id: Some(id("deny")),
+            ..host_row(IndexState::Expired, OBSERVED_UNIX_MS)
+        },
+        IndexRow {
+            superseded_by: Some(id("p-0002")),
+            ..answered_row()
+        },
+    ] {
+        assert_eq!(code(closed_member), Err("closed_member_without_its_state"));
+    }
+    let superseded = IndexRow {
+        superseded_by: Some(id("p-0002")),
+        ..host_row(IndexState::Superseded, OBSERVED_UNIX_MS)
+    };
+    assert_eq!(superseded.check(), Ok(()));
+    let service_on_host = IndexRow {
+        routing: Some(service()),
+        ..open.clone()
+    };
+    assert_eq!(
+        service_on_host.check(),
+        Ok(()),
+        "a host carries service items"
+    );
+    for disagreeing in [
+        IndexRow {
+            routing: Some(keep_waiting()),
+            ..open.clone()
+        },
+        IndexRow {
+            host_id: Some(id("host-b")),
+            ..open.clone()
+        },
+        IndexRow {
+            routing: Some(Routing {
+                authority: Authority::Engine(id("sess-99")),
+                ..keep_waiting()
+            }),
+            ..engine_launched()
+        },
+        IndexRow {
+            routing: Some(routed()),
+            ..engine_launched()
+        },
+        IndexRow {
+            routing: Some(routed()),
+            ..service_row()
+        },
+    ] {
+        assert_eq!(code(disagreeing), Err("authority_disagrees"));
+    }
+    assert_eq!(
+        code(IndexRow {
+            routing: Some(with_path(vec![step("fleet", 900), step("fleet", 900)])),
+            ..open.clone()
+        }),
+        Err("after_not_rising")
+    );
     let twice = IndexRow {
         lane: Some(lane()),
         ..open.clone()
     };
-    assert_eq!(twice.check(), Err(IndexRowInvalid::LaneOutsideKey));
-    let service_host = IndexRow {
-        routing: Some(service()),
-        ..open.clone()
-    };
-    assert_eq!(service_host.check(), Ok(()), "a host carries service items");
-    let engine_on_host = IndexRow {
-        routing: Some(keep_waiting()),
-        ..open.clone()
-    };
-    assert_eq!(
-        engine_on_host.check().map_err(|invalid| invalid.code()),
-        Err("authority_disagrees")
-    );
-    let other_session = IndexRow {
-        routing: Some(Routing {
-            authority: Authority::Engine(id("sess-99")),
-            ..keep_waiting()
-        }),
-        ..engine_launched()
-    };
-    assert_eq!(
-        other_session.check().map_err(|invalid| invalid.code()),
-        Err("authority_disagrees")
-    );
-    let host_on_engine = IndexRow {
-        routing: Some(routed()),
-        ..engine_launched()
-    };
-    assert!(host_on_engine.check().is_err());
-    let unshaped = IndexRow {
-        routing: Some(with_path(vec![step("fleet", 900), step("fleet", 900)])),
-        ..open.clone()
-    };
-    assert_eq!(
-        unshaped.check().map_err(|invalid| invalid.code()),
-        Err("after_not_rising")
-    );
     assert!(
         index::encode(&twice).is_err(),
         "encode checks the rules too"
@@ -1035,6 +1275,99 @@ fn the_row_rules_hold_the_key_and_the_authority_together() {
         index::decode(&oversized),
         Err(IndexRowError::TooLarge { .. })
     ));
+    let mut every = IndexRowInvalid::LaneOutsideKey;
+    assert_eq!(every.code(), "lane_outside_key");
+    every = IndexRowInvalid::Routing(RoutingInvalid::FallbackAllowAlways);
+    assert_eq!(every.code(), "fallback_allow_always");
+}
+
+/// The row is bounded by pull request 149's limits: the title by the text
+/// bound, the options by the option bound, the question count by the
+/// question bound; each over-bound value is refused on decode.
+#[test]
+fn the_row_keeps_the_decision_item_bounds() {
+    let mut value =
+        serde_json::to_value(host_row(IndexState::Open, OBSERVED_UNIX_MS)).expect("value");
+    value["title"] = json!("t".repeat(4096));
+    assert!(serde_json::from_value::<IndexRow>(value.clone()).is_ok());
+    value["title"] = json!("t".repeat(4097));
+    assert!(serde_json::from_value::<IndexRow>(value.clone()).is_err());
+    value["title"] = json!("Run it?");
+    let option = json!({"option_id": "o", "label": "O", "role": null});
+    value["options"] = Value::Array(vec![option.clone(); 32]);
+    assert!(serde_json::from_value::<IndexRow>(value.clone()).is_ok());
+    value["options"] = Value::Array(vec![option; 33]);
+    assert!(serde_json::from_value::<IndexRow>(value.clone()).is_err());
+    value["options"] = json!([{"option_id": "o", "label": "O", "role": null}]);
+    value["recommended"] = Value::Null;
+    for (count, accepted) in [(0, false), (1, true), (4, true), (5, false)] {
+        value["question_count"] = json!(count);
+        assert_eq!(
+            serde_json::from_value::<IndexRow>(value.clone()).is_ok(),
+            accepted,
+            "question_count {count}"
+        );
+    }
+    assert_eq!(PROMPT_QUESTIONS_MAX, 4);
+}
+
+/// The single home of the lane identity (coordinator ruling Q1): its wire
+/// bytes are lanes-protocol's encoding, member for member. The members and
+/// their order are read from lanes-protocol's source, so a change there
+/// fails here before the two encodings drift apart; a planted reorder and a
+/// planted extra member prove the reader.
+#[test]
+fn the_lane_identity_encodes_as_lanes_protocol_s() {
+    assert_eq!(
+        serde_json::to_string(&lane()).expect("encode"),
+        r#"{"authority":"lanes","workspace_id":"hypervibe","lane_id":"rocket"}"#
+    );
+    let source = include_str!("../../lanes-protocol/src/contracts/mod.rs");
+    assert_eq!(
+        struct_members(source, "LaneIdentity"),
+        Some(vec!["authority", "workspace_id", "lane_id"]),
+        "lanes-protocol's LaneIdentity members, in encoding order"
+    );
+    assert!(
+        source.contains("#[serde(deny_unknown_fields)]\npub struct LaneIdentity {"),
+        "lanes-protocol's LaneIdentity refuses unknown members, as this one does"
+    );
+    let back: LaneIdentity = serde_json::from_str(
+        r#"{"authority":"lanes","workspace_id":"hypervibe","lane_id":"rocket"}"#,
+    )
+    .expect("decode");
+    assert_eq!(back, lane());
+    assert!(
+        serde_json::from_str::<LaneIdentity>(
+            r#"{"authority":"lanes","workspace_id":"w","lane_id":"l","alias":"x"}"#
+        )
+        .is_err()
+    );
+    let reordered = "pub struct LaneIdentity {\n    pub lane_id: WireId,\n    pub authority: Name,\n    pub workspace_id: WireId,\n}";
+    assert_eq!(
+        struct_members(reordered, "LaneIdentity"),
+        Some(vec!["lane_id", "authority", "workspace_id"])
+    );
+    let widened = "pub struct LaneIdentity {\n    /// x\n    pub authority: Name,\n    pub workspace_id: WireId,\n    pub lane_id: WireId,\n    pub alias: Name,\n}";
+    assert_ne!(
+        struct_members(widened, "LaneIdentity"),
+        Some(vec!["authority", "workspace_id", "lane_id"])
+    );
+}
+
+/// The `pub` member names of `pub struct <name> { ... }` in `source`, in
+/// order.
+fn struct_members<'a>(source: &'a str, name: &str) -> Option<Vec<&'a str>> {
+    let start = source.find(&format!("pub struct {name} {{"))?;
+    let body = &source[start..];
+    let end = body.find("\n}")?;
+    Some(
+        body[..end]
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("pub "))
+            .filter_map(|rest| rest.split_once(':').map(|(member, _)| member.trim()))
+            .collect(),
+    )
 }
 
 // ------------------------------------------------------------ sabotage legs
@@ -1293,7 +1626,7 @@ fn the_validator_refuses_what_the_decoder_refuses() {
             v["routing"]["audience"]["role"] = json!("fleet");
         }),
         ("an unknown key form", |v| {
-            v["key"]["kind"] = json!("service");
+            v["key"]["kind"] = json!("lane");
         }),
         ("a state outside the set", |v| v["state"] = json!("closed")),
     ];

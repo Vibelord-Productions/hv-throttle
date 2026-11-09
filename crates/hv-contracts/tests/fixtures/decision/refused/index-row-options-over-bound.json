@@ -1,0 +1,198 @@
+{
+  "key": {
+    "kind": "host",
+    "lane": {
+      "authority": "lanes",
+      "workspace_id": "hypervibe",
+      "lane_id": "rocket"
+    },
+    "prompt": "p-0001"
+  },
+  "revision": 3,
+  "lane": null,
+  "lane_label": "rocket",
+  "host_id": "host-a",
+  "kind": "permission",
+  "title": "Run the migration against main?",
+  "question_count": 1,
+  "options": [
+    {
+      "option_id": "o0",
+      "label": "Option 0",
+      "role": null
+    },
+    {
+      "option_id": "o1",
+      "label": "Option 1",
+      "role": null
+    },
+    {
+      "option_id": "o2",
+      "label": "Option 2",
+      "role": null
+    },
+    {
+      "option_id": "o3",
+      "label": "Option 3",
+      "role": null
+    },
+    {
+      "option_id": "o4",
+      "label": "Option 4",
+      "role": null
+    },
+    {
+      "option_id": "o5",
+      "label": "Option 5",
+      "role": null
+    },
+    {
+      "option_id": "o6",
+      "label": "Option 6",
+      "role": null
+    },
+    {
+      "option_id": "o7",
+      "label": "Option 7",
+      "role": null
+    },
+    {
+      "option_id": "o8",
+      "label": "Option 8",
+      "role": null
+    },
+    {
+      "option_id": "o9",
+      "label": "Option 9",
+      "role": null
+    },
+    {
+      "option_id": "o10",
+      "label": "Option 10",
+      "role": null
+    },
+    {
+      "option_id": "o11",
+      "label": "Option 11",
+      "role": null
+    },
+    {
+      "option_id": "o12",
+      "label": "Option 12",
+      "role": null
+    },
+    {
+      "option_id": "o13",
+      "label": "Option 13",
+      "role": null
+    },
+    {
+      "option_id": "o14",
+      "label": "Option 14",
+      "role": null
+    },
+    {
+      "option_id": "o15",
+      "label": "Option 15",
+      "role": null
+    },
+    {
+      "option_id": "o16",
+      "label": "Option 16",
+      "role": null
+    },
+    {
+      "option_id": "o17",
+      "label": "Option 17",
+      "role": null
+    },
+    {
+      "option_id": "o18",
+      "label": "Option 18",
+      "role": null
+    },
+    {
+      "option_id": "o19",
+      "label": "Option 19",
+      "role": null
+    },
+    {
+      "option_id": "o20",
+      "label": "Option 20",
+      "role": null
+    },
+    {
+      "option_id": "o21",
+      "label": "Option 21",
+      "role": null
+    },
+    {
+      "option_id": "o22",
+      "label": "Option 22",
+      "role": null
+    },
+    {
+      "option_id": "o23",
+      "label": "Option 23",
+      "role": null
+    },
+    {
+      "option_id": "o24",
+      "label": "Option 24",
+      "role": null
+    },
+    {
+      "option_id": "o25",
+      "label": "Option 25",
+      "role": null
+    },
+    {
+      "option_id": "o26",
+      "label": "Option 26",
+      "role": null
+    },
+    {
+      "option_id": "o27",
+      "label": "Option 27",
+      "role": null
+    },
+    {
+      "option_id": "o28",
+      "label": "Option 28",
+      "role": null
+    },
+    {
+      "option_id": "o29",
+      "label": "Option 29",
+      "role": null
+    },
+    {
+      "option_id": "o30",
+      "label": "Option 30",
+      "role": null
+    },
+    {
+      "option_id": "o31",
+      "label": "Option 31",
+      "role": null
+    },
+    {
+      "option_id": "o32",
+      "label": "Option 32",
+      "role": null
+    }
+  ],
+  "recommended": null,
+  "blocks": null,
+  "undoable": false,
+  "effect": "If you approve: main moves to 4f2a91c",
+  "expires_at_unix_ms": null,
+  "routing": null,
+  "state": "open",
+  "answered_via": null,
+  "option_id": null,
+  "superseded_by": null,
+  "opened_at_unix_ms": 1762699000000,
+  "revision_at_unix_ms": 1762699500000,
+  "observed_at_unix_ms": 1762700000000
+}

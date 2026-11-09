@@ -86,12 +86,17 @@ pub const COORDINATOR_ROLE_PREFIX: &str = "coordinator:";
 pub type Route = Token<LABEL_MAX_BYTES>;
 
 /// A lane's stable identity: the authority namespace plus the
-/// authority/workspace/lane composite. The wire shape is
-/// `lanes-protocol::contracts::LaneIdentity`'s, member for member and bound
-/// for bound (`authority` a name, the two ids tokens of at most 128 bytes),
-/// so both spell one lane alike; the two fold into one type when the
-/// envelope moves here after the witness. Never a display name, address
-/// text, port or native session id.
+/// authority/workspace/lane composite. Never a display name, address text,
+/// port or native session id.
+///
+/// This is the single home of the lane identity (coordinator ruling Q1;
+/// AR-3: one definition per identity type, in `hv-contracts`). Its wire
+/// bytes are `lanes-protocol::contracts::LaneIdentity`'s, member for member,
+/// in the same order and bound for bound (`authority` a name of at most 64
+/// bytes, the two ids tokens of at most 128 bytes), and
+/// `tests/conversation_decision.rs` pins that against lanes-protocol's
+/// source. lanes-protocol re-exporting this type, through an imported-crate
+/// edge, is a follow-up after this contract lands.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LaneIdentity {

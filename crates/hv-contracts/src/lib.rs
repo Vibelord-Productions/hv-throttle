@@ -62,7 +62,8 @@
 //!   serves the catalogue document;
 //! * [`conversation`]: the Lanes-owned decision members that grow outside
 //!   the frozen `lanes-protocol::envelope` (the routing block and its
-//!   `lanes.routing/1` sibling, the `command.inbox.reassign` payload;
+//!   `lanes.routing/1` sibling, the `command.inbox.reassign` payload and
+//!   the single home of the lane identity, `LaneIdentity`;
 //!   LNS-FR-15, LNS-FR-18, LNS-FR-58), the decisions-index row with its
 //!   publisher contract (LNS-FR-16), and the Rocket!-owned `rocket.app/1`
 //!   body protocol, compiled only with the cargo feature `conv-rocket-app`
