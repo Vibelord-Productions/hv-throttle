@@ -27,13 +27,71 @@ const BODY_CRATES: &[&str] = &["hv-client", "hv-engine"];
 const FEATURE: &str = "conv-rocket-app";
 
 fn workspace_root() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The `members` of the `[workspace]` table of a root manifest, as written.
+fn workspace_members(manifest: &str) -> Vec<String> {
+    let mut table = String::new();
+    let mut value = String::new();
+    let mut depth = 0;
+    for line in manifest.lines().map(strip_comment) {
+        let line = line.trim();
+        if depth > 0 {
+            value.push_str(line);
+            depth += depth_change(line);
+            if depth <= 0 {
+                break;
+            }
+            continue;
+        }
+        if line.starts_with('[') && depth_change(line) == 0 && !line.contains('=') {
+            table = line.to_owned();
+            continue;
+        }
+        if table == "[workspace]"
+            && let Some((key, rest)) = line.split_once('=')
+            && key.trim() == "members"
+        {
+            value.push_str(rest.trim());
+            depth = depth_change(rest);
+            if depth <= 0 {
+                break;
+            }
+        }
+    }
+    value
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|item| unquote(item.trim()).to_owned())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+/// Every workspace member manifest, as `(crate name, manifest text)`. The
+/// root manifest names each member directory (AR-4), so the list is read as
+/// written and a glob fails the test.
+fn member_manifests(root: &Path) -> Vec<(String, String)> {
     let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("read the root manifest");
-    assert!(
-        manifest.contains(r#"members = ["crates/*", "apps/*"]"#),
-        "the workspace member globs changed; update the dependency gate"
-    );
-    root
+    let members = workspace_members(&manifest);
+    assert!(!members.is_empty(), "the root manifest lists no workspace members");
+    let mut manifests = Vec::new();
+    for member in members {
+        assert!(
+            !member.contains(['*', '?', '[', '{']),
+            "the root manifest lists the member glob {member}; members name each directory (AR-4)"
+        );
+        let path = root.join(&member).join("Cargo.toml");
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let name =
+            package_name(&text).unwrap_or_else(|| panic!("{}: no [package] name", path.display()));
+        manifests.push((name, text));
+    }
+    manifests.sort();
+    manifests
 }
 
 /// The `name` of the `[package]` table of a manifest.
@@ -53,27 +111,6 @@ fn package_name(manifest: &str) -> Option<String> {
         }
     }
     None
-}
-
-/// Every workspace member manifest under `crates/*` and `apps/*`, as
-/// `(crate name, manifest text)`.
-fn member_manifests(root: &Path) -> Vec<(String, String)> {
-    let mut manifests = Vec::new();
-    for group in ["crates", "apps"] {
-        let Ok(entries) = fs::read_dir(root.join(group)) else {
-            continue;
-        };
-        for entry in entries.filter_map(Result::ok) {
-            let path = entry.path().join("Cargo.toml");
-            if let Ok(text) = fs::read_to_string(&path) {
-                let name = package_name(&text)
-                    .unwrap_or_else(|| panic!("{}: no [package] name", path.display()));
-                manifests.push((name, text));
-            }
-        }
-    }
-    manifests.sort();
-    manifests
 }
 
 /// `line` without a `#` comment, ignoring `#` inside quoted strings.
@@ -303,4 +340,19 @@ fn package_names_come_from_the_package_table() {
         "[package]\nname = \"hv-contracts\" # the crate\n[dependencies]\nname = \"other\"";
     assert_eq!(package_name(manifest).as_deref(), Some("hv-contracts"));
     assert_eq!(package_name("[dependencies]\nname = \"x\""), None);
+}
+
+#[test]
+fn workspace_members_are_read_as_written() {
+    let listed = "[workspace]\nmembers = [\n    \"apps/hv\", # the CLI\n    # \"crates/old\",\n    \"crates/hv-sys\",\n]\nexclude = [\"apps/throttle-ios\"]\n";
+    assert_eq!(workspace_members(listed), ["apps/hv", "crates/hv-sys"]);
+    let globbed = "[package]\nmembers = [\"x\"]\n[workspace]\nmembers = [\"crates/*\", \"apps/*\"]\n";
+    assert_eq!(workspace_members(globbed), ["crates/*", "apps/*"]);
+    let root =
+        fs::read_to_string(workspace_root().join("Cargo.toml")).expect("read the root manifest");
+    let members = workspace_members(&root);
+    assert!(
+        members.len() > 1 && members.windows(2).all(|pair| pair[0] < pair[1]),
+        "the root manifest's members are not one sorted list: {members:?}"
+    );
 }
