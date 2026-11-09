@@ -60,6 +60,12 @@
 //!   attachments, opaque reasoning by reference, request controls with their
 //!   receipt and typed inference refusals, and its one catalogue read port
 //!   serves the catalogue document;
+//! * [`build`], the finite build job contracts (HV-REACTOR-03, BEY-7489):
+//!   validated ids, the full BuildCTL job state union, the custody identity,
+//!   the store/epoch/sequence cursor with the event page, the cancel and
+//!   priority receipts and the worker's admission refusal, where no state
+//!   collapses into a generic finished flag and the worker receipt keeps
+//!   unknown additive keys in an explicit `extra` map;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
@@ -71,6 +77,7 @@
 
 pub mod account_identity;
 pub mod attempt;
+pub mod build;
 pub mod command;
 pub mod contribution;
 pub mod conversation;
