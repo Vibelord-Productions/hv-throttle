@@ -44,10 +44,11 @@
     "credential_refs": [
       {
         "scope": "workspace",
+        "workspace": "ws-1",
         "name": "mcp.issues"
       }
     ],
-    "effect_digest": "sha256:cad0b05e55265b0d623511e1bcf118929b85d2c05067a9f715e49895e283e498",
+    "effect_digest": "sha256:adef3d1bf837debba2c4f4967bf3107f3817637ab9e2dd84b5e71b39e005c472",
     "approval": null,
     "policy_revision": 1,
     "inline_output_max_bytes": 65536

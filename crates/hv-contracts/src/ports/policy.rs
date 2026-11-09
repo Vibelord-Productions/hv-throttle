@@ -399,15 +399,16 @@ pub struct ToolRequest {
     /// The action takes only a human answer: a budget or permission
     /// escalation, `/hypercode`, `allow_always` (PRD RKT-SF-4). Policy
     /// allows such a request only with an [`approval`](Self::approval) that
-    /// [`ApprovalRef::satisfies_human_only`]: a one-time answer whose
-    /// approver is a person principal. It refuses any other approval (a
-    /// lane agent's, a machine's or a device's, one with no approver, or a
-    /// session grant's `allow_always`) with
+    /// [`ApprovalRef::satisfies_human_only`]: an answer whose approver is a
+    /// person principal, `allow_once` or `allow_always` alike, which admits
+    /// the one call it answers. It refuses any other approval (a lane
+    /// agent's, a machine's or a device's, or one with no approver) with
     /// [`PolicyRefusal::HumanOnlyRequiresPerson`], and a [`SessionGrant`]
-    /// never satisfies it. With no approval yet the request is never
-    /// allowed: policy asks a person, or refuses where the mode turns
-    /// questions into refusals (DECISIONS "E1 policy gaps from Reactor's
-    /// hv-policy draft (#189)", item 3).
+    /// never satisfies it, the grant a person's `allow_always` created
+    /// included: a later call needs its own answer. With no approval yet the
+    /// request is never allowed: policy asks a person, or refuses where the
+    /// mode turns questions into refusals (DECISIONS "E1 policy gaps from
+    /// Reactor's hv-policy draft (#189)", item 3).
     #[serde(default)]
     pub human_only: bool,
     /// When the request is admitted, milliseconds since the Unix epoch.
@@ -484,9 +485,9 @@ wire_enum! {
     pub enum PolicyRefusal {
         /// A [`ToolRequest::human_only`] request carried an approval that
         /// does not satisfy it: the approver is a lane agent, a machine or
-        /// a device, or is not named, or the answer was a session grant's
-        /// `allow_always` (DECISIONS "E1 policy gaps from Reactor's
-        /// hv-policy draft (#189)", item 3).
+        /// a device, or is not named (DECISIONS "E1 policy gaps from
+        /// Reactor's hv-policy draft (#189)", item 3). A person's answer,
+        /// `allow_once` or `allow_always`, always satisfies it.
         HumanOnlyRequiresPerson = "human_only_requires_person",
     }
 }

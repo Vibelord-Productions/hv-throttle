@@ -2,13 +2,18 @@
 //! "Exact review and execution binding"; hypervibe #135).
 //!
 //! The effect digest is the second canonical digest: it changes when the
-//! working directory, the declared context, the payload, a reference or the
-//! footprint changes, it does not depend on the member order or spacing of
-//! the text an effect was decoded from, and its encoding is pinned by a
-//! golden so every implementation computes it one way.
+//! working directory, the declared context, the payload, a reference (its
+//! workspace included) or the footprint changes, it does not depend on the
+//! member order or spacing of the text an effect was decoded from, and its
+//! encoding is pinned by a golden so every implementation computes it one
+//! way. The isolation is a typed word that the context and the receipt
+//! share, and a word outside the vocabulary does not decode.
 
-use hv_contracts::ports::work::AttemptPayload;
-use hv_contracts::tools::effect::{ExecutionContext, ResolvedEffect};
+use hv_contracts::model::WireEnum;
+use hv_contracts::ports::work::{AttemptPayload, AttemptReceipt};
+use hv_contracts::tools::effect::{
+    ExecutionContext, ISOLATION_MECHANISMS, IsolationMechanism, ResolvedEffect,
+};
 use hv_contracts::tools::footprint::RequestFootprint;
 use hv_contracts::tools::native::{ToolArguments, WriteArgs, text_digest};
 use hv_contracts::tools::secret::{SecretRef, SecretScope};
@@ -25,7 +30,7 @@ fn write_effect() -> ResolvedEffect {
         cwd: None,
         context: ExecutionContext {
             workspace_root: "/work/repo".to_owned(),
-            isolation: "none".to_owned(),
+            isolation: IsolationMechanism::None,
         },
         env_refs: Vec::new(),
         credential_refs: Vec::new(),
@@ -73,10 +78,8 @@ fn the_effect_digest_changes_with_every_part_of_the_effect() {
             "workspace root",
             with(&|e| e.context.workspace_root = "/".to_owned()),
         ),
-        (
-            "isolation",
-            with(&|e| e.context.isolation = "container".to_owned()),
-        ),
+        // The isolation has one word today (`none`), so it has no leg
+        // here; the next mechanism adds one.
         (
             "payload",
             with(&|e| {
@@ -97,15 +100,13 @@ fn the_effect_digest_changes_with_every_part_of_the_effect() {
         ),
         (
             "environment reference",
-            with(&|e| {
-                e.env_refs = vec![SecretRef::new(SecretScope::Workspace, "cargo.registry").unwrap()]
-            }),
+            with(&|e| e.env_refs = vec![cargo_registry("ws-1")]),
         ),
         (
             "credential reference",
             with(&|e| {
                 e.credential_refs =
-                    vec![SecretRef::new(SecretScope::Fleet, "vault.deploy").unwrap()]
+                    vec![SecretRef::new(SecretScope::Fleet, None, "vault.deploy").unwrap()]
             }),
         ),
         (
@@ -119,6 +120,57 @@ fn the_effect_digest_changes_with_every_part_of_the_effect() {
         assert_ne!(effect.effect_digest(), digest, "{part}");
     }
     assert_eq!(base.effect_digest(), digest, "deterministic");
+    // The same record name in another workspace is another record.
+    assert_ne!(
+        with(&|e| e.env_refs = vec![cargo_registry("ws-1")]).effect_digest(),
+        with(&|e| e.env_refs = vec![cargo_registry("ws-2")]).effect_digest(),
+        "the reference's workspace"
+    );
+}
+
+/// The workspace record `cargo.registry` of `workspace`.
+fn cargo_registry(workspace: &str) -> SecretRef {
+    SecretRef::new(SecretScope::Workspace, Some(workspace), "cargo.registry").unwrap()
+}
+
+#[test]
+fn the_isolation_is_one_typed_word_for_the_context_and_the_receipt() {
+    let words: Vec<&str> = IsolationMechanism::ALL
+        .iter()
+        .map(|mechanism| mechanism.wire())
+        .collect();
+    assert_eq!(words, ISOLATION_MECHANISMS);
+    assert_eq!(ISOLATION_MECHANISMS, ["none"]);
+    let context = write_effect().context;
+    assert_eq!(serde_json::to_value(&context).unwrap()["isolation"], "none");
+    // The receipt takes the same type, so the engine's resolver and the
+    // executor's receipt cannot spell the word two ways.
+    let receipt: AttemptReceipt = serde_json::from_value(serde_json::json!({
+        "arguments_digest": null,
+        "effect_digest": null,
+        "isolation": "none",
+    }))
+    .unwrap();
+    assert_eq!(receipt.isolation, context.isolation);
+    // A spelling outside the vocabulary decodes in neither place.
+    let ordered = serde_json::to_value(write_effect()).unwrap();
+    for spelling in ["None", "no_sandbox", "container", ""] {
+        let mut effect = ordered.clone();
+        effect["context"]["isolation"] = serde_json::json!(spelling);
+        assert!(
+            serde_json::from_value::<ResolvedEffect>(effect).is_err(),
+            "{spelling}"
+        );
+        let receipt = serde_json::json!({
+            "arguments_digest": null,
+            "effect_digest": null,
+            "isolation": spelling,
+        });
+        assert!(
+            serde_json::from_value::<AttemptReceipt>(receipt).is_err(),
+            "{spelling}"
+        );
+    }
 }
 
 #[test]

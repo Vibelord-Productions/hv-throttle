@@ -39,7 +39,8 @@ use crate::ident::{Generation, OperationId};
 use crate::identity::PrincipalRef;
 use crate::model::wire_enum;
 use crate::ports::capability::DescriptorRef;
-use crate::tools::effect::{ExecutionContext, ResolvedEffect};
+use crate::ports::identity::NativeSessionId;
+use crate::tools::effect::{ExecutionContext, IsolationMechanism, ResolvedEffect};
 use crate::tools::footprint::RequestFootprint;
 use crate::tools::native::{
     ApplyPatchArgs, EditArgs, GlobArgs, GrepArgs, LsArgs, ReadArgs, ShellArgs, ShellInputArgs,
@@ -203,17 +204,25 @@ impl AttemptSpec {
 /// scope"). It never includes the engine generation, so recovery across a
 /// restart finds the operation, and never the thread branch. A lookup or a
 /// submission under another scope reads as [`WorkError::NotFound`] and
-/// leaks nothing of the record.
+/// leaks nothing of the record. Work owners key their records on it as it
+/// is, so its shape is part of the contract.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkScope {
-    /// The principal the session runs for, as the host or the authenticated
-    /// transport asserted it: a reference, never a credential. Text until
-    /// `hv_contracts::identity::PrincipalRef` lands (hv-service #114).
+    /// The principal the session runs for, exactly as the host or the
+    /// authenticated transport asserted it: a reference, never a
+    /// credential. It is text, and not a [`PrincipalRef`], by design: the
+    /// host names the principal by a bare id (the `lanes.bridge/1` hello's
+    /// `principal`, such as `usr-host`), with no principal kind and no
+    /// organization, so the engine has no registered reference to give.
+    /// Work compares it byte for byte to tell callers apart and never
+    /// resolves it; who may approve is judged on [`ApprovalRef::approver`],
+    /// never on this text.
     pub principal: String,
-    /// The session, as `Attribution.session` names it: the native session
-    /// id.
-    pub session: String,
+    /// The session, as `Attribution.session` names it: Rocket!'s native
+    /// session id, grammar-checked like every session identity in the
+    /// ports. Its wire form is the id's text.
+    pub session: NativeSessionId,
 }
 
 /// What an attempt runs, one variant per native tool that reaches a port,
@@ -390,17 +399,20 @@ pub struct ApprovalRef {
 
 impl ApprovalRef {
     /// Whether this approval satisfies a `human_only` request
-    /// (`ToolRequest::human_only`): a one-time answer
-    /// ([`ApprovalDecisionWord::AllowOnce`]) whose [`approver`](Self::approver)
-    /// is a person principal. An `allow_always` answer names a session
-    /// grant, and a grant never satisfies `human_only`, so it does not
-    /// either; nor does a lane agent's, a machine's or a device's answer,
-    /// or one with no approver. Policy refuses each with
-    /// `PolicyRefusal::HumanOnlyRequiresPerson`. It judges the approver and
-    /// the answer only; the binding members are rechecked as before.
+    /// (`ToolRequest::human_only`): its [`approver`](Self::approver) is a
+    /// person principal (DECISIONS "E1 policy gaps from Reactor's hv-policy
+    /// draft (#189)", item 3). A person's answer admits the one call it
+    /// answers, `allow_once` or `allow_always` alike: the ruling judges the
+    /// approver, and `allow_always` is itself an answer only a person may
+    /// give. The [`SessionGrant`](crate::ports::policy::SessionGrant) an
+    /// `allow_always` answer creates never satisfies a later `human_only`
+    /// request: a grant names no approver, so a later call needs a person's
+    /// answer of its own. A lane agent's, a machine's or a device's answer,
+    /// or one with no approver, does not satisfy it; policy refuses each
+    /// with `PolicyRefusal::HumanOnlyRequiresPerson`. It judges the
+    /// approver only; the binding members are rechecked as before.
     pub fn satisfies_human_only(&self) -> bool {
-        self.decision == ApprovalDecisionWord::AllowOnce
-            && self.approver.as_ref().is_some_and(PrincipalRef::is_person)
+        self.approver.as_ref().is_some_and(PrincipalRef::is_person)
     }
 }
 
@@ -532,9 +544,10 @@ pub struct AttemptReceipt {
     pub arguments_digest: Option<String>,
     /// The effect digest the attempt carried, when it carried one.
     pub effect_digest: Option<String>,
-    /// The isolation mechanism, as the executor names it (`none` in wave 1:
-    /// no OS boundary).
-    pub isolation: String,
+    /// The isolation mechanism the executor ran the attempt under: the same
+    /// word as the declared [`ExecutionContext::isolation`] (`none` in
+    /// wave 1: no OS boundary).
+    pub isolation: IsolationMechanism,
     /// The environment references the attempt named
     /// ([`AttemptSpec::env_refs`]).
     #[serde(default)]

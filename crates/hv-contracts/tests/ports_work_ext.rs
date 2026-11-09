@@ -9,7 +9,7 @@
 //! digest of their payload, the effect digest of their resolved effect and
 //! the footprint of their arguments, and use only the listed failure codes;
 //! a changed effect or an approval bound to another effect is refused; only
-//! a person's one-time answer satisfies a `human_only` request; no attempt
+//! a person's answer satisfies a `human_only` request; no attempt
 //! carries a credential-shaped member. A reference Work ledger shows
 //! the retry contract of hypervibe #135: an identical retry returns the
 //! original attempt, a changed payload is conflicting and runs nothing, and
@@ -25,12 +25,13 @@ use contract_values::all_keys;
 use hv_contracts::ident::{Generation, OperationId};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::WireEnum;
+use hv_contracts::ports::identity::NativeSessionId;
 use hv_contracts::ports::work::{
     ApprovalDecisionWord, ApprovalRef, AttemptControl, AttemptId, AttemptPayload, AttemptReceipt,
     AttemptSpec, AttemptStatus, FAILURE_CODES, Lookup, PayloadRefusal, WorkError, WorkPort,
     WorkScope,
 };
-use hv_contracts::tools::effect::ExecutionContext;
+use hv_contracts::tools::effect::{ExecutionContext, IsolationMechanism};
 use hv_contracts::tools::footprint::RequestFootprint;
 use hv_contracts::tools::native::{
     NativeBounds, NativeTool, ToolArguments, WriteArgs, text_digest,
@@ -99,8 +100,13 @@ fn tool_word(tool: NativeTool) -> &'static str {
 fn scope() -> WorkScope {
     WorkScope {
         principal: "owner".to_owned(),
-        session: "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
+        session: session("rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"),
     }
+}
+
+/// A fixture native session id.
+fn session(id: &str) -> NativeSessionId {
+    NativeSessionId::parse(id).expect("a fixture native session id")
 }
 
 /// One fixture's attempt, by file name.
@@ -189,17 +195,15 @@ fn each_fixture_carries_its_payloads_digest_and_its_arguments_footprint() {
                     "{name}: the engine builds this payload from these arguments"
                 );
                 assert_eq!(spec.arguments_digest, Some(arguments.digest()), "{name}");
-                // The shell's footprint is the command parser's (hv-policy,
-                // E2): no code at this head produces it, and nothing asserts
-                // it until E2 binds it. Every other native footprint is
-                // derived here.
-                if tool != NativeTool::Shell {
-                    assert_eq!(
-                        spec.footprint,
-                        Some(RequestFootprint::of(&arguments)),
-                        "{name}"
-                    );
-                }
+                // Every footprint is the one this head derives, the
+                // shell's included: opaque until the command parser
+                // (`hv-policy`, E2) replaces it, when E2 re-blesses the
+                // shell golden's footprint and effect digest.
+                assert_eq!(
+                    spec.footprint,
+                    Some(RequestFootprint::of(&arguments)),
+                    "{name}"
+                );
             }
             None => {
                 let AttemptPayload::Mcp { arguments, .. } = payload else {
@@ -363,19 +367,22 @@ fn approval_by(approver: Option<PrincipalRef>, decision: ApprovalDecisionWord) -
 }
 
 #[test]
-fn only_a_persons_one_time_answer_satisfies_human_only() {
+fn only_a_persons_answer_satisfies_human_only() {
     let principal = |kind| PrincipalRef::new(kind, "lanes/hypervibe/rocket", "org-1").unwrap();
     for kind in PrincipalKind::ALL {
-        let once = approval_by(Some(principal(kind)), ApprovalDecisionWord::AllowOnce);
-        assert_eq!(
-            once.satisfies_human_only(),
-            kind == PrincipalKind::Person,
-            "{kind}"
-        );
-        // An allow_always answer names a session grant, and a grant never
-        // satisfies human_only, whoever answered.
-        let always = approval_by(Some(principal(kind)), ApprovalDecisionWord::AllowAlways);
-        assert!(!always.satisfies_human_only(), "{kind}");
+        // The ruling judges the approver: a person's answer admits the one
+        // call it answers, allow_once or allow_always alike, and no other
+        // principal's does. The grant an allow_always answer creates never
+        // satisfies a later human_only request (it names no approver; see
+        // `ports_policy_ext`).
+        for decision in ApprovalDecisionWord::ALL {
+            let answer = approval_by(Some(principal(kind)), *decision);
+            assert_eq!(
+                answer.satisfies_human_only(),
+                kind == PrincipalKind::Person,
+                "{kind} {decision}"
+            );
+        }
     }
     // The display name is never read: no approver is no person.
     let unnamed = approval_by(None, ApprovalDecisionWord::AllowOnce);
@@ -428,7 +435,7 @@ fn a_changed_effect_or_an_approval_for_another_effect_is_refused() {
     let mut widened = admitted.clone();
     widened.context = Some(ExecutionContext {
         workspace_root: "/".to_owned(),
-        isolation: "none".to_owned(),
+        isolation: IsolationMechanism::None,
     });
     assert_eq!(
         widened.verified_payload(),
@@ -437,7 +444,7 @@ fn a_changed_effect_or_an_approval_for_another_effect_is_refused() {
     // A credential reference was added.
     let mut credentialed = admitted.clone();
     credentialed.credential_refs =
-        vec![SecretRef::new(SecretScope::Fleet, "vault.deploy").unwrap()];
+        vec![SecretRef::new(SecretScope::Fleet, None, "vault.deploy").unwrap()];
     assert_eq!(
         credentialed.verified_payload(),
         Err(PayloadRefusal::EffectDigestMismatch)
@@ -635,8 +642,7 @@ impl WorkPort for Ledger {
             isolation: spec
                 .context
                 .as_ref()
-                .map(|context| context.isolation.clone())
-                .unwrap_or_default(),
+                .map_or(IsolationMechanism::None, |context| context.isolation),
             // The references, never a value; no lease is granted here.
             env_refs: spec.env_refs.clone(),
             credential_refs: spec.credential_refs.clone(),
@@ -709,7 +715,7 @@ fn the_retry_contract(work: &mut dyn WorkPort, spec: &AttemptSpec, changed: &Att
             ..spec.scope.clone()
         },
         WorkScope {
-            session: "rk_01ARZ3NDEKTSV4RRFFQ69G5FAW".to_owned(),
+            session: session("rk_01ARZ3NDEKTSV4RRFFQ69G5FAW"),
             ..spec.scope.clone()
         },
     ] {
@@ -779,10 +785,10 @@ fn lookup_outcomes_and_the_receipt_round_trip() {
             receipt: AttemptReceipt {
                 arguments_digest: Some(text_digest("{}")),
                 effect_digest: None,
-                isolation: "none".to_owned(),
+                isolation: IsolationMechanism::None,
                 env_refs: Vec::new(),
                 credential_refs: vec![
-                    SecretRef::new(SecretScope::Workspace, "mcp.issues").unwrap(),
+                    SecretRef::new(SecretScope::Workspace, Some("ws-1"), "mcp.issues").unwrap(),
                 ],
                 lease_id: None,
             },

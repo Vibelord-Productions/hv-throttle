@@ -620,33 +620,41 @@ fn human_only_needs_a_persons_approval_and_no_grant_satisfies_it() {
         matches!(unanswered.decision, PolicyDecision::Ask { .. }),
         "{unanswered:?}"
     );
-    // A person's one-time answer admits it.
-    let by_person = ToolRequest {
-        approval: Some(approval(
-            Some(principal(PrincipalKind::Person)),
-            ApprovalDecisionWord::AllowOnce,
-        )),
-        ..human_only.clone()
-    };
-    assert_eq!(policy.decide(&snapshot, &by_person), PolicyDecision::Allow);
+    // A person's answer admits it, allow_once or allow_always alike: the
+    // ruling judges the approver. The grant an allow_always answer creates
+    // is what never satisfies a later human_only request, as the
+    // unanswered leg above shows with a current grant.
+    for decision in [
+        ApprovalDecisionWord::AllowOnce,
+        ApprovalDecisionWord::AllowAlways,
+    ] {
+        let by_person = ToolRequest {
+            approval: Some(approval(Some(principal(PrincipalKind::Person)), decision)),
+            ..human_only.clone()
+        };
+        assert_eq!(
+            policy.decide(&snapshot, &by_person),
+            PolicyDecision::Allow,
+            "{decision}"
+        );
+    }
     // Every other approval is refused with the typed word: another kind of
-    // principal, no approver, or a person's allow_always (a grant).
+    // principal, or no approver.
     let mut refused = vec![
         approval(None, ApprovalDecisionWord::AllowOnce),
-        approval(
-            Some(principal(PrincipalKind::Person)),
-            ApprovalDecisionWord::AllowAlways,
-        ),
+        approval(None, ApprovalDecisionWord::AllowAlways),
     ];
     for kind in [
         PrincipalKind::Device,
         PrincipalKind::Machine,
         PrincipalKind::LaneAgent,
     ] {
-        refused.push(approval(
-            Some(principal(kind)),
+        for decision in [
             ApprovalDecisionWord::AllowOnce,
-        ));
+            ApprovalDecisionWord::AllowAlways,
+        ] {
+            refused.push(approval(Some(principal(kind)), decision));
+        }
     }
     for answer in refused {
         let request = ToolRequest {

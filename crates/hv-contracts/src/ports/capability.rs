@@ -272,8 +272,11 @@ pub struct DescriptorRef {
 /// What the engine asks a pure-read capability to run. The engine fills the
 /// footprint and the arguments digest for every call it invokes: from the
 /// typed arguments for a native tool, pure reads included, and as an opaque
-/// footprint over the raw text otherwise. An adapter refuses an invocation
-/// without a footprint, since nothing was admitted without one.
+/// footprint over the raw text otherwise. They are the footprint and the
+/// digest policy admitted the call on (`ToolRequest::footprint` and
+/// `ToolRequest::arguments_digest`, at the first admission and at the
+/// recheck), so an adapter refuses an invocation without a footprint:
+/// nothing was admitted without one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Invocation {

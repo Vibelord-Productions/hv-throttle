@@ -30,13 +30,11 @@
       "reads": [],
       "writes": [],
       "network": [],
-      "programs": [
-        "cargo"
-      ],
+      "programs": [],
       "sudo": false,
       "pipe_download_to_shell": false,
       "stream": false,
-      "opaque": false
+      "opaque": true
     },
     "arguments_digest": "sha256:c047c90dff6e6d47276713f2a715c9c681c7b91851a163e2d6d284f1a1564d49",
     "context": {
@@ -46,11 +44,12 @@
     "env_refs": [
       {
         "scope": "workspace",
+        "workspace": "ws-1",
         "name": "cargo.registry"
       }
     ],
     "credential_refs": [],
-    "effect_digest": "sha256:27caef6196605d718a9e7ccf3934617d82bb6700a485da79aafa1fb386d318c0",
+    "effect_digest": "sha256:84e64afd198d9ea1267ceedaffc25d06644ecbbfd133f009e0f93b918c0d959a",
     "approval": {
       "request": "req-1",
       "revision": 1,
@@ -62,7 +61,7 @@
         "id": "owner",
         "org": "org-1"
       },
-      "effect_digest": "sha256:27caef6196605d718a9e7ccf3934617d82bb6700a485da79aafa1fb386d318c0",
+      "effect_digest": "sha256:84e64afd198d9ea1267ceedaffc25d06644ecbbfd133f009e0f93b918c0d959a",
       "policy_revision": 1,
       "expires_at_unix_ms": 1762611060000
     },
