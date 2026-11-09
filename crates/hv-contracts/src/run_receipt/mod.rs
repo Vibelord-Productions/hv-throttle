@@ -283,6 +283,8 @@ wire_enum! {
         Cancelled = "cancelled",
         /// The executor cannot say what happened.
         Unknown = "unknown",
+        /// Open, waiting for an answer the call's connector asked for.
+        AwaitingInput = "awaiting_input",
     }
 }
 
@@ -295,6 +297,7 @@ impl From<&AttemptStatus> for AttemptState {
             AttemptStatus::Failed { .. } => Self::Failed,
             AttemptStatus::Cancelled => Self::Cancelled,
             AttemptStatus::Unknown => Self::Unknown,
+            AttemptStatus::AwaitingInput(_) => Self::AwaitingInput,
         }
     }
 }
