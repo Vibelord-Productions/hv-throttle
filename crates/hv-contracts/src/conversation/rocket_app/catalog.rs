@@ -40,6 +40,10 @@ pub struct ModelEntry {
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub why_not: Option<ShortText>,
     /// Throttle's T9 admission of this client's class; `None` when unknown.
+    /// A row projected from Throttle's catalogue document carries its
+    /// entry's `admitted` (`ports::inference::CatalogModel::admitted`) as
+    /// `Some`: the catalogue answers it for every model it lists, so such a
+    /// row is never `None`.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub admitted: Option<bool>,
     /// The role that pins it, when one does.

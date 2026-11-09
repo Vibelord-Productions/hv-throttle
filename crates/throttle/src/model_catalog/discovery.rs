@@ -651,6 +651,8 @@ fn public_model(
         limits: row.limits,
         capabilities: row.capabilities,
         origin: ModelOrigin::Automatic,
+        // Sealing fills it (`super::seal`).
+        controls: None,
     }
 }
 
