@@ -12,6 +12,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{RiskFlag, WireEnum};
+use crate::ports::capability::{DescriptorRef, EffectClass};
 
 /// A permission mode: the values of the setting `policy.permission_mode`
 /// (PRD RKT-SF-1; settings registry at bw-tools `3f5742997d`), spelled
@@ -96,6 +97,14 @@ pub struct ToolRequest {
     pub cwd: Option<String>,
     /// The risks the request carries (PRD RKT-UX-6).
     pub risk_flags: Vec<RiskFlag>,
+    /// The tool's effect class from its descriptor, so policy can tell a
+    /// pure read from an effect without a rule store of its own. Absent in
+    /// messages written before descriptors existed.
+    #[serde(default)]
+    pub effect_class: Option<EffectClass>,
+    /// The descriptor revision the request is made under.
+    #[serde(default)]
+    pub descriptor: Option<DescriptorRef>,
 }
 
 /// A policy decision. Deny wins everywhere (PRD RKT-SF-1).

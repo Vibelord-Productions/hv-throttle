@@ -9,17 +9,75 @@
 //!
 //! * [`work`] submits, controls and reads one attempt (decision A21: one Work
 //!   port joins Reactor and node execution, registered in `hv-contracts`);
+//! * [`execution`] is the one executor port under Work (the one-bus design):
+//!   Work dispatches, controls and observes an attempt; the executor records
+//!   it durably before any effect and is idempotent by attempt id. Its types
+//!   are re-exported from [`work`];
 //! * [`inference`] starts one model call through Throttle and reads its
-//!   events (PRD RKT-TH-0: inference goes through Throttle only);
+//!   events, and reads the qualified model catalog through its one catalogue
+//!   read port (PRD RKT-TH-0: inference goes through Throttle only), with the
+//!   message parts, request controls, controls receipt and typed refusals of
+//!   Rocket!'s inference contract;
 //! * [`policy`] admits one tool request over a supplied policy snapshot
-//!   (PRD RKT-SF-1; decision A11: the effect owner rechecks before dispatch).
+//!   (PRD RKT-SF-1; decision A11: the effect owner rechecks before dispatch);
+//! * [`capability`] carries the versioned tool descriptors and runs bounded
+//!   pure reads (PRD RKT-TL-1); every call with an effect still goes to Work;
+//! * [`messaging`] is the generic inbox of harness model HC-4 item 2, which
+//!   the engine implements and the host side calls (PRD RKT-LN-3);
+//! * [`identity`] registers a session with the one registry that mints
+//!   aliases and reports metadata-only observations (PRD section 5B.19);
+//! * [`context`] appends the engine's durable records to the context store
+//!   and reads them back for recovery (PRD section 5B.6, RKT-RT-7);
+//! * [`settings`] reads resolved setting values over the descriptor model of
+//!   decision R10; it has no write method;
+//! * [`instructions`] reads instruction documents and forwards a
+//!   compare-and-set save to the one base-revision-checked writer;
+//! * [`checkout`] reads and changes one repository file through the
+//!   node-side checkout owner, with a compare-and-set on the head and the
+//!   file's blob (contract section 5.1; the document writer in
+//!   `hv-control::workspace::documents` drives it, `hv-node-runtime`
+//!   implements it);
+//! * [`store`] is the control store the Hypervibe service's modules persist
+//!   through (HVT-CONTROL-04, HVQ-26): units of work that commit all or
+//!   nothing over streams, documents and operation records, with
+//!   compare-and-set, operation replay, and a persistence witness that says
+//!   `Durable` only when the commit is on stable storage (BEY-7552 J6).
+//!   `hv-control::store` holds its adapters and its conformance suite.
 //!
 //! The ports are feature-free and synchronous: a node or control build can
 //! name them without the `conv-rocket-app` body protocol, and they need no
 //! async runtime. They reuse the feature-free [`crate::ident`] and
 //! [`crate::model`] values. Their own strings are plain `String`s; the
 //! engine bounds and validates whatever it puts on the `rocket.app/1` wire.
+//! The exceptions are identities with a registered grammar (a lane address
+//! and the session identities), which are newtypes that refuse a wrong
+//! spelling when they are parsed or decoded, and the inference port's
+//! message parts, request controls, controls receipt and catalogue document,
+//! which are bounded wire values.
+//!
+//! No port here carries provider windows, paid overflow, Fleet capacity or
+//! any other subscription economics: those stay in Lanes (hypervibe PR #50).
+//! Run usage is owner telemetry the engine records from
+//! [`inference::InferenceOutcome`].
 
+pub mod capability;
+pub mod checkout;
+pub mod context;
+pub mod execution;
+pub mod identity;
 pub mod inference;
+pub mod instructions;
+pub mod messaging;
 pub mod policy;
+pub mod settings;
+pub mod store;
 pub mod work;
+
+/// A value that does not follow its registered grammar (a lane address, a
+/// session identity, a custom session name).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("not a valid {grammar}")]
+pub struct GrammarError {
+    /// The grammar that refused the value.
+    pub grammar: &'static str,
+}

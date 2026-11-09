@@ -10,11 +10,168 @@
 //!
 //! A started call is an [`InferenceStream`] the engine pulls one event at a
 //! time, so the engine stays sans-IO: it never waits on a socket.
+//!
+//! This module is also Rocket!'s side of the Throttle-facing contract (PRD
+//! RKT-CE-1, RKT-CE-4, RKT-CE-7, RKT-CE-8; T1, T2, T3, T12): the unsigned
+//! attribution members a request carries, the cache intent, the
+//! no-substitution marker, and the served route, cache decision receipt,
+//! attempt facts and settlement Throttle reports. The port carries intent
+//! only. It names no TTL, breakpoint, cache key, cache beta to send,
+//! endpoint, key or account: Throttle realizes all of them from its own
+//! profile, and reports the betas it applied or stripped, which the engine
+//! records and never acts on. It carries no provider window, paid overflow
+//! budget or other subscription economics either: those stay in Lanes, and
+//! the usage here is the run's owner telemetry.
+//!
+//! # Message parts and the one-text shortcut
+//!
+//! A [`PromptMessage`] is a role and one to [`PROMPT_PARTS_MAX`] [`Part`]s:
+//! text, an opaque reasoning block by reference, a tool use, a tool result
+//! or an inline attachment. Every value in a part is a bounded wire value
+//! ([`crate::ident`]). An attachment travels inline ([`InlineBlob`]) because
+//! the daemon cannot read the engine's store: its bytes are canonical padded
+//! base64 on the wire, bounded before and after decoding, and checked
+//! against its digest. An attachment never carries a credential.
+//!
+//! Request digests depend on bytes, so every message has exactly one
+//! encoding. A message whose parts are exactly one text part is spelled
+//! `{"role", "text"}`, the shape the port had before parts; every other
+//! message is spelled `{"role", "parts"}`. Decoding refuses `parts` holding
+//! exactly one text part, a message carrying both `text` and `parts`, a
+//! message carrying neither, and a message with no parts.
+//!
+//! # Reasoning by reference
+//!
+//! Readable and summary reasoning arrive as
+//! [`InferenceEvent::ReasoningDelta`] text. An opaque block (thinking with
+//! its signature, redacted thinking, an encrypted reasoning item, a thought
+//! signature) stays in Throttle's custody under T12: Throttle reports it as
+//! [`InferenceEvent::OpaqueReasoning`] with a `block_ref` it issues, and the
+//! engine journals the reference, never the bytes, so a fork or a rewind
+//! copies references. A later request presents the block as a
+//! [`Part::Reasoning`] with that reference. Throttle replays the bytes only
+//! when the served model, the engine kind, the scope and the principal and
+//! custody session ([`InferenceRequest::session`]) that produced the block
+//! all match the request. A request with no custody session gets no
+//! reference and has every reasoning part refused, so the default fails
+//! closed. Anything else, including a reference presented from another
+//! session or principal, is refused with
+//! [`InferenceRefusal::ReasoningBlockUnavailable`], which never says whether
+//! the block exists. A fork within one session tree keeps the session
+//! attribution, so a fork replays.
+//!
+//! # Controls and their receipt
+//!
+//! [`RequestControls`] carries what the engine's registry keys set. Throttle
+//! never fills in an unset control: it reaches the provider as absent, it is
+//! listed as absent on Throttle's request record, and nothing is defaulted
+//! silently. The outcome's [`ControlsReceipt`] says what Throttle did with
+//! each control and each reasoning part. A control or a reasoning part the
+//! receipt does not name reads as unknown, never as forwarded, and an
+//! outcome without a receipt reads as all unknown.
+//!
+//! # The catalogue
+//!
+//! [`CatalogReadPort`] is the only catalogue read path: one method returns
+//! the [`CatalogDocument`], Throttle's qualified catalogue at its
+//! [`CatalogRevision`], with each model's [`ModelControls`]. It is not an
+//! [`InferencePort`] method, and nothing else reads the catalogue. The engine
+//! resolves a requested model and effort in the document before every model
+//! call and holds no model list, effort ladder or alias table of its own
+//! (PRD RKT-UC-15). It validates a request's controls against the document
+//! it read, and the request names that document's revision.
+//!
+//! # Refusals
+//!
+//! A call that cannot start is an [`InferenceError`]. No capacity is
+//! [`InferenceError::Capacity`] (`rocket exec` reports `pool_refused`). A
+//! request Throttle will not serve as asked is [`InferenceError::Refused`]
+//! with a row of [`InferenceRefusal`], this port's closed refusal set, and
+//! the control or part that caused it (`rocket exec` reports
+//! `inference_refused`, the row in its detail). The same rows appear in a
+//! receipt and in a reasoning disposition. They are not the attempt taxonomy
+//! of [`crate::refusal`]; each row is registered in Throttle's refusal-site
+//! registry when the daemon emits it.
+//!
+//! # Size
+//!
+//! A message holds at most [`PROMPT_PARTS_MAX`] parts whose encodings sum to
+//! at most [`PROMPT_MESSAGE_ENCODED_MAX`], 32 MiB, the provider request
+//! ceiling; [`PromptMessage::new`] and decoding refuse more. A request is one
+//! transport frame of at most [`INFERENCE_REQUEST_MAX_BYTES`]. The other new documents
+//! ([`RequestControls`], [`ControlsReceipt`], [`ModelControls`],
+//! [`CatalogDocument`]) are bounded member by member, and
+//! `tests/ports_inference.rs` encodes the largest legal one of each.
 
+use std::fmt;
+
+use sha2::{Digest as _, Sha256};
+
+use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
-use crate::ident::OperationId;
-use crate::model::{ModelRef, ReasoningForm, RequestClass};
+use crate::ident::{
+    BoundError, BoundedVec, Content, Digest, Id, LIST_MAX, Name, Opaque, OperationId,
+    PAGE_MAX_ITEMS, ShortText,
+};
+use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, wire_enum};
+
+/// Largest number of parts in one [`PromptMessage`]. A message is bounded by
+/// its parts: [`LIST_MAX`], the lanes2 small-list bound, holds an assistant
+/// message's reasoning blocks, text and parallel tool calls, or a user
+/// message's tool results and attachments.
+pub const PROMPT_PARTS_MAX: usize = LIST_MAX;
+/// Largest attachment, in decoded bytes: 5 MiB, the structural ceiling of an
+/// [`InlineBlob`]. The Rocket! key `throttle.client.attachment_max_bytes`
+/// sets the enforced value, at or below it; a larger file needs a reference
+/// the daemon can read, which wave 1 does not have.
+pub const ATTACHMENT_MAX_BYTES: usize = 5 * 1024 * 1024;
+/// Largest attachment on the wire: its canonical padded base64 text,
+/// `4 * ceil(ATTACHMENT_MAX_BYTES / 3)` = 6,990,508 bytes. A longer text is
+/// refused before it is decoded.
+pub const ATTACHMENT_MAX_ENCODED_BYTES: usize = 4 * ATTACHMENT_MAX_BYTES.div_ceil(3);
+/// Largest encoded [`Part`], in bytes: an attachment at
+/// [`ATTACHMENT_MAX_ENCODED_BYTES`] plus 1,024 bytes for its tag, media type
+/// and digest. Every other part is smaller: a content chunk with every byte
+/// escaped is at most twice [`crate::ident::CONTENT_MAX_BYTES`] plus its
+/// tag, ids and names.
+pub const PROMPT_PART_MAX_BYTES: usize = ATTACHMENT_MAX_ENCODED_BYTES + 1024;
+/// Largest sum of the encoded sizes of one message's parts, in bytes: 32 MiB,
+/// the provider request ceiling. [`PromptMessage::new`] and decoding keep a
+/// running sum and refuse a message past it, even when every part is within
+/// [`PROMPT_PART_MAX_BYTES`].
+pub const PROMPT_MESSAGE_ENCODED_MAX: usize = 32 * 1024 * 1024;
+/// Largest encoded [`PromptMessage`], in bytes: its parts at
+/// [`PROMPT_MESSAGE_ENCODED_MAX`], one separator per part, and 1,024 bytes
+/// for the role, the provenance and the member names: 33,555,520 bytes.
+pub const PROMPT_MESSAGE_MAX_BYTES: usize = PROMPT_MESSAGE_ENCODED_MAX + PROMPT_PARTS_MAX + 1024;
+/// Largest encoded [`InferenceRequest`], in bytes: the transport bound of
+/// PR 4, which both ends enforce on the one frame a request is. It holds one
+/// message at [`PROMPT_MESSAGE_MAX_BYTES`] and 1 MiB for the request's other
+/// members, whose largest legal encoding `tests/ports_inference.rs`
+/// measures under the 1,032,192-byte conversation body bound:
+/// 33,555,520 + 1,048,576 = 34,604,096 bytes. A conversation of several
+/// messages shares it, as it shares the provider's 32 MiB request ceiling.
+pub const INFERENCE_REQUEST_MAX_BYTES: usize = PROMPT_MESSAGE_MAX_BYTES + 1024 * 1024;
+/// Largest number of stop sequences in [`RequestControls::stop`].
+pub const STOP_MAX: usize = 8;
+/// Largest number of betas in [`RequestControls::betas`].
+pub const BETAS_MAX: usize = 16;
+/// Largest number of family options in a request or a catalogue entry.
+pub const FAMILY_OPTIONS_MAX: usize = 16;
+/// Largest number of choices one family option declares.
+pub const FAMILY_OPTION_CHOICES_MAX: usize = 16;
+/// Largest number of entries in each control list of a [`ControlsReceipt`]
+/// and in [`ModelControls::supported`].
+pub const CONTROLS_MAX: usize = 32;
+/// Largest number of reasoning dispositions in one [`ControlsReceipt`].
+pub const REASONING_DISPOSITIONS_MAX: usize = LIST_MAX;
+/// Largest number of reasoning forms or effort levels in a [`ModelControls`].
+pub const CATALOG_LEVELS_MAX: usize = 8;
+/// Largest number of models in a [`CatalogDocument`]: [`PAGE_MAX_ITEMS`], the
+/// lanes2 page bound.
+pub const CATALOG_MODELS_MAX: usize = PAGE_MAX_ITEMS;
 
 /// One model call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,16 +189,907 @@ pub struct InferenceRequest {
     pub messages: Vec<PromptMessage>,
     /// The tools the model may call.
     pub tools: Vec<ToolSpec>,
+    /// T1's unsigned attribution members.
+    #[serde(default)]
+    pub attribution: Attribution,
+    /// What the request's cacheable shape is (PRD RKT-CE-4). Every native
+    /// `main` call carries one.
+    #[serde(default)]
+    pub cache_intent: Option<CacheIntent>,
+    /// Whether Throttle may serve another model (T2, PRD RKT-UC-18).
+    #[serde(default)]
+    pub substitution: Substitution,
+    /// The opaque scope token of the thread's last opaque reasoning (T12),
+    /// so Throttle keeps affinity or answers `reasoning_scope_changed`.
+    #[serde(default)]
+    pub reasoning_scope: Option<String>,
+    /// The caller's deadline, as the caller's time in milliseconds. Throttle
+    /// may use it for placement; it is never a licence to retry.
+    #[serde(default)]
+    pub deadline_unix_ms: Option<u64>,
+    /// The controls the engine's registry keys set. Throttle never fills in
+    /// an unset one. A request without the member sets none.
+    #[serde(default)]
+    pub controls: RequestControls,
+    /// The catalogue revision the engine validated `controls` against.
+    /// Throttle refuses a request that sets a control and names a revision
+    /// other than its current one with
+    /// [`InferenceRefusal::ControlUnsupportedByModel`], and the engine reads
+    /// the catalogue and validates again. A request that sets no control is
+    /// not refused for its revision. A request without the member names
+    /// revision 0.
+    #[serde(default)]
+    pub catalog_revision: CatalogRevision,
+    /// The custody session of the call's opaque reasoning: hv-agent sets the
+    /// native session id, and a thread forked inside the session keeps it.
+    /// Throttle issues a `block_ref` and replays a [`Part::Reasoning`] only
+    /// for the session that produced the block. `None` fails closed: Throttle
+    /// issues no `block_ref` and refuses every reasoning part with
+    /// [`InferenceRefusal::ReasoningBlockUnavailable`]. It is the session
+    /// [`Attribution::session`] names; attribution grants nothing, custody
+    /// keys the blocks. A request without the member has none.
+    #[serde(default)]
+    pub session: Option<Id>,
 }
 
-/// One message of a model call's conversation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// T1's unsigned attribution members. They feed fairness keys, request logs
+/// and usage facts, and they grant nothing. The authority members (the Lanes
+/// grant, the runtime binding) are the adapter's and never cross this port.
+///
+/// ```
+/// use hv_contracts::ports::inference::Attribution;
+///
+/// assert_eq!(Attribution::default().session, None);
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Attribution {
+    /// The native session id, as text.
+    pub session: Option<String>,
+    /// The agent incarnation making the call.
+    pub agent: Option<String>,
+    /// The agent that delegated to it.
+    pub parent_agent: Option<String>,
+    /// The workflow run, when a workflow makes the call.
+    pub workflow_run: Option<String>,
+    /// The workflow step.
+    pub step: Option<String>,
+    /// The engine's turn id, as text. Throttle echoes it for the join (PRD
+    /// section 5B.6).
+    pub turn_key: Option<String>,
+}
+
+/// Whether Throttle may serve a model other than the one asked for (T2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Substitution {
+    /// The no-substitution marker of PRD RKT-UC-18: Throttle refuses, typed
+    /// and not retryable, rather than serve another model.
+    #[default]
+    None,
+    /// Throttle may serve another model and reports the one it served.
+    Permitted,
+}
+
+/// One message of a model call's conversation: a role and one to
+/// [`PROMPT_PARTS_MAX`] parts.
+///
+/// A message of exactly one text part is spelled `{"role", "text",
+/// "provenance"}`, and only that way; every other message is spelled
+/// `{"role", "parts", "provenance"}` (see the module documentation). A
+/// message without `provenance` is a person's, as before parts. Its parts'
+/// encodings sum to at most [`PROMPT_MESSAGE_ENCODED_MAX`].
+///
+/// ```
+/// use hv_contracts::ident::{BoundedVec, Content};
+/// use hv_contracts::ports::inference::{PromptMessage, PromptRole, Provenance};
+///
+/// let text = Content::new("go").unwrap();
+/// let message = PromptMessage::from_text(PromptRole::User, text, Provenance::Human);
+/// let json = serde_json::to_string(&message).unwrap();
+/// assert_eq!(json, r#"{"role":"user","text":"go","provenance":"human"}"#);
+///
+/// // One text part spelled as `parts` would be a second encoding: refused.
+/// let long_form = r#"{"role":"user","parts":[{"text":{"text":"go"}}]}"#;
+/// assert!(serde_json::from_str::<PromptMessage>(long_form).is_err());
+///
+/// // A message with no parts is refused when built and when decoded.
+/// let none = PromptMessage::new(PromptRole::User, BoundedVec::empty(), Provenance::Human);
+/// assert!(none.is_err());
+/// assert!(serde_json::from_str::<PromptMessage>(r#"{"role":"user","parts":[]}"#).is_err());
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptMessage {
     /// Who wrote it.
     pub role: PromptRole,
-    /// Its text.
-    pub text: String,
+    /// Its parts, never empty and within [`PROMPT_MESSAGE_ENCODED_MAX`]:
+    /// private, so every message keeps both rules.
+    parts: BoundedVec<Part, PROMPT_PARTS_MAX>,
+    /// Where the text came from (PRD RKT-SF-4). The model sees untrusted
+    /// text as data; provenance travels here, never in prose.
+    pub provenance: Provenance,
+}
+
+impl PromptMessage {
+    /// A message of `parts`. An empty list is refused ([`BoundError::Empty`]),
+    /// and so are parts whose encodings sum past
+    /// [`PROMPT_MESSAGE_ENCODED_MAX`] ([`BoundError::TooLong`]).
+    pub fn new(
+        role: PromptRole,
+        parts: BoundedVec<Part, PROMPT_PARTS_MAX>,
+        provenance: Provenance,
+    ) -> Result<Self, BoundError> {
+        if parts.is_empty() {
+            return Err(BoundError::Empty);
+        }
+        let mut total = 0usize;
+        for part in &parts {
+            total = within_message_cap(total, part)?;
+        }
+        Ok(Self {
+            role,
+            parts,
+            provenance,
+        })
+    }
+
+    /// A message of one text part, which encodes as `{"role", "text",
+    /// "provenance"}`.
+    pub fn from_text(role: PromptRole, text: Content, provenance: Provenance) -> Self {
+        let parts = BoundedVec::new(vec![Part::Text { text }])
+            .expect("one part is within PROMPT_PARTS_MAX");
+        Self {
+            role,
+            parts,
+            provenance,
+        }
+    }
+
+    /// A message of `text` exactly as it is, cut into text parts at the
+    /// largest character boundary at or below [`crate::ident::CONTENT_MAX_BYTES`]
+    /// from the start, so the split is deterministic and the parts
+    /// concatenate to `text` byte for byte. Nothing is rewritten or dropped:
+    /// empty text ([`BoundError::Empty`]), a character outside the text
+    /// alphabet ([`BoundError::Alphabet`]) and text past
+    /// [`PROMPT_PARTS_MAX`] parts ([`BoundError::TooMany`]) are refused.
+    pub fn from_long_text(
+        role: PromptRole,
+        text: &str,
+        provenance: Provenance,
+    ) -> Result<Self, BoundError> {
+        let mut parts = Vec::new();
+        for chunk in text_chunks(text) {
+            if parts.len() == PROMPT_PARTS_MAX {
+                return Err(BoundError::TooMany {
+                    max: PROMPT_PARTS_MAX,
+                    len: PROMPT_PARTS_MAX + 1,
+                });
+            }
+            parts.push(Part::Text {
+                text: Content::new(chunk)?,
+            });
+        }
+        Self::new(role, BoundedVec::new(parts)?, provenance)
+    }
+
+    /// The parts, in order.
+    pub fn parts(&self) -> &[Part] {
+        &self.parts
+    }
+
+    /// The parts, unwrapped.
+    pub fn into_parts(self) -> BoundedVec<Part, PROMPT_PARTS_MAX> {
+        self.parts
+    }
+
+    /// The text of a message of exactly one text part, the shortcut form;
+    /// `None` for every other message.
+    pub fn text(&self) -> Option<&Content> {
+        match self.parts.as_slice() {
+            [Part::Text { text }] => Some(text),
+            _ => None,
+        }
+    }
+}
+
+/// The chunks [`PromptMessage::from_long_text`] cuts `text` into: each the
+/// longest prefix of the rest that ends on a character boundary at or below
+/// [`crate::ident::CONTENT_MAX_BYTES`].
+fn text_chunks(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let mut end = rest.len().min(crate::ident::CONTENT_MAX_BYTES);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (chunk, tail) = rest.split_at(end);
+        rest = tail;
+        Some(chunk)
+    })
+}
+
+/// The encoded size of `part`, in bytes, counted without keeping the bytes.
+fn encoded_len(part: &Part) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(bytes.len());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    match serde_json::to_writer(&mut count, part) {
+        Ok(()) => count.0,
+        Err(_) => usize::MAX,
+    }
+}
+
+/// `total` plus the encoded size of `part`, or the refusal when the sum
+/// passes [`PROMPT_MESSAGE_ENCODED_MAX`].
+fn within_message_cap(total: usize, part: &Part) -> Result<usize, BoundError> {
+    let total = total.saturating_add(encoded_len(part));
+    if total > PROMPT_MESSAGE_ENCODED_MAX {
+        return Err(BoundError::TooLong {
+            max: PROMPT_MESSAGE_ENCODED_MAX,
+            len: total,
+        });
+    }
+    Ok(total)
+}
+
+impl Serialize for PromptMessage {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("PromptMessage", 3)?;
+        state.serialize_field("role", &self.role)?;
+        match self.text() {
+            Some(text) => state.serialize_field("text", text)?,
+            None => state.serialize_field("parts", &self.parts)?,
+        }
+        state.serialize_field("provenance", &self.provenance)?;
+        state.end()
+    }
+}
+
+/// The members a [`PromptMessage`] may carry.
+const PROMPT_MESSAGE_MEMBERS: &[&str] = &["role", "text", "parts", "provenance"];
+
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum PromptMessageMember {
+    Role,
+    Text,
+    Parts,
+    Provenance,
+}
+
+/// Decodes a message's parts with a running sum of their encoded sizes, so a
+/// message past [`PROMPT_MESSAGE_ENCODED_MAX`] is refused at the part that
+/// passes it.
+struct PartsSeed;
+
+impl<'de> DeserializeSeed<'de> for PartsSeed {
+    type Value = BoundedVec<Part, PROMPT_PARTS_MAX>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for PartsSeed {
+    type Value = BoundedVec<Part, PROMPT_PARTS_MAX>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "at most {PROMPT_PARTS_MAX} parts of at most {PROMPT_MESSAGE_ENCODED_MAX} encoded bytes"
+        )
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut parts = Vec::new();
+        let mut total = 0usize;
+        while let Some(part) = seq.next_element::<Part>()? {
+            if parts.len() == PROMPT_PARTS_MAX {
+                return Err(de::Error::custom(BoundError::TooMany {
+                    max: PROMPT_PARTS_MAX,
+                    len: PROMPT_PARTS_MAX + 1,
+                }));
+            }
+            total = within_message_cap(total, &part).map_err(de::Error::custom)?;
+            parts.push(part);
+        }
+        BoundedVec::new(parts).map_err(de::Error::custom)
+    }
+}
+
+struct PromptMessageVisitor;
+
+impl<'de> Visitor<'de> for PromptMessageVisitor {
+    type Value = PromptMessage;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a prompt message: `role`, either `text` or `parts`, and `provenance`")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<PromptMessage, A::Error> {
+        let mut role: Option<PromptRole> = None;
+        let mut text: Option<Content> = None;
+        let mut parts: Option<BoundedVec<Part, PROMPT_PARTS_MAX>> = None;
+        let mut provenance: Option<Provenance> = None;
+        while let Some(member) = map.next_key::<PromptMessageMember>()? {
+            match member {
+                PromptMessageMember::Role => {
+                    if role.is_some() {
+                        return Err(de::Error::duplicate_field("role"));
+                    }
+                    role = Some(map.next_value()?);
+                }
+                PromptMessageMember::Text => {
+                    if text.is_some() {
+                        return Err(de::Error::duplicate_field("text"));
+                    }
+                    text = Some(map.next_value()?);
+                }
+                PromptMessageMember::Parts => {
+                    if parts.is_some() {
+                        return Err(de::Error::duplicate_field("parts"));
+                    }
+                    parts = Some(map.next_value_seed(PartsSeed)?);
+                }
+                PromptMessageMember::Provenance => {
+                    if provenance.is_some() {
+                        return Err(de::Error::duplicate_field("provenance"));
+                    }
+                    provenance = Some(map.next_value()?);
+                }
+            }
+        }
+        let role = role.ok_or_else(|| de::Error::missing_field("role"))?;
+        // A message without the member is a person's, as before parts.
+        let provenance = provenance.unwrap_or_default();
+        match (text, parts) {
+            (Some(text), None) => Ok(PromptMessage::from_text(role, text, provenance)),
+            (None, Some(parts)) => {
+                if parts.is_empty() {
+                    return Err(de::Error::custom("a prompt message has no parts"));
+                }
+                if matches!(parts.as_slice(), [Part::Text { .. }]) {
+                    return Err(de::Error::custom(
+                        "a prompt message of one text part is spelled `{role, text}`",
+                    ));
+                }
+                Ok(PromptMessage {
+                    role,
+                    parts,
+                    provenance,
+                })
+            }
+            (Some(_), Some(_)) => Err(de::Error::custom(
+                "a prompt message carries both `text` and `parts`",
+            )),
+            (None, None) => Err(de::Error::custom(
+                "a prompt message carries neither `text` nor `parts`",
+            )),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PromptMessage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_struct(
+            "PromptMessage",
+            PROMPT_MESSAGE_MEMBERS,
+            PromptMessageVisitor,
+        )
+    }
+}
+
+/// Where a message's text came from: PRD RKT-SF-4's list, plus
+/// `child_report` (PRD section 5B.7: a subagent's result is an untrusted
+/// item) and `model` (the model's own words). Untrusted text is never
+/// consent, and only `human` passes a gate that needs a person (RKT-SF-4:
+/// budget and permission escalation, `/hypercode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provenance {
+    /// The person driving the thread.
+    #[default]
+    Human,
+    /// A script.
+    Script,
+    /// A tool's output.
+    Tool,
+    /// A webhook.
+    Webhook,
+    /// A message from another lane (PRD RKT-LN-3).
+    LaneMessage,
+    /// A child agent's report.
+    ChildReport,
+    /// The model's own words: an assistant message that joins the
+    /// conversation after a call. Never human, so the model cannot pass a
+    /// gate that needs a person by writing the words a person would.
+    Model,
+}
+
+/// What Rocket! tells Throttle about a request's cacheable shape (PRD
+/// RKT-CE-4; tokenomics section 7; the cache contract's "Minimal additions").
+/// The field names are the contract value `cache_intent_fields`, spelled
+/// exactly as listed. Intent only: Throttle applies its T2 profile and
+/// realizes any lifetime, block boundary or key. Nothing here selects a
+/// profile, an account or a route.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CacheIntent {
+    /// The segments, in the order the body renders them. Parallel to
+    /// `segment_revisions` and `stability_class`.
+    pub segment_ids: Vec<String>,
+    /// One revision per segment. A changed revision is the first change the
+    /// cache contract asks Rocket! to explain.
+    pub segment_revisions: Vec<u64>,
+    /// Indices into `segment_ids` after which a provider block boundary may
+    /// fall, ascending.
+    pub block_boundaries: Vec<u32>,
+    /// One stability class per segment.
+    pub stability_class: Vec<StabilityClass>,
+    /// How long the prefix is expected to be reused, from the setting
+    /// `cache.intent.reuse_horizon.<class>`.
+    pub reuse_horizon: ReuseHorizon,
+    /// How many further calls are expected to reuse the prefix; `None` when
+    /// unknown, never 0.
+    pub remaining_reuse: Option<u32>,
+    /// The cohort the prefix may be shared within. Never across tenants
+    /// (settings invariant `cache.cross_tenant_reuse = false`).
+    pub scope: CacheScope,
+    /// The strictest retention the request allows, from the setting
+    /// `cache.retention_ceiling`.
+    pub retention_ceiling: RetentionCeiling,
+    /// The caller's deadline, as the caller's time in milliseconds; the same
+    /// value as [`InferenceRequest::deadline_unix_ms`] when set.
+    pub deadline: Option<u64>,
+    /// A T2 profile id the policy permits; `None` lets Throttle use any
+    /// qualified profile.
+    pub permitted_profile: Option<String>,
+}
+
+/// How stable a segment is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StabilityClass {
+    /// The tool pack and invariant instructions.
+    Frozen,
+    /// The project scope.
+    Stable,
+    /// The session's history.
+    Session,
+    /// The turn's changing tail.
+    Turn,
+    /// Never cached (quotas, timestamps).
+    Volatile,
+}
+
+/// How long a prefix is expected to be reused: the values of the setting
+/// `cache.intent.reuse_horizon.<class>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReuseHorizon {
+    /// Not reused.
+    None,
+    /// Within the turn.
+    Turn,
+    /// Within the task.
+    Task,
+    /// Within the session.
+    Session,
+}
+
+/// The cohort a prefix may be shared within.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheScope {
+    /// One session.
+    Session,
+    /// One workspace.
+    Workspace,
+    /// One principal.
+    Principal,
+}
+
+/// The strictest retention a request allows: the values of the setting
+/// `cache.retention_ceiling`. The registry names only the default,
+/// `inherit_strictest`; the other values are this contract's proposal until
+/// the registry owner confirms them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetentionCeiling {
+    /// The strictest ceiling of every scope that applies.
+    InheritStrictest,
+    /// At most the session.
+    Session,
+    /// At most the task.
+    Task,
+    /// At most the turn.
+    Turn,
+    /// No retention.
+    None,
+}
+
+/// Why a [`CacheIntent`] is malformed.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CacheIntentError {
+    /// The three per-segment lists differ in length.
+    #[error("segment lists differ in length")]
+    LengthMismatch,
+    /// The block boundaries are not strictly ascending.
+    #[error("block boundaries are not ascending")]
+    BoundaryOrder,
+    /// A block boundary names no segment.
+    #[error("block boundary {0} names no segment")]
+    BoundaryOutOfRange(u32),
+    /// A volatile segment comes before a frozen or stable one (the cache
+    /// contract's ordering rule, meaning 1).
+    #[error("segment {0} is volatile and comes before a frozen or stable segment")]
+    VolatileBeforeStable(usize),
+}
+
+impl CacheIntent {
+    /// Check the intent's structure: the three per-segment lists have one
+    /// length, the boundaries ascend and name segments, and no volatile
+    /// segment comes before a frozen or stable one.
+    pub fn check(&self) -> Result<(), CacheIntentError> {
+        let segments = self.segment_ids.len();
+        if self.segment_revisions.len() != segments || self.stability_class.len() != segments {
+            return Err(CacheIntentError::LengthMismatch);
+        }
+        if self
+            .block_boundaries
+            .windows(2)
+            .any(|pair| pair[0] >= pair[1])
+        {
+            return Err(CacheIntentError::BoundaryOrder);
+        }
+        if let Some(boundary) = self.block_boundaries.iter().find(|boundary| {
+            usize::try_from(**boundary)
+                .ok()
+                .is_none_or(|index| index >= segments)
+        }) {
+            return Err(CacheIntentError::BoundaryOutOfRange(*boundary));
+        }
+        let first_volatile = self
+            .stability_class
+            .iter()
+            .position(|class| *class == StabilityClass::Volatile);
+        if let Some(volatile) = first_volatile {
+            let later_stable = self.stability_class[volatile..]
+                .iter()
+                .any(|class| matches!(class, StabilityClass::Frozen | StabilityClass::Stable));
+            if later_stable {
+                return Err(CacheIntentError::VolatileBeforeStable(volatile));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One part of a [`PromptMessage`]. No provider payload crosses the port:
+/// reasoning and attachments travel by reference.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Part {
+    /// Text.
+    Text {
+        /// The text.
+        text: Content,
+    },
+    /// An opaque reasoning block, by reference. The block stays in
+    /// Throttle's custody (T12); Throttle replays its bytes only for the
+    /// same served model, engine kind, scope, principal and session
+    /// attribution, and refuses anything else with
+    /// [`InferenceRefusal::ReasoningBlockUnavailable`].
+    Reasoning {
+        /// The form the block was produced in.
+        form: ReasoningForm,
+        /// The model and engine that produced it: replay keys.
+        origin: ReasoningOrigin,
+        /// Throttle's reasoning scope token (T12) the block is valid in,
+        /// when it gave one.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        scope: Option<Name>,
+        /// Throttle's reference to the block, from
+        /// [`InferenceEvent::OpaqueReasoning`].
+        block_ref: Id,
+        /// The block's size, in bytes, as Throttle reported it.
+        bytes: u64,
+    },
+    /// A tool call the model made.
+    ToolUse {
+        /// The model's call id.
+        call_id: Id,
+        /// The tool.
+        tool: Name,
+        /// The arguments, as the model gave them.
+        arguments: Content,
+    },
+    /// The result of a tool call.
+    ToolResult {
+        /// The call id the result answers.
+        call_id: Id,
+        /// The result.
+        content: Content,
+    },
+    /// An attachment, carried inline.
+    Attachment(InlineBlob),
+}
+
+/// An attachment carried inline: its media type, its digest and its bytes.
+///
+/// On the wire `data` is canonical padded base64 (RFC 4648 section 4, the
+/// standard alphabet), the one encoding: at most
+/// [`ATTACHMENT_MAX_ENCODED_BYTES`] of text, refused before decoding when
+/// longer, decoding to one to [`ATTACHMENT_MAX_BYTES`] bytes. Decoding
+/// refuses any other spelling of the same bytes, and refuses a `digest` that
+/// is not the SHA-256 of the decoded bytes. An attachment is an ordinary
+/// payload and never carries a credential: a secret reaches a process only
+/// by grant (A33).
+///
+/// ```
+/// use hv_contracts::ident::Name;
+/// use hv_contracts::ports::inference::{InlineBlob, InlineBytes};
+///
+/// let data = InlineBytes::new(b"png".to_vec()).unwrap();
+/// let blob = InlineBlob::new(Name::new("image/png").unwrap(), data);
+/// let json = serde_json::to_string(&blob).unwrap();
+/// assert!(json.ends_with(r#""data":"cG5n"}"#));
+/// assert_eq!(serde_json::from_str::<InlineBlob>(&json).unwrap(), blob);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "InlineBlobWire")]
+pub struct InlineBlob {
+    media_type: Name,
+    digest: Digest,
+    data: InlineBytes,
+}
+
+impl InlineBlob {
+    /// An attachment of `data`, with the digest of `data`.
+    pub fn new(media_type: Name, data: InlineBytes) -> Self {
+        let digest = digest_of(data.as_slice());
+        Self {
+            media_type,
+            digest,
+            data,
+        }
+    }
+
+    /// The media type, such as `image/png`.
+    pub fn media_type(&self) -> &Name {
+        &self.media_type
+    }
+
+    /// The SHA-256 of [`InlineBlob::data`].
+    pub fn digest(&self) -> &Digest {
+        &self.digest
+    }
+
+    /// The bytes.
+    pub fn data(&self) -> &InlineBytes {
+        &self.data
+    }
+}
+
+/// The wire form of an [`InlineBlob`], checked into one on decode.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InlineBlobWire {
+    media_type: Name,
+    digest: Digest,
+    data: InlineBytes,
+}
+
+impl TryFrom<InlineBlobWire> for InlineBlob {
+    type Error = String;
+
+    fn try_from(wire: InlineBlobWire) -> Result<Self, String> {
+        let actual = digest_of(wire.data.as_slice());
+        if actual != wire.digest {
+            return Err(format!(
+                "the attachment's digest {} is not its data's {actual}",
+                wire.digest
+            ));
+        }
+        Ok(Self {
+            media_type: wire.media_type,
+            digest: wire.digest,
+            data: wire.data,
+        })
+    }
+}
+
+/// The SHA-256 of `bytes` as a payload digest.
+fn digest_of(bytes: &[u8]) -> Digest {
+    let text = format!("sha256:{}", hex::encode(Sha256::digest(bytes)));
+    match Digest::new(&text) {
+        Ok(digest) => digest,
+        Err(error) => unreachable!("a SHA-256 in lowercase hex is a payload digest: {error}"),
+    }
+}
+
+/// The bytes of an attachment: one to [`ATTACHMENT_MAX_BYTES`], canonical
+/// padded base64 on the wire (see [`InlineBlob`]).
+#[derive(Clone, PartialEq, Eq)]
+pub struct InlineBytes(Vec<u8>);
+
+impl InlineBytes {
+    /// Validate and wrap `bytes`: refuses none and more than
+    /// [`ATTACHMENT_MAX_BYTES`].
+    pub fn new(bytes: Vec<u8>) -> Result<Self, BoundError> {
+        if bytes.is_empty() {
+            return Err(BoundError::Empty);
+        }
+        if bytes.len() > ATTACHMENT_MAX_BYTES {
+            return Err(BoundError::TooLong {
+                max: ATTACHMENT_MAX_BYTES,
+                len: bytes.len(),
+            });
+        }
+        Ok(Self(bytes))
+    }
+
+    /// The bytes.
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The bytes, unwrapped.
+    pub fn into_vec(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+impl fmt::Debug for InlineBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "InlineBytes({} bytes)", self.0.len())
+    }
+}
+
+impl Serialize for InlineBytes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&base64_encode(&self.0))
+    }
+}
+
+struct InlineBytesVisitor;
+
+impl Visitor<'_> for InlineBytesVisitor {
+    type Value = InlineBytes;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "canonical padded base64 of at most {ATTACHMENT_MAX_ENCODED_BYTES} bytes"
+        )
+    }
+
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<InlineBytes, E> {
+        if text.len() > ATTACHMENT_MAX_ENCODED_BYTES {
+            return Err(E::custom(BoundError::TooLong {
+                max: ATTACHMENT_MAX_ENCODED_BYTES,
+                len: text.len(),
+            }));
+        }
+        let bytes = base64_decode(text).map_err(|why| {
+            E::custom(format_args!(
+                "attachment data is not canonical padded base64: {why}"
+            ))
+        })?;
+        InlineBytes::new(bytes).map_err(E::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for InlineBytes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_str(InlineBytesVisitor)
+    }
+}
+
+/// The standard base64 alphabet (RFC 4648 section 4).
+const BASE64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// `bytes` as padded base64.
+fn base64_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let at = |index: usize| u32::from(chunk.get(index).copied().unwrap_or(0));
+        let group = (at(0) << 16) | (at(1) << 8) | at(2);
+        for symbol in 0..4 {
+            if symbol <= chunk.len() {
+                let value = (group >> (18 - 6 * symbol)) & 63;
+                out.push(char::from(BASE64_ALPHABET[value as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The value of one base64 symbol of the standard alphabet.
+fn base64_value(symbol: u8) -> Option<u32> {
+    match symbol {
+        b'A'..=b'Z' => Some(u32::from(symbol - b'A')),
+        b'a'..=b'z' => Some(u32::from(symbol - b'a') + 26),
+        b'0'..=b'9' => Some(u32::from(symbol - b'0') + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+/// Decode canonical padded base64: a multiple of four symbols, padding only
+/// at the end of the last group and zero bits after the data, so a byte
+/// string has exactly one spelling.
+fn base64_decode(text: &str) -> Result<Vec<u8>, &'static str> {
+    let symbols = text.as_bytes();
+    if !symbols.len().is_multiple_of(4) {
+        return Err("its length is not a multiple of four");
+    }
+    let groups = symbols.len() / 4;
+    let mut out = Vec::with_capacity(groups * 3);
+    for (index, group) in symbols.chunks(4).enumerate() {
+        let padding = if index + 1 == groups {
+            group
+                .iter()
+                .rev()
+                .take_while(|symbol| **symbol == b'=')
+                .count()
+        } else {
+            0
+        };
+        if padding > 2 {
+            return Err("it has more than two padding symbols");
+        }
+        let mut bits = 0u32;
+        for (position, symbol) in group.iter().enumerate() {
+            let value = if position >= 4 - padding {
+                0
+            } else {
+                base64_value(*symbol).ok_or("a symbol is outside the standard alphabet")?
+            };
+            bits = (bits << 6) | value;
+        }
+        let [_, first, second, third] = bits.to_be_bytes();
+        match padding {
+            0 => out.extend_from_slice(&[first, second, third]),
+            1 if third == 0 => out.extend_from_slice(&[first, second]),
+            2 if second == 0 && third == 0 => out.push(first),
+            _ => return Err("the bits after the data are not zero"),
+        }
+    }
+    Ok(out)
+}
+
+/// Which model and engine produced an opaque reasoning block. Throttle
+/// replays a block only for the same served model and engine kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReasoningOrigin {
+    /// The model Throttle served the block's call with.
+    pub served_model: ModelRef,
+    /// The model family, as Throttle names it.
+    pub family: Name,
+    /// The engine kind, never an engine instance or generation, so a block
+    /// replays after a restart or a crash recovery.
+    pub engine: Engine,
+    /// The provider's response id, when it gave one.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub response_id: Option<Opaque>,
 }
 
 /// Who wrote a [`PromptMessage`].
@@ -57,7 +1105,7 @@ pub enum PromptRole {
     /// The result of the tool call `call_id`.
     Tool {
         /// The model's call id the result answers.
-        call_id: String,
+        call_id: Id,
     },
 }
 
@@ -71,7 +1119,222 @@ pub struct ToolSpec {
     pub description: String,
 }
 
+/// The controls of one model call. Every field comes from a registry key on
+/// the engine side. `None`, or an empty list, means the key set nothing:
+/// Throttle never fills it in, sends the control to the provider as absent,
+/// lists it as absent on its request record and defaults nothing silently.
+/// The engine validates the controls against the catalogue's
+/// [`ModelControls`] before it sends them.
+///
+/// ```
+/// use hv_contracts::ports::inference::RequestControls;
+///
+/// let unset = RequestControls::default();
+/// assert_eq!(unset.effort, None);
+/// assert!(unset.stop.is_empty());
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestControls {
+    /// The reasoning effort.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub effort: Option<Effort>,
+    /// The reasoning budget, in tokens.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub thinking_budget: Option<u64>,
+    /// Whether and how the provider summarises its reasoning.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub reasoning_summary: Option<ReasoningSummary>,
+    /// How long the answer is.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub verbosity: Option<Verbosity>,
+    /// The sampling temperature, in thousandths: no float on the wire.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub temperature_milli: Option<u32>,
+    /// The nucleus sampling mass, in thousandths.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub top_p_milli: Option<u32>,
+    /// The top-k sampling bound.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub top_k: Option<u32>,
+    /// The output limit, in tokens.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub max_output_tokens: Option<u64>,
+    /// The stop sequences.
+    pub stop: BoundedVec<ShortText, STOP_MAX>,
+    /// Which tool the model must or may call.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub tool_choice: Option<ToolChoice>,
+    /// Whether the model may call tools in parallel.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub parallel_tool_calls: Option<bool>,
+    /// The answer's format.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub response_format: Option<ResponseFormat>,
+    /// The service tier asked for: a preference, since Throttle chooses the
+    /// tier (T9).
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub service_tier: Option<ServiceTier>,
+    /// The provider betas asked for.
+    pub betas: BoundedVec<Name, BETAS_MAX>,
+    /// Family-specific options, each name at most once, validated against
+    /// the options [`ModelControls::family_options`] declares. A repeated or
+    /// undeclared name, or a value outside its declaration, is refused with
+    /// [`InferenceRefusal::FamilyOptionsInvalid`]. Never a generic value.
+    pub family_options: BoundedVec<(Name, OptionScalar), FAMILY_OPTIONS_MAX>,
+}
+
+wire_enum! {
+    /// A reasoning effort. The concrete levels are Throttle's effort ladder;
+    /// `hyperthink` asks for the family's maximum, the level an
+    /// [`EffortLevel`] marks `family_max`.
+    pub enum Effort {
+        /// Low.
+        Low = "low",
+        /// Medium.
+        Medium = "medium",
+        /// High.
+        High = "high",
+        /// Extra high.
+        Xhigh = "xhigh",
+        /// The provider level named `max`.
+        Max = "max",
+        /// The family's maximum, whichever level that is.
+        Hyperthink = "hyperthink",
+    }
+}
+
+wire_enum! {
+    /// Whether and how the provider summarises its reasoning.
+    pub enum ReasoningSummary {
+        /// No summary.
+        None = "none",
+        /// The provider's choice.
+        Auto = "auto",
+        /// A short summary.
+        Concise = "concise",
+        /// A detailed summary.
+        Detailed = "detailed",
+    }
+}
+
+wire_enum! {
+    /// How long an answer is.
+    pub enum Verbosity {
+        /// Short.
+        Low = "low",
+        /// Medium.
+        Medium = "medium",
+        /// Long.
+        High = "high",
+    }
+}
+
+wire_enum! {
+    /// A service tier preference. Throttle chooses the tier it uses (T9).
+    pub enum ServiceTier {
+        /// The provider's default choice.
+        Auto = "auto",
+        /// The standard tier.
+        Standard = "standard",
+        /// The priority tier, faster and dearer.
+        Priority = "priority",
+        /// The flexible tier, slower and cheaper.
+        Flex = "flex",
+    }
+}
+
+/// Which tool the model must or may call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ToolChoice {
+    /// The model decides.
+    Auto,
+    /// No tool.
+    None,
+    /// Some tool.
+    Required,
+    /// This tool.
+    Named {
+        /// The tool.
+        tool: Name,
+    },
+}
+
+/// The format of an answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ResponseFormat {
+    /// Text.
+    Text,
+    /// JSON that meets a schema, carried inline.
+    JsonSchema {
+        /// The schema's name.
+        name: Name,
+        /// The schema, as JSON text. The port never decodes it into a
+        /// generic value.
+        schema: Content,
+        /// Whether the provider must keep to the schema exactly.
+        strict: bool,
+    },
+}
+
+/// The value of one family option: a closed set of scalars, never a generic
+/// value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum OptionScalar {
+    /// A switch.
+    Bool(bool),
+    /// An integer.
+    Integer(i64),
+    /// A fixed-point number, in thousandths.
+    Milli(u32),
+    /// One of the option's declared choices.
+    Name(Name),
+}
+
+wire_enum! {
+    /// One control of [`RequestControls`], spelled as its field is named.
+    pub enum Control {
+        /// [`RequestControls::effort`].
+        Effort = "effort",
+        /// [`RequestControls::thinking_budget`].
+        ThinkingBudget = "thinking_budget",
+        /// [`RequestControls::reasoning_summary`].
+        ReasoningSummary = "reasoning_summary",
+        /// [`RequestControls::verbosity`].
+        Verbosity = "verbosity",
+        /// [`RequestControls::temperature_milli`].
+        TemperatureMilli = "temperature_milli",
+        /// [`RequestControls::top_p_milli`].
+        TopPMilli = "top_p_milli",
+        /// [`RequestControls::top_k`].
+        TopK = "top_k",
+        /// [`RequestControls::max_output_tokens`].
+        MaxOutputTokens = "max_output_tokens",
+        /// [`RequestControls::stop`].
+        Stop = "stop",
+        /// [`RequestControls::tool_choice`].
+        ToolChoice = "tool_choice",
+        /// [`RequestControls::parallel_tool_calls`].
+        ParallelToolCalls = "parallel_tool_calls",
+        /// [`RequestControls::response_format`].
+        ResponseFormat = "response_format",
+        /// [`RequestControls::service_tier`].
+        ServiceTier = "service_tier",
+        /// [`RequestControls::betas`].
+        Betas = "betas",
+        /// [`RequestControls::family_options`].
+        FamilyOptions = "family_options",
+    }
+}
+
 /// One event of a model call.
+///
+/// The engine pulls one event at a time and moves it into the turn, so the
+/// size of the completion outcome is not worth an allocation per event.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum InferenceEvent {
@@ -84,13 +1347,23 @@ pub enum InferenceEvent {
         /// The chunk.
         text: String,
     },
-    /// An opaque reasoning block. Only its size and scope cross this port;
-    /// the block stays with Throttle (PRD RKT-CM-6).
+    /// An opaque reasoning block. Only its size, scope and reference cross
+    /// this port; the block stays with Throttle (PRD RKT-CM-6, T12).
+    /// Throttle replays it for a later [`Part::Reasoning`] that presents
+    /// `block_ref` only when the served model, the engine kind, the scope
+    /// and the principal and session attribution all match. Any other
+    /// presentation, including one from another session or principal, is
+    /// refused with [`InferenceRefusal::ReasoningBlockUnavailable`] and never
+    /// reveals whether the block exists. A fork within one session tree keeps
+    /// the session attribution, so it replays.
     OpaqueReasoning {
         /// The stored block's size, in bytes.
         bytes: u64,
         /// Throttle's reasoning scope token (T12), when it gives one.
         reasoning_scope: Option<String>,
+        /// Throttle's reference to the block: stable, bounded and opaque to
+        /// the engine, which journals it instead of the bytes.
+        block_ref: Id,
     },
     /// The model calls a tool.
     ToolCall {
@@ -119,6 +1392,14 @@ pub enum InferenceEvent {
     /// The stream was cut before the call finished (PRD section 5B.17,
     /// "Stream cut mid-response").
     Interrupted,
+    /// Throttle reports an attempt as it ends: a retry it made, or the
+    /// serving attempt. The engine records it and never retries on its own
+    /// (settings invariant `retry.pool_exhaustion_429 =
+    /// honour_never_resend`, PRD RKT-CE-8).
+    Attempt(AttemptFact),
+    /// The served route, when Throttle reports it before the call completes
+    /// (T3).
+    ServedRoute(ServedRoute),
 }
 
 /// How a call finished.
@@ -131,7 +1412,313 @@ pub struct InferenceOutcome {
     pub usage: Usage,
     /// Throttle's request id, the join key for its accounting (PRD section
     /// 5B.6).
-    pub request_id: Option<String>,
+    pub request_id: Option<Id>,
+    /// What actually served the call (T3).
+    #[serde(default)]
+    pub route: Option<ServedRoute>,
+    /// Throttle's cache decision. `None` means the receipt is unknown and is
+    /// recorded as such (PRD RKT-CE-4).
+    #[serde(default)]
+    pub cache: Option<CacheDecisionReceipt>,
+    /// Every attempt Throttle made for the call (T1, T3).
+    #[serde(default)]
+    pub attempts: Vec<AttemptFact>,
+    /// The call's settlement, when Throttle reports one (T3).
+    #[serde(default)]
+    pub settlement: Option<Settlement>,
+    /// The echoed `turn_key` attribution: the second join key.
+    #[serde(default)]
+    pub turn_key: Option<String>,
+    /// What Throttle did with each control and reasoning part. An outcome
+    /// without this member decodes to an empty receipt, which reads as all
+    /// unknown.
+    #[serde(default)]
+    pub controls: ControlsReceipt,
+}
+
+/// What Throttle did with a request's controls and reasoning parts.
+///
+/// A control the request set is named in `forwarded`, `refused` or
+/// `stripped`. A list control (`stop`, `betas`, `family_options`) is in
+/// `forwarded` when Throttle forwarded any of its items; an item named in
+/// `refused` or `stripped` was not forwarded. A control the request set that
+/// no list names, and a reasoning part with no disposition, read as
+/// unknown: the engine never assumes a control was forwarded. A missing
+/// receipt is an empty one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlsReceipt {
+    /// The controls Throttle sent to the provider.
+    pub forwarded: BoundedVec<Control, CONTROLS_MAX>,
+    /// The controls Throttle refused. A call Throttle refuses to start ends
+    /// in [`InferenceError::Refused`] instead, naming the control or part;
+    /// a receipt rides only on a completed call.
+    pub refused: BoundedVec<RefusedControl, CONTROLS_MAX>,
+    /// The controls Throttle withheld from the provider, each with the
+    /// policy that withheld it.
+    pub stripped: BoundedVec<StrippedControl, CONTROLS_MAX>,
+    /// One disposition per reasoning part, in request order.
+    pub reasoning: BoundedVec<ReasoningDisposition, REASONING_DISPOSITIONS_MAX>,
+}
+
+/// A control Throttle refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefusedControl {
+    /// The control.
+    pub control: Control,
+    /// The beta or the family option, for one item of a list control;
+    /// `None` for the control as a whole.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub item: Option<Name>,
+    /// Why.
+    pub reason: InferenceRefusal,
+}
+
+/// A control Throttle withheld from the provider, forwarding the request
+/// without it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StrippedControl {
+    /// The control.
+    pub control: Control,
+    /// The beta or the family option, for one item of a list control;
+    /// `None` for the control as a whole.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub item: Option<Name>,
+    /// Why.
+    pub reason: StripReason,
+    /// The local flag or table row that withheld it.
+    pub policy: Name,
+}
+
+wire_enum! {
+    /// Why Throttle withheld a control.
+    pub enum StripReason {
+        /// The served model does not take it.
+        UnsupportedByModel = "unsupported_by_model",
+        /// The route Throttle used does not carry it.
+        UnsupportedByRoute = "unsupported_by_route",
+        /// A local policy withholds it.
+        LocalPolicy = "local_policy",
+        /// The catalogue does not know the control for this model. It is
+        /// never defaulted.
+        CatalogueUnknown = "catalogue_unknown",
+    }
+}
+
+/// What Throttle did with one [`Part::Reasoning`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReasoningDisposition {
+    /// Replayed byte for byte.
+    ForwardedVerbatim {
+        /// The block.
+        block_ref: Id,
+    },
+    /// Replayed inside Throttle's foreign-signature envelope (F1).
+    Wrapped {
+        /// The block.
+        block_ref: Id,
+    },
+    /// Not replayed: nothing was forwarded for the part. The engine lowers
+    /// it to an omission and the turn continues.
+    Refused {
+        /// The block.
+        block_ref: Id,
+        /// Why.
+        reason: InferenceRefusal,
+    },
+}
+
+wire_enum! {
+    /// Why Throttle refused a call, a control or a reasoning part: this
+    /// port's closed refusal set. It is not a row set of
+    /// [`crate::refusal::RefusalCode`]. Each row is registered in Throttle's
+    /// refusal-site registry when the daemon emits it; unification with the
+    /// other taxonomies is a reviewed follow-up.
+    pub enum InferenceRefusal {
+        /// The call carries reasoning parts or a reasoning control, and the
+        /// family has only a translated route that would drop the
+        /// reasoning.
+        ReasoningRouteUnavailable = "reasoning_route_unavailable",
+        /// Throttle holds no replayable block for the reference: it expired,
+        /// or its served model, engine kind, scope, principal or session
+        /// attribution does not match. The row never says which.
+        ReasoningBlockUnavailable = "reasoning_block_unavailable",
+        /// The served model does not take a control the request set, or the
+        /// request names a stale catalogue revision.
+        ControlUnsupportedByModel = "control_unsupported_by_model",
+        /// The route does not carry a control the request set.
+        ControlUnsupportedByRoute = "control_unsupported_by_route",
+        /// A family option is repeated, undeclared or out of range.
+        FamilyOptionsInvalid = "family_options_invalid",
+    }
+}
+
+/// What actually served a call (T3). It names a pool and a capacity class,
+/// never an account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServedRoute {
+    /// The Throttle pool.
+    pub pool: String,
+    /// Throttle's lane label within the pool, opaque here.
+    pub lane: Option<String>,
+    /// The capacity class that served it.
+    pub capacity_class: Option<CapacityClass>,
+    /// How many attempts Throttle made.
+    pub attempts: u32,
+    /// The beta headers the served route stripped or the client withdrew
+    /// (T1, T3), as Throttle reports them.
+    pub stripped_betas: Vec<String>,
+    /// The opaque reasoning scope token echoed for this response (T12).
+    pub reasoning_scope: Option<String>,
+    /// The T2 capability epoch the route was served under.
+    pub capability_epoch: Option<u64>,
+}
+
+/// The kind of capacity that served a call: exactly harness model HC-5
+/// item 5's four. A new pool kind takes one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapacityClass {
+    /// A subscription pool.
+    Subscription,
+    /// An API key pool.
+    ApiKey,
+    /// Paid overflow capacity, as Throttle labels the route. The engine
+    /// records the label; it reads no window or budget.
+    Overflow,
+    /// Reserved capacity.
+    Reserved,
+}
+
+/// Throttle's cache decision for one call (owner Throttle). The field names
+/// are the contract value `cache_decision_receipt_fields`, spelled exactly as
+/// listed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CacheDecisionReceipt {
+    /// The T2 profile Throttle applied.
+    pub applied_profile: Option<String>,
+    /// A snake_case reason word, in Throttle's vocabulary. Opaque here; the
+    /// engine bounds it when it shows it.
+    pub reason: String,
+    /// The adapter transformation version.
+    pub adapter_transformation_version: Option<String>,
+    /// The tokens eligible for caching.
+    pub eligible_tokens: Option<u64>,
+    /// The provider's raw counters.
+    pub native_counters: NativeCounters,
+    /// Which counters are complete, in Throttle's vocabulary.
+    pub completeness_flags: Vec<String>,
+    /// Which facts are unknown. Unknown is never reported as zero.
+    pub unknowns: Vec<String>,
+    /// The cache betas Throttle applied.
+    pub applied_cache_betas: Vec<String>,
+    /// The betas Throttle stripped.
+    pub stripped_betas: Vec<String>,
+}
+
+/// A provider's raw counters as reported, without normalization; `None` when
+/// not reported (the cache contract, "Token economics").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NativeCounters {
+    /// Input tokens.
+    pub input: Option<u64>,
+    /// Tokens read from the cache.
+    pub cache_read: Option<u64>,
+    /// Tokens written to the cache, by billed lifetime.
+    pub cache_write: Vec<CacheWriteBucket>,
+    /// Output tokens.
+    pub output: Option<u64>,
+    /// Reasoning tokens.
+    pub reasoning: Option<u64>,
+    /// A total input that includes cache reads and writes, as some
+    /// providers report it.
+    pub reported_total_input: Option<u64>,
+}
+
+/// Cache writes of one billed lifetime.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CacheWriteBucket {
+    /// The billed lifetime in seconds, as the provider reported it; `None`
+    /// when it reported none.
+    pub lifetime_s: Option<u64>,
+    /// The tokens written.
+    pub tokens: u64,
+}
+
+/// One attempt of a request (T1, T3; the cache contract's attempt facts).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttemptFact {
+    /// The attempt's number, from 1.
+    pub attempt: u32,
+    /// Who made it. A missing owner reads `unattributed`.
+    #[serde(default)]
+    pub owner: AttemptOwner,
+    /// The model it was served by, when it was.
+    pub served_model: Option<ModelRef>,
+    /// The capacity class it used.
+    pub capacity_class: Option<CapacityClass>,
+    /// Why it ended, when it was not the serving attempt: a terminal reason
+    /// in Throttle's vocabulary.
+    pub terminal_reason: Option<String>,
+    /// When it started, as Throttle's time in milliseconds.
+    pub started_unix_ms: Option<u64>,
+    /// How long it took, in milliseconds.
+    pub duration_ms: Option<u64>,
+    /// Its own counters; the outcome's usage is the normalized whole.
+    #[serde(default)]
+    pub counters: NativeCounters,
+    /// Its settled cost in micros, when known. Each billable attempt
+    /// settles once.
+    pub settled_micros: Option<i64>,
+}
+
+/// Who made an attempt: the contract value `attempt.owner`, plus its
+/// `missing` spelling `unattributed`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttemptOwner {
+    /// Throttle.
+    Throttle,
+    /// A compatibility client.
+    CompatClient,
+    /// The Rocket! engine.
+    RocketEngine,
+    /// Nobody said.
+    #[default]
+    Unattributed,
+}
+
+/// A call's settlement (T3). A local figure is never shown as settled (PRD
+/// RKT-CE-7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settlement {
+    /// The settled cost in micros, when known.
+    pub micros: Option<i64>,
+    /// Where settlement stands.
+    pub status: SettlementStatus,
+    /// When Throttle stated it, as Throttle's time in milliseconds.
+    pub as_of_unix_ms: Option<u64>,
+}
+
+/// Where a settlement stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettlementStatus {
+    /// Settled.
+    Settled,
+    /// Not settled yet.
+    Pending,
+    /// Throttle cannot state it.
+    Unavailable,
 }
 
 /// Token counts of one call. `None` means unknown, never zero (settings
@@ -159,28 +1746,65 @@ pub struct Usage {
     pub reasoning_tokens: Option<u64>,
 }
 
-/// Why a call could not start (PRD section 5B.17). Each maps to a reason of
-/// the contract value `exec.exit_reasons`: `throttle_unreachable`,
-/// `pool_refused` and `client_not_admitted`.
+/// Why a call could not start (PRD section 5B.17). The first four map to a
+/// reason of the contract value `exec.exit_reasons`: `throttle_unreachable`,
+/// `pool_refused`, `inference_refused` and `client_not_admitted`. The last
+/// three each map to an error item code of their own snake_case name;
+/// `rocket exec` reports them as `composition_refused` or
+/// `pinned_route_unavailable`.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum InferenceError {
     /// Throttle cannot be reached. There is no fallback route.
     #[error("throttle unreachable")]
     Unreachable,
-    /// The pool refused the call.
-    #[error("pool refused: {reason}")]
-    Refused {
-        /// Why, for a person.
-        reason: String,
+    /// The pool has no capacity for the call now (`pool_refused`).
+    #[error("pool refused: {detail}")]
+    Capacity {
         /// When to retry, in milliseconds, when Throttle says.
+        #[serde(deserialize_with = "crate::ident::nullable")]
         retry_after_ms: Option<u64>,
+        /// Why, for a person.
+        detail: ShortText,
+    },
+    /// Throttle will not serve the request as asked (`inference_refused`,
+    /// with the row in the exit detail). The same request gets the same
+    /// answer.
+    #[error("inference refused: {refusal}")]
+    Refused {
+        /// Why: a row of this port's closed refusal set.
+        refusal: InferenceRefusal,
+        /// The control that caused it, when one did.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        control: Option<Control>,
+        /// The part that caused it, when one did: its index among every part
+        /// of every message of the request, in order from 0.
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        part_index: Option<u32>,
     },
     /// Throttle does not admit this client for the call's class (T9).
     #[error("client not admitted: {reason}")]
     NotAdmitted {
         /// Why, for a person.
         reason: String,
+    },
+    /// The requested model is not in the qualified catalog.
+    #[error("model not in catalog")]
+    ModelNotInCatalog,
+    /// The reasoning scope the request named is no longer valid (T12): a
+    /// typed refusal instead of the upstream invalid-content error. The
+    /// thread's reasoning continuity is broken.
+    #[error("reasoning scope changed")]
+    ReasoningScopeChanged {
+        /// The scope Throttle now has, when it has one.
+        reasoning_scope: Option<String>,
+    },
+    /// The request carried the no-substitution marker and the requested
+    /// model cannot be served (T2, PRD RKT-UC-18).
+    #[error("substitution refused")]
+    SubstitutionRefused {
+        /// The model asked for.
+        requested: ModelRef,
     },
 }
 
@@ -203,4 +1827,191 @@ pub trait InferencePort {
         &mut self,
         request: InferenceRequest,
     ) -> Result<Box<dyn InferenceStream>, InferenceError>;
+}
+
+/// The catalogue read port: Throttle's qualified catalogue with its
+/// revision. It is the only catalogue read path, so it has one method. The
+/// engine validates a request's controls through it before sending, and the
+/// client implements it with Throttle's model list (`GET /v1/models`).
+pub trait CatalogReadPort {
+    /// The catalogue document. [`InferenceError::Unreachable`] when Throttle
+    /// cannot be reached, [`InferenceError::NotAdmitted`] when it does not
+    /// admit the client.
+    fn catalog(&self) -> Result<CatalogDocument, InferenceError>;
+}
+
+/// Throttle's qualified catalogue at one revision: every model it serves,
+/// with the controls each takes. The data is Throttle's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogDocument {
+    /// The catalogue's revision, which a request names as
+    /// [`InferenceRequest::catalog_revision`].
+    pub revision: CatalogRevision,
+    /// The models.
+    pub models: BoundedVec<CatalogModel, CATALOG_MODELS_MAX>,
+}
+
+/// One qualified model of the [`CatalogDocument`], as `hv-inference` serves
+/// it (PRD section 5B.8, "Profile"; T2). Rocket! reads it to resolve a
+/// requested model and to preview one, and never selects a capacity class
+/// from it (T9).
+///
+/// It absorbs the catalog entry of #93: `model`, `efforts`,
+/// `context_window`, `output_reserve` and `admitted` keep their names, and
+/// the entry's `capability_epoch` is the document's
+/// [`CatalogDocument::revision`]. `aliases` carries the request aliases the
+/// entry's resolve method answered, now that the document is the only read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogModel {
+    /// The exact catalog identity; its `effort` is `None`.
+    pub model: ModelRef,
+    /// The request names Throttle publishes for this model: a requested
+    /// model of the same pool named here resolves to it.
+    pub aliases: BoundedVec<Name, LIST_MAX>,
+    /// The served family's effort ladder, ordered from low to high; may be
+    /// empty. The engine compares by membership only.
+    pub efforts: BoundedVec<Name, CATALOG_LEVELS_MAX>,
+    /// The context window in tokens (external value
+    /// `binding.context_window`); `None` when unknown.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub context_window: Option<u64>,
+    /// The output reserve in tokens (external value
+    /// `binding.model_output_reserve`); `None` when unknown.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub output_reserve: Option<u64>,
+    /// T9's answer for this client class; `false` means
+    /// `client_not_admitted`.
+    pub admitted: bool,
+    /// The controls it takes.
+    pub controls: ModelControls,
+}
+
+/// The revision of the [`CatalogDocument`]: an opaque content revision of
+/// the catalogue snapshot: equal snapshots have equal revisions. Compare
+/// revisions only for equality, never for order. 0 means no snapshot. A
+/// request names the revision its controls were validated against.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CatalogRevision(pub u64);
+
+/// What a model takes, as its catalogue entry declares
+/// ([`CatalogModel::controls`]), read with the catalogue's
+/// [`CatalogRevision`]. The data is Throttle's, sourced from discovery and
+/// the provider corpora and never guessed. A control the entry does not list is stripped as
+/// [`StripReason::CatalogueUnknown`], never defaulted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelControls {
+    /// The controls the model takes.
+    pub supported: BoundedVec<Control, CONTROLS_MAX>,
+    /// The reasoning forms the model produces.
+    pub reasoning_forms: BoundedVec<ReasoningForm, CATALOG_LEVELS_MAX>,
+    /// The effort levels the model takes, lowest first. `hyperthink` is not
+    /// listed: it asks for the level marked `family_max`.
+    pub effort_levels: BoundedVec<EffortLevel, CATALOG_LEVELS_MAX>,
+    /// The ranges of the numeric controls.
+    pub ranges: ControlRanges,
+    /// The family options the model takes.
+    pub family_options: BoundedVec<FamilyOptionSpec, FAMILY_OPTIONS_MAX>,
+    /// Where these facts come from.
+    pub source: CatalogSource,
+}
+
+/// One effort level a model takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffortLevel {
+    /// The level.
+    pub level: Effort,
+    /// Whether it is the family's maximum, the level `hyperthink` asks for.
+    pub family_max: bool,
+}
+
+/// The ranges of the numeric controls. `None` means the catalogue declares
+/// no range for the control.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlRanges {
+    /// [`RequestControls::thinking_budget`], in tokens.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub thinking_budget: Option<ControlRange<u64>>,
+    /// [`RequestControls::temperature_milli`], in thousandths.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub temperature_milli: Option<ControlRange<u32>>,
+    /// [`RequestControls::top_p_milli`], in thousandths.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub top_p_milli: Option<ControlRange<u32>>,
+    /// [`RequestControls::top_k`].
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub top_k: Option<ControlRange<u32>>,
+    /// [`RequestControls::max_output_tokens`], in tokens.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub max_output_tokens: Option<ControlRange<u64>>,
+}
+
+/// An inclusive range of one numeric control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlRange<T> {
+    /// The smallest value the model takes.
+    pub min: T,
+    /// The largest value the model takes.
+    pub max: T,
+}
+
+/// One family option a model takes: its name, its kind and the values it
+/// admits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FamilyOptionSpec {
+    /// The option's name.
+    pub name: Name,
+    /// The kind of scalar it takes.
+    pub kind: OptionKind,
+    /// The smallest value, for an `integer` or `milli` option.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub min: Option<i64>,
+    /// The largest value, for an `integer` or `milli` option.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub max: Option<i64>,
+    /// The admitted values, for a `name` option.
+    pub choices: BoundedVec<Name, FAMILY_OPTION_CHOICES_MAX>,
+}
+
+wire_enum! {
+    /// The kind of [`OptionScalar`] a family option takes.
+    pub enum OptionKind {
+        /// [`OptionScalar::Bool`].
+        Bool = "bool",
+        /// [`OptionScalar::Integer`].
+        Integer = "integer",
+        /// [`OptionScalar::Milli`].
+        Milli = "milli",
+        /// [`OptionScalar::Name`].
+        Name = "name",
+    }
+}
+
+/// Where a [`ModelControls`] comes from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogSource {
+    /// The kind of source.
+    pub kind: CatalogSourceKind,
+    /// Which discovery arm, or which revision of the provider corpus.
+    pub reference: Id,
+    /// When the source was read, milliseconds since the Unix epoch.
+    pub as_of_unix_ms: u64,
+}
+
+wire_enum! {
+    /// The kind of source a [`ModelControls`] comes from.
+    pub enum CatalogSourceKind {
+        /// A discovery arm read the provider's model list.
+        Discovery = "discovery",
+        /// The provider's documentation corpus.
+        ProviderCorpus = "provider_corpus",
+    }
 }

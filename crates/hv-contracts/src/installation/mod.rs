@@ -32,7 +32,10 @@
 //!   - local desired state is written only by `hyper setup` (D4).
 //!
 //! Signing format and canonicalization are open (decision D1); the types hold
-//! the fields, not the cryptography. The crate does no I/O.
+//! the fields, not the cryptography. Until D1, an internal release set is
+//! unsigned and says so: every signing field holds [`UNSIGNED`], it carries no
+//! [`Publication`] envelope, and [`ReleaseSet::check_unsigned`] is its check
+//! (`docs/operations/release-packaging.md`). The crate does no I/O.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,6 +48,15 @@ use migration::MigrationResultKind;
 
 /// The marker every open proposal value contains.
 pub const UNRESOLVED: &str = "UNRESOLVED";
+
+/// What every [`ReleaseSigning`] field holds in an unsigned release set. It
+/// records that no signature exists and is never one: a signature-verifying
+/// installer refuses it, and an unsigned set is trusted only through a
+/// manifest digest pinned out of band (`docs/operations/release-packaging.md`).
+pub const UNSIGNED: &str = "none";
+
+/// The prefix of an artifact digest: `sha256:` and 64 lowercase hex digits.
+pub const SHA256_DIGEST_PREFIX: &str = "sha256:";
 
 pub const RELEASE_SET_SCHEMA: &str = "hypervibe.release-set/1";
 pub const TRUST_POLICY_SCHEMA: &str = "hypervibe.trust-policy/1";
@@ -208,6 +220,8 @@ pub struct ReleaseSet {
 
 /// Signed fields that name the signer and validity window. A key reference
 /// cannot trust itself: trust comes from the installation's [`TrustPolicy`].
+/// An unsigned set holds [`UNSIGNED`] in every field
+/// ([`ReleaseSigning::unsigned`]); a partly unsigned table is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseSigning {
@@ -219,6 +233,36 @@ pub struct ReleaseSigning {
     /// Compared with [`TrustPolicy::minimum_security_generation`]; an old
     /// valid signature below the floor is refused.
     pub security_generation: String,
+}
+
+impl ReleaseSigning {
+    /// The signing table of an unsigned release set: every field [`UNSIGNED`].
+    pub fn unsigned() -> Self {
+        ReleaseSigning {
+            signer_key: UNSIGNED.to_owned(),
+            format: UNSIGNED.to_owned(),
+            canonicalization: UNSIGNED.to_owned(),
+            issued_at: UNSIGNED.to_owned(),
+            expires_at: UNSIGNED.to_owned(),
+            security_generation: UNSIGNED.to_owned(),
+        }
+    }
+
+    /// Whether every field holds [`UNSIGNED`].
+    pub fn is_unsigned(&self) -> bool {
+        self.fields().iter().all(|field| *field == UNSIGNED)
+    }
+
+    fn fields(&self) -> [&str; 6] {
+        [
+            &self.signer_key,
+            &self.format,
+            &self.canonicalization,
+            &self.issued_at,
+            &self.expires_at,
+            &self.security_generation,
+        ]
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,6 +343,60 @@ impl ReleaseSet {
             ..self.clone()
         }
     }
+
+    /// The check for an unsigned release set, which v1 installs only through
+    /// a manifest digest pinned out of band (`docs/operations/release-packaging.md`):
+    /// [`check_resolved`](Document::check_resolved), every signing field
+    /// [`UNSIGNED`], and every artifact naming a sha256 digest and a full Git
+    /// commit. Passing it is not trust. A signature-verifying installer still
+    /// refuses every unsigned set.
+    pub fn check_unsigned(&self) -> Result<(), ContractError> {
+        self.check_resolved()?;
+        if !self.signing.is_unsigned() {
+            return Err(invalid(
+                Self::NAME,
+                format!(
+                    "its signing table is not unsigned (every field {UNSIGNED:?}); a signed set is verified against the trust policy instead"
+                ),
+            ));
+        }
+        for artifact in &self.artifacts {
+            if !is_sha256_digest(&artifact.digest) {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "artifact {:?}: digest {:?} is not {SHA256_DIGEST_PREFIX} and 64 lowercase hex digits",
+                        artifact.id, artifact.digest
+                    ),
+                ));
+            }
+            if !is_git_commit(&artifact.source_revision) {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "artifact {:?}: source revision {:?} is not a full Git commit id",
+                        artifact.id, artifact.source_revision
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_lower_hex(text: &str, len: usize) -> bool {
+    text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `sha256:` and 64 lowercase hex digits.
+fn is_sha256_digest(text: &str) -> bool {
+    text.strip_prefix(SHA256_DIGEST_PREFIX)
+        .is_some_and(|hex| is_lower_hex(hex, 64))
+}
+
+/// A full SHA-1 (40) or SHA-256 (64) Git object id in lowercase hex.
+fn is_git_commit(text: &str) -> bool {
+    is_lower_hex(text, 40) || is_lower_hex(text, 64)
 }
 
 impl Document for ReleaseSet {
@@ -315,6 +413,24 @@ impl Document for ReleaseSet {
         }
         if self.deployment_profiles.is_empty() {
             return Err(invalid(Self::NAME, "it names no deployment profile"));
+        }
+        // Unsigned is all or nothing, and an unsigned set holds no signature.
+        let fields = self.signing.fields();
+        if fields.contains(&UNSIGNED) {
+            if !self.signing.is_unsigned() {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "an unsigned release set holds {UNSIGNED:?} in every signing field, not some"
+                    ),
+                ));
+            }
+            if self.publication.is_some() {
+                return Err(invalid(
+                    Self::NAME,
+                    "an unsigned release set carries no publication envelope",
+                ));
+            }
         }
         unique(
             Self::NAME,
@@ -952,6 +1068,10 @@ pub enum SetupResult {
     Unknown,
     /// The person must decide before the operation can continue.
     NeedsDecision,
+    /// Accepted but not ready yet: it finishes or repairs on its own (live
+    /// work holds the activation, or a held target is being repaired
+    /// forward), and `hyper setup status` reports when it has.
+    NotReady,
 }
 
 /// One effect the operation made, so a report never claims "nothing changed"
@@ -991,17 +1111,28 @@ impl SetupOutcome {
     pub const EXIT_REFUSED_UNCHANGED: u8 = 3;
     pub const EXIT_UNKNOWN: u8 = 4;
     pub const EXIT_NEEDS_DECISION: u8 = 5;
+    pub const EXIT_NOT_READY: u8 = 6;
+    pub const EXIT_REFUSED_CHANGED: u8 = 7;
 
-    /// The process exit code. A refusal after a recorded change is not
-    /// "refused with nothing changed": it exits 5, because the person decides
-    /// what happens to the change.
+    /// The process exit code, as decision A32 rules it: "`hyper setup --yes`
+    /// exits 0 when ready, 2 on a usage error (as every `hyper` command
+    /// does), 3 when refused with nothing changed, 4 when the outcome is
+    /// unknown, 5 when it needs a decision, 6 when it is not ready yet
+    /// (accepted, and it finishes or repairs on its own; a script waits on
+    /// `hyper setup status`) and 7 when it was refused after a change (the
+    /// receipt lists what changed; a script stops)."
+    ///
+    /// A refusal is 3 only when [`changes`](Self::changes) is empty; with any
+    /// recorded change it is 7, never 3 or 5.
     pub fn exit_code(&self) -> u8 {
         match self.result {
             SetupResult::Ready => Self::EXIT_READY,
             SetupResult::Usage => Self::EXIT_USAGE,
             SetupResult::Refused if self.changes.is_empty() => Self::EXIT_REFUSED_UNCHANGED,
-            SetupResult::Refused | SetupResult::NeedsDecision => Self::EXIT_NEEDS_DECISION,
+            SetupResult::Refused => Self::EXIT_REFUSED_CHANGED,
             SetupResult::Unknown => Self::EXIT_UNKNOWN,
+            SetupResult::NeedsDecision => Self::EXIT_NEEDS_DECISION,
+            SetupResult::NotReady => Self::EXIT_NOT_READY,
         }
     }
 

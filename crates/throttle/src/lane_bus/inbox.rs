@@ -3730,40 +3730,10 @@ mod tests {
         /// deadline, so several tests establishing at once on a loaded host
         /// can time out with "install-identity lock busy" (managed job
         /// 7078950f3b8c4ccc92c7f2f9c68f0b9b); the identity is established
-        /// once, with a bounded retry on that one transient refusal.
+        /// once, with a bounded retry on that one transient refusal. The
+        /// crate's one copy is `crate::test_support::managed_tokens::shared`.
         pub(super) fn tokens() -> throttle_base::ManagedLocalClientTokens {
-            static SHARED: std::sync::OnceLock<(
-                tempfile::TempDir,
-                throttle_base::ManagedLocalClientTokens,
-            )> = std::sync::OnceLock::new();
-            SHARED
-                .get_or_init(|| {
-                    let scratch = tempfile::tempdir().unwrap();
-                    let paths = throttle_base::product::RuntimePaths::from_roots(
-                        &throttle_base::product::PRODUCTION_IDENTITY,
-                        scratch.path().join("config"),
-                        scratch.path().join("data"),
-                    );
-                    let mut attempts = 0;
-                    let tokens = loop {
-                        match throttle_base::ManagedLocalClientTokens::establish_for(
-                            &throttle_base::product::PRODUCTION_IDENTITY,
-                            &paths,
-                        ) {
-                            Ok(tokens) => break tokens,
-                            Err(error)
-                                if attempts < 20 && format!("{error:#}").contains("lock busy") =>
-                            {
-                                attempts += 1;
-                                std::thread::sleep(std::time::Duration::from_millis(100));
-                            }
-                            Err(error) => panic!("establish the test install identity: {error:#}"),
-                        }
-                    };
-                    (scratch, tokens)
-                })
-                .1
-                .clone()
+            crate::test_support::managed_tokens::shared()
         }
 
         fn config(upstream_url: &str, remote_key: Option<&str>) -> Config {

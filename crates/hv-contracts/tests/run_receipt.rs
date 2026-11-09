@@ -1,0 +1,1455 @@
+//! The run receipt, `hypervibe.run-receipt/1` (BEY-7611, HV-06): an unknown
+//! cost is never zero, every attempt is present, orphans are kept, the
+//! totals keep settled, estimated and unknown apart, the join is
+//! deterministic, the bounds hold, the error cause follows the BEY-7534 map,
+//! and the decoder refuses a forged receipt.
+
+mod run_receipt_fixtures;
+
+use hv_contracts::eval::Outcome;
+use hv_contracts::ident::{
+    BoundError, ID_MAX_BYTES, NAME_MAX_BYTES, OperationId, ShortText, TEXT_MAX_BYTES,
+};
+use hv_contracts::identity::{PrincipalKind, PrincipalRef};
+use hv_contracts::model::{RequestClass, WireEnum};
+use hv_contracts::money::MicroDollars;
+use hv_contracts::ports::inference::Usage;
+use hv_contracts::ports::work::{AttemptId, AttemptStatus};
+use hv_contracts::run_receipt::*;
+use run_receipt_fixtures::*;
+use serde_json::{Value, json};
+
+fn assembled(run: RunRecord, facts: Vec<UsageRecord>, jobs: Vec<JobRecord>) -> RunReceipt {
+    join(run, facts, jobs).expect("the records assemble")
+}
+
+fn built(records: Records) -> RunReceipt {
+    records.assemble().expect("the records assemble")
+}
+
+fn lines(attempt: &AttemptCost) -> &[CostLine] {
+    attempt.lines.as_slice()
+}
+
+fn unknown(reason: UnknownReason) -> LineCost {
+    LineCost::Unknown { reason }
+}
+
+fn settled(micros: u64) -> LineCost {
+    LineCost::Settled {
+        micros: MicroDollars(micros),
+    }
+}
+
+fn estimated(micros: u64, basis: EstimateBasis) -> LineCost {
+    LineCost::Estimated {
+        micros: MicroDollars(micros),
+        basis,
+    }
+}
+
+fn to_value<T: serde::Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).expect("serialize")
+}
+
+// ------------------------------------------------------------ unknown is never zero
+
+/// An attempt that no usage fact names shows an inference line whose cost
+/// is unknown: no amount, no `micros` on the wire, and no sum.
+#[test]
+fn an_attempt_without_usage_shows_an_unknown_inference_cost() {
+    let receipt = assembled(run(vec![attempt(1, &[])]), Vec::new(), Vec::new());
+    let only = &receipt.attempts[0];
+    assert_eq!(only.lines.len(), 1);
+    let CostLine::Inference {
+        operation_id,
+        request_id,
+        fact_seq,
+        sent,
+        tokens,
+        cost,
+        ..
+    } = &only.lines[0]
+    else {
+        panic!("an inference line");
+    };
+    assert_eq!(*operation_id, None, "a stand-in line names no call");
+    assert_eq!((request_id, fact_seq, sent), (&None, &None, &None));
+    assert_eq!(*tokens, Usage::default(), "unknown tokens stay null");
+    assert_eq!(*cost, unknown(UnknownReason::NoUsageFact));
+    assert_eq!(cost.amount(), None);
+    assert_eq!(
+        to_value(cost),
+        json!({ "state": "unknown", "reason": "no_usage_fact" })
+    );
+    let expected = json!({
+        "settled_micros": null,
+        "settled_lines": 0,
+        "estimated_micros": null,
+        "estimated_lines": 0,
+        "unknown_lines": 1,
+        "complete": false
+    });
+    assert_eq!(to_value(&only.totals), expected);
+    assert_eq!(to_value(&receipt.totals), expected);
+}
+
+/// Every source of an unknown cost stays unknown, and only a reported
+/// figure carries an amount: a settlement wins, then the estimate.
+#[test]
+fn each_record_maps_to_exactly_one_cost() {
+    let usage = [
+        (None, None, unknown(UnknownReason::NotPriced)),
+        (Some(0), None, settled(0)),
+        (None, Some(0), estimated(0, EstimateBasis::ListPrice)),
+        (Some(5), Some(7), settled(5)),
+        (None, Some(7), estimated(7, EstimateBasis::ListPrice)),
+    ];
+    for (settled_micros, list_micros, expected) in usage {
+        let record = fact(1, 1, settled_micros, list_micros);
+        assert_eq!(
+            record.cost(),
+            expected,
+            "{settled_micros:?} {list_micros:?}"
+        );
+        assert_eq!(record.cost().is_unknown(), record.cost().amount().is_none());
+    }
+    let jobs = [
+        (
+            JobState::Pending,
+            None,
+            None,
+            unknown(UnknownReason::Pending),
+        ),
+        (
+            JobState::Passed,
+            None,
+            None,
+            unknown(UnknownReason::NotRated),
+        ),
+        (
+            JobState::Failed,
+            None,
+            None,
+            unknown(UnknownReason::NotRated),
+        ),
+        (
+            JobState::Cancelled,
+            None,
+            None,
+            unknown(UnknownReason::NotRated),
+        ),
+        (
+            JobState::Failed,
+            None,
+            Some(9),
+            estimated(9, EstimateBasis::ResourceRate),
+        ),
+        (
+            JobState::Pending,
+            None,
+            Some(9),
+            estimated(9, EstimateBasis::ResourceRate),
+        ),
+        (JobState::Passed, Some(4), Some(9), settled(4)),
+    ];
+    for (state, settled_micros, rated_micros, expected) in jobs {
+        let record = job("job-1", state, None, settled_micros, rated_micros);
+        assert_eq!(record.cost(), expected, "{state}");
+        assert_eq!(record.cost().is_unknown(), record.cost().amount().is_none());
+    }
+}
+
+/// A settled zero is a reported zero and the only way a sum reads zero.
+#[test]
+fn a_settled_zero_is_a_reported_zero() {
+    let receipt = assembled(
+        run(vec![calls(attempt(1, &[]), [1])]),
+        vec![fact(1, 1, Some(0), None)],
+        Vec::new(),
+    );
+    assert_eq!(receipt.totals.settled_micros, Some(MicroDollars(0)));
+    assert_eq!(receipt.totals.settled_lines, 1);
+    assert_eq!(receipt.totals.estimated_micros, None);
+    assert!(receipt.totals.complete);
+}
+
+/// Over every mix of settled, estimated, unknown and zero costs on three
+/// usage facts and one job, the sums hold only the lines of their state,
+/// a sum with no line behind it is `null`, and a total is complete exactly
+/// when no line is unknown.
+#[test]
+fn the_totals_never_turn_unknown_into_zero() {
+    let fact_costs = [
+        (None, None),
+        (Some(0), None),
+        (Some(30), Some(31)),
+        (None, Some(17)),
+    ];
+    let job_costs = [(None, None), (Some(0), None), (None, Some(11))];
+    let mut completeness = Vec::new();
+    for a in fact_costs {
+        for b in fact_costs {
+            for c in fact_costs {
+                for j in job_costs {
+                    let usage = vec![
+                        fact(1, 1, a.0, a.1),
+                        fact(2, 2, b.0, b.1),
+                        fact(3, 3, c.0, c.1),
+                    ];
+                    let jobs = vec![job("job-1", JobState::Passed, Some(0), j.0, j.1)];
+                    let receipt = assembled(
+                        run(vec![calls(
+                            attempt(1, &[("job-1", JobPurpose::Build)]),
+                            [1, 2],
+                        )]),
+                        usage,
+                        jobs,
+                    );
+                    let costs: Vec<LineCost> = receipt.lines().map(|line| *line.cost()).collect();
+                    assert_eq!(costs.len(), 4);
+                    let sum = |pick: fn(&LineCost) -> bool| {
+                        let picked: Vec<u64> = costs
+                            .iter()
+                            .filter(|cost| pick(cost))
+                            .filter_map(|cost| cost.amount().map(|m| m.0))
+                            .collect();
+                        (!picked.is_empty()).then(|| MicroDollars(picked.iter().sum()))
+                    };
+                    let totals = receipt.totals;
+                    assert_eq!(
+                        totals.settled_micros,
+                        sum(|cost| matches!(cost, LineCost::Settled { .. }))
+                    );
+                    assert_eq!(
+                        totals.estimated_micros,
+                        sum(|cost| matches!(cost, LineCost::Estimated { .. }))
+                    );
+                    let unknowns = costs.iter().filter(|cost| cost.is_unknown()).count();
+                    assert_eq!(totals.unknown_lines as usize, unknowns);
+                    assert_eq!(totals.complete, unknowns == 0);
+                    assert_eq!(
+                        (totals.settled_lines + totals.estimated_lines + totals.unknown_lines)
+                            as usize,
+                        costs.len()
+                    );
+                    if unknowns == costs.len() {
+                        assert_eq!(totals.settled_micros, None);
+                        assert_eq!(totals.estimated_micros, None);
+                    }
+                    let encoded = to_value(&receipt);
+                    for line in encoded["attempts"][0]["lines"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .chain(encoded["orphans"].as_array().into_iter().flatten())
+                    {
+                        let cost = &line["cost"];
+                        assert_eq!(
+                            cost["state"] == "unknown",
+                            cost.get("micros").is_none(),
+                            "{cost}"
+                        );
+                    }
+                    completeness.push(totals.complete);
+                }
+            }
+        }
+    }
+    assert_eq!(completeness.len(), 192);
+    assert!(completeness.contains(&true) && completeness.contains(&false));
+}
+
+// ------------------------------------------------------------ attempts and orphans
+
+/// Every attempt appears, by number, whatever order Work returned them in;
+/// each shows an inference line, and a job with no receipt shows an
+/// unknown job line.
+#[test]
+fn every_attempt_is_present_in_number_order() {
+    let attempts = vec![
+        attempt(3, &[("job-3", JobPurpose::Build)]),
+        attempt(1, &[]),
+        calls(attempt(2, &[("job-2", JobPurpose::Verification)]), [1]),
+    ];
+    let receipt = assembled(
+        run(attempts),
+        vec![fact(1, 1, Some(50), None)],
+        vec![job("job-3", JobState::Passed, Some(0), None, Some(8))],
+    );
+    let numbers: Vec<u32> = receipt.attempts.iter().map(|a| a.number).collect();
+    assert_eq!(numbers, [1, 2, 3]);
+    for attempt in receipt.attempts.iter() {
+        assert!(
+            lines(attempt)
+                .iter()
+                .any(|line| matches!(line, CostLine::Inference { .. })),
+            "attempt {} shows its inference cost",
+            attempt.number
+        );
+    }
+    assert_eq!(
+        *lines(&receipt.attempts[0])[0].cost(),
+        unknown(UnknownReason::NoUsageFact)
+    );
+    let second = lines(&receipt.attempts[1]);
+    assert_eq!(*second[0].cost(), settled(50));
+    assert_eq!(
+        second[1],
+        CostLine::Job {
+            job: id("job-2"),
+            purpose: Some(JobPurpose::Verification),
+            outcome: None,
+            cost: unknown(UnknownReason::NoJobReceipt),
+        }
+    );
+    let third = lines(&receipt.attempts[2]);
+    assert_eq!(*third[0].cost(), unknown(UnknownReason::NoUsageFact));
+    assert_eq!(*third[1].cost(), estimated(8, EstimateBasis::ResourceRate));
+    assert!(receipt.orphans.is_empty());
+    assert_eq!(receipt.totals.unknown_lines, 3);
+}
+
+/// A usage fact whose operation no attempt lists, a sent request whose
+/// operation no attempt lists, and a job receipt no attempt admitted are
+/// kept as orphans and counted in the run's totals.
+#[test]
+fn orphans_are_kept_and_counted() {
+    let receipt = assemble(
+        run(vec![calls(attempt(1, &[]), [1])]),
+        read(vec![
+            fact(1, 1, Some(100), None),
+            fact(2, 2, Some(10), None),
+            fact(3, 3, None, Some(5)),
+        ]),
+        vec![sent(4, None, SentOutcome::InFlight)],
+        vec![job("job-x", JobState::Passed, Some(0), None, Some(7))],
+    )
+    .expect("the records assemble");
+    assert_eq!(receipt.attempts[0].lines.len(), 1);
+    let orphans = receipt.orphans.as_slice();
+    assert_eq!(orphans.len(), 4);
+    let operations: Vec<Option<OperationId>> = orphans
+        .iter()
+        .filter_map(|line| match line {
+            CostLine::Inference { operation_id, .. } => Some(operation_id.clone()),
+            CostLine::Job { .. } => None,
+        })
+        .collect();
+    assert_eq!(operations, [Some(call(2)), Some(call(3)), Some(call(4))]);
+    let CostLine::Inference {
+        request_id,
+        fact_seq,
+        sent: outcome,
+        cost,
+        ..
+    } = &orphans[2]
+    else {
+        panic!("a pending orphan");
+    };
+    assert_eq!((request_id, fact_seq), (&None, &None));
+    assert_eq!(*outcome, Some(SentOutcome::InFlight));
+    assert_eq!(*cost, unknown(UnknownReason::PendingFact));
+    let CostLine::Job {
+        job,
+        purpose,
+        outcome,
+        ..
+    } = &orphans[3]
+    else {
+        panic!("a job orphan");
+    };
+    assert_eq!(job.as_str(), "job-x");
+    assert_eq!(*purpose, None);
+    assert!(outcome.is_some());
+    assert_eq!(receipt.totals.settled_micros, Some(MicroDollars(110)));
+    assert_eq!(receipt.totals.estimated_micros, Some(MicroDollars(12)));
+    assert_eq!(receipt.totals.unknown_lines, 1);
+    assert!(!receipt.totals.complete);
+    assert_eq!(
+        receipt.attempts[0].totals.settled_micros,
+        Some(MicroDollars(100))
+    );
+}
+
+/// The fixture runs' totals, attempt by attempt and for the run.
+#[test]
+fn the_totals_of_a_mixed_run() {
+    let receipt = built(incomplete_run());
+    assert_eq!(receipt.facts_through, 40);
+    let totals: Vec<Value> = receipt
+        .attempts
+        .iter()
+        .map(|attempt| to_value(&attempt.totals))
+        .collect();
+    assert_eq!(
+        totals,
+        [
+            json!({ "settled_micros": 96_000, "settled_lines": 1, "estimated_micros": 7_200,
+                    "estimated_lines": 1, "unknown_lines": 1, "complete": false }),
+            json!({ "settled_micros": null, "settled_lines": 0, "estimated_micros": null,
+                    "estimated_lines": 0, "unknown_lines": 3, "complete": false }),
+            json!({ "settled_micros": null, "settled_lines": 0, "estimated_micros": 20_500,
+                    "estimated_lines": 1, "unknown_lines": 3, "complete": false }),
+        ]
+    );
+    assert_eq!(
+        to_value(&receipt.totals),
+        json!({ "settled_micros": 108_000, "settled_lines": 2, "estimated_micros": 27_700,
+                "estimated_lines": 2, "unknown_lines": 7, "complete": false })
+    );
+    let reasons: Vec<UnknownReason> = receipt
+        .lines()
+        .filter_map(|line| match line.cost() {
+            LineCost::Unknown { reason } => Some(*reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            UnknownReason::NotPriced,
+            UnknownReason::NoUsageFact,
+            UnknownReason::NotRated,
+            UnknownReason::NoJobReceipt,
+            UnknownReason::PendingFact,
+            UnknownReason::NoUsageFact,
+            UnknownReason::Pending,
+        ]
+    );
+
+    let receipt = built(complete_run());
+    assert_eq!(
+        to_value(&receipt.totals),
+        json!({ "settled_micros": 182_400, "settled_lines": 1, "estimated_micros": 55_650,
+                "estimated_lines": 3, "unknown_lines": 0, "complete": true })
+    );
+}
+
+/// Work's attempt status maps to the receipt's attempt state.
+#[test]
+fn the_attempt_state_follows_the_work_status() {
+    let cases = [
+        (AttemptStatus::Queued, AttemptState::Queued),
+        (AttemptStatus::Running, AttemptState::Running),
+        (
+            AttemptStatus::Completed {
+                exit_code: 0,
+                output: String::new(),
+                truncated: false,
+                duration_ms: 1,
+            },
+            AttemptState::Completed,
+        ),
+        (
+            AttemptStatus::Failed {
+                reason: "no worker".to_owned(),
+            },
+            AttemptState::Failed,
+        ),
+        (AttemptStatus::Cancelled, AttemptState::Cancelled),
+        (AttemptStatus::Unknown, AttemptState::Unknown),
+    ];
+    for (status, state) in cases {
+        assert_eq!(AttemptState::from(&status), state);
+    }
+}
+
+// ------------------------------------------------------------ determinism
+
+/// The same records in any order give the same receipt and the same bytes.
+#[test]
+fn the_join_is_deterministic() {
+    for records in [complete_run(), incomplete_run()] {
+        let expected = encode(&built(records.clone())).expect("encode");
+        for turn in 0..4 {
+            let mut records = records.clone();
+            let (attempts, facts, rows, receipts) = (
+                records.run.attempts.len().max(1),
+                records.usage.facts.len().max(1),
+                records.journal.len().max(1),
+                records.jobs.len().max(1),
+            );
+            records.run.attempts.reverse();
+            records.run.attempts.rotate_left(turn % attempts);
+            for attempt in &mut records.run.attempts {
+                attempt.jobs.reverse();
+                attempt.operations.reverse();
+            }
+            records.usage.facts.reverse();
+            records.usage.facts.rotate_left(turn % facts);
+            records.journal.rotate_left(turn % rows);
+            records.jobs.rotate_right(turn % receipts);
+            let bytes = encode(&built(records)).expect("encode");
+            assert_eq!(bytes, expected, "turn {turn}");
+        }
+    }
+}
+
+/// The receipt encodes and decodes to itself.
+#[test]
+fn a_receipt_round_trips() {
+    for records in [complete_run(), incomplete_run(), rejected_run()] {
+        let receipt = built(records);
+        let bytes = encode(&receipt).expect("encode");
+        assert_eq!(decode(&bytes).expect("decode"), receipt);
+    }
+}
+
+// ------------------------------------------------------------ refusals
+
+/// A record that would count twice, or that two attempts claim, is refused.
+#[test]
+fn duplicates_are_refused() {
+    let one = || run(vec![attempt(1, &[("job-1", JobPurpose::Build)])]);
+    assert_eq!(
+        join(
+            one(),
+            vec![fact(1, 1, Some(1), None), fact(1, 2, Some(1), None)],
+            Vec::new(),
+        ),
+        Err(ReceiptError::DuplicateFact { fact_seq: 1 })
+    );
+    assert!(matches!(
+        join(
+            run(vec![
+                calls(attempt(1, &[]), [1]),
+                calls(attempt(2, &[]), [1])
+            ]),
+            Vec::new(),
+            Vec::new(),
+        ),
+        Err(ReceiptError::DuplicateOperation { .. })
+    ));
+    assert!(matches!(
+        assemble(
+            one(),
+            read(Vec::new()),
+            vec![
+                sent(1, Some("req-0001"), SentOutcome::Completed),
+                sent(1, Some("req-0001"), SentOutcome::Failed),
+            ],
+            Vec::new(),
+        ),
+        Err(ReceiptError::DuplicateJournalEntry { .. })
+    ));
+    assert!(matches!(
+        join(
+            one(),
+            Vec::new(),
+            vec![
+                job("job-1", JobState::Passed, Some(0), None, None),
+                job("job-1", JobState::Failed, Some(1), None, None),
+            ],
+        ),
+        Err(ReceiptError::DuplicateJob { job }) if job == "job-1"
+    ));
+    assert!(matches!(
+        join(
+            run(vec![
+                attempt(1, &[("job-1", JobPurpose::Build)]),
+                attempt(2, &[("job-1", JobPurpose::Verification)]),
+            ]),
+            Vec::new(),
+            Vec::new(),
+        ),
+        Err(ReceiptError::DuplicateJob { job }) if job == "job-1"
+    ));
+    let mut twin = attempt(2, &[]);
+    twin.attempt = attempt_id(1);
+    assert!(matches!(
+        join(run(vec![attempt(1, &[]), twin]), Vec::new(), Vec::new()),
+        Err(ReceiptError::DuplicateAttempt { attempt }) if attempt == "att-1"
+    ));
+    let mut same_number = attempt(7, &[]);
+    same_number.number = 1;
+    assert_eq!(
+        join(
+            run(vec![attempt(1, &[]), same_number]),
+            Vec::new(),
+            Vec::new()
+        ),
+        Err(ReceiptError::DuplicateAttemptNumber { number: 1 })
+    );
+}
+
+/// A disposition decides on the receipt's exact candidate, and a verdict
+/// is given on one.
+#[test]
+fn a_disposition_names_the_receipts_candidate() {
+    let mut records = run(vec![attempt(1, &[])]);
+    let receipt = assembled(records.clone(), Vec::new(), Vec::new());
+    assert!(
+        receipt
+            .disposition
+            .as_ref()
+            .is_some_and(Disposition::is_accepted)
+    );
+    assert_eq!(
+        receipt.disposition.as_ref().map(|d| d.receiver()),
+        Some(&receiver())
+    );
+
+    records.disposition = Some(rejected(RejectionReason::Other, None));
+    let receipt = assembled(records.clone(), Vec::new(), Vec::new());
+    assert_eq!(
+        to_value(&receipt)["disposition"],
+        json!({
+            "decision": "rejected",
+            "receiver": { "kind": "person", "id": "p-7611", "org": "org-1" },
+            "candidate": CANDIDATE,
+            "reason": "other",
+            "text": null
+        })
+    );
+
+    let mut elsewhere = rejected(RejectionReason::WrongTarget, None);
+    if let Disposition::Rejected { candidate, .. } = &mut elsewhere {
+        *candidate = name("0123456789abcdef");
+    }
+    records.disposition = Some(elsewhere);
+    assert_eq!(
+        join(records.clone(), Vec::new(), Vec::new()),
+        Err(ReceiptError::DispositionCandidateMismatch)
+    );
+
+    records.candidate_revision = None;
+    records.disposition = Some(accepted());
+    assert_eq!(
+        join(records.clone(), Vec::new(), Vec::new()),
+        Err(ReceiptError::DispositionCandidateMismatch)
+    );
+    records.disposition = None;
+    assert_eq!(
+        join(records.clone(), Vec::new(), Vec::new()),
+        Err(ReceiptError::VerdictWithoutCandidate),
+        "a verdict is given on a candidate"
+    );
+    records.verdict = None;
+    let receipt = assembled(records, Vec::new(), Vec::new());
+    assert_eq!(
+        receipt.unverified_reason,
+        Some(UnverifiedReason::NoCandidate)
+    );
+    assert_eq!(receipt.disposition, None);
+}
+
+/// Not checked is not a pass: only a `pass` verdict passes, and a missing
+/// verdict is `null` on the wire, a member the decoder requires.
+#[test]
+fn not_checked_is_not_a_pass() {
+    let mut records = run(vec![attempt(1, &[])]);
+    records.verdict = None;
+    let receipt = assembled(records.clone(), Vec::new(), Vec::new());
+    assert!(!receipt.passed());
+    assert_eq!(to_value(&receipt)["verdict"], Value::Null);
+    assert_eq!(
+        to_value(&receipt)["unverified_reason"],
+        json!("not_verified"),
+        "a candidate without a verdict says so"
+    );
+    for verdict in Outcome::ALL {
+        records.verdict = Some(verdict);
+        let receipt = assembled(records.clone(), Vec::new(), Vec::new());
+        assert_eq!(receipt.passed(), verdict == Outcome::Pass, "{verdict}");
+        assert_eq!(receipt.unverified_reason, None, "{verdict}");
+        assert_eq!(to_value(&receipt)["verdict"], json!(verdict.as_str()));
+    }
+    let mut value = to_value(&assembled(
+        run(vec![attempt(1, &[])]),
+        Vec::new(),
+        Vec::new(),
+    ));
+    value.as_object_mut().expect("object").remove("verdict");
+    let bytes = serde_json::to_vec(&value).expect("bytes");
+    assert!(matches!(decode(&bytes), Err(ReceiptError::Decode { .. })));
+}
+
+// ------------------------------------------------------------ bounds
+
+/// The bounds refuse instead of truncating: an over-long attempt id, one
+/// line too many, a total outside the microdollar range and an over-size
+/// document.
+#[test]
+fn the_bounds_refuse() {
+    let mut long = attempt(1, &[]);
+    long.attempt = AttemptId("a".repeat(ID_MAX_BYTES + 1));
+    assert!(matches!(
+        join(run(vec![long]), Vec::new(), Vec::new()),
+        Err(ReceiptError::Bound {
+            field: "attempt",
+            error: BoundError::TooLong { .. }
+        })
+    ));
+
+    let facts = |n: u32| {
+        (1..=n)
+            .map(|k| fact(u64::from(k), k, Some(1), None))
+            .collect::<Vec<_>>()
+    };
+    let listing = |n: u32| run(vec![calls(attempt(1, &[]), 1..=n)]);
+    let most = RUN_RECEIPT_LINES_MAX as u32;
+    let full = join(listing(most), facts(most), Vec::new()).expect("the bound itself is accepted");
+    assert_eq!(full.lines().count(), RUN_RECEIPT_LINES_MAX);
+    assert_eq!(
+        join(listing(most + 1), facts(most + 1), Vec::new()),
+        Err(ReceiptError::TooManyLines {
+            lines: RUN_RECEIPT_LINES_MAX + 1
+        })
+    );
+
+    assert_eq!(
+        join(
+            listing(2),
+            vec![fact(1, 1, Some(u64::MAX), None), fact(2, 2, Some(1), None)],
+            Vec::new(),
+        ),
+        Err(ReceiptError::Overflow)
+    );
+
+    let oversize = vec![b' '; RUN_RECEIPT_MAX_BYTES + 1];
+    assert_eq!(
+        decode(&oversize),
+        Err(ReceiptError::TooLarge {
+            len: RUN_RECEIPT_MAX_BYTES + 1
+        })
+    );
+}
+
+/// A sent request with no fact at or below the watermark is `pending_fact`,
+/// never zero and never omitted; a read at a higher watermark completes it
+/// and supersedes the earlier receipt; a watermark that moves back, a fact
+/// above the read's watermark and a request that names two operations are
+/// refused.
+#[test]
+fn a_sent_request_stays_pending_until_a_higher_watermark() {
+    let records = run(vec![calls(attempt(1, &[]), [1, 2])]);
+    let journal = vec![
+        sent(1, Some("req-0001"), SentOutcome::Completed),
+        sent(2, None, SentOutcome::InFlight),
+    ];
+    let early = assemble(
+        records.clone(),
+        UsageRead {
+            facts_through: 5,
+            facts: vec![fact(5, 1, Some(100), None)],
+        },
+        journal.clone(),
+        Vec::new(),
+    )
+    .expect("the early read assembles");
+    assert_eq!(early.facts_through, 5);
+    let pending = &early.attempts[0].lines[1];
+    assert_eq!(
+        *pending,
+        CostLine::Inference {
+            operation_id: Some(call(2)),
+            request_id: None,
+            fact_seq: None,
+            sent: Some(SentOutcome::InFlight),
+            request_class: None,
+            model: None,
+            tokens: Usage::default(),
+            cost: unknown(UnknownReason::PendingFact),
+        }
+    );
+    assert_eq!(early.totals.settled_micros, Some(MicroDollars(100)));
+    assert_eq!(early.totals.unknown_lines, 1);
+    assert!(!early.totals.complete);
+
+    let later = assemble(
+        records.clone(),
+        UsageRead {
+            facts_through: 9,
+            facts: vec![fact(5, 1, Some(100), None), fact(9, 2, None, Some(40))],
+        },
+        journal.clone(),
+        Vec::new(),
+    )
+    .expect("the later read assembles");
+    assert!(later.totals.complete, "the later read completes it");
+    assert_eq!(later.supersedes(&early), Ok(true));
+    assert_eq!(later.supersedes(&later), Ok(false));
+    assert_eq!(
+        early.supersedes(&later),
+        Err(ReceiptError::WatermarkBehind {
+            previous: 9,
+            next: 5
+        })
+    );
+    let mut other = later.clone();
+    other.run.run = id("run-2");
+    assert_eq!(other.supersedes(&later), Err(ReceiptError::NotTheSameRun));
+
+    // A retry of call 1 with its own request id has no fact yet.
+    let mut retried = journal.clone();
+    retried.push(sent(1, Some("req-retry"), SentOutcome::Completed));
+    let receipt = assemble(
+        records.clone(),
+        read(vec![fact(5, 1, Some(100), None)]),
+        retried,
+        Vec::new(),
+    )
+    .expect("a retry assembles");
+    let reasons: Vec<Option<UnknownReason>> = receipt.attempts[0]
+        .lines
+        .iter()
+        .map(|line| match line.cost() {
+            LineCost::Unknown { reason } => Some(*reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            None,
+            Some(UnknownReason::PendingFact),
+            Some(UnknownReason::PendingFact)
+        ]
+    );
+
+    assert_eq!(
+        assemble(
+            records.clone(),
+            UsageRead {
+                facts_through: 4,
+                facts: vec![fact(5, 1, Some(100), None)],
+            },
+            Vec::new(),
+            Vec::new(),
+        ),
+        Err(ReceiptError::FactAboveWatermark {
+            fact_seq: 5,
+            facts_through: 4
+        })
+    );
+    assert!(matches!(
+        assemble(
+            records,
+            read(vec![fact(5, 1, Some(100), None)]),
+            vec![JournalRecord {
+                operation_id: call(2),
+                request_id: Some(id("req-0001")),
+                outcome: SentOutcome::Completed,
+            }],
+            Vec::new(),
+        ),
+        Err(ReceiptError::JournalFactMismatch { request_id }) if request_id == "req-0001"
+    ));
+}
+
+/// The largest receipt fits [`RUN_RECEIPT_MAX_BYTES`]: the most attempts,
+/// the most lines as inference lines (the largest kind) with every string at
+/// its bound and every token count at its largest. The amounts are as large
+/// as a sum of them allows.
+#[test]
+fn the_largest_receipt_fits_its_bound() {
+    let width =
+        |prefix: &str, n: usize, max: usize| format!("{prefix}{n:0>w$}", w = max - prefix.len());
+    let listed = RUN_RECEIPT_LINES_MAX - 96;
+    let per_attempt = listed / RUN_RECEIPT_ATTEMPTS_MAX;
+    let attempts: Vec<AttemptRecord> = (1..=RUN_RECEIPT_ATTEMPTS_MAX)
+        .map(|n| {
+            let first = (n - 1) * per_attempt;
+            let mut record = calls(
+                attempt(n as u32, &[]),
+                (first..first + per_attempt).map(|k| k as u32),
+            );
+            record.attempt = AttemptId(width("a", n, ID_MAX_BYTES));
+            record.state = AttemptState::Cancelled;
+            record
+        })
+        .collect();
+    let amount = u64::MAX / RUN_RECEIPT_LINES_MAX as u64;
+    let usage: Vec<UsageRecord> = (0..RUN_RECEIPT_LINES_MAX)
+        .map(|i| UsageRecord {
+            fact_seq: u64::MAX - i as u64,
+            operation_id: call(i as u32),
+            request_id: id(&width("r", i, ID_MAX_BYTES)),
+            request_class: Some(RequestClass::SideQuestion),
+            model: Some(name(&width("m", i, NAME_MAX_BYTES))),
+            tokens: Usage {
+                input_tokens: Some(u64::MAX),
+                output_tokens: Some(u64::MAX),
+                cache_read_tokens: Some(u64::MAX),
+                cache_write_tokens: Some(u64::MAX),
+                reasoning_tokens: Some(u64::MAX),
+            },
+            settled_micros: None,
+            list_micros: Some(MicroDollars(amount)),
+        })
+        .collect();
+    let mut records = run(attempts);
+    records.base_revision = Some(name(&"b".repeat(NAME_MAX_BYTES)));
+    records.candidate_revision = Some(name(&"c".repeat(NAME_MAX_BYTES)));
+    records.disposition = Some(Disposition::Rejected {
+        receiver: PrincipalRef::new(
+            PrincipalKind::LaneAgent,
+            &"p".repeat(ID_MAX_BYTES),
+            &"o".repeat(ID_MAX_BYTES),
+        )
+        .expect("receiver"),
+        candidate: name(&"c".repeat(NAME_MAX_BYTES)),
+        reason: RejectionReason::InsufficientEvidence,
+        text: Some(ShortText::new(&"t".repeat(TEXT_MAX_BYTES)).expect("text")),
+    });
+    records.task = id(&"t".repeat(ID_MAX_BYTES));
+    records.run = id(&"r".repeat(ID_MAX_BYTES));
+    let receipt = assembled(records, usage, Vec::new());
+    assert_eq!(receipt.attempts.len(), RUN_RECEIPT_ATTEMPTS_MAX);
+    assert_eq!(receipt.lines().count(), RUN_RECEIPT_LINES_MAX);
+    assert_eq!(receipt.orphans.len(), RUN_RECEIPT_LINES_MAX - listed);
+    assert_eq!(receipt.facts_through, u64::MAX);
+    let bytes = encode(&receipt).expect("the largest receipt encodes");
+    assert!(
+        bytes.len() <= RUN_RECEIPT_MAX_BYTES,
+        "{} bytes exceed {RUN_RECEIPT_MAX_BYTES}",
+        bytes.len()
+    );
+    assert_eq!(decode(&bytes).expect("decode"), receipt);
+}
+
+// ------------------------------------------------------------ error class and cause
+
+/// Every cause refines exactly the class BEY-7534's R1 map gives it.
+#[test]
+fn every_cause_refines_one_class() {
+    let map = [
+        (ErrorCause::ImageUnavailable, ErrorClass::DeadStart),
+        (ErrorCause::SourceRestoreFailed, ErrorClass::DeadStart),
+        (ErrorCause::ContainerCreateFailed, ErrorClass::DeadStart),
+        (ErrorCause::GpuUnavailable, ErrorClass::DeadStart),
+        (ErrorCause::PrepareTimeout, ErrorClass::Timeout),
+        (ErrorCause::ExecTimeout, ErrorClass::Timeout),
+        (ErrorCause::TestFailure, ErrorClass::Exit),
+        (ErrorCause::Oom, ErrorClass::Exit),
+        (ErrorCause::CredentialHelperFailed, ErrorClass::Exit),
+        (ErrorCause::BuildFailure, ErrorClass::Exit),
+        (ErrorCause::InfraDownload, ErrorClass::Exit),
+        (ErrorCause::PlacementUnacknowledged, ErrorClass::Infra),
+        (ErrorCause::WorkerInternal, ErrorClass::Infra),
+    ];
+    assert_eq!(map.len(), ErrorCause::ALL.len());
+    for (cause, class) in map {
+        assert_eq!(cause.class(), class, "{cause}");
+    }
+    assert_eq!(
+        ErrorClass::ALL.iter().map(|c| c.wire()).collect::<Vec<_>>(),
+        ["dead_start", "timeout", "exit", "lost", "infra"]
+    );
+}
+
+/// A reported class and cause are kept when they agree, and refused when
+/// the cause refines another class or has no class.
+#[test]
+fn a_reported_cause_must_refine_its_class() {
+    let mut record = job("job-1", JobState::Failed, Some(3), None, None);
+    record.oom_killed = Some(true);
+    record.error_class = Some(ErrorClass::Exit);
+    record.error_cause = Some(ErrorCause::TestFailure);
+    let outcome = record.outcome().expect("a consistent report");
+    assert_eq!(outcome.error_class, Some(ErrorClass::Exit));
+    assert_eq!(
+        outcome.error_cause,
+        Some(ErrorCause::TestFailure),
+        "the worker's report wins over the derivation"
+    );
+
+    record.error_class = Some(ErrorClass::DeadStart);
+    assert_eq!(
+        record.outcome(),
+        Err(ReceiptError::CauseContradictsClass {
+            class: ErrorClass::DeadStart,
+            cause: ErrorCause::TestFailure
+        })
+    );
+    record.error_class = None;
+    assert_eq!(
+        record.outcome(),
+        Err(ReceiptError::CauseWithoutClass {
+            cause: ErrorCause::TestFailure
+        })
+    );
+    let run_records = run(vec![attempt(1, &[("job-1", JobPurpose::Build)])]);
+    assert!(matches!(
+        join(run_records, Vec::new(), vec![record]),
+        Err(ReceiptError::CauseWithoutClass { .. })
+    ));
+
+    let mut timeout = job("job-2", JobState::Timeout, None, None, None);
+    timeout.error_class = Some(ErrorClass::Timeout);
+    let outcome = timeout.outcome().expect("a class without a cause");
+    assert_eq!(outcome.error_cause, None);
+}
+
+/// With no reported class, the receipt names only what `state`,
+/// `exit_code`, `oom_killed` and `memory.events` prove.
+#[test]
+fn the_error_is_derived_conservatively() {
+    let quiet = events(QUIET);
+    let killed = events(OOM_KILLED);
+    let cases = [
+        (
+            JobState::Failed,
+            Some(137),
+            Some(true),
+            Some(&killed),
+            (Some(ErrorClass::Exit), Some(ErrorCause::Oom)),
+        ),
+        (
+            JobState::Failed,
+            Some(137),
+            Some(true),
+            None,
+            (Some(ErrorClass::Exit), Some(ErrorCause::Oom)),
+        ),
+        (
+            JobState::Failed,
+            Some(1),
+            Some(false),
+            Some(&killed),
+            (Some(ErrorClass::Exit), Some(ErrorCause::Oom)),
+        ),
+        (
+            JobState::Failed,
+            None,
+            None,
+            Some(&killed),
+            (Some(ErrorClass::Exit), Some(ErrorCause::Oom)),
+        ),
+        (
+            JobState::Failed,
+            Some(101),
+            Some(false),
+            Some(&quiet),
+            (Some(ErrorClass::Exit), None),
+        ),
+        (
+            JobState::Failed,
+            Some(3),
+            None,
+            None,
+            (Some(ErrorClass::Exit), None),
+        ),
+        (JobState::Failed, None, None, None, (None, None)),
+        (
+            JobState::Failed,
+            Some(0),
+            Some(false),
+            Some(&quiet),
+            (None, None),
+        ),
+        (
+            JobState::Timeout,
+            Some(124),
+            Some(true),
+            Some(&killed),
+            (Some(ErrorClass::Timeout), None),
+        ),
+        (
+            JobState::Lost,
+            None,
+            None,
+            None,
+            (Some(ErrorClass::Lost), None),
+        ),
+        (
+            JobState::Passed,
+            Some(0),
+            Some(false),
+            Some(&killed),
+            (None, None),
+        ),
+        (JobState::Cancelled, Some(143), None, None, (None, None)),
+        (JobState::Rejected, None, None, None, (None, None)),
+        (JobState::Pending, None, None, None, (None, None)),
+    ];
+    for (state, exit_code, oom_killed, memory_events, expected) in cases {
+        assert_eq!(
+            derive_error(state, exit_code, oom_killed, memory_events),
+            expected,
+            "{state} {exit_code:?} {oom_killed:?}"
+        );
+    }
+}
+
+// ------------------------------------------------------------ memory.events
+
+/// The `memory.events` reader takes the six counters, ignores other keys,
+/// and refuses a malformed line, a repeated counter or an over-long text.
+#[test]
+fn memory_events_are_read_strictly_and_bounded() {
+    let quiet = events(QUIET);
+    assert_eq!(
+        to_value(&quiet),
+        json!({ "low": 0, "high": 0, "max": 0, "oom": 0, "oom_kill": 0, "oom_group_kill": 0 })
+    );
+    assert!(!quiet.shows_oom_kill());
+    assert!(events(OOM_KILLED).shows_oom_kill());
+    assert!(events("oom_group_kill 2").shows_oom_kill());
+    assert_eq!(
+        to_value(&events("oom 3\nsock_throttled 9\n\n")),
+        json!({ "low": null, "high": null, "max": null, "oom": 3, "oom_kill": null, "oom_group_kill": null })
+    );
+    assert_eq!(MemoryEvents::parse(""), Ok(MemoryEvents::default()));
+    for (text, line) in [
+        ("oom", 1),
+        ("low 0\noom x", 2),
+        ("oom 1 2", 1),
+        ("oom -1", 1),
+        ("oom +1", 1),
+        ("oom 18446744073709551616", 1),
+    ] {
+        assert_eq!(
+            MemoryEvents::parse(text),
+            Err(MemoryEventsError::Malformed { line }),
+            "{text:?}"
+        );
+    }
+    assert_eq!(
+        MemoryEvents::parse("oom 1\noom 1"),
+        Err(MemoryEventsError::Duplicate { line: 2 })
+    );
+    let long = "x".repeat(MEMORY_EVENTS_MAX_BYTES + 1);
+    assert_eq!(
+        MemoryEvents::parse(&long),
+        Err(MemoryEventsError::TooLong {
+            len: MEMORY_EVENTS_MAX_BYTES + 1
+        })
+    );
+}
+
+// ------------------------------------------------------------ forged receipts
+
+fn forged(edit: impl FnOnce(&mut Value)) -> Result<RunReceipt, ReceiptError> {
+    let mut value = to_value(&built(incomplete_run()));
+    edit(&mut value);
+    decode(&serde_json::to_vec(&value).expect("bytes"))
+}
+
+fn is_invalid(result: Result<RunReceipt, ReceiptError>) -> bool {
+    matches!(result, Err(ReceiptError::Invalid { .. }))
+}
+
+fn is_undecodable(result: Result<RunReceipt, ReceiptError>) -> bool {
+    matches!(result, Err(ReceiptError::Decode { .. }))
+}
+
+/// A decoded receipt is checked: it cannot hide an unknown line, claim a
+/// complete or a different total, reorder, drop or duplicate lines, or
+/// carry an unknown member or spelling.
+#[test]
+fn the_decoder_refuses_a_forged_receipt() {
+    assert!(forged(|_| {}).is_ok(), "the unmodified receipt decodes");
+
+    // Wire refusals.
+    assert!(is_undecodable(forged(|v| v["extra"] = json!(1))));
+    assert!(is_undecodable(forged(|v| {
+        v["attempts"][1]["lines"][0]["cost"]["micros"] = json!(0);
+    })));
+    assert!(is_undecodable(forged(|v| v["verdict"] = json!("passed"))));
+    assert!(is_undecodable(forged(|v| {
+        v.as_object_mut().expect("object").remove("disposition");
+    })));
+    assert!(is_undecodable(forged(|v| {
+        v["attempts"][0]["lines"][2]["outcome"]["error_cause"] = json!("segfault");
+    })));
+    assert!(matches!(
+        forged(|v| v["schema"] = json!("hypervibe.run-receipt/2")),
+        Err(ReceiptError::Schema { .. })
+    ));
+
+    // The verdict and its absence.
+    assert!(is_invalid(forged(|v| v["unverified_reason"] = Value::Null)));
+    assert!(is_invalid(forged(|v| {
+        v["unverified_reason"] = json!("not_verified");
+    })));
+    assert_eq!(
+        forged(|v| v["verdict"] = json!("pass")),
+        Err(ReceiptError::VerdictWithoutCandidate)
+    );
+    assert!(is_invalid(forged(|v| {
+        v["candidate_revision"] = json!("9f3e5a1b");
+        v["verdict"] = json!("fail");
+    })));
+
+    // Totals.
+    assert!(is_invalid(
+        forged(|v| v["totals"]["complete"] = json!(true))
+    ));
+    assert!(is_invalid(forged(
+        |v| v["totals"]["unknown_lines"] = json!(0)
+    )));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][1]["totals"]["settled_micros"] = json!(0);
+    })));
+    assert!(is_invalid(forged(
+        |v| v["totals"]["settled_micros"] = json!(1)
+    )));
+
+    // An unknown line turned into a known one, or dropped.
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][1]["lines"][0]["cost"] = json!({ "state": "settled", "micros": 0 });
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][1]["lines"][2]["cost"] = json!({ "state": "settled", "micros": 0 });
+    })));
+    assert!(is_invalid(forged(|v| {
+        let lines = v["attempts"][1]["lines"].as_array_mut().expect("lines");
+        lines.remove(0);
+    })));
+
+    // Order, identity and kind rules.
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][0]["lines"]
+            .as_array_mut()
+            .expect("lines")
+            .reverse();
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"].as_array_mut().expect("attempts").reverse();
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["orphans"][0]["operation_id"] = json!(call(11).as_str());
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][0]["lines"][1]["operation_id"] = json!(call(31).as_str());
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][2]["lines"][0]["cost"] =
+            json!({ "state": "estimated", "micros": 1, "basis": "resource_rate" });
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][2]["lines"][3]["cost"] =
+            json!({ "state": "unknown", "reason": "not_priced" });
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][0]["lines"][2]["purpose"] = Value::Null;
+    })));
+    assert!(matches!(
+        forged(|v| v["orphans"][0]["fact_seq"] = json!(11)),
+        Err(ReceiptError::DuplicateFact { fact_seq: 11 })
+    ));
+
+    // Operations, pending facts and the watermark.
+    assert!(matches!(
+        forged(|v| v["facts_through"] = json!(5)),
+        Err(ReceiptError::FactAboveWatermark { .. })
+    ));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][2]["lines"][1]["cost"] = json!({ "state": "settled", "micros": 0 });
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][2]["lines"][1]["sent"] = Value::Null;
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][2]["lines"][1]["tokens"]["input_tokens"] = json!(5);
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][2]["lines"][2]["request_id"] = json!("req-0033");
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][2]["lines"]
+            .as_array_mut()
+            .expect("lines")
+            .remove(2);
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][2]["operations"]
+            .as_array_mut()
+            .expect("operations")
+            .remove(1);
+    })));
+    assert!(matches!(
+        forged(|v| {
+            let listed = v["attempts"][0]["operations"][0].clone();
+            v["attempts"][2]["operations"]
+                .as_array_mut()
+                .expect("operations")
+                .insert(0, listed);
+        }),
+        Err(ReceiptError::DuplicateOperation { .. })
+    ));
+    assert!(matches!(
+        forged(|v| {
+            v["attempts"][0]["lines"][2]["outcome"]["error_class"] = json!("dead_start");
+            v["attempts"][0]["lines"][2]["outcome"]["error_cause"] = json!("oom");
+        }),
+        Err(ReceiptError::CauseContradictsClass { .. })
+    ));
+}
+
+fn forged_rejection(edit: impl FnOnce(&mut Value)) -> Result<RunReceipt, ReceiptError> {
+    let mut value = to_value(&built(rejected_run()));
+    edit(&mut value);
+    decode(&serde_json::to_vec(&value).expect("bytes"))
+}
+
+/// A rejection's reason is one of the six categories and its text a
+/// bounded `ShortText`: an unknown category, an over-bound, empty or
+/// control-character text, an unknown member and a missing member are
+/// refused, as is a rejection of another candidate.
+#[test]
+fn a_rejection_is_refused_outside_its_bounds() {
+    assert!(
+        forged_rejection(|_| {}).is_ok(),
+        "the unmodified rejection decodes"
+    );
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]["reason"] = json!("too_slow");
+    })));
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]["text"] = json!("a".repeat(TEXT_MAX_BYTES + 1));
+    })));
+    assert!(
+        forged_rejection(|v| v["disposition"]["text"] = json!("a".repeat(TEXT_MAX_BYTES))).is_ok(),
+        "text at its bound is accepted"
+    );
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]["text"] = json!("");
+    })));
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]["text"] = json!("bell\u{7}");
+    })));
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]["severity"] = json!("high");
+    })));
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]
+            .as_object_mut()
+            .expect("object")
+            .remove("text");
+    })));
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]["decision"] = json!("rework");
+    })));
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]["decision"] = json!("accepted");
+    })));
+    assert_eq!(
+        forged_rejection(|v| v["disposition"]["candidate"] = json!("0123456789abcdef")),
+        Err(ReceiptError::DispositionCandidateMismatch)
+    );
+}
+
+/// Every closed vocabulary reads and writes exactly its wire spellings and
+/// refuses any other.
+#[test]
+fn every_vocabulary_is_closed() {
+    fn closed<E>()
+    where
+        E: WireEnum + std::fmt::Debug + serde::Serialize + serde::de::DeserializeOwned,
+    {
+        for value in E::ALL {
+            assert_eq!(to_value(value), json!(value.wire()));
+            let back: E = serde_json::from_value(json!(value.wire())).expect("decode");
+            assert_eq!(back, *value);
+        }
+        assert!(serde_json::from_value::<E>(json!("not-a-value")).is_err());
+    }
+    closed::<RejectionReason>();
+    closed::<UnverifiedReason>();
+    closed::<AttemptState>();
+    closed::<JobPurpose>();
+    closed::<JobState>();
+    closed::<ErrorClass>();
+    closed::<ErrorCause>();
+    closed::<EstimateBasis>();
+    closed::<UnknownReason>();
+    closed::<SentOutcome>();
+}
+
+// ------------------------------------------------------------ display
+
+/// `tokens/glyphs.json`, read from the repository root.
+fn glyph_tokens() -> Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tokens/glyphs.json");
+    let text = std::fs::read_to_string(&path).expect("read tokens/glyphs.json");
+    serde_json::from_str(&text).expect("tokens/glyphs.json is JSON")
+}
+
+/// The `word`, `glyph` and `ascii` of `set[key]`.
+fn token_shown(tokens: &Value, set: &str, key: &str) -> [String; 3] {
+    ["word", "glyph", "ascii"].map(|field| {
+        tokens[set][key][field]
+            .as_str()
+            .unwrap_or_else(|| panic!("{set}.{key}.{field} is a string"))
+            .to_owned()
+    })
+}
+
+/// The word, glyph and ASCII fallback a display map gives.
+fn parts(shown: Shown) -> [String; 3] {
+    [shown.word, shown.glyph, shown.ascii].map(str::to_owned)
+}
+
+/// The keys of a token set other than its `note`.
+fn token_keys(tokens: &Value, set: &str) -> Vec<String> {
+    let mut keys: Vec<String> = tokens[set]
+        .as_object()
+        .unwrap_or_else(|| panic!("{set} is an object"))
+        .keys()
+        .filter(|key| *key != "note")
+        .cloned()
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// The verdict display map is `tokens/glyphs.json`'s `verdict` set: each
+/// outcome by its spelling, and no verdict by `none` ("not checked"). Every
+/// state of the set is mapped, so the two cannot drift.
+#[test]
+fn the_verdict_display_follows_the_glyph_tokens() {
+    let tokens = glyph_tokens();
+    for outcome in Outcome::ALL {
+        assert_eq!(
+            parts(verdict_shown(Some(outcome))),
+            token_shown(&tokens, "verdict", outcome.as_str()),
+            "{outcome}"
+        );
+    }
+    let none = verdict_shown(None);
+    assert_eq!(parts(none), token_shown(&tokens, "verdict", "none"));
+    assert_eq!(none.word, "not checked");
+    assert_ne!(
+        none,
+        verdict_shown(Some(Outcome::Pass)),
+        "not checked is never a pass"
+    );
+    let mut mapped: Vec<String> = Outcome::ALL
+        .iter()
+        .map(|outcome| outcome.as_str().to_owned())
+        .chain(["none".to_owned()])
+        .collect();
+    mapped.sort();
+    assert_eq!(token_keys(&tokens, "verdict"), mapped);
+}
+
+/// The disposition display map is `tokens/glyphs.json`'s `disposition` set:
+/// accepted, rejected, and `awaiting` ("awaiting acceptance") for none.
+#[test]
+fn the_disposition_display_follows_the_glyph_tokens() {
+    let tokens = glyph_tokens();
+    assert_eq!(
+        parts(disposition_shown(Some(&accepted()))),
+        token_shown(&tokens, "disposition", "accepted")
+    );
+    for reason in RejectionReason::ALL {
+        assert_eq!(
+            parts(disposition_shown(Some(&rejected(*reason, None)))),
+            token_shown(&tokens, "disposition", "rejected"),
+            "{reason}"
+        );
+    }
+    let awaiting = disposition_shown(None);
+    assert_eq!(
+        parts(awaiting),
+        token_shown(&tokens, "disposition", "awaiting")
+    );
+    assert_eq!(awaiting.word, "awaiting acceptance");
+    assert_eq!(
+        token_keys(&tokens, "disposition"),
+        ["accepted", "awaiting", "rejected"]
+    );
+}

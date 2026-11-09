@@ -3,7 +3,7 @@ name = "hv-inference"
 version.workspace = true
 edition = "2021"
 authors = ["Beyond Work"]
-description = "Hypervibe inference domain: admission primitives (moved intact from the donor's throttle-core), with the serve path, dispatch and provider modules to follow"
+description = "Hypervibe inference domain: admission primitives (moved intact from the donor's throttle-core) and the catalogue producer (the Claude capability table, moved from the root crate, and the ModelControls builder over it), with the serve path, dispatch and provider modules to follow"
 license = "MIT"
 publish = false
 
@@ -11,5 +11,8 @@ publish = false
 workspace = true
 
 [dependencies]
+hv-contracts = { path = "../hv-contracts" }
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"

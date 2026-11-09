@@ -12,6 +12,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ident::{Generation, OperationId};
+use crate::ports::capability::DescriptorRef;
+
+/// The executor port under Work, re-exported here (the one-bus design: one
+/// trait in `hv-contracts::ports::work`).
+pub use super::execution::{DispatchError, ExecutionError, ExecutionPort, Observation, Taken};
 
 /// What the engine asks Work to run: one tool call of one turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +39,11 @@ pub struct AttemptSpec {
     pub command: String,
     /// The working directory, when the call names one.
     pub cwd: Option<String>,
+    /// The tool descriptor revision that admitted the call, so the effect
+    /// owner rechecks against it (decision A11). Absent in messages written
+    /// before descriptors existed.
+    #[serde(default)]
+    pub descriptor: Option<DescriptorRef>,
 }
 
 /// An attempt, as Work names it. Opaque to the engine.
