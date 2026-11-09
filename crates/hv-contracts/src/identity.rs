@@ -35,13 +35,23 @@
 //! applies at the next check, and nothing snapshots a member list into a
 //! grant.
 //!
+//! A [`MembershipRole`] is a person's role in the organization a session
+//! acts in: `member`, `admin` or `owner`, the platform's closed set.
+//!
+//! [`introspection`] holds the documents of the session-introspection socket
+//! (`hypervibe.session-introspection/1`): who a team-server session is, as
+//! the service answers the inference daemon on the same server.
+//!
 //! The types are pure: no clock reads, no I/O and no lookup.
+
+pub mod introspection;
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
 use crate::ident::{BoundError, Id};
+use crate::model::wire_enum;
 
 /// What kind of principal a [`PrincipalRef`] names. The wire spelling is
 /// snake case: `person`, `device`, `machine`, `lane_agent`.
@@ -277,7 +287,25 @@ impl fmt::Display for GrantSubject {
     }
 }
 
-crate::model::wire_enum! {
+wire_enum! {
+    /// A person's role in the organization a session acts in: the platform's
+    /// closed set of membership roles (`authz.rs` `Role` and
+    /// `ROLE_PERMISSIONS`, bw-tools `41f65476ab`), lowest authority first.
+    /// The order is the platform's strict-subset chain (member before admin
+    /// before owner); it grants nothing by itself. The set is closed: a role
+    /// key outside it is refused on decode, so an unknown key admits nothing,
+    /// the platform's own fail-closed rule.
+    pub enum MembershipRole {
+        /// A member: no administrative permission.
+        Member = "member",
+        /// An administrator of the organization.
+        Admin = "admin",
+        /// An owner of the organization. Bootstrap-only on the platform.
+        Owner = "owner",
+    }
+}
+
+wire_enum! {
     /// What a caller asks Throttle's local signer for (decision A48): the
     /// purposes of the `session` and `sign` operations on hv-inferenced's
     /// remote-client socket. The set is closed; an unknown purpose is refused.
