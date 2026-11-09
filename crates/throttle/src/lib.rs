@@ -108,6 +108,9 @@ pub use hv_inference::catalog::anthropic_caps as model_caps;
 pub mod model_catalog;
 #[cfg(feature = "monitor")]
 pub mod monitor;
+/// `hv.inference/1`, Throttle's native inference route on the local socket
+/// (BEY-7522 wave 1 PR 3): validator, render, SSE tap, socket admission seam.
+pub mod native_inference;
 pub mod notify;
 pub use throttle_providers::oauth;
 pub mod inference_outcome;
@@ -135,6 +138,9 @@ pub mod quota;
 /// platform-free `QuotaObservationSink`). Deliberately ungated; INERT in E1 —
 /// no production sink is attached (driver: E2's RC `compose_boot`).
 pub mod quota_observation;
+/// Reasoning custody for the native route: opaque blocks by reference, the
+/// full match rule, retention (BEY-7522 wave 1 PR 3).
+pub mod reasoning_custody;
 pub(crate) mod refusal_taxonomy;
 pub mod request_lifecycle;
 pub mod request_timing;
@@ -151,6 +157,9 @@ pub mod state;
 /// (`state_engine::host`): decision reads serve from its committed projection
 /// with the legacy fold retained as the comparable differential twin.
 pub mod state_engine;
+/// No strip without a receipt: the serve loop's strip sites, their counters
+/// and the native route's per-request ledger (BEY-7522 wave 1 PR 3).
+pub mod strip_ledger;
 /// Socket-owning supervisor for listener-retaining upgrades (Phase Z2a): binds
 /// the listen sockets and hands them to stop-first replacement daemon children
 /// via systemd socket activation (LISTEN_FDS/LISTEN_FDNAMES); SIGUSR1 triggers
