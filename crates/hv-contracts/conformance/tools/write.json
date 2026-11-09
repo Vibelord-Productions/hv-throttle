@@ -1,0 +1,85 @@
+{
+  "spec": {
+    "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000001",
+    "scope": {
+      "principal": "owner",
+      "session": "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    },
+    "generation": 1,
+    "thread": "t-1",
+    "turn": "turn-1",
+    "call_id": "call-1",
+    "tool": "write",
+    "command": "write notes.txt",
+    "cwd": null,
+    "descriptor": {
+      "name": "write",
+      "version": 1
+    },
+    "payload": {
+      "kind": "write",
+      "body": {
+        "path": "notes.txt",
+        "content": "hello\n"
+      }
+    },
+    "footprint": {
+      "reads": [],
+      "writes": [
+        "notes.txt"
+      ],
+      "network": [],
+      "programs": [],
+      "sudo": false,
+      "pipe_download_to_shell": false,
+      "stream": false,
+      "opaque": false
+    },
+    "arguments_digest": "sha256:c86e382c94533190f7fbdaed22e4a5cd210b0532267f2d181e1374f53882ca4d",
+    "context": {
+      "workspace_root": "/work/repo",
+      "isolation": "none"
+    },
+    "env_refs": [],
+    "credential_refs": [],
+    "effect_digest": "sha256:2ac3dd3850fe710fa6e7465c48249acb2db6fb365dc63cee9ee7c209a4a76a07",
+    "approval": null,
+    "policy_revision": 1,
+    "inline_output_max_bytes": 65536
+  },
+  "statuses": [
+    "running",
+    {
+      "completed": {
+        "exit_code": 0,
+        "output": "wrote 6 bytes",
+        "truncated": false,
+        "duration_ms": 3,
+        "structured": null,
+        "artifact": null,
+        "preimage": {
+          "files": [
+            {
+              "path": "notes.txt",
+              "digest": null
+            }
+          ]
+        },
+        "postimage": {
+          "files": [
+            {
+              "path": "notes.txt",
+              "digest": "sha256:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "failed": {
+        "reason": "notes.txt changed after it was read",
+        "code": "preimage_mismatch"
+      }
+    }
+  ]
+}

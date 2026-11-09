@@ -42,7 +42,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod home;
 pub mod migration;
+pub mod version;
 
 use migration::MigrationResultKind;
 
