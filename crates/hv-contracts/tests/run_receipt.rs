@@ -14,7 +14,7 @@ use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::{RequestClass, WireEnum};
 use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::inference::Usage;
-use hv_contracts::ports::work::{AttemptId, AttemptStatus};
+use hv_contracts::ports::work::{AttemptStatus, RunAttemptId};
 use hv_contracts::run_receipt::*;
 use run_receipt_fixtures::*;
 use serde_json::{Value, json};
@@ -673,7 +673,7 @@ fn not_checked_is_not_a_pass() {
 #[test]
 fn the_bounds_refuse() {
     let mut long = attempt(1, &[]);
-    long.attempt = AttemptId("a".repeat(ID_MAX_BYTES + 1));
+    long.attempt = RunAttemptId("a".repeat(ID_MAX_BYTES + 1));
     assert!(matches!(
         join(run(vec![long]), Vec::new(), Vec::new()),
         Err(ReceiptError::Bound {
@@ -855,7 +855,7 @@ fn the_largest_receipt_fits_its_bound() {
                 attempt(n as u32, &[]),
                 (first..first + per_attempt).map(|k| k as u32),
             );
-            record.attempt = AttemptId(width("a", n, ID_MAX_BYTES));
+            record.attempt = RunAttemptId(width("a", n, ID_MAX_BYTES));
             record.state = AttemptState::Cancelled;
             record
         })

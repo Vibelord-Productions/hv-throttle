@@ -27,7 +27,7 @@ use crate::ident::{BoundedVec, Id, Name, OperationId};
 use crate::model::RequestClass;
 use crate::money::MicroDollars;
 use crate::ports::inference::Usage;
-use crate::ports::work::AttemptId;
+use crate::ports::work::RunAttemptId;
 
 /// The run as the service store (`hv-control::work`) records it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,7 +54,7 @@ pub struct RunRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttemptRecord {
     /// The attempt, as Work names it.
-    pub attempt: AttemptId,
+    pub attempt: RunAttemptId,
     /// The attempt's operation id.
     pub operation_id: OperationId,
     /// The attempt's number within the run, from 1.
@@ -247,7 +247,7 @@ pub fn derive_error(
     }
 }
 
-fn attempt_id(attempt: &AttemptId) -> Result<Id, ReceiptError> {
+fn attempt_id(attempt: &RunAttemptId) -> Result<Id, ReceiptError> {
     Id::new(&attempt.0).map_err(|error| ReceiptError::Bound {
         field: "attempt",
         error,
