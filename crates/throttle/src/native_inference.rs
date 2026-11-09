@@ -81,9 +81,9 @@ use futures_util::StreamExt as _;
 use hv_contracts::ident::{BoundedVec, Id, Name, ShortText};
 use hv_contracts::model::{Engine, ModelRef};
 use hv_contracts::ports::inference::{
-    AttemptCostBasis, AttemptFact, AttemptOwner, CapacityClass, Control, ControlsReceipt,
-    CostBasisKind, InferenceError, InferenceEvent, InferenceOutcome, InferenceRefusal,
-    InferenceRequest, NativeCounters, QuotaMovement, QuotaMovements, QuotaWindow,
+    AttemptCostBasis, AttemptFact, AttemptOwner, CapacityCause, CapacityClass, CapacityScope,
+    Control, ControlsReceipt, CostBasisKind, InferenceError, InferenceEvent, InferenceOutcome,
+    InferenceRefusal, InferenceRequest, NativeCounters, QuotaMovement, QuotaMovements, QuotaWindow,
     ReasoningDisposition, RefusedControl, ServedRoute, Settlement, SettlementStatus, Usage,
     CONTROLS_MAX, INFERENCE_EVENT_LINE_MAX_BYTES, REASONING_DISPOSITIONS_MAX,
 };
@@ -296,7 +296,11 @@ pub const CAPACITY_STATUS: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
 /// A pool with no capacity: [`CAPACITY_STATUS`] with the serve loop's
 /// `Retry-After` (seconds) and the port's typed `InferenceError::Capacity`
-/// body, whose `retry_after_ms` is that header in milliseconds.
+/// body, whose `retry_after_ms` is that header in milliseconds. The serve
+/// loop's refusal reaches this route as a status and headers only, so the
+/// cause is `pool` (the pool has no capacity now) and the scope `person`,
+/// whose local pool it is; a typed `concurrency` or `budget` cause comes
+/// with the admission checks that know it (team wave PR 6).
 pub fn capacity_response(headers: &HeaderMap, detail: &str) -> Response {
     let retry_after_ms = headers
         .get(header::RETRY_AFTER)
@@ -306,6 +310,8 @@ pub fn capacity_response(headers: &HeaderMap, detail: &str) -> Response {
     let detail_text = ShortText::new(detail)
         .unwrap_or_else(|_| ShortText::new("no capacity").expect("a static text"));
     let error = InferenceError::Capacity {
+        cause: CapacityCause::Pool,
+        scope: CapacityScope::Person,
         retry_after_ms,
         detail: detail_text,
     };
