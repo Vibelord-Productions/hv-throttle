@@ -2,11 +2,14 @@
 //! cost is never zero, every attempt is present, orphans are kept, the
 //! totals keep settled, estimated and unknown apart, the join is
 //! deterministic, the bounds hold, the error cause follows the BEY-7534 map,
-//! and the decoder refuses a forged receipt.
+//! the decoder refuses a forged receipt, and a run attempt id reads back as
+//! the run and number it was built from.
 
 mod run_receipt_fixtures;
 
-use hv_contracts::eval::Outcome;
+use std::num::NonZeroU32;
+
+use hv_contracts::eval::{Disposition, Outcome, RejectCategory, RejectReason};
 use hv_contracts::ident::{
     BoundError, ID_MAX_BYTES, NAME_MAX_BYTES, OperationId, ShortText, TEXT_MAX_BYTES,
 };
@@ -14,7 +17,7 @@ use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::{RequestClass, WireEnum};
 use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::inference::Usage;
-use hv_contracts::ports::work::{AttemptStatus, RunAttemptId};
+use hv_contracts::ports::work::{AttemptStatus, RunAttemptId, RunAttemptIdError};
 use hv_contracts::run_receipt::*;
 use run_receipt_fixtures::*;
 use serde_json::{Value, json};
@@ -498,6 +501,9 @@ fn a_receipt_round_trips() {
 
 // ------------------------------------------------------------ refusals
 
+/// A candidate other than the fixture's [`CANDIDATE`].
+const ELSEWHERE: &str = "0123456789abcdef0123456789abcdef01234567";
+
 /// A record that would count twice, or that two attempts claim, is refused.
 #[test]
 fn duplicates_are_refused() {
@@ -555,21 +561,48 @@ fn duplicates_are_refused() {
         ),
         Err(ReceiptError::DuplicateJob { job }) if job == "job-1"
     ));
-    let mut twin = attempt(2, &[]);
+    // Two records of one run attempt: the same run and number, so the same
+    // derived id, refused as one repeated number.
+    let mut twin = calls(attempt(2, &[("job-2", JobPurpose::Build)]), [7]);
     twin.attempt = attempt_id(1);
-    assert!(matches!(
+    assert_eq!(attempt_id(1), attempt(1, &[]).attempt);
+    assert_eq!(
         join(run(vec![attempt(1, &[]), twin]), Vec::new(), Vec::new()),
-        Err(ReceiptError::DuplicateAttempt { attempt }) if attempt == "att-1"
-    ));
-    let mut same_number = attempt(7, &[]);
-    same_number.number = 1;
+        Err(ReceiptError::DuplicateAttemptNumber { number: 1 })
+    );
     assert_eq!(
         join(
-            run(vec![attempt(1, &[]), same_number]),
+            run(vec![attempt(3, &[]), attempt(1, &[]), attempt(3, &[])]),
             Vec::new(),
             Vec::new()
         ),
-        Err(ReceiptError::DuplicateAttemptNumber { number: 1 })
+        Err(ReceiptError::DuplicateAttemptNumber { number: 3 })
+    );
+}
+
+/// Every attempt names the receipt's run: an attempt of another run is
+/// refused, never joined, and the receipt's attempt id is the run attempt's
+/// text form.
+#[test]
+fn an_attempt_names_the_receipts_run() {
+    let receipt = assembled(run(vec![attempt(2, &[])]), Vec::new(), Vec::new());
+    assert_eq!(receipt.attempts[0].attempt.as_str(), "run-1#2");
+    assert_eq!(receipt.attempts[0].number, 2);
+
+    let mut stranger = attempt(2, &[]);
+    stranger.attempt = run_attempt("run-2", 2);
+    assert!(matches!(
+        join(run(vec![attempt(1, &[]), stranger]), Vec::new(), Vec::new()),
+        Err(ReceiptError::Invalid { .. })
+    ));
+    let mut stranger = attempt(1, &[]);
+    stranger.attempt = run_attempt("run-2", 1);
+    assert!(
+        matches!(
+            join(run(vec![attempt(1, &[]), stranger]), Vec::new(), Vec::new()),
+            Err(ReceiptError::Invalid { .. })
+        ),
+        "the same number under another run is another run's attempt, not a repeat"
     );
 }
 
@@ -590,22 +623,29 @@ fn a_disposition_names_the_receipts_candidate() {
         Some(&receiver())
     );
 
-    records.disposition = Some(rejected(RejectionReason::Other, None));
+    records.disposition = Some(rejected(RejectCategory::Other, None));
     let receipt = assembled(records.clone(), Vec::new(), Vec::new());
     assert_eq!(
         to_value(&receipt)["disposition"],
         json!({
-            "decision": "rejected",
+            "kind": "rejected",
             "receiver": { "kind": "person", "id": "p-7611", "org": "org-1" },
             "candidate": CANDIDATE,
-            "reason": "other",
-            "text": null
+            "reason": { "category": "other", "text": null }
+        })
+    );
+    assert_eq!(
+        to_value(&assembled(run(vec![attempt(1, &[])]), Vec::new(), Vec::new()))["disposition"],
+        json!({
+            "kind": "accepted",
+            "receiver": { "kind": "person", "id": "p-7611", "org": "org-1" },
+            "candidate": CANDIDATE
         })
     );
 
-    let mut elsewhere = rejected(RejectionReason::WrongTarget, None);
+    let mut elsewhere = rejected(RejectCategory::WrongTarget, None);
     if let Disposition::Rejected { candidate, .. } = &mut elsewhere {
-        *candidate = name("0123456789abcdef");
+        *candidate = git(ELSEWHERE);
     }
     records.disposition = Some(elsewhere);
     assert_eq!(
@@ -672,10 +712,13 @@ fn not_checked_is_not_a_pass() {
 /// document.
 #[test]
 fn the_bounds_refuse() {
+    let longest = "a".repeat(ID_MAX_BYTES);
     let mut long = attempt(1, &[]);
-    long.attempt = RunAttemptId("a".repeat(ID_MAX_BYTES + 1));
+    long.attempt = run_attempt(&longest, 1);
+    let mut records = run(vec![long]);
+    records.run = id(&longest);
     assert!(matches!(
-        join(run(vec![long]), Vec::new(), Vec::new()),
+        join(records, Vec::new(), Vec::new()),
         Err(ReceiptError::Bound {
             field: "attempt",
             error: BoundError::TooLong { .. }
@@ -840,12 +883,14 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
 
 /// The largest receipt fits [`RUN_RECEIPT_MAX_BYTES`]: the most attempts,
 /// the most lines as inference lines (the largest kind) with every string at
-/// its bound and every token count at its largest. The amounts are as large
-/// as a sum of them allows.
+/// its bound and every token count at its largest. The run is the longest
+/// that keeps the last attempt's id (`<run>#500`) within its bound. The
+/// amounts are as large as a sum of them allows.
 #[test]
 fn the_largest_receipt_fits_its_bound() {
     let width =
         |prefix: &str, n: usize, max: usize| format!("{prefix}{n:0>w$}", w = max - prefix.len());
+    let longest_run = "r".repeat(ID_MAX_BYTES - format!("#{RUN_RECEIPT_ATTEMPTS_MAX}").len());
     let listed = RUN_RECEIPT_LINES_MAX - 96;
     let per_attempt = listed / RUN_RECEIPT_ATTEMPTS_MAX;
     let attempts: Vec<AttemptRecord> = (1..=RUN_RECEIPT_ATTEMPTS_MAX)
@@ -855,7 +900,7 @@ fn the_largest_receipt_fits_its_bound() {
                 attempt(n as u32, &[]),
                 (first..first + per_attempt).map(|k| k as u32),
             );
-            record.attempt = RunAttemptId(width("a", n, ID_MAX_BYTES));
+            record.attempt = run_attempt(&longest_run, n as u32);
             record.state = AttemptState::Cancelled;
             record
         })
@@ -889,12 +934,14 @@ fn the_largest_receipt_fits_its_bound() {
             &"o".repeat(ID_MAX_BYTES),
         )
         .expect("receiver"),
-        candidate: name(&"c".repeat(NAME_MAX_BYTES)),
-        reason: RejectionReason::InsufficientEvidence,
-        text: Some(ShortText::new(&"t".repeat(TEXT_MAX_BYTES)).expect("text")),
+        candidate: git(&"c".repeat(NAME_MAX_BYTES)),
+        reason: RejectReason {
+            category: RejectCategory::InsufficientEvidence,
+            text: Some(ShortText::new(&"t".repeat(TEXT_MAX_BYTES)).expect("text")),
+        },
     });
     records.task = id(&"t".repeat(ID_MAX_BYTES));
-    records.run = id(&"r".repeat(ID_MAX_BYTES));
+    records.run = id(&longest_run);
     let receipt = assembled(records, usage, Vec::new());
     assert_eq!(receipt.attempts.len(), RUN_RECEIPT_ATTEMPTS_MAX);
     assert_eq!(receipt.lines().count(), RUN_RECEIPT_LINES_MAX);
@@ -1277,6 +1324,29 @@ fn the_decoder_refuses_a_forged_receipt() {
         }),
         Err(ReceiptError::CauseContradictsClass { .. })
     ));
+
+    // Attempt ids: each is its run attempt's text under the receipt's run,
+    // so a repeated id is a repeated number.
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][0]["attempt"] = json!("run-1#2");
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][0]["attempt"] = json!("run-2#1");
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][0]["attempt"] = json!("att-1");
+    })));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][0]["attempt"] = json!("run-1#0");
+        v["attempts"][0]["number"] = json!(0);
+    })));
+    assert_eq!(
+        forged(|v| {
+            v["attempts"][1]["attempt"] = json!("run-1#1");
+            v["attempts"][1]["number"] = json!(1);
+        }),
+        Err(ReceiptError::DuplicateAttemptNumber { number: 1 })
+    );
 }
 
 fn forged_rejection(edit: impl FnOnce(&mut Value)) -> Result<RunReceipt, ReceiptError> {
@@ -1296,38 +1366,59 @@ fn a_rejection_is_refused_outside_its_bounds() {
         "the unmodified rejection decodes"
     );
     assert!(is_undecodable(forged_rejection(|v| {
-        v["disposition"]["reason"] = json!("too_slow");
+        v["disposition"]["reason"]["category"] = json!("too_slow");
     })));
     assert!(is_undecodable(forged_rejection(|v| {
-        v["disposition"]["text"] = json!("a".repeat(TEXT_MAX_BYTES + 1));
+        v["disposition"]["reason"] = json!("needs_revision");
+    })));
+    assert!(is_undecodable(forged_rejection(|v| {
+        v["disposition"]["reason"]["text"] = json!("a".repeat(TEXT_MAX_BYTES + 1));
     })));
     assert!(
-        forged_rejection(|v| v["disposition"]["text"] = json!("a".repeat(TEXT_MAX_BYTES))).is_ok(),
+        forged_rejection(|v| {
+            v["disposition"]["reason"]["text"] = json!("a".repeat(TEXT_MAX_BYTES));
+        })
+        .is_ok(),
         "text at its bound is accepted"
     );
     assert!(is_undecodable(forged_rejection(|v| {
-        v["disposition"]["text"] = json!("");
+        v["disposition"]["reason"]["text"] = json!("");
     })));
     assert!(is_undecodable(forged_rejection(|v| {
-        v["disposition"]["text"] = json!("bell\u{7}");
+        v["disposition"]["reason"]["text"] = json!("bell\u{7}");
     })));
     assert!(is_undecodable(forged_rejection(|v| {
         v["disposition"]["severity"] = json!("high");
     })));
     assert!(is_undecodable(forged_rejection(|v| {
-        v["disposition"]
+        v["disposition"]["reason"]
             .as_object_mut()
             .expect("object")
             .remove("text");
     })));
     assert!(is_undecodable(forged_rejection(|v| {
-        v["disposition"]["decision"] = json!("rework");
+        v["disposition"]["kind"] = json!("rework");
     })));
     assert!(is_undecodable(forged_rejection(|v| {
-        v["disposition"]["decision"] = json!("accepted");
+        v["disposition"]["kind"] = json!("accepted");
     })));
+    assert!(
+        is_undecodable(forged_rejection(|v| {
+            let kind = v["disposition"]["kind"].take();
+            let object = v["disposition"].as_object_mut().expect("object");
+            object.remove("kind");
+            object.insert("decision".to_owned(), kind);
+        })),
+        "the disposition is tagged by kind, not by the old decision"
+    );
+    assert!(
+        is_undecodable(forged_rejection(|v| {
+            v["disposition"]["candidate"] = json!("9f3e5a1b");
+        })),
+        "a candidate is a full git object id"
+    );
     assert_eq!(
-        forged_rejection(|v| v["disposition"]["candidate"] = json!("0123456789abcdef")),
+        forged_rejection(|v| v["disposition"]["candidate"] = json!(ELSEWHERE)),
         Err(ReceiptError::DispositionCandidateMismatch)
     );
 }
@@ -1347,7 +1438,6 @@ fn every_vocabulary_is_closed() {
         }
         assert!(serde_json::from_value::<E>(json!("not-a-value")).is_err());
     }
-    closed::<RejectionReason>();
     closed::<UnverifiedReason>();
     closed::<AttemptState>();
     closed::<JobPurpose>();
@@ -1435,11 +1525,11 @@ fn the_disposition_display_follows_the_glyph_tokens() {
         parts(disposition_shown(Some(&accepted()))),
         token_shown(&tokens, "disposition", "accepted")
     );
-    for reason in RejectionReason::ALL {
+    for category in RejectCategory::ALL {
         assert_eq!(
-            parts(disposition_shown(Some(&rejected(*reason, None)))),
+            parts(disposition_shown(Some(&rejected(category, None)))),
             token_shown(&tokens, "disposition", "rejected"),
-            "{reason}"
+            "{category}"
         );
     }
     let awaiting = disposition_shown(None);
@@ -1451,5 +1541,116 @@ fn the_disposition_display_follows_the_glyph_tokens() {
     assert_eq!(
         token_keys(&tokens, "disposition"),
         ["accepted", "awaiting", "rejected"]
+    );
+}
+
+// ------------------------------------------------------------ run attempt ids
+
+fn number(n: u32) -> NonZeroU32 {
+    NonZeroU32::new(n).expect("a non-zero number")
+}
+
+fn read_attempt(text: &str) -> Result<RunAttemptId, String> {
+    serde_json::from_value::<RunAttemptId>(json!(text)).map_err(|error| error.to_string())
+}
+
+/// A run attempt id is its run and number; its text form `<run>#<number>`
+/// is what serde writes, what `Display` prints and what reads back to the
+/// same run and number.
+#[test]
+fn a_run_attempt_id_round_trips() {
+    let attempt = RunAttemptId::new(id("run-1"), number(2)).expect("run attempt");
+    assert_eq!(attempt.run().as_str(), "run-1");
+    assert_eq!(attempt.number().get(), 2);
+    assert_eq!(attempt.to_string(), "run-1#2");
+    assert_eq!(to_value(&attempt), json!("run-1#2"));
+    assert_eq!(read_attempt("run-1#2"), Ok(attempt.clone()));
+    assert_eq!(RunAttemptId::parse("run-1#2"), Ok(attempt));
+
+    let longest = "x".repeat(ID_MAX_BYTES);
+    for (run, n) in [
+        ("r", 1),
+        ("commission-7611", 10),
+        ("a.b-c_d", u32::MAX),
+        (longest.as_str(), 7),
+    ] {
+        let attempt = RunAttemptId::new(id(run), number(n)).expect("run attempt");
+        let text = format!("{run}#{n}");
+        assert_eq!(attempt.to_string(), text);
+        let back: RunAttemptId =
+            serde_json::from_value(to_value(&attempt)).expect("the text reads back");
+        assert_eq!(back, attempt, "{text}");
+        assert_eq!((back.run().as_str(), back.number().get()), (run, n));
+    }
+}
+
+/// A run that holds `#`, the separator, is refused when the id is built,
+/// since its text would not read back as the same run and number.
+#[test]
+fn a_run_attempt_id_refuses_a_run_that_holds_the_separator() {
+    assert_eq!(
+        RunAttemptId::new(id("run#1"), number(2)),
+        Err(RunAttemptIdError::RunHoldsSeparator)
+    );
+    assert_eq!(
+        RunAttemptId::new(id("#"), number(1)),
+        Err(RunAttemptIdError::RunHoldsSeparator)
+    );
+}
+
+/// Reading the text form splits at the last `#` and refuses a missing `#`,
+/// a number of 0, a number that is not plain decimal (a sign, another
+/// character or a leading zero), a number above `u32::MAX`, a run that is
+/// not a valid id, and a run that holds `#`.
+#[test]
+fn a_run_attempt_id_refuses_a_malformed_text() {
+    let refusals: [(&str, RunAttemptIdError); 15] = [
+        ("run-1", RunAttemptIdError::MissingSeparator),
+        ("", RunAttemptIdError::MissingSeparator),
+        ("run-1#0", RunAttemptIdError::ZeroNumber),
+        ("run-1#", RunAttemptIdError::NotDecimal),
+        ("run-1#+2", RunAttemptIdError::NotDecimal),
+        ("run-1#-2", RunAttemptIdError::NotDecimal),
+        ("run-1#02", RunAttemptIdError::NotDecimal),
+        ("run-1#00", RunAttemptIdError::NotDecimal),
+        ("run-1#2a", RunAttemptIdError::NotDecimal),
+        ("run-1# 2", RunAttemptIdError::NotDecimal),
+        ("run-1#\u{0662}", RunAttemptIdError::NotDecimal),
+        ("run-1#4294967296", RunAttemptIdError::NumberTooLarge),
+        (
+            "#2",
+            RunAttemptIdError::Run {
+                error: BoundError::Empty,
+            },
+        ),
+        (
+            "run 1#2",
+            RunAttemptIdError::Run {
+                error: BoundError::Alphabet {
+                    alphabet: "token",
+                    byte_or_char: "U+0020".to_owned(),
+                },
+            },
+        ),
+        ("run#1#2", RunAttemptIdError::RunHoldsSeparator),
+    ];
+    for (text, expected) in refusals {
+        assert_eq!(RunAttemptId::parse(text), Err(expected.clone()), "{text:?}");
+        assert_eq!(
+            read_attempt(text),
+            Err(expected.to_string()),
+            "serde refuses {text:?} for the same reason"
+        );
+    }
+    let over_long = format!("{}#1", "a".repeat(ID_MAX_BYTES + 1));
+    assert!(matches!(
+        RunAttemptId::parse(&over_long),
+        Err(RunAttemptIdError::Run {
+            error: BoundError::TooLong { .. }
+        })
+    ));
+    assert!(
+        serde_json::from_value::<RunAttemptId>(json!(2)).is_err(),
+        "the wire form is a string"
     );
 }
