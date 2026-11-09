@@ -573,7 +573,15 @@ impl LiveSession {
         &self.expires_at
     }
 
-    /// The person's role in the organization.
+    /// The session's effective role in the organization.
+    ///
+    /// For a `browser_pkce` or `web_pkce` session this is the person's
+    /// membership role. A `device_code` session carries exactly `member`:
+    /// the platform admits only a member as a device-code approver
+    /// (`DEVICE_CODE_APPROVER_ROLE`, P7, hypervibe #238), so no wider
+    /// device-code session exists in v1. The
+    /// [`IntrospectionInvariant::DeviceCodeRole`] check pins that rule; lift
+    /// it if device-code approval is ever widened.
     pub fn role(&self) -> MembershipRole {
         self.role
     }
