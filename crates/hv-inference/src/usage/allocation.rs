@@ -349,7 +349,7 @@ fn split_shared<'p>(
     uses: &[&SubscriptionUse],
     segments: &[CalibratedSegment],
 ) -> Vec<(&'p PrincipalRef, Part)> {
-    let unknown = || {
+    let unknown = || -> Vec<(&'p PrincipalRef, Part)> {
         members
             .iter()
             .map(|member| (*member, Part::Unknown))
