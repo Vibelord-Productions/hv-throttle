@@ -114,13 +114,24 @@ fn strip_rust_comments(source: &str) -> String {
 }
 
 fn forbidden_references(source: &str) -> Vec<&'static str> {
-    let code = strip_rust_comments(source);
+    // SQL names a relation after one of these words; a Rust field access such
+    // as `economics.segments` (an `EconomicsRead`) is not a read. The read
+    // role's views are `hv_inference_economics.<view>`, which never follows
+    // the word directly as `economics.`.
+    let code = strip_rust_comments(source)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_uppercase();
     FORBIDDEN
         .iter()
         .copied()
-        // `hv_inference_economics.<view>` is the read role's view, not a base
-        // table: remove it before looking.
-        .filter(|name| code.replace("hv_inference_economics.", "").contains(name))
+        .filter(|name| {
+            let name = name.to_ascii_uppercase();
+            ["FROM ", "JOIN ", "INTO ", "UPDATE ", "TABLE "]
+                .iter()
+                .any(|word| code.contains(&format!("{word}{name}")))
+        })
         .collect()
 }
 
@@ -222,4 +233,9 @@ fn sabotage_reading_a_base_table_turns_the_view_gate_red() {
     )
     .is_empty());
     assert!(forbidden_references("// economics.fee_components in a comment").is_empty());
+    assert!(forbidden_references("let s = &economics.segments;").is_empty());
+    assert_eq!(
+        forbidden_references("\"SELECT 1\n  FROM\n economics.segments s\""),
+        ["economics.segments"]
+    );
 }
