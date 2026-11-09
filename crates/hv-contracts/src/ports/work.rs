@@ -16,6 +16,14 @@
 //! payload carries a credential, a base URL or a header block (PRD
 //! RKT-SF-2).
 //!
+//! Secrets cross only as typed references ([`SecretRef`]): an attempt names
+//! the records its process and its connector need, never a value (the
+//! operator's secrets ruling). At dispatch the executor obtains a lease
+//! from Throttle for the attempt's process, its purpose and an expiry, and
+//! Throttle delivers the value to that one process. The engine never sees
+//! a lease value, and the receipt records the references and the lease's
+//! id ([`AttemptReceipt::lease_id`]), never the value.
+//!
 //! An operation lives in a [`WorkScope`]: the principal and the session,
 //! never the engine generation and never the thread branch, so a restarted
 //! engine finds its operations again. [`WorkPort::submit`] is idempotent by
@@ -28,9 +36,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ident::{Generation, OperationId};
+use crate::identity::PrincipalRef;
 use crate::model::wire_enum;
 use crate::ports::capability::DescriptorRef;
-use crate::tools::effect::{ExecutionContext, ResolvedEffect};
+use crate::ports::identity::NativeSessionId;
+use crate::tools::effect::{ExecutionContext, IsolationMechanism, ResolvedEffect};
 use crate::tools::footprint::RequestFootprint;
 use crate::tools::native::{
     ApplyPatchArgs, EditArgs, GlobArgs, GrepArgs, LsArgs, ReadArgs, ShellArgs, ShellInputArgs,
@@ -39,6 +49,7 @@ use crate::tools::native::{
 use crate::tools::result::{
     ArtifactRef, ElicitationAnswer, McpElicitationRequest, PathDigests, StructuredResult,
 };
+use crate::tools::secret::{LeaseId, SecretRef};
 
 /// The executor port under Work, re-exported here (the one-bus design: one
 /// trait in `hv-contracts::ports::work`).
@@ -93,14 +104,16 @@ pub struct AttemptSpec {
     /// ([`AttemptSpec::resolved_effect`]).
     #[serde(default)]
     pub context: Option<ExecutionContext>,
-    /// The environment entries the call receives, as references, never
-    /// values.
+    /// The secrets the call's process receives in its environment, as
+    /// typed references, never values. The executor obtains a lease for
+    /// them from Throttle at dispatch.
     #[serde(default)]
-    pub env_refs: Vec<String>,
-    /// The credentials the call receives, as references under separate
-    /// custody, never secret values.
+    pub env_refs: Vec<SecretRef>,
+    /// The credentials the call uses otherwise (a connector's account, a
+    /// file descriptor), as typed references under Throttle's custody,
+    /// never secret values.
     #[serde(default)]
-    pub credential_refs: Vec<String>,
+    pub credential_refs: Vec<SecretRef>,
     /// `sha256:<hex>` of the resolved effect a decision covered
     /// ([`ResolvedEffect::effect_digest`]). Present exactly when the effect
     /// is recomputable from this attempt.
@@ -195,17 +208,25 @@ impl AttemptSpec {
 /// scope"). It never includes the engine generation, so recovery across a
 /// restart finds the operation, and never the thread branch. A lookup or a
 /// submission under another scope reads as [`WorkError::NotFound`] and
-/// leaks nothing of the record.
+/// leaks nothing of the record. Work owners key their records on it as it
+/// is, so its shape is part of the contract.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkScope {
-    /// The principal the session runs for, as the host or the authenticated
-    /// transport asserted it: a reference, never a credential. Text until
-    /// `hv_contracts::identity::PrincipalRef` lands (hv-service #114).
+    /// The principal the session runs for, exactly as the host or the
+    /// authenticated transport asserted it: a reference, never a
+    /// credential. It is text, and not a [`PrincipalRef`], by design: the
+    /// host names the principal by a bare id (the `lanes.bridge/1` hello's
+    /// `principal`, such as `usr-host`), with no principal kind and no
+    /// organization, so the engine has no registered reference to give.
+    /// Work compares it byte for byte to tell callers apart and never
+    /// resolves it; who may approve is judged on [`ApprovalRef::approver`],
+    /// never on this text.
     pub principal: String,
-    /// The session, as `Attribution.session` names it: the native session
-    /// id.
-    pub session: String,
+    /// The session, as `Attribution.session` names it: Rocket!'s native
+    /// session id, grammar-checked like every session identity in the
+    /// ports. Its wire form is the id's text.
+    pub session: NativeSessionId,
 }
 
 /// What an attempt runs, one variant per native tool that reaches a port,
@@ -353,9 +374,19 @@ pub struct ApprovalRef {
     /// The surface that answered, as the host asserted it.
     #[serde(default)]
     pub answered_via: Option<String>,
-    /// The person, as the host asserted it.
+    /// The person, as the host asserted it: a display name. Policy never
+    /// reads it; it reads [`ApprovalRef::approver`].
     #[serde(default)]
     pub principal: Option<String>,
+    /// The principal that answered, as the host asserted it from its
+    /// authenticated transport (`hv_contracts::identity`; a reference is
+    /// not a credential). A `human_only` request needs a person here
+    /// ([`ApprovalRef::satisfies_human_only`]); a lane agent, a machine, a
+    /// device or no approver is refused `human_only_requires_person`
+    /// (DECISIONS "E1 policy gaps from Reactor's hv-policy draft (#189)",
+    /// item 3). `None` in references written before it existed.
+    #[serde(default)]
+    pub approver: Option<PrincipalRef>,
     /// The effect digest the answer binds
     /// ([`ResolvedEffect::effect_digest`]). The executor refuses an attempt
     /// whose effect digest is another one.
@@ -368,6 +399,25 @@ pub struct ApprovalRef {
     /// Unix epoch. The effect owner rechecks it at dispatch.
     #[serde(default)]
     pub expires_at_unix_ms: Option<u64>,
+}
+
+impl ApprovalRef {
+    /// Whether this approval satisfies a `human_only` request
+    /// (`ToolRequest::human_only`): its [`approver`](Self::approver) is a
+    /// person principal (DECISIONS "E1 policy gaps from Reactor's hv-policy
+    /// draft (#189)", item 3). A person's answer admits the one call it
+    /// answers, `allow_once` or `allow_always` alike: the ruling judges the
+    /// approver, and `allow_always` is itself an answer only a person may
+    /// give. The [`SessionGrant`](crate::ports::policy::SessionGrant) an
+    /// `allow_always` answer creates never satisfies a later `human_only`
+    /// request: a grant names no approver, so a later call needs a person's
+    /// answer of its own. A lane agent's, a machine's or a device's answer,
+    /// or one with no approver, does not satisfy it; policy refuses each
+    /// with `PolicyRefusal::HumanOnlyRequiresPerson`. It judges the
+    /// approver only; the binding members are rechecked as before.
+    pub fn satisfies_human_only(&self) -> bool {
+        self.approver.as_ref().is_some_and(PrincipalRef::is_person)
+    }
 }
 
 /// An attempt, as Work names it. Opaque to the engine.
@@ -486,8 +536,10 @@ impl AttemptStatus {
     }
 }
 
-/// What Work recorded when it admitted an attempt: the digests it verified
-/// and the isolation the executor runs under.
+/// What Work recorded when it admitted an attempt: the digests it verified,
+/// the isolation the executor runs under, and the secrets the attempt named
+/// with the lease that covered them. It records references and a lease id
+/// only, never a secret value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttemptReceipt {
@@ -496,9 +548,24 @@ pub struct AttemptReceipt {
     pub arguments_digest: Option<String>,
     /// The effect digest the attempt carried, when it carried one.
     pub effect_digest: Option<String>,
-    /// The isolation mechanism, as the executor names it (`none` in wave 1:
-    /// no OS boundary).
-    pub isolation: String,
+    /// The isolation mechanism the executor ran the attempt under: the same
+    /// word as the declared [`ExecutionContext::isolation`] (`none` in
+    /// wave 1: no OS boundary).
+    pub isolation: IsolationMechanism,
+    /// The environment references the attempt named
+    /// ([`AttemptSpec::env_refs`]).
+    #[serde(default)]
+    pub env_refs: Vec<SecretRef>,
+    /// The credential references the attempt named
+    /// ([`AttemptSpec::credential_refs`]).
+    #[serde(default)]
+    pub credential_refs: Vec<SecretRef>,
+    /// The id of the lease Throttle granted for those references at
+    /// dispatch: opaque, and never the value it delivered. `None` when the
+    /// attempt named no secret, or before a lease was granted. The lease's
+    /// own shape is Throttle's and the service's.
+    #[serde(default)]
+    pub lease_id: Option<LeaseId>,
 }
 
 /// What Work knows of one scoped operation id

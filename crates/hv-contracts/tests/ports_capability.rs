@@ -10,13 +10,16 @@ mod contract_values;
 
 use contract_values::{keys_of, list, set, values, variant_name};
 use hv_contracts::ident::CONTENT_MAX_BYTES;
+use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::WireEnum;
 use hv_contracts::ports::capability::{
     CancellationPolicy, CapabilityError, DescriptorRef, DiscoveryEmptyReason, EffectClass,
-    Idempotency, InvocationOutcome, OutputContract, PackState, Poll, ReconciliationMethod,
-    ResourceFootprint, ToolDescriptor, VisibilityClass,
+    Idempotency, Invocation, InvocationOutcome, OutputContract, PackState, Poll,
+    ReconciliationMethod, ResourceFootprint, ToolDescriptor, VisibilityClass,
 };
 use hv_contracts::ports::policy::Layer;
+use hv_contracts::ports::work::{ApprovalDecisionWord, ApprovalRef};
+use hv_contracts::tools::footprint::RequestFootprint;
 use hv_contracts::tools::result::{
     ArtifactRef, ArtifactState, ElicitationField, McpCallOutcome, McpElicitationRequest,
     StructuredResult,
@@ -304,4 +307,77 @@ fn errors_name_the_refusal() {
     };
     assert_eq!(error.to_string(), "not a pure read: shell");
     assert_eq!(variant_name(&error), "not_pure_read");
+}
+
+#[test]
+fn a_cancel_and_an_unknown_handle_are_their_own_words() {
+    // A cancel is the port's own outcome beside the call outcomes, never a
+    // tool error with a prefix.
+    let cancelled = InvocationOutcome::Cancelled;
+    assert_eq!(variant_name(&cancelled), "cancelled");
+    assert!(!list("mcp.call_outcome", "values").contains(&"cancelled".to_owned()));
+    let done = Poll::Done(cancelled);
+    let json = serde_json::to_string(&done).unwrap();
+    assert_eq!(json, r#"{"done":"cancelled"}"#);
+    assert_eq!(serde_json::from_str::<Poll>(&json).unwrap(), done);
+    // An unknown handle is not a refusal of a call.
+    let unknown = CapabilityError::UnknownHandle {
+        handle: "inv-9".to_owned(),
+    };
+    assert_eq!(variant_name(&unknown), "unknown_handle");
+    assert_eq!(unknown.to_string(), "unknown invocation handle: inv-9");
+    let json = serde_json::to_string(&unknown).unwrap();
+    assert_eq!(
+        serde_json::from_str::<CapabilityError>(&json).unwrap(),
+        unknown
+    );
+}
+
+#[test]
+fn an_invocation_carries_its_admission_and_an_older_one_still_decodes() {
+    // An invocation written before the admission members decodes with none;
+    // an adapter then refuses it for its missing footprint.
+    let old = r#"{"operation_id":"018f6b1e-7c3a-7d4e-9f00-0000000000aa","descriptor":{"name":"read","version":1},"call_id":"call-1","arguments":"{\"path\":\"a\"}","cwd":null}"#;
+    let old: Invocation = serde_json::from_str(old).unwrap();
+    assert_eq!(old.footprint, None);
+    assert_eq!(old.arguments_digest, None);
+    assert_eq!(old.approval, None);
+
+    // An approved read outside the workspace root carries its approval in
+    // the shape an attempt carries it.
+    let approved = Invocation {
+        footprint: Some(RequestFootprint {
+            reads: vec!["/etc/hosts".to_owned()],
+            ..RequestFootprint::default()
+        }),
+        arguments_digest: Some(format!("sha256:{}", "ef".repeat(32))),
+        approval: Some(ApprovalRef {
+            request: "req-1".to_owned(),
+            revision: 1,
+            decision: ApprovalDecisionWord::AllowOnce,
+            answered_via: Some("terminal".to_owned()),
+            principal: Some("owner".to_owned()),
+            approver: Some(PrincipalRef::new(PrincipalKind::Person, "owner", "org-1").unwrap()),
+            effect_digest: None,
+            policy_revision: Some(4),
+            expires_at_unix_ms: Some(1_762_611_060_000),
+        }),
+        ..old
+    };
+    let value = serde_json::to_value(&approved).unwrap();
+    let keys: Vec<&str> = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert!(keys.contains(&"approval"), "{keys:?}");
+    assert_eq!(value["approval"]["decision"], "allow_once");
+    assert_eq!(
+        serde_json::from_value::<Invocation>(value.clone()).unwrap(),
+        approved
+    );
+    let mut planted = value;
+    planted["credential"] = serde_json::Value::from("planted");
+    assert!(serde_json::from_value::<Invocation>(planted).is_err());
 }
