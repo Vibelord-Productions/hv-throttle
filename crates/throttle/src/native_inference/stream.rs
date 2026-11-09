@@ -23,9 +23,12 @@
 
 use std::collections::BTreeMap;
 
-use hv_contracts::ident::Name;
+use hv_contracts::ident::{BoundError, Id, Label, Name};
 use hv_contracts::model::{ModelRef, ReasoningForm};
-use hv_contracts::ports::inference::{InferenceEvent, Usage, INFERENCE_EVENT_LINE_MAX_BYTES};
+use hv_contracts::ports::inference::{
+    InferenceEvent, ToolCallArguments, Usage, INFERENCE_EVENT_LINE_MAX_BYTES,
+    TOOL_CALL_ARGUMENTS_MAX_BYTES,
+};
 use serde_json::{json, Value};
 
 /// One decoded step. The caller takes one at a time and moves it on, so the
@@ -304,12 +307,27 @@ impl SseDecoder {
                         input
                     };
                     let summary = summarize(&name, &arguments);
-                    steps.push(Step::Event(InferenceEvent::ToolCall {
-                        call_id: id,
-                        tool: name,
-                        arguments,
-                        summary,
-                    }));
+                    let event = (|| {
+                        Ok::<_, BoundError>(InferenceEvent::ToolCall {
+                            call_id: Id::new(id)?,
+                            tool: Name::new(name)?,
+                            arguments: ToolCallArguments::new(arguments)?,
+                            summary: Label::new(summary)?,
+                        })
+                    })();
+                    match event {
+                        Ok(event) => steps.push(Step::Event(event)),
+                        Err(error) => steps.push(Step::Failed {
+                            reason: match error {
+                                BoundError::TooLong { max, .. }
+                                    if max == TOOL_CALL_ARGUMENTS_MAX_BYTES => {
+                                        "tool_call_too_large".to_owned()
+                                    }
+                                _ => "tool_call_invalid".to_owned(),
+                            },
+                            retryable: false,
+                        }),
+                    }
                 }
                 Some(Block::Text | Block::Other) | None => {}
             },
@@ -541,10 +559,10 @@ mod tests {
                 Step::Opaque(expected_block),
                 Step::Event(InferenceEvent::TextDelta("Listing.".to_owned())),
                 Step::Event(InferenceEvent::ToolCall {
-                    call_id: "toolu_01".to_owned(),
-                    tool: "shell".to_owned(),
-                    arguments: r#"{"cmd":"ls"}"#.to_owned(),
-                    summary: r#"shell {"cmd":"ls"}"#.to_owned(),
+                    call_id: Id::new("toolu_01").unwrap(),
+                    tool: Name::new("shell").unwrap(),
+                    arguments: ToolCallArguments::new(r#"{"cmd":"ls"}"#).unwrap(),
+                    summary: Label::new(r#"shell {"cmd":"ls"}"#).unwrap(),
                 }),
                 Step::Stop,
             ]
@@ -699,23 +717,25 @@ mod tests {
         let pieces = lines(&exact).unwrap();
         assert_eq!(pieces, vec![line(&exact)]);
         assert_eq!(pieces[0].len(), max);
-        // Accepted: a tool call at exactly the bound is one line.
-        let call = |arguments: usize| InferenceEvent::ToolCall {
-            call_id: "toolu_01".to_owned(),
-            tool: "shell".to_owned(),
-            arguments: "x".repeat(arguments),
-            summary: "shell".to_owned(),
+        // A tool call's arguments have their own encoded bound, leaving
+        // reserve for the rest of the event, so the largest legal call still
+        // fits the line cap and cannot be split.
+        let call = InferenceEvent::ToolCall {
+            call_id: Id::new("toolu_01").unwrap(),
+            tool: Name::new("shell").unwrap(),
+            arguments: ToolCallArguments::new(
+                "x".repeat(TOOL_CALL_ARGUMENTS_MAX_BYTES - 2),
+            )
+            .unwrap(),
+            summary: Label::new("shell").unwrap(),
         };
-        let frame = line(&call(0)).len();
-        let at_bound = call(max - frame);
-        assert_eq!(lines(&at_bound).unwrap(), vec![line(&at_bound)]);
-        assert_eq!(line(&at_bound).len(), max);
-        // Refused: one byte past it is never split and never written.
+        assert_eq!(lines(&call).unwrap(), vec![line(&call)]);
+        assert!(line(&call).len() <= max);
         assert_eq!(
-            lines(&call(max - frame + 1)),
-            Err(LineTooLarge {
-                kind: "tool_call",
-                bytes: max + 1,
+            ToolCallArguments::new("x".repeat(TOOL_CALL_ARGUMENTS_MAX_BYTES - 1)),
+            Err(BoundError::TooLong {
+                max: TOOL_CALL_ARGUMENTS_MAX_BYTES,
+                len: TOOL_CALL_ARGUMENTS_MAX_BYTES + 1,
             })
         );
     }
