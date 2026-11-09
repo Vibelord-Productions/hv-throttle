@@ -215,6 +215,17 @@ impl WakeFd {
             }
         }
     }
+
+    /// The descriptor a wake writes to: the eventfd itself, or the pipe's
+    /// write end. For a signal handler, which wakes with one `write(2)` of
+    /// its own instead of [`WakeFd::wake`] (`tty::resize_wake`).
+    pub fn write_fd(&self) -> BorrowedFd<'_> {
+        match &self.backend {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Backend::EventFd(fd) => fd.as_fd(),
+            Backend::Pipe { write, .. } => write.as_fd(),
+        }
+    }
 }
 
 /// The readable side: the descriptor a waiter polls.
