@@ -179,7 +179,11 @@ impl PgStore {
     }
 
     /// Insert `facts` (all of one organization) in one transaction: all land
-    /// or none. `ingest_xid8` takes the transaction's id by default.
+    /// or none. `ingest_xid8` takes the transaction's id by default. The
+    /// organization's cursor row is taken `FOR UPDATE`, its `n` facts get
+    /// `next_seq .. next_seq + n - 1`, and `next_seq + n` is written back in
+    /// the same transaction (0004): concurrent writers serialize on the row,
+    /// and a refused batch burns no number.
     pub async fn insert_facts(&mut self, facts: &[FactRow]) -> Result<usize, StoreError> {
         let Some(first) = facts.first() else {
             return Ok(0);
@@ -199,14 +203,43 @@ impl PgStore {
         )
         .await
         .map_err(map_err)?;
-        for fact in facts {
+        tx.execute(
+            "INSERT INTO inference.fact_seq_cursors (organization_id, next_seq)
+             VALUES ($1::text::uuid, 1) ON CONFLICT (organization_id) DO NOTHING",
+            &[&first.organization_id],
+        )
+        .await
+        .map_err(map_err)?;
+        let next_seq: i64 = tx
+            .query_one(
+                "SELECT next_seq FROM inference.fact_seq_cursors
+                  WHERE organization_id = $1::text::uuid
+                  FOR UPDATE",
+                &[&first.organization_id],
+            )
+            .await
+            .map_err(map_err)?
+            .get(0);
+        let count = i64::try_from(facts.len())
+            .map_err(|_| StoreError::InvalidInput("too many facts in one batch".to_owned()))?;
+        tx.execute(
+            "UPDATE inference.fact_seq_cursors SET next_seq = $2
+              WHERE organization_id = $1::text::uuid",
+            &[&first.organization_id, &(next_seq + count)],
+        )
+        .await
+        .map_err(map_err)?;
+        for (offset, fact) in (0_i64..).zip(facts) {
+            let fact_seq = next_seq + offset;
             let columns = fact.columns();
-            let names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
-            let placeholders: Vec<String> = columns
+            let mut names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
+            names.push("fact_seq");
+            let mut placeholders: Vec<String> = columns
                 .iter()
                 .enumerate()
                 .map(|(index, (_, value))| placeholder(index + 1, value))
                 .collect();
+            placeholders.push(format!("${}::bigint", columns.len() + 1));
             let sql = format!(
                 "INSERT INTO inference.usage_facts ({}) VALUES ({})",
                 names.join(", "),
@@ -214,10 +247,11 @@ impl PgStore {
             );
             let owned: Vec<Box<dyn ToSql + Sync + Send + '_>> =
                 columns.iter().map(|(_, value)| boxed(*value)).collect();
-            let params: Vec<&(dyn ToSql + Sync)> = owned
+            let mut params: Vec<&(dyn ToSql + Sync)> = owned
                 .iter()
                 .map(|value| &**value as &(dyn ToSql + Sync))
                 .collect();
+            params.push(&fact_seq);
             tx.execute(sql.as_str(), &params).await.map_err(map_err)?;
         }
         tx.commit().await.map_err(map_err)?;
@@ -270,6 +304,52 @@ impl PgStore {
             client_class: row.get(4),
             service_tier: row.get(5),
         }))
+    }
+
+    /// One organization's facts after the watermark `after`, in `fact_seq`
+    /// order, at most `limit`: `(id, fact_seq)`.
+    pub async fn fact_seqs_after(
+        &mut self,
+        organization_id: &str,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<(String, i64)>, StoreError> {
+        require_uuid("organization", organization_id)?;
+        let limit = i64::try_from(limit)
+            .map_err(|_| StoreError::InvalidInput(format!("limit {limit} is out of range")))?;
+        let tx = self.org_transaction(organization_id).await?;
+        let rows = tx
+            .query(
+                "SELECT id::text, fact_seq FROM inference.usage_facts
+                  WHERE organization_id = $1::text::uuid AND fact_seq > $2
+                  ORDER BY fact_seq
+                  LIMIT $3",
+                &[&organization_id, &after, &limit],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+    }
+
+    /// The organization's cursor: the next `fact_seq` it assigns, or `None`
+    /// before its first fact.
+    pub async fn fact_seq_cursor(
+        &mut self,
+        organization_id: &str,
+    ) -> Result<Option<i64>, StoreError> {
+        require_uuid("organization", organization_id)?;
+        let tx = self.org_transaction(organization_id).await?;
+        let row = tx
+            .query_opt(
+                "SELECT next_seq FROM inference.fact_seq_cursors
+                  WHERE organization_id = $1::text::uuid",
+                &[&organization_id],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(row.map(|row| row.get(0)))
     }
 
     /// Fold one organization's UTC day into `inference.request_class_daily`
@@ -395,7 +475,8 @@ impl PgStore {
     /// The store's introspected catalogue: each `inference` table's columns
     /// (`information_schema.columns`), primary key and unique constraints
     /// (`table_constraints` + `key_column_usage`), indexes that back no
-    /// constraint (`pg_index`) and named CHECKs (`pg_constraint`).
+    /// constraint (`pg_index`; a unique one counts as a key) and named
+    /// CHECKs (`pg_constraint`).
     pub async fn catalogue(&self) -> Result<Catalogue, StoreError> {
         let mut catalogue = Catalogue::default();
         let tables = self
@@ -461,10 +542,14 @@ impl PgStore {
                     shape.uniques.insert(columns);
                 }
             }
+            // Indexes that back no constraint, by name: a unique one is a key
+            // (as SQLite's unique index stands in for a constraint).
+            let mut indexes: std::collections::BTreeMap<String, (bool, Vec<String>)> =
+                std::collections::BTreeMap::new();
             for row in self
                 .client
                 .query(
-                    "SELECT ic.relname::text, a.attname::text
+                    "SELECT ic.relname::text, a.attname::text, i.indisunique
                        FROM pg_index i
                        JOIN pg_class ic ON ic.oid = i.indexrelid
                        JOIN pg_class t ON t.oid = i.indrelid
@@ -479,11 +564,17 @@ impl PgStore {
                 .await
                 .map_err(map_err)?
             {
-                shape
-                    .indexes
-                    .entry(row.get(0))
-                    .or_default()
-                    .push(row.get(1));
+                let entry = indexes
+                    .entry(row.get::<_, String>(0))
+                    .or_insert_with(|| (row.get::<_, bool>(2), Vec::new()));
+                entry.1.push(row.get(1));
+            }
+            for (index, (unique, columns)) in indexes {
+                if unique {
+                    shape.uniques.insert(columns);
+                } else {
+                    shape.indexes.insert(index, columns);
+                }
             }
             for row in self
                 .client

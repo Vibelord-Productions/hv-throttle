@@ -3,10 +3,11 @@
 //!
 //! hv-inference owns two stores, one per deployment kind, both rooted at the
 //! `hv-inferenced` composition root (A34): `inference-sqlite`, the owner file
-//! of Just me (`integrated-local`), and `inference-postgres`, the adapter of
-//! team and hosted servers. Each moves by the same pairs, so both share the
-//! writer schema, the step ids (`<store>@<to_schema>`) and the step kinds;
-//! each has its own migration digest, over its own dialect's files.
+//! of Just me (`integrated-local`) and standalone Throttle, and
+//! `inference-postgres`, the adapter of team and hosted servers. Each moves
+//! by the same pairs, so both share the writer schema, the step ids
+//! (`<store>@<to_schema>`) and the step kinds; each has its own migration
+//! digest, over its own dialect's files.
 //!
 //! TODO(BEY-7531): the `hv-inferenced` root does not exist yet. When it lands
 //! it answers `hv-inferenced migration <op> --json` from these facts and the
@@ -32,11 +33,16 @@ pub struct StoreRegistration {
     pub compositions: &'static [Composition],
 }
 
-/// Just me: the owner SQLite file.
+/// Just me (and standalone Throttle): the owner SQLite file. The
+/// compositions are the migration-stores answers as the team wave spec
+/// records them (team-prs-5-8.md section 0).
 pub const INFERENCE_SQLITE: StoreRegistration = StoreRegistration {
     store: "inference-sqlite",
     dialect: Dialect::Sqlite,
-    compositions: &[Composition::IntegratedLocal],
+    compositions: &[
+        Composition::StandaloneThrottle,
+        Composition::IntegratedLocal,
+    ],
 };
 
 /// Team and hosted servers: the PostgreSQL adapter.
@@ -72,7 +78,11 @@ impl StoreRegistration {
 
     /// What each step does to old readers. Every pair only adds: 0001 creates
     /// the store, 0002 adds nullable columns with no default, 0003 adds a
-    /// table. None rewrites or removes what an older reader needs.
+    /// table, 0004 adds the store-assigned `fact_seq` and its cursor table.
+    /// None rewrites or removes what an older reader needs. 0004's column is
+    /// NOT NULL, so a build older than 0004 cannot write a store at 0004; it
+    /// already refuses a store ahead of its writer schema, and marking the
+    /// plan's boundary belongs to the composition root (BEY-7531).
     pub fn step_kind(&self, to_schema: u64) -> Option<StepKind> {
         (1..=WRITER_SCHEMA)
             .contains(&to_schema)
@@ -109,11 +119,11 @@ mod tests {
                 .map(|v| format!("{}@{v}", registration.store))
                 .collect();
             assert_eq!(steps, expected);
-            assert_eq!(registration.writer_schema(), 3);
+            assert_eq!(registration.writer_schema(), 4);
             assert_eq!(registration.step_kind(1), Some(StepKind::Expand));
-            assert_eq!(registration.step_kind(3), Some(StepKind::Expand));
+            assert_eq!(registration.step_kind(4), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(0), None);
-            assert_eq!(registration.step_kind(4), None);
+            assert_eq!(registration.step_kind(5), None);
             assert_eq!(registration.migration_digest().len(), 64);
         }
         assert_ne!(
@@ -126,7 +136,10 @@ mod tests {
     fn just_me_is_sqlite_and_servers_are_postgres_with_no_overlap() {
         assert_eq!(
             INFERENCE_SQLITE.compositions,
-            &[Composition::IntegratedLocal]
+            &[
+                Composition::StandaloneThrottle,
+                Composition::IntegratedLocal
+            ]
         );
         for composition in INFERENCE_POSTGRES.compositions {
             assert!(!INFERENCE_SQLITE.compositions.contains(composition));

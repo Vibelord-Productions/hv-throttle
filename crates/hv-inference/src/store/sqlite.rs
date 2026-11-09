@@ -53,6 +53,19 @@ INSERT INTO inference_request_class_daily (
     request_class_branches!("?2", "NULL")
 );
 
+/// Seed an organization's cursor at 1 before its first fact (0004).
+const SEED_FACT_SEQ: &str = "INSERT INTO inference_fact_seq_cursors (organization_id, next_seq)
+     VALUES (?1, 1) ON CONFLICT (organization_id) DO NOTHING";
+
+/// The organization's next `fact_seq`. The single-writer IMMEDIATE
+/// transaction stands in for PostgreSQL's `FOR UPDATE` on the cursor row.
+const READ_FACT_SEQ: &str =
+    "SELECT next_seq FROM inference_fact_seq_cursors WHERE organization_id = ?1";
+
+/// Move the cursor past the value just assigned.
+const ADVANCE_FACT_SEQ: &str =
+    "UPDATE inference_fact_seq_cursors SET next_seq = ?2 WHERE organization_id = ?1";
+
 const DELETE_REQUEST_CLASS_DAY: &str =
     "DELETE FROM inference_request_class_daily WHERE organization_id = ?1 AND bucket_date = ?2";
 
@@ -179,7 +192,9 @@ impl SqliteStore {
     }
 
     /// Insert `facts` in one transaction: all land, or none (the first
-    /// refusal is returned). They share one commit sequence.
+    /// refusal is returned). They share one commit sequence, and each takes
+    /// its organization's next `fact_seq` from the cursor row, which the same
+    /// transaction advances, so a refused batch burns no number.
     pub fn insert_facts(&mut self, facts: &[FactRow]) -> Result<usize, StoreError> {
         for fact in facts {
             validate_uuids(fact)?;
@@ -197,8 +212,19 @@ impl SqliteStore {
             .map_err(map_err)?;
         for fact in facts {
             let columns = fact.columns();
+            tx.execute(SEED_FACT_SEQ, [&fact.organization_id])
+                .map_err(map_err)?;
+            let fact_seq: i64 = tx
+                .query_row(READ_FACT_SEQ, [&fact.organization_id], |row| row.get(0))
+                .map_err(map_err)?;
+            tx.execute(
+                ADVANCE_FACT_SEQ,
+                params![fact.organization_id, fact_seq + 1],
+            )
+            .map_err(map_err)?;
             let mut names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
             names.push("ingest_xid8");
+            names.push("fact_seq");
             let placeholders: Vec<String> = (1..=names.len()).map(|i| format!("?{i}")).collect();
             let sql = format!(
                 "INSERT INTO inference_usage_facts ({}) VALUES ({})",
@@ -208,6 +234,7 @@ impl SqliteStore {
             let mut values: Vec<SqlValue> =
                 columns.iter().map(|(_, value)| sql_value(*value)).collect();
             values.push(SqlValue::Integer(sequence));
+            values.push(SqlValue::Integer(fact_seq));
             tx.prepare_cached(&sql)
                 .and_then(|mut statement| statement.execute(params_from_iter(values)))
                 .map_err(map_err)?;
@@ -256,6 +283,47 @@ impl SqliteStore {
                     })
                 },
             )
+            .optional()
+            .map_err(map_err)
+    }
+
+    /// One organization's facts after the watermark `after`, in `fact_seq`
+    /// order, at most `limit`: `(id, fact_seq)`. A reader states the
+    /// watermark it read up to (the team wave spec's R5 join).
+    pub fn fact_seqs_after(
+        &self,
+        organization_id: &str,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<(String, i64)>, StoreError> {
+        require_uuid("organization", organization_id)?;
+        let limit = i64::try_from(limit)
+            .map_err(|_| StoreError::InvalidInput(format!("limit {limit} is out of range")))?;
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, fact_seq FROM inference_usage_facts
+                  WHERE organization_id = ?1 AND fact_seq > ?2
+                  ORDER BY fact_seq
+                  LIMIT ?3",
+            )
+            .map_err(map_err)?;
+        let rows = statement
+            .query_map(params![organization_id, after, limit], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .map_err(map_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        Ok(rows)
+    }
+
+    /// The organization's cursor: the next `fact_seq` it assigns, or `None`
+    /// before its first fact.
+    pub fn fact_seq_cursor(&self, organization_id: &str) -> Result<Option<i64>, StoreError> {
+        require_uuid("organization", organization_id)?;
+        self.conn
+            .query_row(READ_FACT_SEQ, [organization_id], |row| row.get(0))
             .optional()
             .map_err(map_err)
     }
@@ -371,7 +439,7 @@ impl SqliteStore {
             .map_err(map_err)?;
         let mut indexes_statement = self
             .conn
-            .prepare("SELECT name, origin FROM pragma_index_list(?1)")
+            .prepare("SELECT name, origin, \"unique\" FROM pragma_index_list(?1)")
             .map_err(map_err)?;
         let mut index_columns_statement = self
             .conn
@@ -408,22 +476,26 @@ impl SqliteStore {
             }
             key.sort();
             shape.primary_key = key.into_iter().map(|(_, name)| name).collect();
-            let indexes: Vec<(String, String)> = indexes_statement
-                .query_map([&physical], |row| Ok((row.get(0)?, row.get(1)?)))
+            let indexes: Vec<(String, String, i64)> = indexes_statement
+                .query_map([&physical], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
                 .map_err(map_err)?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(map_err)?;
-            for (index, origin) in indexes {
+            for (index, origin, unique) in indexes {
                 let index_columns = index_columns_statement
                     .query_map([&index], |row| row.get::<_, String>(0))
                     .map_err(map_err)?
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(map_err)?;
-                match origin.as_str() {
-                    "u" => {
+                match (origin.as_str(), unique != 0) {
+                    // A UNIQUE constraint, or a unique index standing in for
+                    // one (SQLite cannot add a table constraint).
+                    ("u", _) | ("c", true) => {
                         shape.uniques.insert(index_columns);
                     }
-                    "c" => {
+                    ("c", false) => {
                         shape.indexes.insert(index, index_columns);
                     }
                     // The primary key's own index; the key is read above.
@@ -589,7 +661,10 @@ mod tests {
     fn an_absent_store_migrates_to_the_writer_schema_and_journals_each_pair() {
         let mut store = SqliteStore::open_in_memory().expect("open");
         assert_eq!(store.writer_schema().expect("schema"), 0);
-        assert_eq!(store.migrate().expect("migrate"), vec![1, 2, 3]);
+        assert_eq!(
+            store.migrate().expect("migrate"),
+            (1..=WRITER_SCHEMA).collect::<Vec<_>>()
+        );
         assert_eq!(store.writer_schema().expect("schema"), WRITER_SCHEMA);
         let journal = store.journal().expect("journal");
         for (row, migration) in journal.iter().zip(&MIGRATIONS) {
@@ -617,7 +692,9 @@ mod tests {
     }
 
     /// A store at 0001 holding a fact gains the six columns as NULL: the
-    /// upgrade is additive and writes no default.
+    /// upgrade to 0003 is additive and writes no default. 0004 then refuses
+    /// with nothing changed: `fact_seq` is NOT NULL and there is no backfill
+    /// (the store starts empty; no producer writes to it yet).
     #[test]
     fn an_upgrade_from_0001_keeps_the_rows_and_reads_the_new_columns_as_null() {
         let mut store = SqliteStore::open_in_memory().expect("open");
@@ -634,7 +711,7 @@ mod tests {
                 [ORG],
             )
             .expect("a schema-1 fact");
-        assert_eq!(store.migrate().expect("upgrade"), vec![2, 3]);
+        assert_eq!(store.migrate_to(3).expect("upgrade"), vec![2, 3]);
         assert_eq!(store.count_facts(ORG).expect("count"), 1);
         assert_eq!(
             store
@@ -642,6 +719,62 @@ mod tests {
                 .expect("read"),
             Some(FactDimensions::default())
         );
+        assert!(store.migrate().is_err(), "0004 has no backfill");
+        assert_eq!(store.writer_schema().expect("schema"), 3, "nothing moved");
+        assert_eq!(store.count_facts(ORG).expect("count"), 1);
+    }
+
+    /// The per-organization key refuses a duplicate `fact_seq` on its own,
+    /// whatever wrote it, and an insert that omits `fact_seq` is refused (the
+    /// SQLite default 0 can never be stored).
+    #[test]
+    fn a_duplicate_or_absent_fact_seq_is_refused() {
+        let mut store = migrated();
+        let fact = FactRow::new(
+            "00000000-0000-4000-8000-000000000001",
+            1,
+            "11111111-1111-4111-8111-111111111111",
+            ORG,
+            "request",
+            "edge",
+            "evt-1",
+        );
+        store.insert_fact(&fact).expect("the first fact");
+        assert_eq!(store.fact_seq_cursor(ORG), Ok(Some(2)));
+        let raw = |id: &str, fact_seq: Option<i64>| {
+            let (column, value) = match fact_seq {
+                Some(seq) => (", fact_seq", format!(", {seq}")),
+                None => ("", String::new()),
+            };
+            store
+                .conn
+                .execute(
+                    &format!(
+                        "INSERT INTO inference_usage_facts
+                           (id, occurred_at, deployment_id, organization_id, kind, source,
+                            source_watermark, source_event_id, ingest_xid8{column})
+                         VALUES (?1, 1, '11111111-1111-4111-8111-111111111111', ?2,
+                                 'request', 'edge', 0, ?1, 9{value})"
+                    ),
+                    [id, ORG],
+                )
+                .map(drop)
+                .map_err(map_err)
+        };
+        assert_eq!(
+            raw("00000000-0000-4000-8000-000000000002", Some(1)),
+            Err(StoreError::Refused(Refusal::Unique(vec![
+                "organization_id".to_owned(),
+                "fact_seq".to_owned()
+            ])))
+        );
+        assert_eq!(
+            raw("00000000-0000-4000-8000-000000000003", None),
+            Err(StoreError::Refused(Refusal::Check(
+                "facts_fact_seq_check".to_owned()
+            )))
+        );
+        assert_eq!(raw("00000000-0000-4000-8000-000000000004", Some(2)), Ok(()));
     }
 
     #[test]
@@ -650,15 +783,15 @@ mod tests {
         store
             .conn
             .execute(
-                "INSERT INTO inference_schema_migrations VALUES (4, 0, ?1)",
-                ["a".repeat(64)],
+                "INSERT INTO inference_schema_migrations VALUES (?1, 0, ?2)",
+                params![version_i64(WRITER_SCHEMA + 1), "a".repeat(64)],
             )
             .expect("plant a newer journal row");
         assert_eq!(
             store.migrate(),
             Err(StoreError::Migration(MigrationRefusal::Ahead {
-                writer_schema: 4,
-                known: 3
+                writer_schema: WRITER_SCHEMA + 1,
+                known: WRITER_SCHEMA
             }))
         );
     }
@@ -799,5 +932,14 @@ mod tests {
         bad.lane = Some("overflow".to_owned());
         assert!(store.insert_facts(&[fact(4), bad]).is_err());
         assert_eq!(store.count_facts(ORG).expect("count"), 3);
+        // ... and burns no fact_seq: the cursor is where the third fact left it.
+        assert_eq!(store.fact_seq_cursor(ORG), Ok(Some(4)));
+        let seqs: Vec<i64> = store
+            .fact_seqs_after(ORG, 0, 10)
+            .expect("read")
+            .into_iter()
+            .map(|(_, seq)| seq)
+            .collect();
+        assert_eq!(seqs, vec![1, 2, 3]);
     }
 }

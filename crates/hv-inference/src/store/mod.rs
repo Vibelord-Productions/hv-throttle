@@ -23,6 +23,11 @@
 //! - 0003: `inference.request_class_daily`, folded by store-side SQL on each
 //!   adapter (`REFRESH_REQUEST_CLASS_DAILY`), and read through one bounded,
 //!   organization-scoped, count-pinned read ([`rollup::ROW_PIN`]).
+//! - 0004: `fact_seq`, the store-assigned per-organization watermark
+//!   (unique per organization), and `inference.fact_seq_cursors`, advanced
+//!   inside the insert transaction (the team wave spec's R5 join; PR 6's
+//!   `team_budget_burn` and `policy_applications` follow on top of this
+//!   chain).
 //!
 //! The logical schema both dialects must produce is pinned once, in
 //! [`catalogue`]; [`parity`](self) (the test module) migrates both stores,

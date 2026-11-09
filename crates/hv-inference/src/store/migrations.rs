@@ -86,7 +86,7 @@ impl Migration {
 }
 
 /// Every pair, in order.
-pub const MIGRATIONS: [Migration; 3] = [
+pub const MIGRATIONS: [Migration; 4] = [
     Migration {
         version: 1,
         slug: "usage_facts_baseline",
@@ -107,12 +107,18 @@ pub const MIGRATIONS: [Migration; 3] = [
         sqlite: include_str!("../../migrations/sqlite/0003_request_class_daily.sql"),
         postgres: include_str!("../../migrations/postgres/0003_request_class_daily.sql"),
     },
+    Migration {
+        version: 4,
+        slug: "fact_seq",
+        sqlite: include_str!("../../migrations/sqlite/0004_fact_seq.sql"),
+        postgres: include_str!("../../migrations/postgres/0004_fact_seq.sql"),
+    },
 ];
 
 /// The writer schema this build moves a store to: the highest pair.
 pub const WRITER_SCHEMA: u64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
-const _: () = assert!(WRITER_SCHEMA == 3, "0001..0003 set the writer schema to 3");
+const _: () = assert!(WRITER_SCHEMA == 4, "0001..0004 set the writer schema to 4");
 
 /// One journal row as an adapter read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -252,13 +258,13 @@ mod tests {
             let all = pending(dialect, &[], WRITER_SCHEMA).expect("plan");
             assert_eq!(
                 all.iter().map(|m| m.version).collect::<Vec<_>>(),
-                vec![1, 2, 3]
+                vec![1, 2, 3, 4]
             );
-            let journal: Vec<JournalRow> = (1..=3).map(|v| row(v, dialect)).collect();
+            let journal: Vec<JournalRow> = (1..=4).map(|v| row(v, dialect)).collect();
             assert!(pending(dialect, &journal, WRITER_SCHEMA)
                 .expect("plan")
                 .is_empty());
-            assert_eq!(writer_schema(&journal), 3);
+            assert_eq!(writer_schema(&journal), 4);
             let partial = pending(dialect, &journal[..1], 2).expect("plan");
             assert_eq!(
                 partial.iter().map(|m| m.version).collect::<Vec<_>>(),
@@ -288,22 +294,24 @@ mod tests {
             pending(dialect, &crossed, 3),
             Err(MigrationRefusal::Drift { version: 1, .. })
         ));
-        let mut ahead: Vec<JournalRow> = (1..=3).map(|v| row(v, dialect)).collect();
+        let mut ahead: Vec<JournalRow> = (1..=WRITER_SCHEMA).map(|v| row(v, dialect)).collect();
         ahead.push(JournalRow {
-            version: 4,
+            version: WRITER_SCHEMA + 1,
             applied_ms: 0,
             sha256: "a".repeat(64),
         });
         assert_eq!(
-            pending(dialect, &ahead, 3),
+            pending(dialect, &ahead, WRITER_SCHEMA),
             Err(MigrationRefusal::Ahead {
-                writer_schema: 4,
-                known: 3
+                writer_schema: WRITER_SCHEMA + 1,
+                known: WRITER_SCHEMA
             })
         );
         assert_eq!(
-            pending(dialect, &[], 4),
-            Err(MigrationRefusal::UnknownTarget { target: 4 })
+            pending(dialect, &[], WRITER_SCHEMA + 1),
+            Err(MigrationRefusal::UnknownTarget {
+                target: WRITER_SCHEMA + 1
+            })
         );
         let current: Vec<JournalRow> = (1..=2).map(|v| row(v, dialect)).collect();
         assert_eq!(

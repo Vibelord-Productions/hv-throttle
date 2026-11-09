@@ -109,9 +109,10 @@ pub struct TableSpec {
     pub columns: &'static [ColumnSpec],
     /// The primary key's constraint name and columns, when it has one.
     pub primary_key: Option<(&'static str, &'static [&'static str])>,
-    /// Unique constraints: name and columns.
-    pub uniques: &'static [(&'static str, &'static [&'static str])],
-    /// Indexes that back no constraint: name and columns.
+    /// Unique keys (a constraint, or in SQLite a unique index under the
+    /// constraint's name): name, columns and the migration that adds it.
+    pub uniques: &'static [(&'static str, &'static [&'static str], u64)],
+    /// Non-unique indexes: name and columns.
     pub indexes: &'static [(&'static str, &'static [&'static str])],
     /// Named CHECKs and the migration that adds each.
     pub checks: &'static [(&'static str, u64)],
@@ -209,6 +210,13 @@ pub const USAGE_FACT_COLUMNS: &[ColumnSpec] = &[
     col("capacity_class", Text, true, 2),
     col("client_class", Text, true, 2),
     col("service_tier", Text, true, 2),
+    // This store's 0004: the per-organization watermark (team wave spec §4).
+    col("fact_seq", Int64, false, 4),
+];
+
+const FACT_SEQ_CURSOR_COLUMNS: &[ColumnSpec] = &[
+    col("organization_id", Uuid, false, 4),
+    col("next_seq", Int64, false, 4),
 ];
 
 const REQUEST_CLASS_DAILY_COLUMNS: &[ColumnSpec] = &[
@@ -248,7 +256,7 @@ const REQUEST_CLASS_DAILY_COLUMNS: &[ColumnSpec] = &[
 ];
 
 /// Every table of the store at [`super::WRITER_SCHEMA`].
-pub const TABLES: [TableSpec; 3] = [
+pub const TABLES: [TableSpec; 4] = [
     TableSpec {
         name: "schema_migrations",
         since: 1,
@@ -266,10 +274,18 @@ pub const TABLES: [TableSpec; 3] = [
         since: 1,
         columns: USAGE_FACT_COLUMNS,
         primary_key: Some(("usage_facts_pkey", &["id", "occurred_at"])),
-        uniques: &[(
-            "facts_source_identity",
-            &["deployment_id", "source", "source_event_id", "occurred_at"],
-        )],
+        uniques: &[
+            (
+                "facts_source_identity",
+                &["deployment_id", "source", "source_event_id", "occurred_at"],
+                1,
+            ),
+            (
+                "facts_organization_fact_seq_key",
+                &["organization_id", "fact_seq"],
+                4,
+            ),
+        ],
         indexes: &[
             (
                 "facts_organization_occurred_ix",
@@ -303,6 +319,7 @@ pub const TABLES: [TableSpec; 3] = [
             ("facts_capacity_class_check", 2),
             ("facts_client_class_check", 2),
             ("facts_service_tier_check", 2),
+            ("facts_fact_seq_check", 4),
         ],
     },
     TableSpec {
@@ -329,6 +346,15 @@ pub const TABLES: [TableSpec; 3] = [
             ("request_class_daily_grain_check", 3),
         ],
     },
+    TableSpec {
+        name: "fact_seq_cursors",
+        since: 4,
+        columns: FACT_SEQ_CURSOR_COLUMNS,
+        primary_key: Some(("fact_seq_cursors_pkey", &["organization_id"])),
+        uniques: &[],
+        indexes: &[],
+        checks: &[("fact_seq_cursors_next_seq_check", 4)],
+    },
 ];
 
 /// The pinned spec of a logical table.
@@ -342,7 +368,12 @@ pub fn key_columns(table_name: &str, constraint: &str) -> Option<Vec<String>> {
     let spec = table(table_name)?;
     let columns = match spec.primary_key {
         Some((name, columns)) if name == constraint => columns,
-        _ => spec.uniques.iter().find(|(name, _)| *name == constraint)?.1,
+        _ => {
+            spec.uniques
+                .iter()
+                .find(|(name, _, _)| *name == constraint)?
+                .1
+        }
     };
     Some(columns.iter().map(|c| (*c).to_owned()).collect())
 }
@@ -361,9 +392,10 @@ pub struct TableShape {
     pub columns: Vec<ColumnShape>,
     /// The primary key's columns in key order; empty when there is none.
     pub primary_key: Vec<String>,
-    /// Each unique constraint's columns in key order.
+    /// Each unique key's columns in key order: a unique constraint, or a
+    /// unique index that backs no constraint (SQLite's `CREATE UNIQUE INDEX`).
     pub uniques: BTreeSet<Vec<String>>,
-    /// Indexes that back no constraint: name to columns.
+    /// Non-unique indexes that back no constraint: name to columns.
     pub indexes: BTreeMap<String, Vec<String>>,
     /// Named CHECK constraints.
     pub checks: BTreeSet<String>,
@@ -398,7 +430,12 @@ pub fn expected(dialect: Dialect, version: u64) -> Catalogue {
                 .primary_key
                 .map(|(_, cols)| owned(cols))
                 .unwrap_or_default(),
-            uniques: spec.uniques.iter().map(|(_, cols)| owned(cols)).collect(),
+            uniques: spec
+                .uniques
+                .iter()
+                .filter(|(_, _, since)| *since <= version)
+                .map(|(_, cols, _)| owned(cols))
+                .collect(),
             indexes: spec
                 .indexes
                 .iter()
@@ -493,7 +530,13 @@ mod tests {
                 "{}: a CHECK repeats",
                 spec.name
             );
-            for (name, cols) in spec.indexes.iter().chain(spec.uniques) {
+            let uniques = spec.uniques.iter().map(|(name, cols, _)| (name, cols));
+            for (name, cols) in spec
+                .indexes
+                .iter()
+                .map(|(name, cols)| (name, cols))
+                .chain(uniques)
+            {
                 assert!(
                     index_names.insert(*name),
                     "index {name} repeats in the store"
@@ -541,12 +584,22 @@ mod tests {
             let three = expected(dialect, 3);
             assert_eq!(three.tables.len(), 3);
             assert_eq!(three.tables["request_class_daily"].columns.len(), 33);
+            assert_eq!(three.tables["usage_facts"].uniques.len(), 1);
+            let four = expected(dialect, 4);
+            assert_eq!(four.tables.len(), 4);
+            assert_eq!(four.tables["usage_facts"].columns.len(), 68);
+            assert_eq!(four.tables["usage_facts"].checks.len(), 25);
+            assert_eq!(four.tables["usage_facts"].uniques.len(), 2);
+            assert_eq!(
+                four.tables["fact_seq_cursors"].primary_key,
+                vec!["organization_id".to_owned()]
+            );
         }
         assert_eq!(
-            expected(Dialect::Postgres, 3)
+            expected(Dialect::Postgres, crate::store::WRITER_SCHEMA)
                 .postgres_as_sqlite()
                 .expect("mapped"),
-            expected(Dialect::Sqlite, 3)
+            expected(Dialect::Sqlite, crate::store::WRITER_SCHEMA)
         );
     }
 
@@ -559,6 +612,10 @@ mod tests {
         assert_eq!(
             key_columns("usage_facts", "facts_source_identity").map(|c| c.len()),
             Some(4)
+        );
+        assert_eq!(
+            key_columns("usage_facts", "facts_organization_fact_seq_key"),
+            Some(vec!["organization_id".to_owned(), "fact_seq".to_owned()])
         );
         assert_eq!(key_columns("usage_facts", "facts_session_ix"), None);
     }

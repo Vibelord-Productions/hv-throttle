@@ -18,7 +18,11 @@
 //! `parity_sqlite_check_behaviour_matches_the_fixture_verdicts` fails; remap
 //! `guardian` to `main`, or `overflow` to `subscription`, in the SQLite
 //! adapter's fold and
-//! `parity_sqlite_rollup_read_keeps_each_class_as_the_fact_stored_it` fails.
+//! `parity_sqlite_rollup_read_keeps_each_class_as_the_fact_stored_it` fails;
+//! stop the SQLite adapter advancing the `fact_seq` cursor (as two writers
+//! that skipped the cursor lock would both read one value) and the second fact
+//! of an organization is refused by `facts_organization_fact_seq_key`, so
+//! `parity_sqlite_fact_seq_is_strictly_monotonic_per_organization` fails.
 
 use super::catalogue::{expected, Catalogue};
 use super::fact::{FactDimensions, FactRow};
@@ -536,6 +540,35 @@ fn expected_other_org_row() -> RequestClassDailyRow {
     }
 }
 
+/// `ORG`'s facts among [`rollup_facts`] (all but the other organization's).
+const ROLLUP_ORG_FACTS: i64 = 9;
+
+/// Single-fact inserts alternating `ORG` and `OTHER_ORG`, a week before
+/// `DAY` (outside every folded day).
+fn interleaved_facts() -> Vec<FactRow> {
+    (201..=206)
+        .map(|n| {
+            let mut f = fact(n, day_start() - 7 * 86_400_000_000 + i64::from(n));
+            if n % 2 == 0 {
+                f.organization_id = OTHER_ORG.to_owned();
+            }
+            f
+        })
+        .collect()
+}
+
+/// Two more `ORG` facts in one transaction.
+fn interleaved_batch() -> Vec<FactRow> {
+    (207..=208)
+        .map(|n| fact(n, day_start() - 7 * 86_400_000_000 + i64::from(n)))
+        .collect()
+}
+
+/// `(id, fact_seq)` for `ids` numbered from 1, in insertion order.
+fn numbered(ids: &[u32]) -> Vec<(String, i64)> {
+    (1_i64..).zip(ids).map(|(seq, n)| (uuid(*n), seq)).collect()
+}
+
 /// What a store did with the fixture set, comparable across dialects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Behaviour {
@@ -551,6 +584,14 @@ struct Behaviour {
     two_days: RequestClassRead,
     other_org: RequestClassRead,
     grains: GrainCounts,
+    /// `ORG`'s `fact_seq`s in the CHECK store, and its cursor after them.
+    check_fact_seqs: Vec<i64>,
+    check_cursor: Option<i64>,
+    /// `(id, fact_seq)` per organization after the interleaved inserts.
+    org_seqs: Vec<(String, i64)>,
+    other_org_seqs: Vec<(String, i64)>,
+    /// `ORG`'s facts after the watermark of its rollup facts.
+    org_seqs_after_watermark: Vec<(String, i64)>,
 }
 
 /// One half's record.
@@ -576,6 +617,12 @@ fn observe_sqlite() -> Result<Observation, StoreError> {
     let stored = store.count_facts(ORG)?;
     let full_dimensions = store.fact_dimensions(ORG, &uuid(2))?;
     let absent_dimensions = store.fact_dimensions(ORG, &uuid(1))?;
+    let check_fact_seqs = store
+        .fact_seqs_after(ORG, 0, 1_000)?
+        .into_iter()
+        .map(|(_, seq)| seq)
+        .collect();
+    let check_cursor = store.fact_seq_cursor(ORG)?;
 
     let mut store = SqliteStore::open_in_memory()?;
     store.migrate()?;
@@ -593,6 +640,13 @@ fn observe_sqlite() -> Result<Observation, StoreError> {
     let two_days = store.read_request_class_daily(ORG, PREVIOUS_DAY, DAY)?;
     store.refresh_request_class_daily(OTHER_ORG, DAY)?;
     let other_org = store.read_request_class_daily(OTHER_ORG, DAY, DAY)?;
+    for row in interleaved_facts() {
+        store.insert_fact(&row)?;
+    }
+    store.insert_facts(&interleaved_batch())?;
+    let org_seqs = store.fact_seqs_after(ORG, 0, 100)?;
+    let other_org_seqs = store.fact_seqs_after(OTHER_ORG, 0, 100)?;
+    let org_seqs_after_watermark = store.fact_seqs_after(ORG, ROLLUP_ORG_FACTS, 100)?;
     Ok(Observation {
         applied,
         reapplied,
@@ -611,6 +665,11 @@ fn observe_sqlite() -> Result<Observation, StoreError> {
             two_days,
             other_org,
             grains,
+            check_fact_seqs,
+            check_cursor,
+            org_seqs,
+            other_org_seqs,
+            org_seqs_after_watermark,
         },
     })
 }
@@ -631,6 +690,13 @@ async fn observe_postgres(
     let stored = checks.count_facts(ORG).await?;
     let full_dimensions = checks.fact_dimensions(ORG, &uuid(2)).await?;
     let absent_dimensions = checks.fact_dimensions(ORG, &uuid(1)).await?;
+    let check_fact_seqs = checks
+        .fact_seqs_after(ORG, 0, 1_000)
+        .await?
+        .into_iter()
+        .map(|(_, seq)| seq)
+        .collect();
+    let check_cursor = checks.fact_seq_cursor(ORG).await?;
 
     store.migrate().await?;
     for row in rollup_facts() {
@@ -653,6 +719,13 @@ async fn observe_postgres(
         .await?;
     store.refresh_request_class_daily(OTHER_ORG, DAY).await?;
     let other_org = store.read_request_class_daily(OTHER_ORG, DAY, DAY).await?;
+    for row in interleaved_facts() {
+        store.insert_fact(&row).await?;
+    }
+    store.insert_facts(&interleaved_batch()).await?;
+    let org_seqs = store.fact_seqs_after(ORG, 0, 100).await?;
+    let other_org_seqs = store.fact_seqs_after(OTHER_ORG, 0, 100).await?;
+    let org_seqs_after_watermark = store.fact_seqs_after(ORG, ROLLUP_ORG_FACTS, 100).await?;
     Ok(Observation {
         applied,
         reapplied,
@@ -671,6 +744,11 @@ async fn observe_postgres(
             two_days,
             other_org,
             grains,
+            check_fact_seqs,
+            check_cursor,
+            org_seqs,
+            other_org_seqs,
+            org_seqs_after_watermark,
         },
     })
 }
@@ -678,7 +756,7 @@ async fn observe_postgres(
 fn assert_journal(observation: &Observation, dialect: Dialect) {
     assert_eq!(
         observation.applied,
-        vec![1, 2, 3],
+        (1..=WRITER_SCHEMA).collect::<Vec<_>>(),
         "{dialect:?}: an absent store applies every pair"
     );
     assert!(
@@ -798,6 +876,47 @@ fn assert_rollup(behaviour: &Behaviour, dialect: Dialect) {
     );
 }
 
+/// The per-organization watermark (0004): refused rows burn no number, and
+/// two organizations' interleaved inserts, single and batched, each count
+/// 1, 2, 3, ... in insertion order, never sharing or skipping a value.
+fn assert_fact_seq(behaviour: &Behaviour, dialect: Dialect) {
+    let accepted = check_cases()
+        .iter()
+        .filter(|case| case.2 == Verdict::Accepted)
+        .count();
+    let accepted = i64::try_from(accepted).expect("a count");
+    assert_eq!(
+        behaviour.check_fact_seqs,
+        (1..=accepted).collect::<Vec<_>>(),
+        "{dialect:?}: a refused row burns no fact_seq"
+    );
+    assert_eq!(behaviour.check_cursor, Some(accepted + 1), "{dialect:?}");
+    let org: [u32; 14] = [
+        101, 102, 103, 104, 105, 106, 107, 108, 110, 201, 203, 205, 207, 208,
+    ];
+    assert_eq!(
+        behaviour.org_seqs,
+        numbered(&org),
+        "{dialect:?}: ORG's facts count 1, 2, 3, ... in insertion order"
+    );
+    assert_eq!(
+        behaviour.other_org_seqs,
+        numbered(&[109, 202, 204, 206]),
+        "{dialect:?}: the other organization counts on its own cursor"
+    );
+    assert_eq!(
+        behaviour.org_seqs_after_watermark,
+        numbered(&org)[usize::try_from(ROLLUP_ORG_FACTS).expect("small")..].to_vec(),
+        "{dialect:?}: a read after a watermark returns only later facts"
+    );
+}
+
+#[test]
+fn parity_sqlite_fact_seq_is_strictly_monotonic_per_organization() {
+    let observation = observe_sqlite().expect("the SQLite half runs");
+    assert_fact_seq(&observation.behaviour, Dialect::Sqlite);
+}
+
 #[test]
 fn parity_sqlite_migrations_journal_each_file_and_rerun_as_a_no_op() {
     let observation = observe_sqlite().expect("the SQLite half runs");
@@ -899,6 +1018,7 @@ fn parity_postgres_half_matches_the_sqlite_half() {
     assert_catalogue(&postgres, Dialect::Postgres);
     assert_checks(&postgres.behaviour, Dialect::Postgres);
     assert_rollup(&postgres.behaviour, Dialect::Postgres);
+    assert_fact_seq(&postgres.behaviour, Dialect::Postgres);
     assert_eq!(
         postgres
             .catalogue
