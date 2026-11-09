@@ -94,7 +94,9 @@ pub struct RequestRow {
 impl RequestRow {
     /// Every column with its value, in the table's column order.
     pub fn columns(&self) -> Vec<(&'static str, Value<'_>)> {
-        let text = |v: &Option<String>| -> Value<'_> { Value::Text(v.as_deref()) };
+        fn text(v: &Option<String>) -> Value<'_> {
+            Value::Text(v.as_deref())
+        }
         vec![
             ("request_id", Value::Uuid(Some(self.request_id.as_str()))),
             ("operation_id", Value::Uuid(self.operation_id.as_deref())),

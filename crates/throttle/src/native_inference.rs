@@ -849,9 +849,13 @@ pub const CLIENT_CLOSED_STATUS: u16 = 499;
 /// never completed, usage dropped and effect unknown (the provider may have
 /// started), the receipt as far as it got. No usage fact is minted: the
 /// cost is unknown, never free (Rocket! wire review (a), BEY-7522 wave 1 PR 3).
+/// The row carries the serve loop's request id (the route assigns it before
+/// dispatch, [`NativeRouteContext::request_id`]) and the caller's operation
+/// id, so it joins the abandoned attempt's records by key.
 pub struct HeadGuard {
     state: crate::state::StateStore,
     model: String,
+    operation_id: String,
     session: String,
     context: Arc<NativeRouteContext>,
     started_ms: u64,
@@ -869,6 +873,7 @@ impl HeadGuard {
         Self {
             state,
             model: request.model.model.as_str().to_owned(),
+            operation_id: request.operation_id.as_str().to_owned(),
             session: request
                 .session
                 .as_ref()
@@ -923,6 +928,9 @@ impl Drop for HeadGuard {
                     .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned),
                 route: crate::inference_outcome::RouteReason::Interrupted,
                 controls: Some(self.context.receipt()),
+                // The caller's operation, so the row joins its attempt
+                // records by key (team wave PR 5).
+                operation_id: Some(self.operation_id.clone()),
                 ..Default::default()
             }),
             ..Default::default()

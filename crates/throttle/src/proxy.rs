@@ -21208,12 +21208,14 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             "hv.inference/1 is served only on the native local socket",
         );
     };
-    // The remote listener's request id (team wave PR 5), when it admitted
-    // this call: the serve loop and every row of this call take it.
-    let remote_request_id = req
+    // The call's request id, assigned before dispatch: the remote listener's
+    // when it admitted the call (team wave PR 5), else a fresh one. The serve
+    // loop takes it, and every row of this call (its attempts, a refusal, a
+    // caller's hang-up before the head) carries it, so they join by key.
+    let request_id = req
         .extensions()
         .get::<native::remote::RemoteRequestId>()
-        .map(|id| id.0.clone());
+        .map_or_else(|| uuid::Uuid::new_v4().to_string(), |id| id.0.clone());
     if !s.config.inference().native_route {
         return native::refusal_response(
             NativeRefusal::Disabled,
@@ -21311,7 +21313,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     let plan = match planned {
         Ok(plan) => plan,
         Err(refusal) => {
-            record_native_refusal(&s, &request, &refusal, now, remote_request_id.as_deref());
+            record_native_refusal(&s, &request, &refusal, now, &request_id);
             return native::refusal_response(
                 NativeRefusal::Inference(refusal.refusal),
                 refusal.control,
@@ -21334,7 +21336,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         .collect();
     let context = Arc::new(
         native::NativeRouteContext::new(native::base_receipt(&plan), before, capability_epoch)
-            .with_request_id(remote_request_id),
+            .with_request_id(Some(request_id)),
     );
     let mut builder = axum::http::Request::builder()
         .method("POST")
@@ -21407,7 +21409,7 @@ fn record_native_refusal(
     request: &hv_contracts::ports::inference::InferenceRequest,
     refusal: &crate::native_inference::Refusal,
     now: u64,
-    remote_request_id: Option<&str>,
+    request_id: &str,
 ) {
     let status = crate::native_inference::NativeRefusal::Inference(refusal.refusal)
         .site()
@@ -21425,8 +21427,7 @@ fn record_native_refusal(
             .unwrap_or_default(),
         lineage: Some(crate::inference_outcome::RequestLineage {
             version: crate::inference_outcome::REQUEST_LINEAGE_VERSION,
-            request_id: remote_request_id
-                .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned),
+            request_id: request_id.to_owned(),
             route: crate::inference_outcome::RouteReason::Refused,
             controls: Some(crate::native_inference::refused_receipt(request, refusal)),
             ..Default::default()

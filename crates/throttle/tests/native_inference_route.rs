@@ -1483,3 +1483,67 @@ async fn the_native_route_never_answers_on_a_tcp_listener() {
     assert_eq!(error, InferenceError::Unreachable);
     assert_eq!(daemon.upstream.len(), 0, "nothing reached the provider");
 }
+
+/// A caller's hang-up before the head leaves one `interrupted` row that joins
+/// the abandoned attempt's records by key (team wave PR 5, the run-receipt
+/// join of bwllaming/hypervibe#196): its `request_id` is the serve loop's,
+/// the one the attempt's refusal fact carries (`<request_id>/a<n>`), and its
+/// `operation_id` is the caller's. Before this, the row minted a fresh id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hang_up_before_the_head_joins_its_attempt_records_by_request_id_and_operation_id() {
+    let daemon = start_daemon().await;
+    let idle = (0, 0, 0, 0, 0);
+    wait_until("an idle pool", || held_slots(&daemon) == idle).await;
+    let calls_before = daemon.upstream.len();
+    let facts_before = daemon.sink.count();
+    let request = request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, HOLD_BEFORE_HEAD)],
+        Some("rk_session_1"),
+    );
+    let operation = request.operation_id.as_str().to_owned();
+    let body = encode(&request);
+    let mut caller = tokio::net::UnixStream::connect(&daemon.socket)
+        .await
+        .unwrap();
+    let head = format!(
+        "POST /hv.inference/1/infer HTTP/1.1\r\nhost: hv-inferenced\r\ncontent-type: {MEDIA_TYPE}\r\naccept: {MEDIA_TYPE}\r\ncontent-length: {}\r\n\r\n",
+        body.len()
+    );
+    caller.write_all(head.as_bytes()).await.unwrap();
+    caller.write_all(&body).await.unwrap();
+    wait_until("the provider to hold the call", || {
+        daemon.upstream.len() == calls_before + 1
+    })
+    .await;
+    drop(caller);
+    wait_until("the interrupted row", || {
+        !interrupted_rows(&daemon).is_empty()
+    })
+    .await;
+    wait_until("the abandoned attempt's refusal fact", || {
+        daemon.sink.count() > facts_before
+    })
+    .await;
+    let rows = interrupted_rows(&daemon);
+    assert_eq!(rows.len(), 1);
+    let lineage = rows[0].lineage.as_ref().unwrap();
+    assert_eq!(
+        lineage.operation_id.as_deref(),
+        Some(operation.as_str()),
+        "the row carries the caller's operation id"
+    );
+    assert!(!lineage.request_id.is_empty());
+    let facts: Vec<UsageFact> = daemon.sink.0.lock().unwrap()[facts_before..].to_vec();
+    assert!(!facts.is_empty());
+    for fact in &facts {
+        assert!(
+            fact.event_id
+                .starts_with(&format!("{}/a", lineage.request_id)),
+            "the attempt's record and the hang-up row share the serve loop's request id: {} vs {}",
+            fact.event_id,
+            lineage.request_id
+        );
+    }
+}
