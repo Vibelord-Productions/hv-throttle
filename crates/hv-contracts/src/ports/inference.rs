@@ -23,11 +23,6 @@
 //! budget or other subscription economics either: those stay in Lanes, and
 //! the usage here is the run's owner telemetry.
 //!
-//! The qualified model catalog that `hv-inference` serves is read through
-//! [`CatalogReadPort`]: the engine finds a requested model and effort there
-//! before every model call and holds no model list, effort ladder or alias
-//! table of its own (PRD RKT-UC-15).
-//!
 //! # Message parts and the one-text shortcut
 //!
 //! A [`PromptMessage`] is a role and one to [`PROMPT_PARTS_MAX`] [`Part`]s:
@@ -81,8 +76,10 @@
 //! the [`CatalogDocument`], Throttle's qualified catalogue at its
 //! [`CatalogRevision`], with each model's [`ModelControls`]. It is not an
 //! [`InferencePort`] method, and nothing else reads the catalogue. The engine
-//! validates a request's controls against the document it read, and the
-//! request names that document's revision.
+//! resolves a requested model and effort in the document before every model
+//! call and holds no model list, effort ladder or alias table of its own
+//! (PRD RKT-UC-15). It validates a request's controls against the document
+//! it read, and the request names that document's revision.
 //!
 //! # Refusals
 //!
@@ -98,19 +95,19 @@
 //!
 //! # Size
 //!
-//! A message is bounded by its parts: at most [`PROMPT_MESSAGE_MAX_BYTES`]
-//! encoded, the largest part being an attachment. The other new documents
+//! A message holds at most [`PROMPT_PARTS_MAX`] parts whose encodings sum to
+//! at most [`PROMPT_MESSAGE_ENCODED_MAX`], 32 MiB, the provider request
+//! ceiling; [`PromptMessage::new`] and decoding refuse more. A request is one
+//! transport frame of at most [`INFERENCE_REQUEST_MAX_BYTES`]. The other new documents
 //! ([`RequestControls`], [`ControlsReceipt`], [`ModelControls`],
 //! [`CatalogDocument`]) are bounded member by member, and
-//! `tests/ports_inference.rs` encodes the largest legal one of each. The
-//! request's message and tool lists are the conversation itself; the
-//! transport bounds a request as a whole.
+//! `tests/ports_inference.rs` encodes the largest legal one of each.
 
 use std::fmt;
 
 use sha2::{Digest as _, Sha256};
 
-use serde::de::{self, Deserializer, MapAccess, Visitor};
+use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
@@ -140,11 +137,23 @@ pub const ATTACHMENT_MAX_ENCODED_BYTES: usize = 4 * ATTACHMENT_MAX_BYTES.div_cei
 /// escaped is at most twice [`crate::ident::CONTENT_MAX_BYTES`] plus its
 /// tag, ids and names.
 pub const PROMPT_PART_MAX_BYTES: usize = ATTACHMENT_MAX_ENCODED_BYTES + 1024;
-/// Largest encoded [`PromptMessage`], in bytes: [`PROMPT_PARTS_MAX`] parts of
-/// [`PROMPT_PART_MAX_BYTES`] plus 1,024 bytes for the role and framing,
-/// 447,459,072 bytes. One message can exceed a conversation body, so the
-/// transport frames a request on a bound of its own.
-pub const PROMPT_MESSAGE_MAX_BYTES: usize = PROMPT_PARTS_MAX * PROMPT_PART_MAX_BYTES + 1024;
+/// Largest sum of the encoded sizes of one message's parts, in bytes: 32 MiB,
+/// the provider request ceiling. [`PromptMessage::new`] and decoding keep a
+/// running sum and refuse a message past it, even when every part is within
+/// [`PROMPT_PART_MAX_BYTES`].
+pub const PROMPT_MESSAGE_ENCODED_MAX: usize = 32 * 1024 * 1024;
+/// Largest encoded [`PromptMessage`], in bytes: its parts at
+/// [`PROMPT_MESSAGE_ENCODED_MAX`], one separator per part, and 1,024 bytes
+/// for the role, the provenance and the member names: 33,555,520 bytes.
+pub const PROMPT_MESSAGE_MAX_BYTES: usize = PROMPT_MESSAGE_ENCODED_MAX + PROMPT_PARTS_MAX + 1024;
+/// Largest encoded [`InferenceRequest`], in bytes: the transport bound of
+/// PR 4, which both ends enforce on the one frame a request is. It holds one
+/// message at [`PROMPT_MESSAGE_MAX_BYTES`] and 1 MiB for the request's other
+/// members, whose largest legal encoding `tests/ports_inference.rs`
+/// measures under the 1,032,192-byte conversation body bound:
+/// 33,555,520 + 1,048,576 = 34,604,096 bytes. A conversation of several
+/// messages shares it, as it shares the provider's 32 MiB request ceiling.
+pub const INFERENCE_REQUEST_MAX_BYTES: usize = PROMPT_MESSAGE_MAX_BYTES + 1024 * 1024;
 /// Largest number of stop sequences in [`RequestControls::stop`].
 pub const STOP_MAX: usize = 8;
 /// Largest number of betas in [`RequestControls::betas`].
@@ -199,22 +208,27 @@ pub struct InferenceRequest {
     #[serde(default)]
     pub deadline_unix_ms: Option<u64>,
     /// The controls the engine's registry keys set. Throttle never fills in
-    /// an unset one.
+    /// an unset one. A request without the member sets none.
+    #[serde(default)]
     pub controls: RequestControls,
     /// The catalogue revision the engine validated `controls` against.
     /// Throttle refuses a request that sets a control and names a revision
     /// other than its current one with
     /// [`InferenceRefusal::ControlUnsupportedByModel`], and the engine reads
     /// the catalogue and validates again. A request that sets no control is
-    /// not refused for its revision.
+    /// not refused for its revision. A request without the member names
+    /// revision 0.
+    #[serde(default)]
     pub catalog_revision: CatalogRevision,
     /// The custody session of the call's opaque reasoning: hv-agent sets the
     /// native session id, and a thread forked inside the session keeps it.
     /// Throttle issues a `block_ref` and replays a [`Part::Reasoning`] only
     /// for the session that produced the block. `None` fails closed: Throttle
     /// issues no `block_ref` and refuses every reasoning part with
-    /// [`InferenceRefusal::ReasoningBlockUnavailable`].
-    #[serde(deserialize_with = "crate::ident::nullable")]
+    /// [`InferenceRefusal::ReasoningBlockUnavailable`]. It is the session
+    /// [`Attribution::session`] names; attribution grants nothing, custody
+    /// keys the blocks. A request without the member has none.
+    #[serde(default)]
     pub session: Option<Id>,
 }
 
@@ -260,45 +274,321 @@ pub enum Substitution {
 /// One message of a model call's conversation: a role and one to
 /// [`PROMPT_PARTS_MAX`] parts.
 ///
-/// A message of exactly one text part is spelled `{"role", "text"}`, and only
-/// that way; every other message is spelled `{"role", "parts"}` (see the
-/// module documentation). Its provenance is spelled only when it is not
-/// `human`, the default, so an explicit `"provenance": "human"` is a second
-/// encoding and is refused.
+/// A message of exactly one text part is spelled `{"role", "text",
+/// "provenance"}`, and only that way; every other message is spelled
+/// `{"role", "parts", "provenance"}` (see the module documentation). A
+/// message without `provenance` is a person's, as before parts. Its parts'
+/// encodings sum to at most [`PROMPT_MESSAGE_ENCODED_MAX`].
 ///
 /// ```
 /// use hv_contracts::ident::{BoundedVec, Content};
-/// use hv_contracts::ports::inference::{PromptMessage, PromptRole};
+/// use hv_contracts::ports::inference::{PromptMessage, PromptRole, Provenance};
 ///
-/// let message = PromptMessage::from_text(PromptRole::User, Content::new("go").unwrap());
+/// let text = Content::new("go").unwrap();
+/// let message = PromptMessage::from_text(PromptRole::User, text, Provenance::Human);
 /// let json = serde_json::to_string(&message).unwrap();
-/// assert_eq!(json, r#"{"role":"user","text":"go"}"#);
+/// assert_eq!(json, r#"{"role":"user","text":"go","provenance":"human"}"#);
 ///
 /// // One text part spelled as `parts` would be a second encoding: refused.
 /// let long_form = r#"{"role":"user","parts":[{"text":{"text":"go"}}]}"#;
 /// assert!(serde_json::from_str::<PromptMessage>(long_form).is_err());
 ///
 /// // A message with no parts is refused when built and when decoded.
-/// assert!(PromptMessage::new(PromptRole::User, BoundedVec::empty()).is_err());
+/// let none = PromptMessage::new(PromptRole::User, BoundedVec::empty(), Provenance::Human);
+/// assert!(none.is_err());
 /// assert!(serde_json::from_str::<PromptMessage>(r#"{"role":"user","parts":[]}"#).is_err());
-///
-/// // Provenance other than `human` is spelled; `human` never is.
-/// use hv_contracts::ports::inference::Provenance;
-/// let lane = message.clone().with_provenance(Provenance::LaneMessage);
-/// let json = serde_json::to_string(&lane).unwrap();
-/// assert_eq!(json, r#"{"role":"user","text":"go","provenance":"lane_message"}"#);
-/// let explicit = r#"{"role":"user","text":"go","provenance":"human"}"#;
-/// assert!(serde_json::from_str::<PromptMessage>(explicit).is_err());
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptMessage {
     /// Who wrote it.
     pub role: PromptRole,
-    /// Its parts, never empty: private, so every message holds a part.
+    /// Its parts, never empty and within [`PROMPT_MESSAGE_ENCODED_MAX`]:
+    /// private, so every message keeps both rules.
     parts: BoundedVec<Part, PROMPT_PARTS_MAX>,
     /// Where the text came from (PRD RKT-SF-4). The model sees untrusted
     /// text as data; provenance travels here, never in prose.
     pub provenance: Provenance,
+}
+
+impl PromptMessage {
+    /// A message of `parts`. An empty list is refused ([`BoundError::Empty`]),
+    /// and so are parts whose encodings sum past
+    /// [`PROMPT_MESSAGE_ENCODED_MAX`] ([`BoundError::TooLong`]).
+    pub fn new(
+        role: PromptRole,
+        parts: BoundedVec<Part, PROMPT_PARTS_MAX>,
+        provenance: Provenance,
+    ) -> Result<Self, BoundError> {
+        if parts.is_empty() {
+            return Err(BoundError::Empty);
+        }
+        let mut total = 0usize;
+        for part in &parts {
+            total = within_message_cap(total, part)?;
+        }
+        Ok(Self {
+            role,
+            parts,
+            provenance,
+        })
+    }
+
+    /// A message of one text part, which encodes as `{"role", "text",
+    /// "provenance"}`.
+    pub fn from_text(role: PromptRole, text: Content, provenance: Provenance) -> Self {
+        let parts = BoundedVec::new(vec![Part::Text { text }])
+            .expect("one part is within PROMPT_PARTS_MAX");
+        Self {
+            role,
+            parts,
+            provenance,
+        }
+    }
+
+    /// A message of `text` exactly as it is, cut into text parts at the
+    /// largest character boundary at or below [`crate::ident::CONTENT_MAX_BYTES`]
+    /// from the start, so the split is deterministic and the parts
+    /// concatenate to `text` byte for byte. Nothing is rewritten or dropped:
+    /// empty text ([`BoundError::Empty`]), a character outside the text
+    /// alphabet ([`BoundError::Alphabet`]) and text past
+    /// [`PROMPT_PARTS_MAX`] parts ([`BoundError::TooMany`]) are refused.
+    pub fn from_long_text(
+        role: PromptRole,
+        text: &str,
+        provenance: Provenance,
+    ) -> Result<Self, BoundError> {
+        let mut parts = Vec::new();
+        for chunk in text_chunks(text) {
+            if parts.len() == PROMPT_PARTS_MAX {
+                return Err(BoundError::TooMany {
+                    max: PROMPT_PARTS_MAX,
+                    len: PROMPT_PARTS_MAX + 1,
+                });
+            }
+            parts.push(Part::Text {
+                text: Content::new(chunk)?,
+            });
+        }
+        Self::new(role, BoundedVec::new(parts)?, provenance)
+    }
+
+    /// The parts, in order.
+    pub fn parts(&self) -> &[Part] {
+        &self.parts
+    }
+
+    /// The parts, unwrapped.
+    pub fn into_parts(self) -> BoundedVec<Part, PROMPT_PARTS_MAX> {
+        self.parts
+    }
+
+    /// The text of a message of exactly one text part, the shortcut form;
+    /// `None` for every other message.
+    pub fn text(&self) -> Option<&Content> {
+        match self.parts.as_slice() {
+            [Part::Text { text }] => Some(text),
+            _ => None,
+        }
+    }
+}
+
+/// The chunks [`PromptMessage::from_long_text`] cuts `text` into: each the
+/// longest prefix of the rest that ends on a character boundary at or below
+/// [`crate::ident::CONTENT_MAX_BYTES`].
+fn text_chunks(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let mut end = rest.len().min(crate::ident::CONTENT_MAX_BYTES);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (chunk, tail) = rest.split_at(end);
+        rest = tail;
+        Some(chunk)
+    })
+}
+
+/// The encoded size of `part`, in bytes, counted without keeping the bytes.
+fn encoded_len(part: &Part) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(bytes.len());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    match serde_json::to_writer(&mut count, part) {
+        Ok(()) => count.0,
+        Err(_) => usize::MAX,
+    }
+}
+
+/// `total` plus the encoded size of `part`, or the refusal when the sum
+/// passes [`PROMPT_MESSAGE_ENCODED_MAX`].
+fn within_message_cap(total: usize, part: &Part) -> Result<usize, BoundError> {
+    let total = total.saturating_add(encoded_len(part));
+    if total > PROMPT_MESSAGE_ENCODED_MAX {
+        return Err(BoundError::TooLong {
+            max: PROMPT_MESSAGE_ENCODED_MAX,
+            len: total,
+        });
+    }
+    Ok(total)
+}
+
+impl Serialize for PromptMessage {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("PromptMessage", 3)?;
+        state.serialize_field("role", &self.role)?;
+        match self.text() {
+            Some(text) => state.serialize_field("text", text)?,
+            None => state.serialize_field("parts", &self.parts)?,
+        }
+        state.serialize_field("provenance", &self.provenance)?;
+        state.end()
+    }
+}
+
+/// The members a [`PromptMessage`] may carry.
+const PROMPT_MESSAGE_MEMBERS: &[&str] = &["role", "text", "parts", "provenance"];
+
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum PromptMessageMember {
+    Role,
+    Text,
+    Parts,
+    Provenance,
+}
+
+/// Decodes a message's parts with a running sum of their encoded sizes, so a
+/// message past [`PROMPT_MESSAGE_ENCODED_MAX`] is refused at the part that
+/// passes it.
+struct PartsSeed;
+
+impl<'de> DeserializeSeed<'de> for PartsSeed {
+    type Value = BoundedVec<Part, PROMPT_PARTS_MAX>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for PartsSeed {
+    type Value = BoundedVec<Part, PROMPT_PARTS_MAX>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "at most {PROMPT_PARTS_MAX} parts of at most {PROMPT_MESSAGE_ENCODED_MAX} encoded bytes"
+        )
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut parts = Vec::new();
+        let mut total = 0usize;
+        while let Some(part) = seq.next_element::<Part>()? {
+            if parts.len() == PROMPT_PARTS_MAX {
+                return Err(de::Error::custom(BoundError::TooMany {
+                    max: PROMPT_PARTS_MAX,
+                    len: PROMPT_PARTS_MAX + 1,
+                }));
+            }
+            total = within_message_cap(total, &part).map_err(de::Error::custom)?;
+            parts.push(part);
+        }
+        BoundedVec::new(parts).map_err(de::Error::custom)
+    }
+}
+
+struct PromptMessageVisitor;
+
+impl<'de> Visitor<'de> for PromptMessageVisitor {
+    type Value = PromptMessage;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a prompt message: `role`, either `text` or `parts`, and `provenance`")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<PromptMessage, A::Error> {
+        let mut role: Option<PromptRole> = None;
+        let mut text: Option<Content> = None;
+        let mut parts: Option<BoundedVec<Part, PROMPT_PARTS_MAX>> = None;
+        let mut provenance: Option<Provenance> = None;
+        while let Some(member) = map.next_key::<PromptMessageMember>()? {
+            match member {
+                PromptMessageMember::Role => {
+                    if role.is_some() {
+                        return Err(de::Error::duplicate_field("role"));
+                    }
+                    role = Some(map.next_value()?);
+                }
+                PromptMessageMember::Text => {
+                    if text.is_some() {
+                        return Err(de::Error::duplicate_field("text"));
+                    }
+                    text = Some(map.next_value()?);
+                }
+                PromptMessageMember::Parts => {
+                    if parts.is_some() {
+                        return Err(de::Error::duplicate_field("parts"));
+                    }
+                    parts = Some(map.next_value_seed(PartsSeed)?);
+                }
+                PromptMessageMember::Provenance => {
+                    if provenance.is_some() {
+                        return Err(de::Error::duplicate_field("provenance"));
+                    }
+                    provenance = Some(map.next_value()?);
+                }
+            }
+        }
+        let role = role.ok_or_else(|| de::Error::missing_field("role"))?;
+        // A message without the member is a person's, as before parts.
+        let provenance = provenance.unwrap_or_default();
+        match (text, parts) {
+            (Some(text), None) => Ok(PromptMessage::from_text(role, text, provenance)),
+            (None, Some(parts)) => {
+                if parts.is_empty() {
+                    return Err(de::Error::custom("a prompt message has no parts"));
+                }
+                if matches!(parts.as_slice(), [Part::Text { .. }]) {
+                    return Err(de::Error::custom(
+                        "a prompt message of one text part is spelled `{role, text}`",
+                    ));
+                }
+                Ok(PromptMessage {
+                    role,
+                    parts,
+                    provenance,
+                })
+            }
+            (Some(_), Some(_)) => Err(de::Error::custom(
+                "a prompt message carries both `text` and `parts`",
+            )),
+            (None, None) => Err(de::Error::custom(
+                "a prompt message carries neither `text` nor `parts`",
+            )),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PromptMessage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_struct(
+            "PromptMessage",
+            PROMPT_MESSAGE_MEMBERS,
+            PromptMessageVisitor,
+        )
+    }
 }
 
 /// Where a message's text came from: PRD RKT-SF-4's list, plus
@@ -484,182 +774,6 @@ impl CacheIntent {
             }
         }
         Ok(())
-    }
-}
-
-impl PromptMessage {
-    /// A message of `parts` from a person ([`Provenance::Human`], the
-    /// default); [`PromptMessage::with_provenance`] names another source.
-    /// An empty list is refused ([`BoundError::Empty`]).
-    pub fn new(
-        role: PromptRole,
-        parts: BoundedVec<Part, PROMPT_PARTS_MAX>,
-    ) -> Result<Self, BoundError> {
-        if parts.is_empty() {
-            return Err(BoundError::Empty);
-        }
-        Ok(Self {
-            role,
-            parts,
-            provenance: Provenance::Human,
-        })
-    }
-
-    /// A message of one text part, which encodes as `{"role", "text"}`, from
-    /// a person ([`Provenance::Human`], the default).
-    pub fn from_text(role: PromptRole, text: Content) -> Self {
-        let parts = BoundedVec::new(vec![Part::Text { text }])
-            .expect("one part is within PROMPT_PARTS_MAX");
-        Self {
-            role,
-            parts,
-            provenance: Provenance::Human,
-        }
-    }
-
-    /// The same message from `provenance`.
-    #[must_use]
-    pub fn with_provenance(mut self, provenance: Provenance) -> Self {
-        self.provenance = provenance;
-        self
-    }
-
-    /// The parts, in order.
-    pub fn parts(&self) -> &[Part] {
-        &self.parts
-    }
-
-    /// The parts, unwrapped.
-    pub fn into_parts(self) -> BoundedVec<Part, PROMPT_PARTS_MAX> {
-        self.parts
-    }
-
-    /// The text of a message of exactly one text part, the shortcut form;
-    /// `None` for every other message.
-    pub fn text(&self) -> Option<&Content> {
-        match self.parts.as_slice() {
-            [Part::Text { text }] => Some(text),
-            _ => None,
-        }
-    }
-}
-
-impl Serialize for PromptMessage {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let human = self.provenance == Provenance::Human;
-        let members = if human { 2 } else { 3 };
-        let mut state = serializer.serialize_struct("PromptMessage", members)?;
-        state.serialize_field("role", &self.role)?;
-        match self.text() {
-            Some(text) => state.serialize_field("text", text)?,
-            None => state.serialize_field("parts", &self.parts)?,
-        }
-        if !human {
-            state.serialize_field("provenance", &self.provenance)?;
-        }
-        state.end()
-    }
-}
-
-/// The members a [`PromptMessage`] may carry.
-const PROMPT_MESSAGE_MEMBERS: &[&str] = &["role", "text", "parts", "provenance"];
-
-#[derive(Deserialize)]
-#[serde(field_identifier, rename_all = "snake_case")]
-enum PromptMessageMember {
-    Role,
-    Text,
-    Parts,
-    Provenance,
-}
-
-struct PromptMessageVisitor;
-
-impl<'de> Visitor<'de> for PromptMessageVisitor {
-    type Value = PromptMessage;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(
-            "a prompt message: `role`, either `text` or `parts`, and `provenance` unless human",
-        )
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<PromptMessage, A::Error> {
-        let mut role: Option<PromptRole> = None;
-        let mut text: Option<Content> = None;
-        let mut parts: Option<BoundedVec<Part, PROMPT_PARTS_MAX>> = None;
-        let mut provenance: Option<Provenance> = None;
-        while let Some(member) = map.next_key::<PromptMessageMember>()? {
-            match member {
-                PromptMessageMember::Role => {
-                    if role.is_some() {
-                        return Err(de::Error::duplicate_field("role"));
-                    }
-                    role = Some(map.next_value()?);
-                }
-                PromptMessageMember::Text => {
-                    if text.is_some() {
-                        return Err(de::Error::duplicate_field("text"));
-                    }
-                    text = Some(map.next_value()?);
-                }
-                PromptMessageMember::Parts => {
-                    if parts.is_some() {
-                        return Err(de::Error::duplicate_field("parts"));
-                    }
-                    parts = Some(map.next_value()?);
-                }
-                PromptMessageMember::Provenance => {
-                    if provenance.is_some() {
-                        return Err(de::Error::duplicate_field("provenance"));
-                    }
-                    provenance = Some(map.next_value()?);
-                }
-            }
-        }
-        let role = role.ok_or_else(|| de::Error::missing_field("role"))?;
-        if provenance == Some(Provenance::Human) {
-            return Err(de::Error::custom(
-                "a prompt message from a person carries no `provenance`",
-            ));
-        }
-        let provenance = provenance.unwrap_or(Provenance::Human);
-        match (text, parts) {
-            (Some(text), None) => {
-                Ok(PromptMessage::from_text(role, text).with_provenance(provenance))
-            }
-            (None, Some(parts)) => {
-                if parts.is_empty() {
-                    return Err(de::Error::custom("a prompt message has no parts"));
-                }
-                if matches!(parts.as_slice(), [Part::Text { .. }]) {
-                    return Err(de::Error::custom(
-                        "a prompt message of one text part is spelled `{role, text}`",
-                    ));
-                }
-                Ok(PromptMessage {
-                    role,
-                    parts,
-                    provenance,
-                })
-            }
-            (Some(_), Some(_)) => Err(de::Error::custom(
-                "a prompt message carries both `text` and `parts`",
-            )),
-            (None, None) => Err(de::Error::custom(
-                "a prompt message carries neither `text` nor `parts`",
-            )),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for PromptMessage {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_struct(
-            "PromptMessage",
-            PROMPT_MESSAGE_MEMBERS,
-            PromptMessageVisitor,
-        )
     }
 }
 
@@ -1322,6 +1436,126 @@ pub struct InferenceOutcome {
     pub controls: ControlsReceipt,
 }
 
+/// What Throttle did with a request's controls and reasoning parts.
+///
+/// A control the request set is named in `forwarded`, `refused` or
+/// `stripped`. A list control (`stop`, `betas`, `family_options`) is in
+/// `forwarded` when Throttle forwarded any of its items; an item named in
+/// `refused` or `stripped` was not forwarded. A control the request set that
+/// no list names, and a reasoning part with no disposition, read as
+/// unknown: the engine never assumes a control was forwarded. A missing
+/// receipt is an empty one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlsReceipt {
+    /// The controls Throttle sent to the provider.
+    pub forwarded: BoundedVec<Control, CONTROLS_MAX>,
+    /// The controls Throttle refused. A call Throttle refuses to start ends
+    /// in [`InferenceError::Refused`] instead, naming the control or part;
+    /// a receipt rides only on a completed call.
+    pub refused: BoundedVec<RefusedControl, CONTROLS_MAX>,
+    /// The controls Throttle withheld from the provider, each with the
+    /// policy that withheld it.
+    pub stripped: BoundedVec<StrippedControl, CONTROLS_MAX>,
+    /// One disposition per reasoning part, in request order.
+    pub reasoning: BoundedVec<ReasoningDisposition, REASONING_DISPOSITIONS_MAX>,
+}
+
+/// A control Throttle refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefusedControl {
+    /// The control.
+    pub control: Control,
+    /// The beta or the family option, for one item of a list control;
+    /// `None` for the control as a whole.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub item: Option<Name>,
+    /// Why.
+    pub reason: InferenceRefusal,
+}
+
+/// A control Throttle withheld from the provider, forwarding the request
+/// without it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StrippedControl {
+    /// The control.
+    pub control: Control,
+    /// The beta or the family option, for one item of a list control;
+    /// `None` for the control as a whole.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub item: Option<Name>,
+    /// Why.
+    pub reason: StripReason,
+    /// The local flag or table row that withheld it.
+    pub policy: Name,
+}
+
+wire_enum! {
+    /// Why Throttle withheld a control.
+    pub enum StripReason {
+        /// The served model does not take it.
+        UnsupportedByModel = "unsupported_by_model",
+        /// The route Throttle used does not carry it.
+        UnsupportedByRoute = "unsupported_by_route",
+        /// A local policy withholds it.
+        LocalPolicy = "local_policy",
+        /// The catalogue does not know the control for this model. It is
+        /// never defaulted.
+        CatalogueUnknown = "catalogue_unknown",
+    }
+}
+
+/// What Throttle did with one [`Part::Reasoning`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReasoningDisposition {
+    /// Replayed byte for byte.
+    ForwardedVerbatim {
+        /// The block.
+        block_ref: Id,
+    },
+    /// Replayed inside Throttle's foreign-signature envelope (F1).
+    Wrapped {
+        /// The block.
+        block_ref: Id,
+    },
+    /// Not replayed: nothing was forwarded for the part. The engine lowers
+    /// it to an omission and the turn continues.
+    Refused {
+        /// The block.
+        block_ref: Id,
+        /// Why.
+        reason: InferenceRefusal,
+    },
+}
+
+wire_enum! {
+    /// Why Throttle refused a call, a control or a reasoning part: this
+    /// port's closed refusal set. It is not a row set of
+    /// [`crate::refusal::RefusalCode`]. Each row is registered in Throttle's
+    /// refusal-site registry when the daemon emits it; unification with the
+    /// other taxonomies is a reviewed follow-up.
+    pub enum InferenceRefusal {
+        /// The call carries reasoning parts or a reasoning control, and the
+        /// family has only a translated route that would drop the
+        /// reasoning.
+        ReasoningRouteUnavailable = "reasoning_route_unavailable",
+        /// Throttle holds no replayable block for the reference: it expired,
+        /// or its served model, engine kind, scope, principal or session
+        /// attribution does not match. The row never says which.
+        ReasoningBlockUnavailable = "reasoning_block_unavailable",
+        /// The served model does not take a control the request set, or the
+        /// request names a stale catalogue revision.
+        ControlUnsupportedByModel = "control_unsupported_by_model",
+        /// The route does not carry a control the request set.
+        ControlUnsupportedByRoute = "control_unsupported_by_route",
+        /// A family option is repeated, undeclared or out of range.
+        FamilyOptionsInvalid = "family_options_invalid",
+    }
+}
+
 /// What actually served a call (T3). It names a pool and a capacity class,
 /// never an account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1487,126 +1721,6 @@ pub enum SettlementStatus {
     Unavailable,
 }
 
-/// What Throttle did with a request's controls and reasoning parts.
-///
-/// A control the request set is named in `forwarded`, `refused` or
-/// `stripped`. A list control (`stop`, `betas`, `family_options`) is in
-/// `forwarded` when Throttle forwarded any of its items; an item named in
-/// `refused` or `stripped` was not forwarded. A control the request set that
-/// no list names, and a reasoning part with no disposition, read as
-/// unknown: the engine never assumes a control was forwarded. A missing
-/// receipt is an empty one.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ControlsReceipt {
-    /// The controls Throttle sent to the provider.
-    pub forwarded: BoundedVec<Control, CONTROLS_MAX>,
-    /// The controls Throttle refused. A call Throttle refuses to start ends
-    /// in [`InferenceError::Refused`] instead, naming the control or part;
-    /// a receipt rides only on a completed call.
-    pub refused: BoundedVec<RefusedControl, CONTROLS_MAX>,
-    /// The controls Throttle withheld from the provider, each with the
-    /// policy that withheld it.
-    pub stripped: BoundedVec<StrippedControl, CONTROLS_MAX>,
-    /// One disposition per reasoning part, in request order.
-    pub reasoning: BoundedVec<ReasoningDisposition, REASONING_DISPOSITIONS_MAX>,
-}
-
-/// A control Throttle refused.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RefusedControl {
-    /// The control.
-    pub control: Control,
-    /// The beta or the family option, for one item of a list control;
-    /// `None` for the control as a whole.
-    #[serde(deserialize_with = "crate::ident::nullable")]
-    pub item: Option<Name>,
-    /// Why.
-    pub reason: InferenceRefusal,
-}
-
-/// A control Throttle withheld from the provider, forwarding the request
-/// without it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StrippedControl {
-    /// The control.
-    pub control: Control,
-    /// The beta or the family option, for one item of a list control;
-    /// `None` for the control as a whole.
-    #[serde(deserialize_with = "crate::ident::nullable")]
-    pub item: Option<Name>,
-    /// Why.
-    pub reason: StripReason,
-    /// The local flag or table row that withheld it.
-    pub policy: Name,
-}
-
-wire_enum! {
-    /// Why Throttle withheld a control.
-    pub enum StripReason {
-        /// The served model does not take it.
-        UnsupportedByModel = "unsupported_by_model",
-        /// The route Throttle used does not carry it.
-        UnsupportedByRoute = "unsupported_by_route",
-        /// A local policy withholds it.
-        LocalPolicy = "local_policy",
-        /// The catalogue does not know the control for this model. It is
-        /// never defaulted.
-        CatalogueUnknown = "catalogue_unknown",
-    }
-}
-
-/// What Throttle did with one [`Part::Reasoning`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum ReasoningDisposition {
-    /// Replayed byte for byte.
-    ForwardedVerbatim {
-        /// The block.
-        block_ref: Id,
-    },
-    /// Replayed inside Throttle's foreign-signature envelope (F1).
-    Wrapped {
-        /// The block.
-        block_ref: Id,
-    },
-    /// Not replayed: nothing was forwarded for the part. The engine lowers
-    /// it to an omission and the turn continues.
-    Refused {
-        /// The block.
-        block_ref: Id,
-        /// Why.
-        reason: InferenceRefusal,
-    },
-}
-
-wire_enum! {
-    /// Why Throttle refused a call, a control or a reasoning part: this
-    /// port's closed refusal set. It is not a row set of
-    /// [`crate::refusal::RefusalCode`]. Each row is registered in Throttle's
-    /// refusal-site registry when the daemon emits it; unification with the
-    /// other taxonomies is a reviewed follow-up.
-    pub enum InferenceRefusal {
-        /// The call carries reasoning parts or a reasoning control, and the
-        /// family has only a translated route that would drop the
-        /// reasoning.
-        ReasoningRouteUnavailable = "reasoning_route_unavailable",
-        /// Throttle holds no replayable block for the reference: it expired,
-        /// or its served model, engine kind, scope, principal or session
-        /// attribution does not match. The row never says which.
-        ReasoningBlockUnavailable = "reasoning_block_unavailable",
-        /// The served model does not take a control the request set, or the
-        /// request names a stale catalogue revision.
-        ControlUnsupportedByModel = "control_unsupported_by_model",
-        /// The route does not carry a control the request set.
-        ControlUnsupportedByRoute = "control_unsupported_by_route",
-        /// A family option is repeated, undeclared or out of range.
-        FamilyOptionsInvalid = "family_options_invalid",
-    }
-}
-
 /// Token counts of one call. `None` means unknown, never zero (settings
 /// invariant `usage.unknown_as_zero = false`).
 ///
@@ -1716,12 +1830,9 @@ pub trait InferencePort {
 }
 
 /// The catalogue read port: Throttle's qualified catalogue with its
-/// revision. `hv-inference` owns the catalogue, and Rocket! ships no model
-/// list, effort ladder or alias table (PRD RKT-UC-15). It is the only
-/// catalogue read path, so it has one method. The engine finds the requested
-/// model and effort in the document and validates a request's controls
-/// against it before sending, and the client implements it with Throttle's
-/// model list (`GET /v1/models`).
+/// revision. It is the only catalogue read path, so it has one method. The
+/// engine validates a request's controls through it before sending, and the
+/// client implements it with Throttle's model list (`GET /v1/models`).
 pub trait CatalogReadPort {
     /// The catalogue document. [`InferenceError::Unreachable`] when Throttle
     /// cannot be reached, [`InferenceError::NotAdmitted`] when it does not
@@ -1741,12 +1852,38 @@ pub struct CatalogDocument {
     pub models: BoundedVec<CatalogModel, CATALOG_MODELS_MAX>,
 }
 
-/// One model of the [`CatalogDocument`].
+/// One qualified model of the [`CatalogDocument`], as `hv-inference` serves
+/// it (PRD section 5B.8, "Profile"; T2). Rocket! reads it to resolve a
+/// requested model and to preview one, and never selects a capacity class
+/// from it (T9).
+///
+/// It absorbs the catalog entry of #93: `model`, `efforts`,
+/// `context_window`, `output_reserve` and `admitted` keep their names, and
+/// the entry's `capability_epoch` is the document's
+/// [`CatalogDocument::revision`]. `aliases` carries the request aliases the
+/// entry's resolve method answered, now that the document is the only read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogModel {
-    /// The model, with no effort.
+    /// The exact catalog identity; its `effort` is `None`.
     pub model: ModelRef,
+    /// The request names Throttle publishes for this model: a requested
+    /// model of the same pool named here resolves to it.
+    pub aliases: BoundedVec<Name, LIST_MAX>,
+    /// The served family's effort ladder, ordered from low to high; may be
+    /// empty. The engine compares by membership only.
+    pub efforts: BoundedVec<Name, CATALOG_LEVELS_MAX>,
+    /// The context window in tokens (external value
+    /// `binding.context_window`); `None` when unknown.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub context_window: Option<u64>,
+    /// The output reserve in tokens (external value
+    /// `binding.model_output_reserve`); `None` when unknown.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub output_reserve: Option<u64>,
+    /// T9's answer for this client class; `false` means
+    /// `client_not_admitted`.
+    pub admitted: bool,
     /// The controls it takes.
     pub controls: ModelControls,
 }

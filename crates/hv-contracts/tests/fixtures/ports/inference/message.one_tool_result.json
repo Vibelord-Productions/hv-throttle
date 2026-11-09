@@ -1,1 +1,1 @@
-{"role":"user","parts":[{"tool_result":{"call_id":"toolu_01","content":"14 passed"}}]}
+{"role":"user","parts":[{"tool_result":{"call_id":"toolu_01","content":"14 passed"}}],"provenance":"tool"}

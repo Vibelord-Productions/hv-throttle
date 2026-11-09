@@ -100,10 +100,11 @@ fn full_request() -> InferenceRequest {
         operation_id: operation(),
         request_class: RequestClass::Main,
         model: model(),
-        messages: vec![
-            PromptMessage::from_text(PromptRole::User, Content::new("Run the tests").unwrap())
-                .with_provenance(Provenance::LaneMessage),
-        ],
+        messages: vec![PromptMessage::from_text(
+            PromptRole::User,
+            Content::new("Run the tests").unwrap(),
+            Provenance::LaneMessage,
+        )],
         tools: vec![ToolSpec {
             name: "shell".to_owned(),
             description: "Run a shell command.".to_owned(),
@@ -131,12 +132,6 @@ fn full_request() -> InferenceRequest {
     }
 }
 
-/// Every member of an unset [`RequestControls`]: the inference port spells
-/// every control, set or not.
-fn unset_controls() -> Value {
-    serde_json::to_value(RequestControls::default()).unwrap()
-}
-
 #[test]
 fn old_messages_still_decode() {
     let request = json!({
@@ -145,9 +140,6 @@ fn old_messages_still_decode() {
         "model": model(),
         "messages": [{ "role": "user", "text": "hello" }],
         "tools": [],
-        "controls": unset_controls(),
-        "catalog_revision": 0,
-        "session": null,
     });
     let request: InferenceRequest = serde_json::from_value(request).unwrap();
     assert_eq!(request.attribution, Attribution::default());

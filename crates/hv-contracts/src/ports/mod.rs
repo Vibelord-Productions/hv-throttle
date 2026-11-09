@@ -10,10 +10,10 @@
 //! * [`work`] submits, controls and reads one attempt (decision A21: one Work
 //!   port joins Reactor and node execution, registered in `hv-contracts`);
 //! * [`inference`] starts one model call through Throttle and reads its
-//!   events, and reads the qualified model catalog (PRD RKT-TH-0: inference
-//!   goes through Throttle only), with the message parts, request controls,
-//!   controls receipt and typed refusals of Rocket!'s inference contract,
-//!   and Throttle's catalogue document through the catalog read port;
+//!   events, and reads the qualified model catalog through its one catalogue
+//!   read port (PRD RKT-TH-0: inference goes through Throttle only), with the
+//!   message parts, request controls, controls receipt and typed refusals of
+//!   Rocket!'s inference contract;
 //! * [`policy`] admits one tool request over a supplied policy snapshot
 //!   (PRD RKT-SF-1; decision A11: the effect owner rechecks before dispatch);
 //! * [`capability`] carries the versioned tool descriptors and runs bounded
@@ -32,18 +32,24 @@
 //!   node-side checkout owner, with a compare-and-set on the head and the
 //!   file's blob (contract section 5.1; the document writer in
 //!   `hv-control::workspace::documents` drives it, `hv-node-runtime`
-//!   implements it).
+//!   implements it);
+//! * [`store`] is the control store the Hypervibe service's modules persist
+//!   through (HVT-CONTROL-04, HVQ-26): units of work that commit all or
+//!   nothing over streams, documents and operation records, with
+//!   compare-and-set, operation replay, and a persistence witness that says
+//!   `Durable` only when the commit is on stable storage (BEY-7552 J6).
+//!   `hv-control::store` holds its adapters and its conformance suite.
 //!
 //! The ports are feature-free and synchronous: a node or control build can
 //! name them without the `conv-rocket-app` body protocol, and they need no
 //! async runtime. They reuse the feature-free [`crate::ident`] and
-//! [`crate::model`] values. The inference port's message parts, request
-//! controls, controls receipt and catalogue document are bounded wire values;
-//! the ports' other strings are plain `String`s, and the engine bounds and
-//! validates whatever it puts on the `rocket.app/1` wire. The exceptions are
-//! identities with a registered grammar (a lane address and the session
-//! identities), which are newtypes that refuse a wrong spelling when they are
-//! parsed or decoded.
+//! [`crate::model`] values. Their own strings are plain `String`s; the
+//! engine bounds and validates whatever it puts on the `rocket.app/1` wire.
+//! The exceptions are identities with a registered grammar (a lane address
+//! and the session identities), which are newtypes that refuse a wrong
+//! spelling when they are parsed or decoded, and the inference port's
+//! message parts, request controls, controls receipt and catalogue document,
+//! which are bounded wire values.
 //!
 //! No port here carries provider windows, paid overflow, Fleet capacity or
 //! any other subscription economics: those stay in Lanes (hypervibe PR #50).
@@ -59,6 +65,7 @@ pub mod instructions;
 pub mod messaging;
 pub mod policy;
 pub mod settings;
+pub mod store;
 pub mod work;
 
 /// A value that does not follow its registered grammar (a lane address, a
