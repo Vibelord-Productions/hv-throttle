@@ -29,7 +29,10 @@
 //!     outside the replaced generation;
 //!   - no upgrade of unrequested roles (A18);
 //!   - disconnection never creates authority (A02);
-//!   - local desired state is written only by `hyper setup` (D4).
+//!   - local desired state is written only by `hyper setup` (D4);
+//!   - an artifact's state owners agree with its set (L24 A01): only a
+//!     stateful artifact names owners, each once, and each with a store in
+//!     the set's `state_owners`.
 //!
 //! Signing format and canonicalization are open (decision D1); the types hold
 //! the fields, not the cryptography. Until D1, an internal release set is
@@ -312,6 +315,59 @@ pub struct Artifact {
     pub build_features: Vec<String>,
     pub platform_requirements: String,
     pub provenance: String,
+    /// Whether the artifact keeps durable state (L24 A01): `true` for a
+    /// stateful artifact, which names the owners of its stores in
+    /// [`state_owners`](Self::state_owners), `false` for a stateless one,
+    /// whose list is empty. Absent until the ReleaseSet build declares it
+    /// (J13). Such a set still installs, but gate 3 refuses every rollback
+    /// that involves it (`state-undeclared`), and it refuses a stateful
+    /// artifact that names no owner (`no-state-owners`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stateful: Option<bool>,
+    /// The owners ([`StateOwner::owner`]) of the stores a stateful artifact
+    /// keeps, each declared by the set's `state_owners`. Empty only for a
+    /// stateless artifact.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub state_owners: Vec<String>,
+}
+
+impl Artifact {
+    /// The A01 rules that hold within one set: a stateless or undeclared
+    /// artifact names no owner, a stateful one names each owner once, and
+    /// each owner it names has a store in `declared`. A stateful artifact
+    /// that names no owner is not refused here: the set says honestly that
+    /// its stores are not declared yet, and gate 3 refuses a rollback over it.
+    fn check_state(&self, declared: &BTreeSet<&str>) -> Result<(), ContractError> {
+        let document = ReleaseSet::NAME;
+        if self.stateful != Some(true) && !self.state_owners.is_empty() {
+            return Err(invalid(
+                document,
+                format!(
+                    "artifact {:?} names state owners but is not declared stateful",
+                    self.id
+                ),
+            ));
+        }
+        unique(
+            document,
+            &format!("artifact {:?}: state owner", self.id),
+            self.state_owners.iter().map(String::as_str),
+        )?;
+        match self
+            .state_owners
+            .iter()
+            .find(|owner| !declared.contains(owner.as_str()))
+        {
+            Some(owner) => Err(invalid(
+                document,
+                format!(
+                    "artifact {:?} names state owner {owner:?}, for which the set declares no store",
+                    self.id
+                ),
+            )),
+            None => Ok(()),
+        }
+    }
 }
 
 /// A store and the migration that moves it to this release. Only the owning
@@ -333,6 +389,13 @@ pub struct StateOwner {
     pub preconditions: String,
     pub recovery_reader: String,
     pub rollback_contract: String,
+    /// Whether the store is derived (L23): a projection its owner rebuilds
+    /// from authoritative sources, such as the GraphLake graph store. Gate 3
+    /// never asks whether a previous generation reads a derived store: a
+    /// rollback discards it and its owner rebuilds it within its own bound.
+    /// Absent is false, so a store is authoritative unless declared derived.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub derived: bool,
 }
 
 impl ReleaseSet {
@@ -443,7 +506,11 @@ impl Document for ReleaseSet {
             .iter()
             .map(|s| format!("{}/{}", s.owner, s.store))
             .collect();
-        unique(Self::NAME, "state owner", stores.iter().map(String::as_str))
+        unique(Self::NAME, "state owner", stores.iter().map(String::as_str))?;
+        let declared: BTreeSet<&str> = self.state_owners.iter().map(|s| s.owner.as_str()).collect();
+        self.artifacts
+            .iter()
+            .try_for_each(|artifact| artifact.check_state(&declared))
     }
 }
 

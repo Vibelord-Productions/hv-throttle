@@ -271,6 +271,90 @@ fn an_unsigned_release_set_pins_sha256_digests_and_full_commits() {
         .expect("a SHA-256 repository's commit id");
 }
 
+/// L24 A01 within one set: only a stateful artifact names state owners, each
+/// once, each with a store in the set. A stateful artifact with no owner and
+/// an undeclared one (the J13 build today) pass the structure: gate 3
+/// refuses a rollback over them, and installing stays possible. Would fail
+/// if a contradiction parsed and checked as a valid set.
+#[test]
+fn an_artifacts_state_owners_agree_with_its_set() {
+    let (text, set) = internal_release_set();
+    assert!(set.artifacts.iter().all(|a| a.stateful.is_none()));
+    assert!(!text.contains("stateful"));
+    let encoded = serde_json::to_string(&set).expect("encode");
+    assert!(
+        !encoded.contains("stateful") && !encoded.contains("derived"),
+        "absent declarations stay absent on the wire: {encoded}"
+    );
+    let store: hv_contracts::installation::StateOwner = serde_json::from_value(serde_json::json!({
+        "owner": "hv-inference",
+        "store": "inference-sqlite",
+        "reader_schema_range": "1..=4",
+        "writer_schema": "4",
+        "migration": "migration:inference-sqlite",
+        "migration_digest": "sha256:00",
+        "preconditions": "evidence:none",
+        "recovery_reader": "artifact:hv-inferenced",
+        "rollback_contract": "evidence:none"
+    }))
+    .expect("a state owner");
+    assert!(
+        !store.derived,
+        "a store is authoritative unless declared derived"
+    );
+    let with = |stateful: Option<bool>, owners: &[&str], stores: bool| {
+        let mut set = set.clone();
+        set.artifacts[0].stateful = stateful;
+        set.artifacts[0].state_owners = owners.iter().map(|o| (*o).to_owned()).collect();
+        if stores {
+            set.state_owners = vec![store.clone()];
+        }
+        set
+    };
+    for (stateful, owners) in [
+        (None, &[][..]),
+        (Some(false), &[][..]),
+        (Some(true), &[][..]),
+        (Some(true), &["hv-inference"][..]),
+    ] {
+        with(stateful, owners, true)
+            .check_unsigned()
+            .unwrap_or_else(|e| panic!("{stateful:?} {owners:?}: {e}"));
+    }
+    for (stateful, owners, stores, refusal) in [
+        (
+            Some(false),
+            &["hv-inference"][..],
+            true,
+            "is not declared stateful",
+        ),
+        (
+            None,
+            &["hv-inference"][..],
+            true,
+            "is not declared stateful",
+        ),
+        (
+            Some(true),
+            &["hv-inference", "hv-inference"][..],
+            true,
+            "appears twice",
+        ),
+        (
+            Some(true),
+            &["hv-inference"][..],
+            false,
+            "declares no store",
+        ),
+    ] {
+        let detail = invalid(with(stateful, owners, stores).check());
+        assert!(
+            detail.contains(refusal),
+            "{stateful:?} {owners:?}: {detail}"
+        );
+    }
+}
+
 #[test]
 fn the_installation_policy_keeps_the_safety_model() {
     let policy = example("installation-policy");
