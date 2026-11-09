@@ -21,6 +21,7 @@ use rusqlite::{
 use super::catalogue::{named_checks_in_sql, Catalogue, ColumnShape, TableShape};
 use super::fact::{validate_uuids, FactDimensions, FactRow, Value};
 use super::migrations::{self, Dialect, JournalRow, WRITER_SCHEMA};
+use super::request::{request_column_names, IntrospectionVerdictRow, RequestRow};
 use super::rollup::{
     day_bounds_us, limit_for, GrainCounts, RequestClassDailyRow, RequestClassRead, ROW_PIN,
 };
@@ -414,6 +415,110 @@ impl SqliteStore {
             .map_err(map_err)
     }
 
+    /// Record one request, and its introspection verdict when it asked the
+    /// socket, in one IMMEDIATE transaction (0005): both land, or neither.
+    pub fn insert_request(
+        &mut self,
+        request: &RequestRow,
+        verdict: Option<&IntrospectionVerdictRow>,
+    ) -> Result<(), StoreError> {
+        request.validate()?;
+        if let Some(verdict) = verdict {
+            verdict.validate(request)?;
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_err)?;
+        insert_row(&tx, "hv_inference_requests", &request.columns())?;
+        if let Some(verdict) = verdict {
+            insert_row(
+                &tx,
+                "hv_inference_introspection_verdicts",
+                &verdict.columns(),
+            )?;
+        }
+        tx.commit().map_err(map_err)?;
+        Ok(())
+    }
+
+    /// One request record of `organization_id` (`None`: a record refused
+    /// before any organization was known).
+    pub fn request(
+        &self,
+        organization_id: Option<&str>,
+        request_id: &str,
+    ) -> Result<Option<RequestRow>, StoreError> {
+        require_uuid("request", request_id)?;
+        if let Some(organization_id) = organization_id {
+            require_uuid("organization", organization_id)?;
+        }
+        let sql = format!(
+            "SELECT {} FROM hv_inference_requests WHERE request_id = ?1 AND organization_id IS ?2",
+            request_column_names().join(", ")
+        );
+        self.conn
+            .query_row(&sql, params![request_id, organization_id], read_request)
+            .optional()
+            .map_err(map_err)
+    }
+
+    /// The request ids one operation of `organization_id` was recorded
+    /// under, oldest first: one per attempt.
+    pub fn request_ids_for_operation(
+        &self,
+        organization_id: Option<&str>,
+        operation_id: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        require_uuid("operation", operation_id)?;
+        if let Some(organization_id) = organization_id {
+            require_uuid("organization", organization_id)?;
+        }
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT request_id FROM hv_inference_requests
+                  WHERE operation_id = ?1 AND organization_id IS ?2
+                  ORDER BY received_at, request_id",
+            )
+            .map_err(map_err)?;
+        let rows = statement
+            .query_map(params![operation_id, organization_id], |row| row.get(0))
+            .map_err(map_err)?
+            .collect::<Result<Vec<String>, _>>()
+            .map_err(map_err)?;
+        Ok(rows)
+    }
+
+    /// One request's introspection verdict, when it asked the socket.
+    pub fn introspection_verdict(
+        &self,
+        organization_id: Option<&str>,
+        request_id: &str,
+    ) -> Result<Option<IntrospectionVerdictRow>, StoreError> {
+        require_uuid("request", request_id)?;
+        if let Some(organization_id) = organization_id {
+            require_uuid("organization", organization_id)?;
+        }
+        self.conn
+            .query_row(
+                "SELECT request_id, organization_id, verdict, answered_ms
+                   FROM hv_inference_introspection_verdicts
+                  WHERE request_id = ?1 AND organization_id IS ?2",
+                params![request_id, organization_id],
+                |row| {
+                    Ok(IntrospectionVerdictRow {
+                        request_id: row.get(0)?,
+                        organization_id: row.get(1)?,
+                        verdict: row.get(2)?,
+                        answered_ms: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(map_err)
+    }
+
     /// The store's introspected catalogue: every `hv_inference_*` table's
     /// columns (`pragma_table_xinfo`), primary key, unique constraints and
     /// other indexes (`pragma_index_list`/`pragma_index_info`), and named
@@ -571,6 +676,52 @@ fn sql_value(value: Value<'_>) -> SqlValue {
         Value::Int64(n) => n.map_or(SqlValue::Null, SqlValue::Integer),
         Value::Bool(b) => b.map_or(SqlValue::Null, |b| SqlValue::Integer(i64::from(b))),
     }
+}
+
+/// Insert one row of `columns` into `table`, inside the caller's transaction.
+fn insert_row(
+    conn: &Connection,
+    table: &str,
+    columns: &[(&'static str, Value<'_>)],
+) -> Result<(), StoreError> {
+    let names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
+    let placeholders: Vec<String> = (1..=names.len()).map(|i| format!("?{i}")).collect();
+    let sql = format!(
+        "INSERT INTO {table} ({}) VALUES ({})",
+        names.join(", "),
+        placeholders.join(", ")
+    );
+    let values: Vec<SqlValue> = columns.iter().map(|(_, value)| sql_value(*value)).collect();
+    conn.prepare_cached(&sql)
+        .and_then(|mut statement| statement.execute(params_from_iter(values)))
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// One request record, in [`RequestRow::columns`] order.
+fn read_request(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestRow> {
+    Ok(RequestRow {
+        request_id: row.get(0)?,
+        operation_id: row.get(1)?,
+        received_at_us: row.get(2)?,
+        ingress: row.get(3)?,
+        route: row.get(4)?,
+        refusal: row.get(5)?,
+        principal_kind: row.get(6)?,
+        principal_id: row.get(7)?,
+        organization_id: row.get(8)?,
+        machine_id: row.get(9)?,
+        session_method: row.get(10)?,
+        key_thumbprint: row.get(11)?,
+        actor_kind: row.get(12)?,
+        actor_id: row.get(13)?,
+        role: row.get(14)?,
+        lane: row.get(15)?,
+        attribution: row.get(16)?,
+        settings_revision: row.get(17)?,
+        capacity_cause: row.get(18)?,
+        capacity_scope: row.get(19)?,
+    })
 }
 
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestClassDailyRow> {

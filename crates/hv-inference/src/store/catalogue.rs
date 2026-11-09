@@ -255,8 +255,40 @@ const REQUEST_CLASS_DAILY_COLUMNS: &[ColumnSpec] = &[
     col("last_fact_watermark", Int64, false, 3),
 ];
 
+// This store's 0005: the remote path's request record (DM-HVI-REQUEST) and
+// introspection verdict (DM-HVI-INTROSPECTION), team wave PR 5.
+const REQUEST_COLUMNS: &[ColumnSpec] = &[
+    col("request_id", Uuid, false, 5),
+    col("operation_id", Uuid, true, 5),
+    col("received_at", Timestamp, false, 5),
+    col("ingress", Text, false, 5),
+    col("route", Text, false, 5),
+    col("refusal", Text, true, 5),
+    col("principal_kind", Text, true, 5),
+    col("principal_id", Text, true, 5),
+    col("organization_id", Uuid, true, 5),
+    col("machine_id", Text, true, 5),
+    col("session_method", Text, true, 5),
+    col("key_thumbprint", Text, true, 5),
+    col("actor_kind", Text, true, 5),
+    col("actor_id", Text, true, 5),
+    col("role", Text, true, 5),
+    col("lane", Text, true, 5),
+    col("attribution", Text, true, 5),
+    col("settings_revision", Int64, true, 5),
+    col("capacity_cause", Text, true, 5),
+    col("capacity_scope", Text, true, 5),
+];
+
+const INTROSPECTION_VERDICT_COLUMNS: &[ColumnSpec] = &[
+    col("request_id", Uuid, false, 5),
+    col("organization_id", Uuid, true, 5),
+    col("verdict", Text, false, 5),
+    col("answered_ms", Int64, false, 5),
+];
+
 /// Every table of the store at [`super::WRITER_SCHEMA`].
-pub const TABLES: [TableSpec; 4] = [
+pub const TABLES: [TableSpec; 6] = [
     TableSpec {
         name: "schema_migrations",
         since: 1,
@@ -354,6 +386,47 @@ pub const TABLES: [TableSpec; 4] = [
         uniques: &[],
         indexes: &[],
         checks: &[("fact_seq_cursors_next_seq_check", 4)],
+    },
+    TableSpec {
+        name: "requests",
+        since: 5,
+        columns: REQUEST_COLUMNS,
+        primary_key: Some(("requests_pkey", &["request_id"])),
+        uniques: &[],
+        indexes: &[
+            ("requests_operation_ix", &["operation_id"]),
+            (
+                "requests_organization_received_ix",
+                &["organization_id", "received_at"],
+            ),
+        ],
+        checks: &[
+            ("requests_ingress_check", 5),
+            ("requests_route_check", 5),
+            ("requests_principal_kind_check", 5),
+            ("requests_session_method_check", 5),
+            ("requests_key_thumbprint_check", 5),
+            ("requests_actor_kind_check", 5),
+            ("requests_role_check", 5),
+            ("requests_capacity_cause_check", 5),
+            ("requests_capacity_scope_check", 5),
+            ("requests_refusal_check", 5),
+            ("requests_actor_check", 5),
+            ("requests_capacity_pair_check", 5),
+            ("requests_remote_stamp_check", 5),
+        ],
+    },
+    TableSpec {
+        name: "introspection_verdicts",
+        since: 5,
+        columns: INTROSPECTION_VERDICT_COLUMNS,
+        primary_key: Some(("introspection_verdicts_pkey", &["request_id"])),
+        uniques: &[],
+        indexes: &[],
+        checks: &[
+            ("introspection_verdicts_verdict_check", 5),
+            ("introspection_verdicts_answered_ms_check", 5),
+        ],
     },
 ];
 
@@ -594,6 +667,22 @@ mod tests {
                 four.tables["fact_seq_cursors"].primary_key,
                 vec!["organization_id".to_owned()]
             );
+            assert!(!four.tables.contains_key("requests"));
+            let five = expected(dialect, 5);
+            assert_eq!(five.tables.len(), 6);
+            assert_eq!(five.tables["requests"].columns.len(), 20);
+            assert_eq!(five.tables["requests"].checks.len(), 13);
+            assert_eq!(
+                five.tables["requests"].primary_key,
+                vec!["request_id".to_owned()]
+            );
+            assert_eq!(
+                five.tables["requests"].indexes["requests_operation_ix"],
+                vec!["operation_id".to_owned()]
+            );
+            assert_eq!(five.tables["introspection_verdicts"].columns.len(), 4);
+            assert_eq!(five.tables["introspection_verdicts"].checks.len(), 2);
+            assert_eq!(five.tables["usage_facts"].columns.len(), 68);
         }
         assert_eq!(
             expected(Dialect::Postgres, crate::store::WRITER_SCHEMA)
@@ -618,6 +707,10 @@ mod tests {
             Some(vec!["organization_id".to_owned(), "fact_seq".to_owned()])
         );
         assert_eq!(key_columns("usage_facts", "facts_session_ix"), None);
+        assert_eq!(
+            key_columns("requests", "requests_pkey"),
+            Some(vec!["request_id".to_owned()])
+        );
     }
 
     #[test]
