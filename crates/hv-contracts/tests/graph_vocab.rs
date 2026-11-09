@@ -1,0 +1,402 @@
+//! The closed GraphLake vocabulary (`hv-contracts::graph::vocab`, L23,
+//! HV-47): every fact kind has exactly one complete row in `FACT_KINDS`,
+//! every spelling is closed and lower-case dotted, unknown kinds are
+//! refused, and every edge rule's endpoints are valid node kinds.
+
+mod graph_fixtures;
+
+use std::collections::BTreeSet;
+
+use graph_fixtures::family_of;
+use hv_contracts::graph::vocab::*;
+use hv_contracts::model::WireEnum;
+
+fn wires<E: WireEnum>() -> Vec<&'static str> {
+    E::ALL.iter().map(|variant| variant.wire()).collect()
+}
+
+fn assert_unique<E: WireEnum>(what: &str) {
+    let all = wires::<E>();
+    let unique: BTreeSet<_> = all.iter().collect();
+    assert_eq!(unique.len(), all.len(), "{what} spellings are unique");
+}
+
+#[test]
+fn the_table_lists_every_kind_once_in_enum_order() {
+    assert_eq!(FACT_KINDS.len(), FactKind::ALL.len());
+    for (index, kind) in FactKind::ALL.iter().copied().enumerate() {
+        assert_eq!(FACT_KINDS[index].kind, kind, "row {index} is {kind}");
+        assert_eq!(kind.row().kind, kind);
+    }
+}
+
+#[test]
+fn every_spelling_is_closed_and_lower_case() {
+    assert_unique::<FactKind>("fact kind");
+    assert_unique::<RecordFamily>("record family");
+    assert_unique::<NodeKind>("node kind");
+    assert_unique::<EdgeKind>("edge kind");
+    assert_unique::<RequiredId>("required id");
+    assert_unique::<PayloadShape>("payload shape");
+    let segment =
+        |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+    for kind in FactKind::ALL.iter().copied() {
+        let wire = kind.wire();
+        let segments: Vec<&str> = wire.split('.').collect();
+        assert!(
+            (2..=3).contains(&segments.len()) && segments.iter().copied().all(segment),
+            "{wire} is <domain>.<record>.<transition> in lower case"
+        );
+        assert_eq!(FactKind::parse(wire), Ok(kind));
+        let json = serde_json::to_string(&kind).expect("serialize");
+        assert_eq!(json, format!("\"{wire}\""));
+        assert_eq!(
+            serde_json::from_str::<FactKind>(&json).expect("decode"),
+            kind
+        );
+    }
+    for family in RecordFamily::ALL.iter().copied() {
+        assert!(family.wire().split('.').all(segment), "{family}");
+    }
+}
+
+#[test]
+fn unknown_kinds_are_refused() {
+    for text in [
+        "work.commission.created",
+        "Work.Commission.Admitted",
+        "work.commission",
+        "work.commission.admitted ",
+        "",
+        "graph.anything",
+    ] {
+        assert_eq!(
+            FactKind::parse(text),
+            Err(VocabError::UnknownKind(text.to_owned())),
+            "{text:?}"
+        );
+        let json = serde_json::to_string(text).expect("serialize");
+        assert!(serde_json::from_str::<FactKind>(&json).is_err(), "{text:?}");
+    }
+    // The extension hook: a namespaced kind is refused until a namespace is
+    // registered.
+    assert_eq!(
+        FactKind::parse("x.acme.widget.built"),
+        Err(VocabError::ExtensionNotRegistered(
+            "x.acme.widget.built".to_owned()
+        ))
+    );
+    assert!(serde_json::from_str::<FactKind>("\"x.acme.widget.built\"").is_err());
+    assert_eq!(EXTENSION_PREFIX, "x.");
+    assert!(
+        FactKind::ALL
+            .iter()
+            .all(|kind| !kind.wire().starts_with(EXTENSION_PREFIX))
+    );
+}
+
+#[test]
+fn every_row_is_complete() {
+    for row in FACT_KINDS {
+        let kind = row.kind;
+        assert_eq!(row.node, row.family.node(), "{kind}: node is the family's");
+        assert_eq!(row.authority(), row.family.authority(), "{kind}");
+        let authority = match row.owner {
+            OwnerLane::Service | OwnerLane::ThrottlePlatform => Authority::Service,
+            OwnerLane::ThrottleRuntime => Authority::Throttle,
+            OwnerLane::Rocket => Authority::Rocket,
+            OwnerLane::Reactor => Authority::Reactor,
+            OwnerLane::Lanes => Authority::Lanes,
+            OwnerLane::GraphLake => Authority::Graph,
+        };
+        assert_eq!(row.authority(), authority, "{kind}: the owner's store");
+        let required: BTreeSet<_> = row.required.iter().collect();
+        assert_eq!(required.len(), row.required.len(), "{kind}: no repeats");
+        if row.node.is_none() {
+            assert!(!row.edges.is_empty(), "{kind}: a relationship has edges");
+            assert!(
+                row.edges.iter().all(|rule| rule.from != Endpoint::Subject),
+                "{kind}: a relationship record is no node"
+            );
+        }
+        if row.effect == FactEffect::Retire {
+            assert_eq!(
+                row.sequence,
+                SequenceRule::Revision,
+                "{kind}: only a revisioned record retires"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_edge_rule_has_valid_endpoints() {
+    for row in FACT_KINDS {
+        let kind = row.kind;
+        for rule in row.edges {
+            let (from, to) = rule.edge.endpoints();
+            match rule.from {
+                Endpoint::Subject => assert_eq!(row.node, Some(from), "{kind} {}", rule.edge),
+                Endpoint::Id(id) => {
+                    assert_eq!(id.node(), Some(from), "{kind} {}", rule.edge);
+                    if rule.required {
+                        assert!(row.required.contains(&id), "{kind}: {id} is required");
+                    }
+                }
+                Endpoint::Ref => panic!("{kind} {}: only a target comes from a ref", rule.edge),
+            }
+            match rule.to {
+                Endpoint::Subject => panic!("{kind} {}: the subject is a source", rule.edge),
+                Endpoint::Id(id) => {
+                    assert_eq!(id.node(), Some(to), "{kind} {}", rule.edge);
+                    if rule.required {
+                        assert!(row.required.contains(&id), "{kind}: {id} is required");
+                    }
+                }
+                Endpoint::Ref => {
+                    // A ref's target family must exist for the edge's target.
+                    assert_eq!(family_of(to).node(), Some(to));
+                }
+            }
+        }
+        let edges: BTreeSet<_> = row.edges.iter().map(|rule| rule.edge).collect();
+        assert_eq!(edges.len(), row.edges.len(), "{kind}: one rule per edge");
+    }
+}
+
+#[test]
+fn every_node_edge_shape_and_home_is_used() {
+    let nodes: BTreeSet<_> = RecordFamily::ALL
+        .iter()
+        .filter_map(|family| family.node())
+        .collect();
+    for node in NodeKind::ALL {
+        assert!(nodes.contains(node), "node {node} has a family");
+    }
+    let edges: BTreeSet<_> = FACT_KINDS
+        .iter()
+        .flat_map(|row| row.edges.iter().map(|rule| rule.edge))
+        .collect();
+    for edge in EdgeKind::ALL {
+        assert!(edges.contains(edge), "edge {edge} is in a row");
+    }
+    let shapes: BTreeSet<_> = FACT_KINDS.iter().map(|row| row.payload).collect();
+    for shape in PayloadShape::ALL {
+        assert!(shapes.contains(shape), "payload {shape} is in a row");
+    }
+    let typed: Vec<_> = RequiredId::ALL
+        .iter()
+        .copied()
+        .filter(|id| !id.is_pending_home())
+        .collect();
+    assert_eq!(
+        typed,
+        [
+            RequiredId::OperationId,
+            RequiredId::RunAttempt,
+            RequiredId::Attempt,
+            RequiredId::Principal,
+            RequiredId::Session,
+            RequiredId::CatalogRevision,
+            RequiredId::Job,
+        ]
+    );
+    for id in RequiredId::ALL {
+        if *id != RequiredId::CatalogRevision {
+            assert!(id.node().is_some(), "{id} names a node");
+        }
+    }
+}
+
+#[test]
+fn proposed_names_are_reactor_and_throttle_platform_ones() {
+    for row in FACT_KINDS {
+        let proposed = row.owner == OwnerLane::Reactor
+            || row.class == FactClass::ProjectionMaintenance
+            || (row.owner == OwnerLane::ThrottlePlatform
+                && row.kind != FactKind::MembershipRemoved);
+        let expected = if proposed {
+            KindStatus::Proposed
+        } else {
+            KindStatus::Agreed
+        };
+        assert_eq!(row.status, expected, "{}", row.kind);
+    }
+}
+
+#[test]
+fn each_owner_has_its_agreed_kinds() {
+    let of = |owner: OwnerLane| -> Vec<&'static str> {
+        FACT_KINDS
+            .iter()
+            .filter(|row| row.owner == owner)
+            .map(|row| row.kind.wire())
+            .collect()
+    };
+    assert_eq!(
+        of(OwnerLane::Service),
+        [
+            "work.commission.admitted",
+            "work.commission.revised",
+            "work.run_attempt.started",
+            "work.run_attempt.ended",
+            "work.attempt.submitted",
+            "work.attempt.taken",
+            "work.attempt.settled",
+            "work.inference.recorded",
+            "work.job.admitted",
+            "work.candidate.proposed",
+            "work.verdict.recorded",
+            "work.disposition.recorded",
+            "principal.created",
+            "principal.updated",
+            "grant.issued",
+            "grant.revoked",
+            "membership.added",
+            "work.graph_maintenance.admitted",
+            "work.graph_maintenance.ended",
+        ]
+    );
+    assert_eq!(
+        of(OwnerLane::GraphLake),
+        [
+            "graph.projection.published",
+            "graph.seal.recorded",
+            "graph.rebuild.started",
+            "graph.rebuild.completed",
+        ]
+    );
+    assert_eq!(
+        of(OwnerLane::ThrottlePlatform),
+        [
+            "membership.removed",
+            "device.connection.opened",
+            "device.connection.closed",
+            "device.session_binding.bound",
+            "device.session_binding.unbound",
+            "invitation.revoked",
+        ]
+    );
+    assert_eq!(
+        of(OwnerLane::ThrottleRuntime),
+        [
+            "inference.call.recorded",
+            "inference.attempt.recorded",
+            "inference.usage.recorded",
+            "inference.cache.recorded",
+            "money.hold.placed",
+            "money.hold.settled",
+            "money.hold.released",
+        ]
+    );
+    assert_eq!(
+        of(OwnerLane::Rocket),
+        [
+            "rocket.turn.opened",
+            "rocket.turn.closed",
+            "rocket.reasoning.referenced",
+            "rocket.context.snapshot_sealed",
+            "rocket.context.injected",
+            "rocket.profile.selected",
+            "rocket.replay.reported",
+        ]
+    );
+    assert_eq!(
+        of(OwnerLane::Lanes).len(),
+        14,
+        "attention plus six lifecycles"
+    );
+    for record in [
+        "attention",
+        "workspace",
+        "lane",
+        "lane_in_workspace",
+        "lane_hosted_by",
+        "lane_runs_session",
+        "lane_job",
+    ] {
+        for transition in ["opened", "closed"] {
+            let wire = format!("lanes.{record}.{transition}");
+            assert!(FactKind::parse(&wire).is_ok(), "{wire}");
+        }
+    }
+    assert_eq!(
+        of(OwnerLane::Reactor),
+        [
+            "build.job.admitted",
+            "build.job.ended",
+            "build.artefact.produced",
+            "eval.run.recorded",
+            "eval.verdict.recorded",
+            "resource.generation.observed",
+        ]
+    );
+    // Throttle has no pending kind: pending is read from the cost basis.
+    assert!(
+        FactKind::ALL
+            .iter()
+            .all(|kind| !kind.wire().contains("pending"))
+    );
+}
+
+#[test]
+fn every_kind_has_a_class_and_maintenance_never_triggers() {
+    assert_eq!(
+        FactClass::ALL
+            .iter()
+            .map(|class| class.wire())
+            .collect::<Vec<_>>(),
+        ["domain", "projection_maintenance"]
+    );
+    let maintenance: Vec<&str> = FACT_KINDS
+        .iter()
+        .filter(|row| row.class == FactClass::ProjectionMaintenance)
+        .map(|row| row.kind.wire())
+        .collect();
+    assert_eq!(
+        maintenance,
+        [
+            "graph.projection.published",
+            "graph.seal.recorded",
+            "graph.rebuild.started",
+            "graph.rebuild.completed",
+            "work.graph_maintenance.admitted",
+            "work.graph_maintenance.ended",
+        ]
+    );
+    for kind in FactKind::ALL.iter().copied() {
+        assert_eq!(kind.class(), kind.row().class, "{kind}");
+        assert_eq!(
+            triggers_projection(kind),
+            kind.class() == FactClass::Domain,
+            "{kind}"
+        );
+        if kind.class() == FactClass::ProjectionMaintenance {
+            assert!(!triggers_projection(kind), "{kind} never triggers");
+        }
+    }
+    // Everything a projection or maintenance run emits is maintenance, so
+    // the trigger chain is finite.
+    for row in FACT_KINDS {
+        let emitted_by_maintenance = row.owner == OwnerLane::GraphLake
+            || row.family == RecordFamily::WorkGraphMaintenance
+            || row.authority() == Authority::Graph;
+        if emitted_by_maintenance {
+            assert_eq!(row.class, FactClass::ProjectionMaintenance, "{}", row.kind);
+            assert!(!triggers_projection(row.kind), "{}", row.kind);
+        }
+    }
+    // Ordinary evaluation evidence stays domain evidence, even though an
+    // evaluation also runs as Work.
+    for kind in [
+        FactKind::EvalRunRecorded,
+        FactKind::EvalVerdictRecorded,
+        FactKind::WorkVerdictRecorded,
+        FactKind::WorkDispositionRecorded,
+        FactKind::BuildJobEnded,
+        FactKind::WorkJobAdmitted,
+    ] {
+        assert_eq!(kind.class(), FactClass::Domain, "{kind}");
+        assert!(triggers_projection(kind), "{kind}");
+    }
+}

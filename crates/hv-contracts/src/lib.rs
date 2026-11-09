@@ -73,6 +73,11 @@
 //!   schemas, native descriptors, request footprint, resolved effect,
 //!   secret references and typed results (PRD RKT-TL-1), feature-free so
 //!   the node executor and `hv-policy` read them without the body protocol;
+//! * [`graph`], the GraphLake contracts (L23, HV-47): the closed graph
+//!   vocabulary and its kind table, the `GraphFact` envelope every owner
+//!   outbox carries, the `FactFeed` port, the `ProjectionSeal`, and the
+//!   derived-read envelope with the v1 products `graph.explain_work`,
+//!   `graph.explain_cost` and `graph.context_refs`;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
@@ -89,6 +94,7 @@ pub mod command;
 pub mod contribution;
 pub mod conversation;
 pub mod eval;
+pub mod graph;
 pub mod ident;
 pub mod identity;
 pub mod installation;

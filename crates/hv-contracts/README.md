@@ -10,7 +10,7 @@ refusal codes and document (`refusal`), the admitted-attempt carrier header
 and its pure join (`run_receipt`), the
 installation contracts, the machine folder's location rule and the version
 report every root prints (`installation`, `installation::home`,
-`installation::version`), bounded wire
+`installation::version`), the GraphLake contracts (`graph`), bounded wire
 values (`ident`), model references and contract enums (`model`), the
 evaluation contracts for one candidate (`eval`: `EvalCase`, `EvalRun` and
 `Verdict`, with pure checks that refuse a mismatched source revision, a
@@ -215,3 +215,44 @@ and fails on any difference. To regenerate, run
 `HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR/schema HV_CONFORMANCE_BLESS=1 HV_CONFORMANCE_OUT=$BUILD_ARTIFACT_DIR/conformance cargo test -p hv-contracts --test run_receipt_export`
 through buildctl, then copy the fetched `run-receipt/` files into place and
 commit them.
+
+## The graph contracts
+
+`graph` holds the GraphLake contracts of L23 and HV-47 (SPEC-GL,
+`docs/architecture/graphlake.md`): types and pure checks only, with no
+engine client, transport or async runtime.
+
+- `graph::vocab` is the closed vocabulary. `FactKind` names every agreed
+  kind as `<domain>.<record>.<transition>` (for example
+  `work.commission.admitted`), plus Reactor's and throttle-platform's
+  proposed ones, and refuses any other spelling. `FACT_KINDS` gives each
+  kind its owner lane, record family and authority, revision or occurrence
+  rule, required identities, node and edge upserts (endpoints as data) and
+  payload shape. Extension namespaces are reserved under `x.` and none is
+  registered. Each kind has a `FactClass`, domain or projection
+  maintenance, and `triggers_projection` is the finite trigger rule (lock
+  A11, L24): maintenance facts (publications, seals, rebuilds and
+  graph-maintenance Work) are kept but never schedule a projection.
+- `graph::fact` is the `GraphFact` envelope. `fact_id` is the SHA-256 of a
+  six-line canonical identity (kind, authority, family, owner id, revision or
+  occurrence). `GraphFact::check` refuses a malformed fact, and
+  `GraphFact::validate` quarantines one that misses a required identity or
+  contradicts its row, naming what is missing. Identities without an
+  hv-contracts type yet travel as a `PendingId` under their AR-3 home.
+- `graph::feed` is the `FactFeed` port: the outbox tail by cursor, with a
+  resync that names the owner's retained floor, and a snapshot the owner
+  generates from its records at one read point, which the tail resumes
+  after.
+- `graph::seal` is the `ProjectionSeal`: the watermark vector
+  (`snapshot_complete` apart from `tail_through`), content versions,
+  revisions, read basis and digest.
+- `graph::read` and `graph::products` are the derived-read envelope (5 s,
+  1,000 rows and 1 MiB per page by default and at most) and the v1
+  products `graph.explain_work`, `graph.explain_cost` and
+  `graph.context_refs`, whose rows carry pointers and coverage, never
+  content.
+
+`tests/graph_vocab.rs`, `tests/graph_fact.rs`, `tests/graph_feed_seal.rs`
+and `tests/graph_read.rs` hold the table completeness checks, the
+`fact_id` test vectors and the pinned wire form, the quarantine cases for
+every required identity of every kind, and the bound refusals.

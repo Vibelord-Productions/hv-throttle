@@ -1,0 +1,1138 @@
+//! The `GraphFact` envelope: one owner fact as its store's outbox carries it
+//! (SPEC-GL "Typed fact contract"; the peer agreements of L23).
+//!
+//! A [`GraphFact`] is the typed contents of an outbox fact's body
+//! ([`OutboxFact::body`], `crate::ports::store`): the canonical bytes
+//! [`encode`] gives, written by the owner in the same unit as the record it
+//! describes, whose `fact_id` is the outbox fact's `fact_id`. It names its
+//! vocabulary revision and closed [`FactKind`], its subject's identity tuple
+//! (authority, family, owner-issued id), the subject's revision or the
+//! observation's occurrence, typed refs with their edge kinds, the AR-3
+//! identities, the owner's commit time, its access domain and a typed
+//! payload of metadata, digests and extents. A payload never carries
+//! content: no source text, no prompt, no tool output and no reasoning
+//! bytes. Money is [`MicroDollars`], never a float.
+//!
+//! **Body and position.** The outbox assigns a fact's cursor when the unit
+//! commits, after the owner wrote the body, and the projector reads it
+//! later; neither the cursor nor the read time can be inside the body. An
+//! [`ObservedFact`] joins the two: the body, its [`FactSource`] (the
+//! [`StoreIdentity`] of the page it was read from and its [`OutboxCursor`])
+//! and the time it was read. [`ObservedFact::from_outbox`] builds one from an
+//! [`OutboxFact`], refusing a body that is not canonical or whose `fact_id`
+//! is not the outbox fact's.
+//!
+//! **Identity.** `fact_id` is `sha256:` and the hex SHA-256 of the canonical
+//! identity encoding ([`canonical_identity`]): a version line and one line
+//! each for the kind, the subject's authority, family and id, and the
+//! revision or occurrence. Every member is a token or a decimal, and a token
+//! holds no line break, so the encoding is unambiguous. A redelivered fact
+//! has the same id; two occurrences have two.
+//!
+//! **Two checks.** [`GraphFact::check`] refuses a fact that is malformed
+//! whatever the vocabulary says: another vocabulary revision, a `fact_id`
+//! that is not its identity's digest, an id outside its bound, a pending id
+//! with a typed home or named twice. [`decode`] runs it. [`GraphFact::validate`]
+//! then judges the fact against its kind's row of
+//! [`crate::graph::vocab::FACT_KINDS`]. A fact missing a required identity,
+//! or one whose subject, sequence, payload or refs contradict its row, is
+//! quarantined as a coverage gap ([`Validation::Quarantine`]), never guessed
+//! and never silently skipped.
+//!
+//! **AR-3 homes.** The identities with an hv-contracts type travel typed in
+//! [`FactIds`]: [`OperationId`], [`RunAttemptId`], [`AttemptId`],
+//! [`PrincipalRef`], [`NativeSessionId`], [`CatalogRevision`] and
+//! [`JobId`]. The others
+//! have no hv-contracts home yet. This module does not invent one: each
+//! travels as a [`PendingId`] tagged with its [`RequiredId`] home and holding
+//! the owner's own spelling of the id as a bounded token. When an owner
+//! lands the type, its home moves from `pending` to a typed field in a new
+//! vocabulary revision.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+
+use crate::build::job::JobId;
+use crate::eval::{Outcome, RejectCategory};
+use crate::graph::vocab::{
+    Authority, EdgeKind, Endpoint, FactKind, GRAPH_VOCAB_REVISION, PayloadShape, RecordFamily,
+    RequiredId, SequenceRule,
+};
+use crate::ident::{BoundError, BoundedVec, Digest, Generation, Id, Name, OperationId, Revision};
+use crate::identity::{GrantSubject, PrincipalRef};
+use crate::model::{RequestClass, wire_enum};
+use crate::money::MicroDollars;
+use crate::ports::checkout::GitObjectId;
+use crate::ports::identity::NativeSessionId;
+use crate::ports::inference::{CatalogRevision, Usage};
+use crate::ports::store::{FACT_MAX_BYTES_DEFAULT, OutboxCursor, OutboxFact, StoreIdentity};
+use crate::ports::work::{AttemptId, RunAttemptId};
+use crate::run_receipt::{AttemptState, JobPurpose, JobState};
+
+/// The most refs one fact carries.
+pub const FACT_REFS_MAX: usize = 16;
+/// The most pending ids one fact carries: at most one per pending home.
+pub const PENDING_IDS_MAX: usize = 16;
+/// The most bytes an encoded fact may take: the store's default outbox fact
+/// bound, `store.outbox.fact_max_bytes`. [`decode`] refuses more before
+/// parsing.
+pub const GRAPH_FACT_MAX_BYTES: usize = FACT_MAX_BYTES_DEFAULT;
+/// The version line of the canonical identity encoding.
+pub const FACT_ID_ENCODING: &str = "hv.graph.fact-id/1";
+
+/// A subject's identity tuple (SPEC-GL GL-03): the authority namespace, the
+/// record family and the owner-issued id. A display name, alias, path or
+/// title is never a subject id.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Subject {
+    /// The authority namespace; it must be the family's
+    /// ([`RecordFamily::authority`]).
+    pub authority: Authority,
+    /// The record family.
+    pub family: RecordFamily,
+    /// The owner-issued id, as the owner spells it.
+    pub id: Id,
+}
+
+impl Subject {
+    /// A subject of `family` under the family's own authority.
+    pub fn new(family: RecordFamily, id: &str) -> Result<Self, BoundError> {
+        Ok(Self {
+            authority: family.authority(),
+            family,
+            id: Id::new(id)?,
+        })
+    }
+}
+
+/// Which version of the subject, or which occurrence, a fact is
+/// ([`SequenceRule`]). The wire form is `{"revision": n}` or
+/// `{"occurrence": n}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Sequence {
+    /// The owner's committed revision of a mutable record.
+    Revision(Revision),
+    /// The owner's occurrence number of an observation (for a turn, the
+    /// engine's turn sequence; for a usage fact, its `fact_seq`).
+    Occurrence(u64),
+}
+
+impl Sequence {
+    /// The rule this sequence follows.
+    pub fn rule(self) -> SequenceRule {
+        match self {
+            Sequence::Revision(_) => SequenceRule::Revision,
+            Sequence::Occurrence(_) => SequenceRule::Occurrence,
+        }
+    }
+}
+
+/// One typed ref: an edge from the fact's subject to another subject.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactRef {
+    /// The edge kind; the kind's row must list it with a ref target.
+    pub edge: EdgeKind,
+    /// The target subject; its family's node must be the edge's target
+    /// node.
+    pub target: Subject,
+}
+
+/// An identity with no hv-contracts type yet, carried under its AR-3 home
+/// ("AR-3 home pending"). `id` is the owner's own spelling; this contract
+/// defines no codec for it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingId {
+    /// The home: a [`RequiredId`] whose [`RequiredId::is_pending_home`] is
+    /// true.
+    pub home: RequiredId,
+    /// The owner's id.
+    pub id: Id,
+}
+
+/// The AR-3 identities a fact carries. Every member is present on the wire;
+/// an absent identity is `null`, and a pending id is listed once.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactIds {
+    /// The logical operation.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub operation_id: Option<OperationId>,
+    /// The run attempt: Work's run and the attempt's number within it.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub run_attempt: Option<RunAttemptId>,
+    /// The tool attempt, as Work names it; bounded as an [`Id`] by
+    /// [`GraphFact::check`].
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub attempt: Option<AttemptId>,
+    /// The principal acting, deciding or owning.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub principal: Option<PrincipalRef>,
+    /// The Rocket! session.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub session: Option<NativeSessionId>,
+    /// The model catalogue revision a call was validated against.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub catalog_revision: Option<CatalogRevision>,
+    /// The build job, as Reactor names it.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub job: Option<JobId>,
+    /// The identities whose AR-3 home is pending.
+    pub pending: BoundedVec<PendingId, PENDING_IDS_MAX>,
+}
+
+impl FactIds {
+    /// Whether the identity `id` is present.
+    pub fn has(&self, id: RequiredId) -> bool {
+        match id {
+            RequiredId::OperationId => self.operation_id.is_some(),
+            RequiredId::RunAttempt => self.run_attempt.is_some(),
+            RequiredId::Attempt => self.attempt.is_some(),
+            RequiredId::Principal => self.principal.is_some(),
+            RequiredId::Session => self.session.is_some(),
+            RequiredId::CatalogRevision => self.catalog_revision.is_some(),
+            RequiredId::Job => self.job.is_some(),
+            home => self.pending(home).is_some(),
+        }
+    }
+
+    /// The pending id under `home`, if present.
+    pub fn pending(&self, home: RequiredId) -> Option<&Id> {
+        self.pending
+            .iter()
+            .find(|pending| pending.home == home)
+            .map(|pending| &pending.id)
+    }
+}
+
+wire_enum! {
+    /// The scope of an access domain.
+    pub enum DomainScope {
+        /// One person's evidence domain: a Just me installation.
+        Personal = "personal",
+        /// One team deployment.
+        Team = "team",
+    }
+}
+
+/// The access domain a fact belongs to (SPEC-GL GL-04, L23 Q8): the
+/// boundary a provider's whole query-visible content shares. The facade
+/// authorizes whole domains, never rows.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessDomain {
+    /// Personal or team.
+    pub scope: DomainScope,
+    /// The installation or team deployment id.
+    pub id: Id,
+}
+
+/// Where a fact was read: the store, its incarnation and owner epoch (the
+/// page's [`StoreIdentity`]) and the fact's opaque [`OutboxCursor`].
+/// Coverage is stated as "every fact up to this cursor of this store
+/// incarnation". Compare cursors for equality only; their order is the
+/// owner's, never a number's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactSource {
+    /// The store, its incarnation and owner epoch.
+    pub store: StoreIdentity,
+    /// The fact's cursor in that incarnation.
+    pub cursor: OutboxCursor,
+}
+
+/// A cost basis: known, pending or unknown. An unknown or pending cost has
+/// no amount, and nothing reads it as zero. A known amount of zero is a
+/// measured zero. The wire form is `{"basis": "known", "amount": n}`,
+/// `{"basis": "pending"}` or `{"basis": "unknown"}`; a pending or unknown
+/// basis with an `amount`, or a known one without, is refused on decode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "basis", rename_all = "snake_case")]
+pub enum CostBasis {
+    /// The owner states the amount.
+    Known {
+        /// The amount.
+        amount: MicroDollars,
+    },
+    /// The authoritative source says the amount has not arrived yet.
+    Pending,
+    /// The amount is not known.
+    Unknown,
+}
+
+/// The wire word of a [`CostBasis`].
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CostBasisWord {
+    Known,
+    Pending,
+    Unknown,
+}
+
+/// The wire form of a [`CostBasis`], checked into one on decode: serde's
+/// tagged unit variants ignore extra members, so an `amount` beside
+/// `pending` or `unknown` is refused here instead.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CostBasisWire {
+    basis: CostBasisWord,
+    #[serde(default)]
+    amount: Option<MicroDollars>,
+}
+
+impl<'de> Deserialize<'de> for CostBasis {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = CostBasisWire::deserialize(deserializer)?;
+        CostBasis::try_from(wire).map_err(serde::de::Error::custom)
+    }
+}
+
+impl TryFrom<CostBasisWire> for CostBasis {
+    type Error = &'static str;
+
+    fn try_from(wire: CostBasisWire) -> Result<Self, &'static str> {
+        match (wire.basis, wire.amount) {
+            (CostBasisWord::Known, Some(amount)) => Ok(CostBasis::Known { amount }),
+            (CostBasisWord::Pending, None) => Ok(CostBasis::Pending),
+            (CostBasisWord::Unknown, None) => Ok(CostBasis::Unknown),
+            (CostBasisWord::Known, None) => Err("a known cost basis needs an amount"),
+            (_, Some(_)) => Err("only a known cost basis has an amount"),
+        }
+    }
+}
+
+wire_enum! {
+    /// What a prompt-cache observation saw.
+    pub enum CacheOutcome {
+        /// The cache served a prefix.
+        Hit = "hit",
+        /// The cache served nothing.
+        Miss = "miss",
+        /// The call wrote a cache entry.
+        Write = "write",
+        /// The call did not use the cache.
+        Bypass = "bypass",
+        /// Throttle cannot say.
+        Unknown = "unknown",
+    }
+}
+
+wire_enum! {
+    /// The receiver's decision, as the disposition fact carries it. The
+    /// full record is [`crate::eval::Disposition`] in the service's custody;
+    /// the fact carries the decision and its category, not the receiver's
+    /// note.
+    pub enum DispositionDecision {
+        /// Accepted.
+        Accepted = "accepted",
+        /// Rejected.
+        Rejected = "rejected",
+    }
+}
+
+/// A commission's metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommissionPayload {
+    /// The Work task, as Work names it.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub task: Option<Id>,
+    /// The digest of the sealed TaskSpec revision.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub spec_digest: Option<Digest>,
+    /// The source revision the commission starts from.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub base: Option<GitObjectId>,
+}
+
+/// A run attempt's state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunAttemptPayload {
+    /// The attempt's number within the run, from 1.
+    pub number: u32,
+    /// Where the attempt is.
+    pub state: AttemptState,
+}
+
+/// A tool attempt's state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkAttemptPayload {
+    /// Where the attempt is.
+    pub state: AttemptState,
+    /// The tool, when the attempt is a tool call.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub tool: Option<Name>,
+    /// The canonical digest of the call's arguments.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub arguments_digest: Option<Digest>,
+}
+
+/// Work's admission of a job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkJobPayload {
+    /// What the job was admitted for.
+    pub purpose: JobPurpose,
+}
+
+/// A proposed candidate.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CandidatePayload {
+    /// The candidate digest.
+    pub candidate: GitObjectId,
+    /// The base it was built on, when known.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub base: Option<GitObjectId>,
+}
+
+/// A verdict's metadata ([`crate::eval::Verdict`] without its evidence
+/// record, which stays in the owner's custody).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerdictPayload {
+    /// The evaluation case.
+    pub case: Id,
+    /// The technical result.
+    pub outcome: Outcome,
+    /// The candidate digest the verdict binds.
+    pub candidate: GitObjectId,
+    /// The base revision the verdict binds.
+    pub base: GitObjectId,
+}
+
+/// A disposition's metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DispositionPayload {
+    /// Accepted or rejected.
+    pub decision: DispositionDecision,
+    /// The candidate digest decided on.
+    pub candidate: GitObjectId,
+    /// The rejection's category; `null` exactly when accepted.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub category: Option<RejectCategory>,
+}
+
+/// A grant's metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantPayload {
+    /// Who the grant is for.
+    pub subject: GrantSubject,
+    /// What it grants, as the service names the scope.
+    pub scope: Name,
+    /// When it expires, in UTC milliseconds.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub expires_at_unix_ms: Option<u64>,
+}
+
+/// A membership's metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MembershipPayload {
+    /// The member's role, as the service names it.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub role: Option<Name>,
+}
+
+/// A model call's metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InferenceCallPayload {
+    /// The model that served the call.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub model: Option<Name>,
+    /// Why the call was made.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub request_class: Option<RequestClass>,
+    /// The route Throttle used.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub route: Option<Name>,
+}
+
+/// One delivery attempt of a model call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InferenceAttemptPayload {
+    /// The attempt's number within the call, from 1.
+    pub number: u32,
+    /// The provider that served it.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub provider: Option<Name>,
+    /// The attempt's cost basis. There is no pending kind of fact: pending
+    /// is read from this basis.
+    pub cost: CostBasis,
+}
+
+/// A usage fact.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InferenceUsagePayload {
+    /// Throttle's `fact_seq`.
+    pub fact_seq: u64,
+    /// The tokens; a `null` count is unknown, never zero.
+    pub tokens: Usage,
+    /// The usage's cost basis.
+    pub cost: CostBasis,
+}
+
+/// A prompt-cache observation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InferenceCachePayload {
+    /// What the cache did.
+    pub outcome: CacheOutcome,
+    /// The tokens it served, when reported.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub cached_tokens: Option<u64>,
+}
+
+/// A money hold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoneyHoldPayload {
+    /// The amount held.
+    pub held: MicroDollars,
+    /// The amount settled; `null` until the hold settles.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub settled: Option<MicroDollars>,
+}
+
+/// An opaque reasoning reference. The bytes stay in Throttle's custody.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReasoningPayload {
+    /// The block reference.
+    pub block_ref: Id,
+    /// Rocket!'s ReplayDisposition word, as Rocket! spells it. Its closed
+    /// set registers when Rocket! publishes it in hv-contracts.
+    pub disposition: Name,
+    /// The model that produced the block.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub served_model: Option<Name>,
+}
+
+/// A sealed context snapshot manifest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextSnapshotPayload {
+    /// The manifest digest.
+    pub manifest: Digest,
+    /// How many members the manifest lists.
+    pub members: u32,
+    /// The members' total size in bytes.
+    pub bytes: u64,
+}
+
+/// A context injection receipt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextInjectionPayload {
+    /// The injected manifest's digest.
+    pub manifest: Digest,
+    /// The tokens the injection used, when measured.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub tokens: Option<u64>,
+}
+
+/// A profile selection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileSelectionPayload {
+    /// The selected profile revision, when the registry states one.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub profile_revision: Option<Revision>,
+}
+
+/// A replay report's extents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplayReportPayload {
+    /// Reasoning blocks carried into the turn.
+    pub carried: u32,
+    /// Reasoning blocks lowered out of the turn.
+    pub lowered: u32,
+}
+
+/// An attention item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttentionPayload {
+    /// Why the lane needs attention, as Lanes names it.
+    pub reason: Name,
+}
+
+/// A Reactor job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildJobPayload {
+    /// What the job was admitted for, when Work admitted it.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub purpose: Option<JobPurpose>,
+    /// The job's state.
+    pub state: JobState,
+    /// The command's exit status, when it ran.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub exit_code: Option<i64>,
+    /// The commit the job built.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub source_revision: Option<GitObjectId>,
+}
+
+/// A build artefact.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArtefactPayload {
+    /// The artefact's digest.
+    pub digest: Digest,
+    /// Its size in bytes.
+    pub bytes: u64,
+}
+
+/// An evaluation run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvalRunPayload {
+    /// The evaluation case.
+    pub case: Id,
+    /// The candidate digest evaluated.
+    pub candidate: GitObjectId,
+    /// The base revision.
+    pub base: GitObjectId,
+}
+
+/// A resource generation observation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceGenerationPayload {
+    /// The observed generation.
+    pub observed: Generation,
+    /// The desired generation, when the owner states it.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub desired: Option<Generation>,
+}
+
+/// A provider partition publication receipt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationPayload {
+    /// The provider.
+    pub provider: Id,
+    /// The partition.
+    pub partition: Id,
+    /// The digest of the published batch.
+    pub batch: Digest,
+    /// How many facts the batch projected.
+    pub facts: u64,
+}
+
+/// A completeness seal record. The seal itself is a
+/// [`crate::graph::seal::ProjectionSeal`]; the record names it by digest and
+/// declares the access domain it covers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SealRecordPayload {
+    /// The seal's digest.
+    pub seal: Digest,
+    /// The access domain the seal covers.
+    pub domain: AccessDomain,
+    /// How many source store incarnations its watermark vector names.
+    pub sources: u32,
+}
+
+wire_enum! {
+    /// Why a graph rebuild ran.
+    pub enum RebuildCause {
+        /// An owner's tail answered `resync_required`.
+        ResyncRequired = "resync_required",
+        /// The vocabulary or projector revision changed.
+        SchemaRevision = "schema_revision",
+        /// An operator asked for it.
+        Operator = "operator",
+    }
+}
+
+/// A graph rebuild.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RebuildPayload {
+    /// Why it ran.
+    pub cause: RebuildCause,
+}
+
+wire_enum! {
+    /// What a graph-maintenance job does.
+    pub enum MaintenancePurpose {
+        /// A bounded projection run.
+        Projection = "projection",
+        /// A rebuild from owner snapshots.
+        Rebuild = "rebuild",
+        /// A backfill of a new family or provider.
+        Backfill = "backfill",
+    }
+}
+
+/// A graph-maintenance job run as Work.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaintenanceJobPayload {
+    /// What the job does.
+    pub purpose: MaintenancePurpose,
+}
+
+/// A fact's typed payload, tagged by its [`PayloadShape`] in `shape`. The
+/// kind's row names the shape it must carry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "shape", rename_all = "snake_case")]
+pub enum FactPayload {
+    /// No payload.
+    None,
+    /// A commission.
+    Commission(CommissionPayload),
+    /// A run attempt.
+    RunAttempt(RunAttemptPayload),
+    /// A tool attempt.
+    WorkAttempt(WorkAttemptPayload),
+    /// Work's admission of a job.
+    WorkJob(WorkJobPayload),
+    /// A candidate.
+    Candidate(CandidatePayload),
+    /// A verdict.
+    Verdict(VerdictPayload),
+    /// A disposition.
+    Disposition(DispositionPayload),
+    /// A grant.
+    Grant(GrantPayload),
+    /// A membership.
+    Membership(MembershipPayload),
+    /// A model call.
+    InferenceCall(InferenceCallPayload),
+    /// A delivery attempt.
+    InferenceAttempt(InferenceAttemptPayload),
+    /// A usage fact.
+    InferenceUsage(InferenceUsagePayload),
+    /// A cache observation.
+    InferenceCache(InferenceCachePayload),
+    /// A money hold.
+    MoneyHold(MoneyHoldPayload),
+    /// A reasoning reference.
+    Reasoning(ReasoningPayload),
+    /// A context snapshot.
+    ContextSnapshot(ContextSnapshotPayload),
+    /// A context injection.
+    ContextInjection(ContextInjectionPayload),
+    /// A profile selection.
+    ProfileSelection(ProfileSelectionPayload),
+    /// A replay report.
+    ReplayReport(ReplayReportPayload),
+    /// An attention item.
+    Attention(AttentionPayload),
+    /// A Reactor job.
+    BuildJob(BuildJobPayload),
+    /// A build artefact.
+    Artefact(ArtefactPayload),
+    /// An evaluation run.
+    EvalRun(EvalRunPayload),
+    /// A resource generation.
+    ResourceGeneration(ResourceGenerationPayload),
+    /// A provider partition publication.
+    Publication(PublicationPayload),
+    /// A completeness seal record.
+    SealRecord(SealRecordPayload),
+    /// A graph rebuild.
+    Rebuild(RebuildPayload),
+    /// A graph-maintenance job.
+    MaintenanceJob(MaintenanceJobPayload),
+}
+
+impl FactPayload {
+    /// The payload's shape.
+    pub fn shape(&self) -> PayloadShape {
+        match self {
+            FactPayload::None => PayloadShape::None,
+            FactPayload::Commission(_) => PayloadShape::Commission,
+            FactPayload::RunAttempt(_) => PayloadShape::RunAttempt,
+            FactPayload::WorkAttempt(_) => PayloadShape::WorkAttempt,
+            FactPayload::WorkJob(_) => PayloadShape::WorkJob,
+            FactPayload::Candidate(_) => PayloadShape::Candidate,
+            FactPayload::Verdict(_) => PayloadShape::Verdict,
+            FactPayload::Disposition(_) => PayloadShape::Disposition,
+            FactPayload::Grant(_) => PayloadShape::Grant,
+            FactPayload::Membership(_) => PayloadShape::Membership,
+            FactPayload::InferenceCall(_) => PayloadShape::InferenceCall,
+            FactPayload::InferenceAttempt(_) => PayloadShape::InferenceAttempt,
+            FactPayload::InferenceUsage(_) => PayloadShape::InferenceUsage,
+            FactPayload::InferenceCache(_) => PayloadShape::InferenceCache,
+            FactPayload::MoneyHold(_) => PayloadShape::MoneyHold,
+            FactPayload::Reasoning(_) => PayloadShape::Reasoning,
+            FactPayload::ContextSnapshot(_) => PayloadShape::ContextSnapshot,
+            FactPayload::ContextInjection(_) => PayloadShape::ContextInjection,
+            FactPayload::ProfileSelection(_) => PayloadShape::ProfileSelection,
+            FactPayload::ReplayReport(_) => PayloadShape::ReplayReport,
+            FactPayload::Attention(_) => PayloadShape::Attention,
+            FactPayload::BuildJob(_) => PayloadShape::BuildJob,
+            FactPayload::Artefact(_) => PayloadShape::Artefact,
+            FactPayload::EvalRun(_) => PayloadShape::EvalRun,
+            FactPayload::ResourceGeneration(_) => PayloadShape::ResourceGeneration,
+            FactPayload::Publication(_) => PayloadShape::Publication,
+            FactPayload::SealRecord(_) => PayloadShape::SealRecord,
+            FactPayload::Rebuild(_) => PayloadShape::Rebuild,
+            FactPayload::MaintenanceJob(_) => PayloadShape::MaintenanceJob,
+        }
+    }
+}
+
+/// One owner fact: the typed contents of one outbox fact's body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphFact {
+    /// [`GRAPH_VOCAB_REVISION`].
+    pub vocab: u32,
+    /// The kind.
+    pub kind: FactKind,
+    /// The digest of the canonical identity ([`fact_id`]).
+    pub fact_id: Digest,
+    /// The subject.
+    pub subject: Subject,
+    /// The revision or occurrence.
+    pub sequence: Sequence,
+    /// The typed refs.
+    pub refs: BoundedVec<FactRef, FACT_REFS_MAX>,
+    /// The AR-3 identities.
+    pub ids: FactIds,
+    /// When the owner committed the record, in UTC milliseconds.
+    pub source_at_unix_ms: u64,
+    /// The access domain.
+    pub domain: AccessDomain,
+    /// The typed payload.
+    pub payload: FactPayload,
+}
+
+/// The canonical identity encoding of (kind, subject, revision or
+/// occurrence): six lines, each ending in a line feed.
+///
+/// ```text
+/// hv.graph.fact-id/1
+/// kind=<kind>
+/// authority=<authority>
+/// family=<family>
+/// id=<subject id>
+/// revision=<decimal>        or        occurrence=<decimal>
+/// ```
+pub fn canonical_identity(kind: FactKind, subject: &Subject, sequence: Sequence) -> String {
+    let sequence = match sequence {
+        Sequence::Revision(revision) => format!("revision={}", revision.0),
+        Sequence::Occurrence(occurrence) => format!("occurrence={occurrence}"),
+    };
+    format!(
+        "{FACT_ID_ENCODING}\nkind={kind}\nauthority={}\nfamily={}\nid={}\n{sequence}\n",
+        subject.authority,
+        subject.family,
+        subject.id.as_str(),
+    )
+}
+
+/// The `fact_id` of (kind, subject, revision or occurrence): `sha256:` and
+/// the hex SHA-256 of [`canonical_identity`].
+pub fn fact_id(kind: FactKind, subject: &Subject, sequence: Sequence) -> Digest {
+    sha256_digest(canonical_identity(kind, subject, sequence).as_bytes())
+}
+
+/// `sha256:` and the lowercase hex SHA-256 of `bytes`.
+pub(crate) fn sha256_digest(bytes: &[u8]) -> Digest {
+    let text = format!("sha256:{}", hex::encode(Sha256::digest(bytes)));
+    match Digest::new(&text) {
+        Ok(digest) => digest,
+        Err(error) => unreachable!("a SHA-256 in lowercase hex is a payload digest: {error}"),
+    }
+}
+
+/// Why a fact was refused before validation.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum FactError {
+    /// The fact names another vocabulary revision.
+    #[error("graph fact: vocabulary revision {found}, expected {expected}", expected = GRAPH_VOCAB_REVISION)]
+    Vocab {
+        /// The revision it names.
+        found: u32,
+    },
+    /// `fact_id` is not the digest of the fact's canonical identity.
+    #[error("graph fact: fact_id is not the digest of its identity (expected {expected})")]
+    FactId {
+        /// The digest the identity gives.
+        expected: Digest,
+    },
+    /// A value is outside its bound.
+    #[error("graph fact: {field}: {error}")]
+    Bound {
+        /// The field.
+        field: &'static str,
+        /// The bound it broke.
+        error: BoundError,
+    },
+    /// A pending id names a home that has a typed field.
+    #[error("graph fact: {0} has a typed field and is not a pending home")]
+    TypedHome(RequiredId),
+    /// A pending home is listed twice.
+    #[error("graph fact: pending home {0} is listed twice")]
+    DuplicatePending(RequiredId),
+    /// A ref is listed twice.
+    #[error("graph fact: a ref is listed twice")]
+    DuplicateRef,
+    /// The encoded fact is larger than [`GRAPH_FACT_MAX_BYTES`].
+    #[error("graph fact: {len} bytes exceed the {max}-byte bound", max = GRAPH_FACT_MAX_BYTES)]
+    TooLarge {
+        /// The refused length.
+        len: usize,
+    },
+    /// The body is a fact, but not in its canonical encoding ([`encode`]).
+    #[error("graph fact: the body is not the canonical encoding")]
+    NotCanonical,
+    /// The body's `fact_id` is not the outbox fact's.
+    #[error("graph fact: the body's fact_id {body} is not the outbox fact's {outbox}")]
+    OutboxFactId {
+        /// The outbox fact's id.
+        outbox: Digest,
+        /// The body's id.
+        body: Digest,
+    },
+    /// The bytes are not a fact.
+    #[error("graph fact: {detail}")]
+    Decode {
+        /// The decoder's error.
+        detail: String,
+    },
+}
+
+wire_enum! {
+    /// Why a fact was quarantined.
+    pub enum QuarantineReason {
+        /// A required identity is missing.
+        MissingRequiredId = "missing_required_id",
+        /// The subject's authority or family is not the kind's.
+        SubjectMismatch = "subject_mismatch",
+        /// A revision where the kind takes an occurrence, or the reverse.
+        SequenceMismatch = "sequence_mismatch",
+        /// The payload's shape is not the kind's.
+        PayloadMismatch = "payload_mismatch",
+        /// A ref's edge kind is not one the kind takes from a ref.
+        EdgeNotAllowed = "edge_not_allowed",
+        /// A ref's target is not a node of the edge's target kind.
+        EdgeEndpointMismatch = "edge_endpoint_mismatch",
+        /// A required ref edge has no ref.
+        MissingRequiredRef = "missing_required_ref",
+    }
+}
+
+/// The result of judging a fact against its kind's row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Validation {
+    /// The fact satisfies its row.
+    Valid,
+    /// The fact is quarantined as a producer error and a coverage gap. It is
+    /// never projected, and the watermark of its source does not pass it as
+    /// complete.
+    Quarantine {
+        /// The missing required identities, in the row's order; empty when
+        /// the reason is not [`QuarantineReason::MissingRequiredId`].
+        missing: Vec<RequiredId>,
+        /// Why.
+        reason: QuarantineReason,
+    },
+}
+
+impl Validation {
+    fn quarantine(reason: QuarantineReason) -> Validation {
+        Validation::Quarantine {
+            missing: Vec::new(),
+            reason,
+        }
+    }
+
+    /// Whether the fact is valid.
+    pub fn is_valid(&self) -> bool {
+        matches!(self, Validation::Valid)
+    }
+}
+
+impl GraphFact {
+    /// The digest this fact's canonical identity gives.
+    pub fn expected_fact_id(&self) -> Digest {
+        fact_id(self.kind, &self.subject, self.sequence)
+    }
+
+    /// Refuse a malformed fact: another vocabulary revision, a `fact_id`
+    /// that is not its identity's digest, a tool attempt id outside the
+    /// [`Id`] bound, a pending id with a typed home or listed twice, or
+    /// a ref listed twice.
+    pub fn check(&self) -> Result<(), FactError> {
+        if self.vocab != GRAPH_VOCAB_REVISION {
+            return Err(FactError::Vocab { found: self.vocab });
+        }
+        let expected = self.expected_fact_id();
+        if self.fact_id != expected {
+            return Err(FactError::FactId { expected });
+        }
+        if let Some(attempt) = &self.ids.attempt {
+            Id::new(&attempt.0).map_err(|error| FactError::Bound {
+                field: "ids.attempt",
+                error,
+            })?;
+        }
+        let mut homes: Vec<RequiredId> = Vec::new();
+        for pending in &self.ids.pending {
+            if !pending.home.is_pending_home() {
+                return Err(FactError::TypedHome(pending.home));
+            }
+            if homes.contains(&pending.home) {
+                return Err(FactError::DuplicatePending(pending.home));
+            }
+            homes.push(pending.home);
+        }
+        for (index, reference) in self.refs.iter().enumerate() {
+            if self.refs[..index].contains(reference) {
+                return Err(FactError::DuplicateRef);
+            }
+        }
+        Ok(())
+    }
+
+    /// Judge the fact against its kind's row of
+    /// [`crate::graph::vocab::FACT_KINDS`]. The checks run in this order,
+    /// and the first that fails gives the reason: the subject's authority
+    /// and family, the sequence rule, the payload shape, the refs' edge
+    /// kinds and targets, the required identities (all missing ones are
+    /// listed), and the required ref edges.
+    pub fn validate(&self) -> Validation {
+        let row = self.kind.row();
+        if self.subject.family != row.family || self.subject.authority != row.authority() {
+            return Validation::quarantine(QuarantineReason::SubjectMismatch);
+        }
+        if self.sequence.rule() != row.sequence {
+            return Validation::quarantine(QuarantineReason::SequenceMismatch);
+        }
+        if self.payload.shape() != row.payload {
+            return Validation::quarantine(QuarantineReason::PayloadMismatch);
+        }
+        for reference in &self.refs {
+            let Some(rule) = row
+                .edges
+                .iter()
+                .find(|rule| rule.edge == reference.edge && rule.to == Endpoint::Ref)
+            else {
+                return Validation::quarantine(QuarantineReason::EdgeNotAllowed);
+            };
+            let (_, target) = rule.edge.endpoints();
+            let family = reference.target.family;
+            if family.node() != Some(target) || reference.target.authority != family.authority() {
+                return Validation::quarantine(QuarantineReason::EdgeEndpointMismatch);
+            }
+        }
+        let missing: Vec<RequiredId> = row
+            .required
+            .iter()
+            .copied()
+            .filter(|id| !self.ids.has(*id))
+            .collect();
+        if !missing.is_empty() {
+            return Validation::Quarantine {
+                missing,
+                reason: QuarantineReason::MissingRequiredId,
+            };
+        }
+        let ref_missing = row.edges.iter().any(|rule| {
+            rule.required
+                && rule.to == Endpoint::Ref
+                && !self
+                    .refs
+                    .iter()
+                    .any(|reference| reference.edge == rule.edge)
+        });
+        if ref_missing {
+            return Validation::quarantine(QuarantineReason::MissingRequiredRef);
+        }
+        Validation::Valid
+    }
+}
+
+/// Decode one fact from compact or pretty JSON, refusing more than
+/// [`GRAPH_FACT_MAX_BYTES`] before parsing, and [`GraphFact::check`] it.
+/// Validation against the vocabulary is a separate step.
+pub fn decode(bytes: &[u8]) -> Result<GraphFact, FactError> {
+    if bytes.len() > GRAPH_FACT_MAX_BYTES {
+        return Err(FactError::TooLarge { len: bytes.len() });
+    }
+    let fact: GraphFact = serde_json::from_slice(bytes).map_err(|error| FactError::Decode {
+        detail: error.to_string(),
+    })?;
+    fact.check()?;
+    Ok(fact)
+}
+
+/// Encode a checked fact as compact JSON within [`GRAPH_FACT_MAX_BYTES`].
+pub fn encode(fact: &GraphFact) -> Result<Vec<u8>, FactError> {
+    fact.check()?;
+    let bytes = serde_json::to_vec(fact).map_err(|error| FactError::Decode {
+        detail: error.to_string(),
+    })?;
+    if bytes.len() > GRAPH_FACT_MAX_BYTES {
+        return Err(FactError::TooLarge { len: bytes.len() });
+    }
+    Ok(bytes)
+}
+
+/// Decode one fact that must be in its canonical encoding: [`decode`], then
+/// refuse it unless [`encode`] gives back exactly `bytes`. An owner writes
+/// this encoding into the outbox, so one `fact_id` has one body.
+pub fn decode_canonical(bytes: &[u8]) -> Result<GraphFact, FactError> {
+    let fact = decode(bytes)?;
+    if encode(&fact)? != bytes {
+        return Err(FactError::NotCanonical);
+    }
+    Ok(fact)
+}
+
+/// A fact as the projector read it: the body, where it was read and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObservedFact {
+    /// The body.
+    pub fact: GraphFact,
+    /// Where it was read.
+    pub source: FactSource,
+    /// When it was read, in UTC milliseconds.
+    pub observed_at_unix_ms: u64,
+}
+
+impl ObservedFact {
+    /// Read one outbox fact of a page from `store`: decode its body in the
+    /// canonical encoding ([`decode_canonical`]) and refuse it unless the
+    /// body's `fact_id` is the outbox fact's.
+    pub fn from_outbox(
+        outbox: &OutboxFact,
+        store: &StoreIdentity,
+        observed_at_unix_ms: u64,
+    ) -> Result<ObservedFact, FactError> {
+        let fact = decode_canonical(&outbox.body)?;
+        if fact.fact_id != outbox.fact_id {
+            return Err(FactError::OutboxFactId {
+                outbox: outbox.fact_id.clone(),
+                body: fact.fact_id,
+            });
+        }
+        Ok(ObservedFact {
+            fact,
+            source: FactSource {
+                store: store.clone(),
+                cursor: outbox.cursor.clone(),
+            },
+            observed_at_unix_ms,
+        })
+    }
+}
