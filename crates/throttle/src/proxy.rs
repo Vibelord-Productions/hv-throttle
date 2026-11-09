@@ -10524,13 +10524,14 @@ async fn run_pipeline_charged<D: Dialect + Send>(
 
     // Keep the full 122-bit UUID payload; an eight-hex display suffix has
     // birthday collisions at ordinary daily request volumes. A native-route
-    // call the team server's remote listener already recorded keeps that
-    // record's id (a v4 uuid the listener minted; team wave PR 5), so the
-    // outcome's `request_id` joins the request record.
-    let request_id = native
-        .as_ref()
-        .and_then(|context| context.request_id())
-        .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned);
+    // call keeps the id its route minted once before dispatch, or the team
+    // server's remote listener recorded it under (team wave PR 5), so the
+    // outcome's `request_id` and every row of the call join its request
+    // record (L24 A02).
+    let request_id = native.as_ref().map_or_else(
+        || uuid::Uuid::new_v4().to_string(),
+        |context| context.request_id().to_owned(),
+    );
     let hints = crate::inference_outcome::ClientHints::from_ingress(
         dialect.pool() == "codex",
         &headers,
@@ -17256,7 +17257,8 @@ enum FailedBodyEmission<'a> {
 /// lane's settlement when the request is over, or a `Refusal` under the
 /// attempt's own id when the request is going to be retried.
 /// The native route's half of a completion record (BEY-7522 wave 1 PR 3):
-/// the controls receipt rides the row's lineage, and the attempt, with its
+/// the controls receipt and the call's ingress identity (L24 A02) ride the
+/// row's lineage, and the attempt, with its
 /// account's utilisation after the response, reaches the route for the
 /// outcome's cost basis. A no-op on every other route.
 fn native_record(state: &StateStore, meta: &TapMeta, log: &mut crate::state::RequestLog) {
@@ -17264,7 +17266,7 @@ fn native_record(state: &StateStore, meta: &TapMeta, log: &mut crate::state::Req
         return;
     };
     if let Some(lineage) = log.lineage.as_mut() {
-        lineage.controls = Some(native.receipt());
+        native.stamp(lineage);
     }
     let after = state.with_rate_limit_info(&log.account, |info| {
         info.map_or((None, None), |info| {
@@ -21285,6 +21287,9 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             );
         }
     };
+    // The immutable payload digest (L24 A02): over the frame exactly as
+    // received, once, before the request is decoded or changed.
+    let digest = native::payload_digest(&body);
     let request: hv_contracts::ports::inference::InferenceRequest =
         match serde_json::from_slice(&body) {
             Ok(request) => request,
@@ -21301,6 +21306,20 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     let now = now_ms();
     let principal = connection.principal.clone();
     let custody = connection.services.custody.clone();
+    let identity = native::NativeIdentity::of(&request, &principal, request_id, digest);
+    // One dispatch per operation (L24 A02, DUR-14): a repeat of an operation
+    // the route holds is answered here, before validation and without the
+    // serve loop: re-served when its original settled, refused typed when
+    // the original is in custody or its payload differs. On an index miss
+    // the durable request record answers (a read only: no external effect,
+    // no model call).
+    let operations = connection.services.operations.clone();
+    let operation = identity.operation_key();
+    if let Some(decision) = operations.peek(&operation, &identity.payload_digest, || {
+        native::durable_match(&s.state, &operation)
+    }) {
+        return native::operation_response(&s.state, &request, &identity, decision, now);
+    }
     // The one catalogue (PR 2b): the projection `GET /hv.inference/1/catalog`
     // serves, its revision and each model's controls.
     let cached = match s.runtime.model_catalog.cached_snapshot(&s.config) {
@@ -21343,7 +21362,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     let plan = match planned {
         Ok(plan) => plan,
         Err(refusal) => {
-            record_native_refusal(&s, &request, &refusal, now, &request_id);
+            record_native_refusal(&s, &request, &refusal, now, &identity);
             return native::refusal_response(
                 NativeRefusal::Inference(refusal.refusal),
                 refusal.control,
@@ -21364,10 +21383,12 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         .into_iter()
         .map(|(account, info)| (account, (info.utilization_5h, info.utilization_7d)))
         .collect();
-    let context = Arc::new(
-        native::NativeRouteContext::new(native::base_receipt(&plan), before, capability_epoch)
-            .with_request_id(Some(request_id)),
-    );
+    let context = Arc::new(native::NativeRouteContext::new(
+        native::base_receipt(&plan),
+        before,
+        capability_epoch,
+        identity.clone(),
+    ));
     let mut builder = axum::http::Request::builder()
         .method("POST")
         .uri("/v1/messages")
@@ -21405,6 +21426,21 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             );
         }
     };
+    // Claim the operation, in one step with the decision: two identical
+    // requests racing get one dispatch. The claim ends with the call: settled
+    // with the stream's outcome, released when the serve loop answers without
+    // a stream, and its effect unknown when the caller hangs up first.
+    let claim = match operations.claim(
+        operation.clone(),
+        &identity.payload_digest,
+        context.request_id(),
+        || native::durable_match(&s.state, &operation),
+    ) {
+        Ok(claim) => claim,
+        Err(decision) => {
+            return native::operation_response(&s.state, &request, &identity, decision, now);
+        }
+    };
     // Until the serve loop answers the head, a caller that hangs up leaves
     // one `interrupted` row (the guard); the serve loop's own guards release
     // its admission and concurrency slots as its future drops.
@@ -21415,55 +21451,60 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     };
     head.disarm();
     let status = response.status();
-    // The serve loop's own typed capacity refusal (or the provider's 429),
-    // carried as the port's `Capacity` start error with its Retry-After:
-    // Capacity is 503 on the native route, never 429; the classic edge keeps
-    // its 429.
-    if status == StatusCode::TOO_MANY_REQUESTS {
-        return native::capacity_response(
-            response.headers(),
-            "the pool has no capacity for this call now",
-        );
-    }
     if !status.is_success() {
+        // Answered without a stream: nothing was generated. The call's
+        // terminal row carries its identity, and its operation is released.
+        s.state.record_request(native::unserved_row(
+            &request,
+            &context,
+            status.as_u16(),
+            now,
+            now_ms(),
+        ));
+        claim.release();
+        // The serve loop's own typed capacity refusal (or the provider's
+        // 429), carried as the port's `Capacity` start error with its
+        // Retry-After: Capacity is 503 on the native route, never 429; the
+        // classic edge keeps its 429.
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return native::capacity_response(
+                response.headers(),
+                "the pool has no capacity for this call now",
+            );
+        }
         return native::failed_response(status, &request, &context);
     }
-    native::stream_response(response, request, context, custody, principal.principal)
+    native::stream_response(
+        response,
+        request,
+        context,
+        custody,
+        principal.principal,
+        claim,
+    )
 }
 
 /// A refused native-route request's durable row (BEY-7522 wave 1 PR 3):
-/// lineage-bearing, route `refused`, with the receipt. It is a request-log
-/// row only: nothing was dispatched, so no usage fact is delivered for it.
+/// lineage-bearing, route `refused`, with the receipt and the call's
+/// identity (L24 A02), never holding its operation. It is a request-log row
+/// only: nothing was dispatched, so no usage fact is delivered for it.
 fn record_native_refusal(
     s: &AppState,
     request: &hv_contracts::ports::inference::InferenceRequest,
     refusal: &crate::native_inference::Refusal,
     now: u64,
-    request_id: &str,
+    identity: &crate::native_inference::NativeIdentity,
 ) {
     let status = crate::native_inference::NativeRefusal::Inference(refusal.refusal)
         .site()
         .status;
-    let model = request.model.model.as_str().to_owned();
-    s.state.record_request(crate::state::RequestLog {
-        ts_ms: now,
-        model: model.clone(),
-        requested_model: model,
+    s.state.record_request(crate::native_inference::refused_row(
+        request,
+        identity,
         status,
-        session_id: request
-            .session
-            .as_ref()
-            .map(|session| session.as_str().to_owned())
-            .unwrap_or_default(),
-        lineage: Some(crate::inference_outcome::RequestLineage {
-            version: crate::inference_outcome::REQUEST_LINEAGE_VERSION,
-            request_id: request_id.to_owned(),
-            route: crate::inference_outcome::RouteReason::Refused,
-            controls: Some(crate::native_inference::refused_receipt(request, refusal)),
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
+        crate::native_inference::refused_receipt(request, refusal),
+        now,
+    ));
 }
 
 async fn openai_models_handler(

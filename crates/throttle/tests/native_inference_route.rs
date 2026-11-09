@@ -33,9 +33,26 @@
 //! daemon, the facts the route builds from the serve loop's records: an
 //! attempt that ended at the header stage reads `unknown`, a replaced one is
 //! never served, and only the serving attempt carries the stream's counters.
+//!
+//! Ingress identity and one dispatch per operation (L24 A02, DUR-14, DR-20):
+//! every terminal (completed, failed mid-stream, interrupted, answered
+//! without a stream, refused before dispatch, a hang-up before the head)
+//! leaves request-log rows carrying the call's `operation_id`, request
+//! class, principal, attribution and the digest of the frame as received,
+//! under the one request id the route minted; every attempt record and the
+//! abandoned attempt's refusal fact are bound to that request id; an
+//! identical repeat after completion is re-served from the record with zero
+//! upstream calls and zero usage facts; an identical repeat while the
+//! original is in flight, or after it ended with its effect unknown, is
+//! refused `operation_in_custody` with no second dispatch; a conflicting
+//! payload is refused `operation_conflict`; with the in-memory entry gone,
+//! the durable record alone refuses the repeat, again with no model call.
+//! Sabotage twins: the same frame under a fresh operation id is dispatched
+//! (the upstream counter sees a second dispatch), and a row whose request
+//! id the guard minted afresh is unbound.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::Request;
@@ -44,22 +61,25 @@ use axum::routing::post;
 use axum::Router;
 use bytes::Bytes;
 use hv_contracts::ident::{BoundedVec, Content, Id, Name};
-use hv_contracts::model::{Engine, ModelRef, ReasoningForm};
+use hv_contracts::model::{Engine, ModelRef, ReasoningForm, RequestClass, WireEnum as _};
 use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::inference::{
-    AttemptCostBasis, AttemptFact, AttemptOwner, CapacityCause, CapacityClass, CapacityScope,
-    CatalogDocument, CatalogRevision, Control, CostBasisKind, InferenceError, InferenceEvent,
-    InferenceOutcome, InferenceRefusal, InferenceRequest, NativeCounters, OptionScalar, Part,
-    PromptMessage, PromptRole, Provenance, QuotaMovement, QuotaMovements, QuotaWindow,
-    ReasoningDisposition, ReasoningOrigin, StripReason, Usage, INFERENCE_REQUEST_MAX_BYTES,
+    AttemptCostBasis, AttemptFact, AttemptOwner, Attribution, CapacityCause, CapacityClass,
+    CapacityScope, CatalogDocument, CatalogRevision, Control, CostBasisKind, InferenceError,
+    InferenceEvent, InferenceOutcome, InferenceRefusal, InferenceRequest, NativeCounters,
+    OptionScalar, Part, PromptMessage, PromptRole, Provenance, QuotaMovement, QuotaMovements,
+    QuotaWindow, ReasoningDisposition, ReasoningOrigin, StripReason, Usage,
+    INFERENCE_REQUEST_MAX_BYTES,
 };
+use sha2::Digest as _;
 use throttle::config::{AccountConfig, Config, ServerConfig};
 use throttle::credential::Credential;
 use throttle::model_catalog::{Modality, ModelCapabilities, ModelDeclaration, ModelLimits};
+use throttle::native_inference::operations::NativeOperations;
 use throttle::native_inference::socket::NativeAdmission;
 use throttle::native_inference::{
-    attempt_facts, HeaderStageEnd, NativePrincipal, NativeRouteContext, NativeServices, MEDIA_TYPE,
-    REPLACED_BEFORE_CONTENT,
+    attempt_facts, HeaderStageEnd, NativeAttempt, NativeIdentity, NativePrincipal,
+    NativeRouteContext, NativeServices, MEDIA_TYPE, RECONCILED_HEADER, REPLACED_BEFORE_CONTENT,
 };
 use throttle::oauth::OAuthCredential;
 use throttle::provider::Provider;
@@ -396,6 +416,8 @@ struct Daemon {
     runtime: Arc<throttle::proxy::Runtime>,
     /// The catalogue revision, read through the socket as a client reads it.
     revision: CatalogRevision,
+    /// The route's operation index.
+    operations: Arc<NativeOperations>,
 }
 
 impl Drop for Daemon {
@@ -410,6 +432,19 @@ async fn start_daemon() -> Daemon {
 
 /// [`start_daemon`] with `tweak` applied to the daemon's configuration.
 async fn start_daemon_with(tweak: impl FnOnce(&mut Config)) -> Daemon {
+    start_daemon_full(tweak, Arc::new(NativeOperations::default())).await
+}
+
+/// [`start_daemon`] whose route keeps at most `settled_max` resolved
+/// operations in memory.
+async fn start_daemon_keeping(settled_max: usize) -> Daemon {
+    start_daemon_full(|_| {}, Arc::new(NativeOperations::new(settled_max))).await
+}
+
+async fn start_daemon_full(
+    tweak: impl FnOnce(&mut Config),
+    operations: Arc<NativeOperations>,
+) -> Daemon {
     let scratch = tempfile::tempdir().unwrap();
     let paths = RuntimePaths::from_roots(
         &PRODUCTION_IDENTITY,
@@ -460,6 +495,7 @@ async fn start_daemon_with(tweak: impl FnOnce(&mut Config)) -> Daemon {
         Arc::new(LocalPerson),
         Arc::new(NativeServices {
             custody: Some(custody.clone()),
+            operations: operations.clone(),
         }),
         shutdown.clone(),
     ));
@@ -475,6 +511,7 @@ async fn start_daemon_with(tweak: impl FnOnce(&mut Config)) -> Daemon {
         app,
         runtime,
         revision: document.revision,
+        operations,
     }
 }
 
@@ -680,6 +717,16 @@ fn tool_result() -> Part {
     }
 }
 
+/// A fresh UUIDv7-shaped operation id: one operation per request built
+/// here, so no two calls of a test share an operation unless it says so.
+fn fresh_operation() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    format!(
+        "018f6b1e-7c3a-7d4e-9f00-{:012x}",
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    )
+}
+
 fn request(
     revision: CatalogRevision,
     model: ModelRef,
@@ -687,7 +734,7 @@ fn request(
     session: Option<&str>,
 ) -> InferenceRequest {
     let mut request: InferenceRequest = serde_json::from_value(serde_json::json!({
-        "operation_id": "018f6b1e-7c3a-7d4e-9f00-0123456789ab",
+        "operation_id": fresh_operation(),
         "request_class": "main",
         "model": {"pool": "claude", "model": "claude-sonnet-4-6", "effort": null},
         "messages": [{"role": "user", "text": "go"}],
@@ -1811,6 +1858,19 @@ async fn call_after_a_served_turn(daemon: &Daemon, text_body: &str) -> Vec<Infer
     decode_events(&reply)
 }
 
+/// The identity of a context built without the daemon: the request id the
+/// header-stage helper's attempts carry.
+fn test_identity() -> NativeIdentity {
+    NativeIdentity {
+        operation_id: "018f6b1e-7c3a-7d4e-9f00-0000000000ff".to_owned(),
+        request_id: "0b9d1c2e-5a6f-4c3d-9e8f-001122334455".to_owned(),
+        request_class: "main".to_owned(),
+        principal: "local:1000".to_owned(),
+        attribution: Attribution::default(),
+        payload_digest: sha256_of(b"{}"),
+    }
+}
+
 fn header_stage(
     ordinal: usize,
     paid: bool,
@@ -1843,6 +1903,7 @@ fn a_header_stage_attempt_reads_unknown_and_is_never_served() {
         hv_contracts::ports::inference::ControlsReceipt::default(),
         std::collections::HashMap::new(),
         None,
+        test_identity(),
     );
     context.observe_header_stage(&header_stage(0, false, Some(400), false), 1_500);
     context.observe_header_stage(&header_stage(1, false, None, true), 1_500);
@@ -1879,6 +1940,7 @@ async fn only_the_serving_attempt_carries_the_stream_usage() {
         hv_contracts::ports::inference::ControlsReceipt::default(),
         std::collections::HashMap::from([("acct-1".to_owned(), (Some(0.10), None))]),
         None,
+        test_identity(),
     ));
     let body_record = |attempt: u16, parked: bool| throttle::state::RequestLog {
         account: "acct-1".to_owned(),
@@ -2141,4 +2203,595 @@ async fn a_completed_call_streams_each_attempt_as_it_settles_and_completed_lists
     assert_eq!(outcome.attempts, facts);
     assert_eq!(outcome.route.as_ref().map(|route| route.attempts), Some(2));
     assert_attempt_twins_go_red(&events, 2);
+}
+
+// ---------------------------------------------------------------------------
+// Ingress identity and one dispatch per operation (L24 A02, DUR-14, DR-20)
+// ---------------------------------------------------------------------------
+
+fn sha256_of(frame: &[u8]) -> String {
+    format!("sha256:{}", hex::encode(sha2::Sha256::digest(frame)))
+}
+
+/// A request whose class and attribution are not the defaults, so the
+/// record shows them preserved rather than defaulted.
+fn attributed(daemon: &Daemon, body_text: &str) -> InferenceRequest {
+    let mut call = request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, body_text)],
+        Some("rk_session_9"),
+    );
+    call.request_class = RequestClass::Subagent;
+    call.attribution = Attribution {
+        session: Some("rk_session_9".to_owned()),
+        agent: Some("agent-7".to_owned()),
+        parent_agent: Some("agent-1".to_owned()),
+        turn_key: Some("turn-3".to_owned()),
+        ..Attribution::default()
+    };
+    call
+}
+
+/// `call` under another, fresh operation id.
+fn under_a_fresh_operation(call: &InferenceRequest) -> InferenceRequest {
+    let mut fresh = call.clone();
+    fresh.operation_id = hv_contracts::ident::OperationId::new(&fresh_operation()).unwrap();
+    fresh
+}
+
+/// Connect, send `frame` and keep the connection open (the provider holds a
+/// `HOLD_BEFORE_HEAD` call until the caller hangs up).
+async fn hold(socket: &Path, frame: &[u8]) -> tokio::net::UnixStream {
+    let mut caller = tokio::net::UnixStream::connect(socket).await.unwrap();
+    let head = format!(
+        "POST /hv.inference/1/infer HTTP/1.1\r\nhost: hv-inferenced\r\ncontent-type: {MEDIA_TYPE}\r\naccept: {MEDIA_TYPE}\r\ncontent-length: {}\r\n\r\n",
+        frame.len()
+    );
+    caller.write_all(head.as_bytes()).await.unwrap();
+    caller.write_all(frame).await.unwrap();
+    caller
+}
+
+fn rows_of_operation(daemon: &Daemon, operation: &str) -> Vec<throttle::state::RequestLog> {
+    daemon
+        .state
+        .recent_requests_snapshot()
+        .into_iter()
+        .filter(|row| {
+            row.lineage
+                .as_ref()
+                .is_some_and(|lineage| lineage.operation_id.as_deref() == Some(operation))
+        })
+        .collect()
+}
+
+fn routed(
+    rows: &[throttle::state::RequestLog],
+    route: throttle::inference_outcome::RouteReason,
+) -> Vec<throttle::state::RequestLog> {
+    rows.iter()
+        .filter(|row| {
+            row.lineage
+                .as_ref()
+                .is_some_and(|lineage| lineage.route == route)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Why `row` does not carry the ingress identity of `call`, received as
+/// `frame` from the local person, holding its operation or not.
+fn identity_problems(
+    row: &throttle::state::RequestLog,
+    call: &InferenceRequest,
+    frame: &[u8],
+    holds_operation: bool,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let Some(lineage) = row.lineage.as_ref() else {
+        return vec!["no lineage".to_owned()];
+    };
+    if lineage.operation_id.as_deref() != Some(call.operation_id.as_str()) {
+        problems.push(format!("operation_id {:?}", lineage.operation_id));
+    }
+    if lineage.request_id.is_empty() {
+        problems.push("no request id".to_owned());
+    }
+    let Some(ingress) = lineage.ingress.as_ref() else {
+        problems.push("no ingress identity".to_owned());
+        return problems;
+    };
+    if ingress.request_class != call.request_class.wire() {
+        problems.push(format!("request class {}", ingress.request_class));
+    }
+    if ingress.principal != "local:1000" {
+        problems.push(format!("principal {}", ingress.principal));
+    }
+    if ingress.attribution != call.attribution {
+        problems.push(format!("attribution {:?}", ingress.attribution));
+    }
+    if ingress.payload_digest != sha256_of(frame) {
+        problems.push(format!("payload digest {}", ingress.payload_digest));
+    }
+    if ingress.holds_operation != holds_operation {
+        problems.push(format!("holds_operation {}", ingress.holds_operation));
+    }
+    problems
+}
+
+/// Why `facts` are not bound to `row`'s request record: each of them is keyed
+/// under its request id (`<request id>` or `<request id>/a<n>`).
+fn fact_binding_problems(facts: &[UsageFact], row: &throttle::state::RequestLog) -> Vec<String> {
+    let request_id = &row.lineage.as_ref().unwrap().request_id;
+    if facts.is_empty() {
+        return vec!["no fact to bind".to_owned()];
+    }
+    facts
+        .iter()
+        .filter(|fact| {
+            fact.event_id != *request_id && !fact.event_id.starts_with(&format!("{request_id}/a"))
+        })
+        .map(|fact| format!("fact {} is not under {request_id}", fact.event_id))
+        .collect()
+}
+
+/// Why `attempts` are not bound to `identity`'s request record.
+fn attempt_binding_problems(attempts: &[NativeAttempt], identity: &NativeIdentity) -> Vec<String> {
+    attempts
+        .iter()
+        .filter(|attempt| {
+            attempt.request_id != identity.request_id
+                || attempt.operation_id != identity.operation_id
+        })
+        .map(|attempt| {
+            format!(
+                "attempt {} is under ({}, {})",
+                attempt.upstream_attempt, attempt.request_id, attempt.operation_id
+            )
+        })
+        .collect()
+}
+
+fn not_admitted_reason(reply: &Reply) -> String {
+    match serde_json::from_slice::<InferenceError>(&reply.body) {
+        Ok(InferenceError::NotAdmitted { reason }) => reason,
+        other => panic!(
+            "not a NotAdmitted body: {other:?} {}",
+            String::from_utf8_lossy(&reply.body)
+        ),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_terminal_lands_the_ingress_identity_on_the_request_record() {
+    use throttle::inference_outcome::RouteReason;
+    let daemon = start_daemon().await;
+
+    // Completed, failed mid-stream and interrupted: the serve loop's rows,
+    // every one under the one request id the route minted.
+    for (body_text, terminal) in [
+        ("list files", "completed"),
+        (FAIL_MID_STREAM, "failed"),
+        (CUT_MID_STREAM, "interrupted"),
+    ] {
+        let call = attributed(&daemon, body_text);
+        let frame = encode(&call);
+        let reply = infer(&daemon.socket, &frame).await;
+        assert_eq!(reply.status, 200, "{terminal}");
+        let operation = call.operation_id.as_str();
+        wait_until("the call's rows", || {
+            !rows_of_operation(&daemon, operation).is_empty()
+        })
+        .await;
+        let rows = rows_of_operation(&daemon, operation);
+        for row in &rows {
+            assert_eq!(
+                identity_problems(row, &call, &frame, true),
+                Vec::<String>::new(),
+                "{terminal}: {row:?}"
+            );
+        }
+        let ids: std::collections::BTreeSet<String> = rows
+            .iter()
+            .map(|row| row.lineage.as_ref().unwrap().request_id.clone())
+            .collect();
+        assert_eq!(ids.len(), 1, "one request record: {terminal} {ids:?}");
+        if terminal == "completed" {
+            let outcome = completed(&decode_events(&reply));
+            assert_eq!(
+                outcome.request_id.map(|id| id.as_str().to_owned()),
+                ids.into_iter().next(),
+                "the outcome's request id is the record's"
+            );
+        }
+    }
+
+    // Answered without a stream (the provider refuses at the head): one
+    // `unserved` row, which does not hold the operation.
+    let call = attributed(&daemon, REFUSE_AT_THE_HEAD);
+    let frame = encode(&call);
+    let reply = infer(&daemon.socket, &frame).await;
+    assert_eq!(reply.status, 200);
+    assert!(matches!(
+        decode_events(&reply).last(),
+        Some(InferenceEvent::Failed { .. })
+    ));
+    let unserved = routed(
+        &rows_of_operation(&daemon, call.operation_id.as_str()),
+        RouteReason::Unserved,
+    );
+    assert_eq!(unserved.len(), 1, "{unserved:#?}");
+    assert_eq!(unserved[0].status, 400);
+    assert_eq!(
+        identity_problems(&unserved[0], &call, &frame, false),
+        Vec::<String>::new()
+    );
+
+    // Refused before dispatch (a stale catalogue revision): one `refused`
+    // row, which does not hold the operation.
+    let mut stale = attributed(&daemon, "hi");
+    stale.catalog_revision = CatalogRevision(daemon.revision.0 ^ 1);
+    let frame = encode(&stale);
+    let reply = infer(&daemon.socket, &frame).await;
+    assert_eq!(reply.status, 422);
+    let refused = routed(
+        &rows_of_operation(&daemon, stale.operation_id.as_str()),
+        RouteReason::Refused,
+    );
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert_eq!(
+        identity_problems(&refused[0], &stale, &frame, false),
+        Vec::<String>::new()
+    );
+
+    // A hang-up before the head: the guard's `interrupted` row carries the
+    // identity under the route's request id, the one the abandoned
+    // attempt's refusal fact is keyed under.
+    let call = attributed(&daemon, HOLD_BEFORE_HEAD);
+    let frame = encode(&call);
+    let calls_before = daemon.upstream.len();
+    let facts_before = daemon.sink.count();
+    let caller = hold(&daemon.socket, &frame).await;
+    wait_until("the provider to hold the call", || {
+        daemon.upstream.len() == calls_before + 1
+    })
+    .await;
+    drop(caller);
+    let operation = call.operation_id.as_str().to_owned();
+    wait_until("the interrupted row", || {
+        !routed(
+            &rows_of_operation(&daemon, &operation),
+            RouteReason::Interrupted,
+        )
+        .is_empty()
+    })
+    .await;
+    wait_until("the abandoned attempt's refusal fact", || {
+        daemon.sink.count() > facts_before
+    })
+    .await;
+    let rows = routed(
+        &rows_of_operation(&daemon, &operation),
+        RouteReason::Interrupted,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        identity_problems(&rows[0], &call, &frame, true),
+        Vec::<String>::new()
+    );
+    let facts: Vec<UsageFact> = daemon.sink.0.lock().unwrap()[facts_before..].to_vec();
+    assert_eq!(
+        fact_binding_problems(&facts, &rows[0]),
+        Vec::<String>::new()
+    );
+    // Sabotage twin: a guard that minted a fresh request id leaves its row
+    // unbound from the abandoned attempt's record.
+    let mut minted = rows[0].clone();
+    minted.lineage.as_mut().unwrap().request_id = uuid::Uuid::new_v4().to_string();
+    assert!(!fact_binding_problems(&facts, &minted).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_attempt_of_a_call_is_bound_to_its_request_record() {
+    let daemon = start_daemon().await;
+    let facts_before = daemon.sink.count();
+    // The fast-mode self-heal: a header-stage `400` attempt, then the
+    // serving one.
+    let mut fast = request(
+        daemon.revision,
+        ModelRef {
+            pool: name("claude"),
+            model: name("claude-opus-4-8"),
+            effort: None,
+        },
+        vec![text(PromptRole::User, "hi")],
+        Some("rk_session_1"),
+    );
+    fast.controls.family_options =
+        BoundedVec::new(vec![(name("speed"), OptionScalar::Name(name("fast")))]).unwrap();
+    let frame = encode(&fast);
+    let calls_before = daemon.upstream.len();
+    let reply = infer(&daemon.socket, &frame).await;
+    assert_eq!(reply.status, 200);
+    let outcome = completed(&decode_events(&reply));
+    assert_eq!(outcome.attempts.len(), 2);
+    assert_eq!(daemon.upstream.len(), calls_before + 2);
+    let operation = fast.operation_id.as_str();
+    wait_until("the serving attempt's row", || {
+        !rows_of_operation(&daemon, operation).is_empty()
+    })
+    .await;
+    wait_until("the header-stage attempt's refusal fact", || {
+        daemon.sink.0.lock().unwrap()[facts_before..]
+            .iter()
+            .any(|fact| fact.kind == throttle::usage_fact::UsageKind::Refusal)
+    })
+    .await;
+    let rows = rows_of_operation(&daemon, operation);
+    for row in &rows {
+        assert_eq!(
+            identity_problems(row, &fast, &frame, true),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            Some(row.lineage.as_ref().unwrap().request_id.as_str()),
+            outcome.request_id.as_ref().map(|id| id.as_str()),
+        );
+    }
+    // The header-stage attempt left no row; its refusal fact is keyed under
+    // the same request id.
+    let facts: Vec<UsageFact> = daemon.sink.0.lock().unwrap()[facts_before..].to_vec();
+    assert_eq!(
+        fact_binding_problems(&facts, &rows[0]),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn each_attempt_record_carries_its_request_record_s_keys() {
+    let identity = test_identity();
+    let context = NativeRouteContext::new(
+        hv_contracts::ports::inference::ControlsReceipt::default(),
+        std::collections::HashMap::new(),
+        None,
+        identity.clone(),
+    );
+    // A header-stage attempt, under the serve loop's request id.
+    context.observe_header_stage(&header_stage(0, false, Some(400), false), 1_500);
+    // A body-stage attempt: the row the serve loop wrote, stamped by the
+    // route before it is observed.
+    let mut lineage = throttle::inference_outcome::RequestLineage {
+        request_id: identity.request_id.clone(),
+        upstream_attempt: 2,
+        ..Default::default()
+    };
+    context.stamp(&mut lineage);
+    context.observe(
+        &throttle::state::RequestLog {
+            account: "acct-1".to_owned(),
+            status: 200,
+            lineage: Some(lineage),
+            ..Default::default()
+        },
+        (None, None),
+    );
+    assert_eq!(
+        attempt_binding_problems(&context.attempts(), &identity),
+        Vec::<String>::new()
+    );
+    // Sabotage twin: a row written under a fresh id and never stamped is
+    // an unbound attempt.
+    context.observe(
+        &throttle::state::RequestLog {
+            account: "acct-1".to_owned(),
+            status: 200,
+            lineage: Some(throttle::inference_outcome::RequestLineage {
+                request_id: uuid::Uuid::new_v4().to_string(),
+                upstream_attempt: 3,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        (None, None),
+    );
+    assert_eq!(
+        attempt_binding_problems(&context.attempts(), &identity).len(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_identical_repeat_after_completion_is_re_served_with_zero_upstream_calls() {
+    use throttle::inference_outcome::RouteReason;
+    let daemon = start_daemon().await;
+    let call = attributed(&daemon, "list files");
+    let frame = encode(&call);
+    let first = infer(&daemon.socket, &frame).await;
+    assert_eq!(first.status, 200);
+    let original = decode_events(&first);
+    let outcome = completed(&original);
+    let request_id = outcome.request_id.clone().unwrap().as_str().to_owned();
+    let operation = call.operation_id.as_str().to_owned();
+    wait_until("the call's rows", || {
+        !rows_of_operation(&daemon, &operation).is_empty()
+    })
+    .await;
+    let calls = daemon.upstream.len();
+    let facts = daemon.sink.count();
+    let rows = rows_of_operation(&daemon, &operation).len();
+
+    // The identical frame again: the recorded outcome, re-served under the
+    // original's request id. Its metadata lines are the original's; the
+    // content lines are not kept.
+    let again = infer(&daemon.socket, &frame).await;
+    assert_eq!(again.status, 200);
+    assert!(
+        again
+            .head
+            .contains(&format!("{RECONCILED_HEADER}: {request_id}")),
+        "{}",
+        again.head
+    );
+    let replayed = decode_events(&again);
+    let metadata: Vec<InferenceEvent> = original
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                InferenceEvent::ServedModel(_) | InferenceEvent::Attempt(_)
+            ) || is_terminal(event)
+        })
+        .cloned()
+        .collect();
+    assert_eq!(replayed, metadata);
+    assert_eq!(completed(&replayed), outcome);
+    // Reconstruction makes no external effect and no model call: no
+    // upstream call, no usage fact, no new row.
+    assert_eq!(daemon.upstream.len(), calls, "zero upstream calls");
+    assert_eq!(daemon.sink.count(), facts, "zero usage facts");
+    assert_eq!(rows_of_operation(&daemon, &operation).len(), rows);
+    assert_eq!(daemon.operations.in_flight(), 0);
+
+    // Another payload under the same operation: refused typed, naming the
+    // original, before any upstream byte; its row records its own digest
+    // and does not hold the operation.
+    let mut conflicting = call.clone();
+    conflicting.messages = vec![text(PromptRole::User, "list other files")];
+    let conflicting_frame = encode(&conflicting);
+    let refused = infer(&daemon.socket, &conflicting_frame).await;
+    assert_eq!(refused.status, 409);
+    let reason = not_admitted_reason(&refused);
+    assert!(reason.starts_with("operation_conflict:"), "{reason}");
+    assert!(reason.contains(&request_id), "{reason}");
+    assert_eq!(daemon.upstream.len(), calls, "no dispatch for a conflict");
+    let refused_rows = routed(
+        &rows_of_operation(&daemon, &operation),
+        RouteReason::Refused,
+    );
+    assert_eq!(refused_rows.len(), 1);
+    assert_eq!(
+        identity_problems(&refused_rows[0], &conflicting, &conflicting_frame, false),
+        Vec::<String>::new()
+    );
+    // Sabotage twin: without the operation check the conflicting frame is
+    // a second dispatch. Under a fresh operation id it reaches the
+    // provider, and the counter above sees it.
+    let twin = infer(
+        &daemon.socket,
+        &encode(&under_a_fresh_operation(&conflicting)),
+    )
+    .await;
+    assert_eq!(twin.status, 200);
+    completed(&decode_events(&twin));
+    assert_eq!(daemon.upstream.len(), calls + 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_identical_repeat_while_the_original_runs_is_refused_with_no_second_dispatch() {
+    use throttle::inference_outcome::RouteReason;
+    let daemon = start_daemon().await;
+    let call = attributed(&daemon, HOLD_BEFORE_HEAD);
+    let frame = encode(&call);
+    let calls = daemon.upstream.len();
+    let original = hold(&daemon.socket, &frame).await;
+    wait_until("the provider to hold the original", || {
+        daemon.upstream.len() == calls + 1
+    })
+    .await;
+    assert_eq!(daemon.operations.in_flight(), 1);
+
+    // The identical frame while the original runs: refused typed, and no
+    // second dispatch.
+    let repeat = infer(&daemon.socket, &frame).await;
+    assert_eq!(repeat.status, 409);
+    let running = not_admitted_reason(&repeat);
+    assert!(running.starts_with("operation_in_custody:"), "{running}");
+    assert!(running.contains("is still running"), "{running}");
+    assert_eq!(
+        daemon.upstream.len(),
+        calls + 1,
+        "no second dispatch while the original may still run"
+    );
+    // Sabotage twin: the same frame under a fresh operation id is
+    // dispatched while the original runs: the counter sees a second
+    // dispatch.
+    let twin = hold(&daemon.socket, &encode(&under_a_fresh_operation(&call))).await;
+    wait_until("the twin's dispatch", || daemon.upstream.len() == calls + 2).await;
+    drop(twin);
+
+    // The original's caller hangs up: its effect is unknown. The refusal
+    // above named it, and an identical repeat is still not dispatched.
+    drop(original);
+    let operation = call.operation_id.as_str().to_owned();
+    wait_until("the original's interrupted row", || {
+        !routed(
+            &rows_of_operation(&daemon, &operation),
+            RouteReason::Interrupted,
+        )
+        .is_empty()
+    })
+    .await;
+    let interrupted = routed(
+        &rows_of_operation(&daemon, &operation),
+        RouteReason::Interrupted,
+    );
+    let original_id = interrupted[0].lineage.as_ref().unwrap().request_id.clone();
+    assert!(
+        running.contains(&original_id),
+        "{running} names {original_id}"
+    );
+    wait_until("no operation in flight", || {
+        daemon.operations.in_flight() == 0
+    })
+    .await;
+    let after = infer(&daemon.socket, &frame).await;
+    assert_eq!(after.status, 409);
+    let unknown = not_admitted_reason(&after);
+    assert!(unknown.starts_with("operation_in_custody:"), "{unknown}");
+    assert!(unknown.contains("effect unknown"), "{unknown}");
+    assert!(unknown.contains(&original_id), "{unknown}");
+    assert_eq!(daemon.upstream.len(), calls + 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_the_memory_entry_gone_the_durable_record_refuses_the_repeat_with_no_model_call() {
+    // The index keeps no resolved operation in memory: every repeat after
+    // the call ends is answered from the durable request record.
+    let daemon = start_daemon_keeping(0).await;
+    let call = attributed(&daemon, "list files");
+    let frame = encode(&call);
+    let first = infer(&daemon.socket, &frame).await;
+    assert_eq!(first.status, 200);
+    let request_id = completed(&decode_events(&first))
+        .request_id
+        .unwrap()
+        .as_str()
+        .to_owned();
+    let operation = call.operation_id.as_str().to_owned();
+    wait_until("the call's rows", || {
+        !rows_of_operation(&daemon, &operation).is_empty()
+    })
+    .await;
+    let calls = daemon.upstream.len();
+    let facts = daemon.sink.count();
+
+    let repeat = infer(&daemon.socket, &frame).await;
+    assert_eq!(repeat.status, 409);
+    let reason = not_admitted_reason(&repeat);
+    assert!(reason.starts_with("operation_in_custody:"), "{reason}");
+    assert!(reason.contains("durable request record"), "{reason}");
+    assert!(reason.contains(&request_id), "{reason}");
+
+    let mut conflicting = call.clone();
+    conflicting.messages = vec![text(PromptRole::User, "list other files")];
+    let refused = infer(&daemon.socket, &encode(&conflicting)).await;
+    assert_eq!(refused.status, 409);
+    let reason = not_admitted_reason(&refused);
+    assert!(reason.starts_with("operation_conflict:"), "{reason}");
+    assert!(reason.contains(&request_id), "{reason}");
+
+    // The read made no external effect and no model call.
+    assert_eq!(daemon.upstream.len(), calls, "zero upstream calls");
+    assert_eq!(daemon.sink.count(), facts, "zero usage facts");
 }

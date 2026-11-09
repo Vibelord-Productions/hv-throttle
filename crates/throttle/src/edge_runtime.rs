@@ -1225,6 +1225,7 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                     };
                     let services = std::sync::Arc::new(crate::native_inference::NativeServices {
                         custody,
+                        ..Default::default()
                     });
                     if let Some(mount) = local_mount {
                         let crate::native_inference::NativeInferenceMount {

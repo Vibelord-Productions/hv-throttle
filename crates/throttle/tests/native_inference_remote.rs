@@ -15,7 +15,9 @@
 //! never `429`) before any upstream byte; an admitted person's call is served
 //! with the credential stripped and the outcome's `request_id` equal to the
 //! request record's; a retried operation keeps one `operation_id` under a
-//! request id per attempt; every request reaching the gate is recorded once
+//! gate record per request, and an identical repeat reconciles to the first
+//! request's outcome with no second dispatch (L24 A02); every request
+//! reaching the gate is recorded once
 //! with the admission's stamp; the person's permit is held while the call is
 //! in flight and returns when the connection drops.
 
@@ -619,12 +621,27 @@ async fn a_retried_operation_keeps_one_operation_id_and_a_request_id_per_attempt
     assert_eq!(first.status, 200);
     assert_eq!(second.status, 200);
     let records = daemon.double.records();
-    assert_eq!(records.len(), 2);
+    assert_eq!(
+        records.len(),
+        2,
+        "every request reaching the gate is recorded"
+    );
     assert_eq!(records[0].0.operation_id.as_deref(), Some(OPERATION));
     assert_eq!(records[1].0.operation_id.as_deref(), Some(OPERATION));
     assert_ne!(records[0].0.request_id, records[1].0.request_id);
     assert_eq!(completed_request_id(&first), records[0].0.request_id);
-    assert_eq!(completed_request_id(&second), records[1].0.request_id);
+    // L24 A02: the identical repeat reconciles to the first request's
+    // recorded outcome, re-served under its request id; one dispatch only.
+    assert_eq!(completed_request_id(&second), records[0].0.request_id);
+    assert!(
+        second.head.contains(&format!(
+            "hv-inference-reconciled: {}",
+            records[0].0.request_id
+        )),
+        "{}",
+        second.head
+    );
+    assert_eq!(daemon.upstream.len(), 1, "no second dispatch");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
