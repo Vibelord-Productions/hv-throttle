@@ -690,3 +690,49 @@ fn turn_key_is_echoed_on_every_fact_and_never_keys_a_group() {
         }
     }
 }
+
+/// L24 A10 (BEY-7611): each operation group states which requests are
+/// settled, pending or unknown, and the basis each attempt's cost uses, so a
+/// receipt never shows a pending or unknown cost as zero.
+#[test]
+fn each_operation_group_states_its_settlement_coverage_and_valuation_bases() {
+    use super::document::{Settlement, Valuation};
+    let document = read(&ReaderScope::AllMembers, &snapshot(), None);
+    let ben = member(&document, "oidc-ben");
+    let o2 = &ben.operations[1];
+    assert_eq!(o2.operation_id.as_ref().map(OperationId::as_str), Some(O2));
+    assert_eq!(
+        (
+            o2.coverage.settlement.settled,
+            o2.coverage.settlement.pending,
+            o2.coverage.settlement.unknown
+        ),
+        (0, 1, 1)
+    );
+    assert_eq!(o2.coverage.valuation.unknown, 1);
+    assert_eq!(o2.requests[0].settlement, Some(Settlement::Unknown));
+    assert_eq!(o2.requests[0].facts[0].valuation, Valuation::Unknown);
+    assert_eq!(o2.requests[1].settlement, Some(Settlement::Pending));
+    // A refused request reached no provider and states no settlement.
+    assert_eq!(ben.operations[0].requests[0].settlement, None);
+    let ana = member(&document, "oidc-ana");
+    let o1 = &ana.operations[0];
+    assert_eq!(o1.coverage.settlement.settled, 2);
+    assert_eq!(
+        (
+            o1.coverage.valuation.list_price,
+            o1.coverage.valuation.allocated_fee
+        ),
+        (1, 1)
+    );
+    // Nothing pending or unknown carries an amount.
+    for group in ben.operations.iter().chain(&ana.operations) {
+        for line in &group.requests {
+            for fact in &line.facts {
+                if fact.valuation != Valuation::ListPrice {
+                    assert_eq!(fact.list_micros, None, "{line:?}");
+                }
+            }
+        }
+    }
+}

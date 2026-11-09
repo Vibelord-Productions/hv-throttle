@@ -246,8 +246,73 @@ pub struct OperationGroup {
     /// (`Attribution.commission`; the fact's `commission`): a scope and
     /// filter attribute, never a key.
     pub commission: Option<String>,
+    /// The operation's settlement coverage and valuation bases, stated so a
+    /// receipt never shows a pending or unknown cost as zero (L24 A10,
+    /// BEY-7611).
+    pub coverage: Coverage,
     /// The operation's requests, by request id.
     pub requests: Vec<RequestLine>,
+}
+
+/// One operation group's settlement coverage and valuation bases.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Coverage {
+    /// Served requests by settlement.
+    pub settlement: SettlementCounts,
+    /// The operation's attempts (facts) by the basis their cost uses.
+    pub valuation: ValuationCounts,
+}
+
+/// Served requests by settlement state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettlementCounts {
+    /// Every attempt has a fact at or below `facts_through` with a known
+    /// valuation.
+    pub settled: u64,
+    /// No fact at or below `facts_through` yet (`pending_fact`).
+    pub pending: u64,
+    /// A fact exists and some attempt's cost is unknown.
+    pub unknown: u64,
+}
+
+/// Attempts by the basis their cost uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ValuationCounts {
+    /// Overflow attempts at a known list price.
+    pub list_price: u64,
+    /// Subscription attempts, valued by the fee period's allocated fee.
+    pub allocated_fee: u64,
+    /// Attempts whose cost is unknown.
+    pub unknown: u64,
+}
+
+/// A served request's settlement state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Settlement {
+    /// Every attempt is settled with a known valuation.
+    Settled,
+    /// No fact yet.
+    Pending,
+    /// Some attempt's cost is unknown.
+    Unknown,
+}
+
+/// The basis an attempt's cost uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Valuation {
+    /// The overflow lane's list price, known (`list_micros`).
+    ListPrice,
+    /// The subscription: the fee period's allocated fee, no per-request
+    /// figure.
+    AllocatedFee,
+    /// Unknown: an overflow price the price table does not know, or a basis
+    /// the fact does not record.
+    Unknown,
 }
 
 /// One request and its facts.
@@ -260,6 +325,9 @@ pub struct RequestLine {
     pub route: RequestRoute,
     /// The engine's turn id the request named: display only.
     pub turn_key: Option<String>,
+    /// A served request's settlement; `null` on a refused one, which reached
+    /// no provider.
+    pub settlement: Option<Settlement>,
     /// The request's facts at or below `facts_through`, by `fact_seq`.
     pub facts: Vec<FactLine>,
     /// Set on a served request with no fact at or below `facts_through`:
@@ -304,6 +372,8 @@ pub struct FactLine {
     pub fact_seq: u64,
     /// The basis; `null` when the fact does not record one.
     pub basis: Option<FactBasis>,
+    /// The basis the attempt's cost uses.
+    pub valuation: Valuation,
     /// The engine's turn id the fact echoes: display only.
     pub turn_key: Option<String>,
     /// Why the call was made, when recorded.

@@ -25,9 +25,9 @@ use super::allocation::{
     SubscriptionUse,
 };
 use super::document::{
-    AllocatedFee, BudgetEcho, Cost, CostBases, FactBasis, FactLine, MemberUsage, OperationGroup,
-    OverflowListPrice, QuotaMovementLine, RequestCounts, RequestLine, RequestRoute,
-    TeamUsageDocument, TokenUsage, Totals, UnknownLine, Window,
+    AllocatedFee, BudgetEcho, Cost, CostBases, Coverage, FactBasis, FactLine, MemberUsage,
+    OperationGroup, OverflowListPrice, QuotaMovementLine, RequestCounts, RequestLine, RequestRoute,
+    Settlement, TeamUsageDocument, TokenUsage, Totals, UnknownLine, Valuation, Window,
 };
 use super::query::UsageQuery;
 use super::scope::ReaderScope;
@@ -267,10 +267,20 @@ impl Sums {
     }
 }
 
+/// The basis an attempt's cost uses.
+fn valuation(fact: &FactRecord) -> Valuation {
+    match (fact.basis, fact.list_micros) {
+        (Some(FactBasis::OverflowListPrice), Some(_)) => Valuation::ListPrice,
+        (Some(FactBasis::Subscription), _) => Valuation::AllocatedFee,
+        _ => Valuation::Unknown,
+    }
+}
+
 fn fact_line(fact: &FactRecord) -> FactLine {
     FactLine {
         fact_seq: fact.fact_seq,
         basis: fact.basis,
+        valuation: valuation(fact),
         turn_key: fact.turn_key.clone(),
         request_class: fact.request_class,
         model: fact.model.clone(),
@@ -291,10 +301,23 @@ fn request_line(joined: &Joined<'_>) -> Option<RequestLine> {
         (joined.request.route == RequestRoute::Served && facts.is_empty()).then_some(UnknownLine {
             reason: UnknownReason::PendingFact,
         });
+    let settlement = match joined.request.route {
+        RequestRoute::Refused => None,
+        RequestRoute::Served if facts.is_empty() => Some(Settlement::Pending),
+        RequestRoute::Served
+            if facts
+                .iter()
+                .any(|fact| fact.valuation == Valuation::Unknown) =>
+        {
+            Some(Settlement::Unknown)
+        }
+        RequestRoute::Served => Some(Settlement::Settled),
+    };
     Some(RequestLine {
         request_id,
         route: joined.request.route,
         turn_key: joined.request.turn_key.clone(),
+        settlement,
         facts,
         unknown,
     })
@@ -333,9 +356,26 @@ fn operation_groups(joined: &[&Joined<'_>]) -> Vec<OperationGroup> {
         .into_iter()
         .map(|(operation_id, (commission, mut requests))| {
             requests.sort_by(|a, b| a.request_id.as_str().cmp(b.request_id.as_str()));
+            let mut coverage = Coverage::default();
+            for line in &requests {
+                match line.settlement {
+                    Some(Settlement::Settled) => coverage.settlement.settled += 1,
+                    Some(Settlement::Pending) => coverage.settlement.pending += 1,
+                    Some(Settlement::Unknown) => coverage.settlement.unknown += 1,
+                    None => {}
+                }
+                for fact in &line.facts {
+                    match fact.valuation {
+                        Valuation::ListPrice => coverage.valuation.list_price += 1,
+                        Valuation::AllocatedFee => coverage.valuation.allocated_fee += 1,
+                        Valuation::Unknown => coverage.valuation.unknown += 1,
+                    }
+                }
+            }
             OperationGroup {
                 operation_id,
                 commission,
+                coverage,
                 requests,
             }
         })

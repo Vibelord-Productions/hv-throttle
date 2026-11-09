@@ -42,15 +42,29 @@
         {
           "operation_id": "01890000-0000-7000-8000-000000000001",
           "commission": "run-1",
+          "coverage": {
+            "settlement": {
+              "settled": 2,
+              "pending": 0,
+              "unknown": 0
+            },
+            "valuation": {
+              "list_price": 1,
+              "allocated_fee": 1,
+              "unknown": 0
+            }
+          },
           "requests": [
             {
               "request_id": "00000000-0000-4000-8000-000000000001",
               "route": "served",
               "turn_key": "turn-1",
+              "settlement": "settled",
               "facts": [
                 {
                   "fact_seq": 1,
                   "basis": "subscription",
+                  "valuation": "allocated_fee",
                   "turn_key": "turn-1",
                   "request_class": "main",
                   "model": "claude-sonnet-4-5",
@@ -71,10 +85,12 @@
               "request_id": "00000000-0000-4000-8000-000000000002",
               "route": "served",
               "turn_key": "turn-2",
+              "settlement": "settled",
               "facts": [
                 {
                   "fact_seq": 2,
                   "basis": "overflow_list_price",
+                  "valuation": "list_price",
                   "turn_key": "turn-2",
                   "request_class": "main",
                   "model": "claude-sonnet-4-5",
@@ -128,11 +144,24 @@
         {
           "operation_id": null,
           "commission": null,
+          "coverage": {
+            "settlement": {
+              "settled": 0,
+              "pending": 0,
+              "unknown": 0
+            },
+            "valuation": {
+              "list_price": 0,
+              "allocated_fee": 0,
+              "unknown": 0
+            }
+          },
           "requests": [
             {
               "request_id": "00000000-0000-4000-8000-000000000005",
               "route": "refused",
               "turn_key": null,
+              "settlement": null,
               "facts": [],
               "unknown": null
             }
@@ -141,15 +170,29 @@
         {
           "operation_id": "01890000-0000-7000-8000-000000000002",
           "commission": "run-2",
+          "coverage": {
+            "settlement": {
+              "settled": 0,
+              "pending": 1,
+              "unknown": 1
+            },
+            "valuation": {
+              "list_price": 0,
+              "allocated_fee": 0,
+              "unknown": 1
+            }
+          },
           "requests": [
             {
               "request_id": "00000000-0000-4000-8000-000000000003",
               "route": "served",
               "turn_key": "turn-3",
+              "settlement": "unknown",
               "facts": [
                 {
                   "fact_seq": 3,
                   "basis": "overflow_list_price",
+                  "valuation": "unknown",
                   "turn_key": "turn-3",
                   "request_class": "main",
                   "model": "claude-sonnet-4-5",
@@ -170,6 +213,7 @@
               "request_id": "00000000-0000-4000-8000-000000000004",
               "route": "served",
               "turn_key": "turn-4",
+              "settlement": "pending",
               "facts": [],
               "unknown": {
                 "reason": "pending_fact"
@@ -180,15 +224,29 @@
         {
           "operation_id": "01890000-0000-7000-8000-000000000003",
           "commission": "run-2",
+          "coverage": {
+            "settlement": {
+              "settled": 1,
+              "pending": 0,
+              "unknown": 0
+            },
+            "valuation": {
+              "list_price": 0,
+              "allocated_fee": 1,
+              "unknown": 0
+            }
+          },
           "requests": [
             {
               "request_id": "00000000-0000-4000-8000-000000000006",
               "route": "served",
               "turn_key": "turn-6",
+              "settlement": "settled",
               "facts": [
                 {
                   "fact_seq": 4,
                   "basis": "subscription",
+                  "valuation": "allocated_fee",
                   "turn_key": "turn-6",
                   "request_class": "main",
                   "model": "claude-sonnet-4-5",
