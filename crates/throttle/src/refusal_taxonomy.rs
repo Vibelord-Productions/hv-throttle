@@ -1472,10 +1472,11 @@ mod tests {
         (400, "native_request_invalid", "src/native_inference.rs"),
         (413, "native_request_too_large", "src/native_inference.rs"),
         (503, "native_route_disabled", "src/native_inference.rs"),
+        (503, "native_catalog_unavailable", "src/native_inference.rs"),
     ];
 
     fn native_registry_diff(
-        emitted: &[crate::native_inference::NativeRefusalSite],
+        emitted: &[crate::native_inference::NativeRefusalRow],
         registered: &[(u16, &str, &str)],
     ) -> Vec<String> {
         use std::collections::BTreeSet;
@@ -1540,10 +1541,10 @@ mod tests {
     /// repeated code and a stale row each go red.
     #[test]
     fn native_inference_root_registration_sabotage_arms_go_red() {
-        use crate::native_inference::NativeRefusalSite;
-        let union: Vec<NativeRefusalSite> = crate::native_inference::REFUSALS.to_vec();
+        use crate::native_inference::NativeRefusalRow;
+        let union: Vec<NativeRefusalRow> = crate::native_inference::REFUSALS.to_vec();
         let mut planted = union.clone();
-        planted.push(NativeRefusalSite {
+        planted.push(NativeRefusalRow {
             status: 409,
             code: "native_planted",
             file: "src/native_inference.rs",
@@ -1554,7 +1555,7 @@ mod tests {
             "{findings:?}"
         );
         let mut capacity = union.clone();
-        capacity.push(NativeRefusalSite {
+        capacity.push(NativeRefusalRow {
             status: 429,
             code: "native_capacity",
             file: "src/native_inference.rs",

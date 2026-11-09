@@ -1876,6 +1876,10 @@ fn proxy_router(app_state: AppState) -> Router {
             crate::native_inference::NATIVE_ROUTE_PATH,
             post(native_inference_handler),
         )
+        .route(
+            crate::native_inference::CATALOG_PATH,
+            get(native_catalog_handler),
+        )
         // The deepseek listener's primary wire (plan D3): chat-completions
         // WITHOUT the `/v1` prefix (dsh POSTs `{baseURL}/chat/completions` —
         // pinned-cli-facts `auth.endpoint`) plus bare model discovery. Both
@@ -2689,6 +2693,10 @@ fn finish_combined_app(
         .route(
             crate::native_inference::NATIVE_ROUTE_PATH,
             post(native_inference_handler),
+        )
+        .route(
+            crate::native_inference::CATALOG_PATH,
+            get(native_catalog_handler),
         )
         .fallback(proxy_handler);
 
@@ -21089,6 +21097,58 @@ use crate::translate::{
 /// through the passthrough dialect (dsh probes it, and the DeepSeek model
 /// namespace is the provider's to answer, not ours to synthesize); every
 /// other listener returns Claude models in OpenAI format.
+/// `GET /hv.inference/1/catalog` (BEY-7522 wave 1 PR 3): the catalogue
+/// document PR 2b renders once per projection
+/// (`CachedCatalog::inference_catalog_body`), served only on the native
+/// socket under the `hv.inference/1` media type.
+async fn native_catalog_handler(State(s): State<AppState>, req: Request) -> Response {
+    use crate::native_inference::{self as native, NativeRefusal};
+    if req.extensions().get::<native::NativeConnection>().is_none() {
+        return native::refusal_response(
+            NativeRefusal::SocketOnly,
+            None,
+            None,
+            "the hv.inference/1 catalogue is served only on the native local socket",
+        );
+    }
+    if native::presents_credential(req.headers()) {
+        return native::refusal_response(
+            NativeRefusal::CredentialPresented,
+            None,
+            None,
+            "no credential is read on this route",
+        );
+    }
+    if !native::accepts_v1(req.headers()) {
+        return native::refusal_response(
+            NativeRefusal::MediaTypeRequired,
+            None,
+            None,
+            "accept application/vnd.hypervibe.inference.v1+json",
+        );
+    }
+    let body = s
+        .runtime
+        .model_catalog
+        .cached_snapshot(&s.config)
+        .ok()
+        .and_then(|cached| cached.inference_catalog_body());
+    let Some(body) = body else {
+        return native::refusal_response(
+            NativeRefusal::CatalogUnavailable,
+            None,
+            None,
+            "the model catalogue cannot be projected into a catalogue document",
+        );
+    };
+    let mut response = Response::new(axum::body::Body::from(body));
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static(native::MEDIA_TYPE),
+    );
+    response
+}
+
 /// `hv.inference/1` (BEY-7522 wave 1 PR 3): the native route's handler.
 ///
 /// It answers only a request of an admitted socket connection (the
@@ -21164,9 +21224,33 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     let now = now_ms();
     let principal = connection.principal.clone();
     let custody = connection.services.custody.clone();
-    let entry = native::catalog::entry(request.model.model.as_str());
+    // The one catalogue (PR 2b): the projection `GET /hv.inference/1/catalog`
+    // serves, its revision and each model's controls.
+    let cached = match s.runtime.model_catalog.cached_snapshot(&s.config) {
+        Ok(cached) => cached,
+        Err(error) => {
+            return native::refusal_response(
+                NativeRefusal::CatalogUnavailable,
+                None,
+                None,
+                &format!("the model catalogue cannot be projected: {error}"),
+            );
+        }
+    };
+    let snapshot = cached.snapshot();
+    let entry = native::catalog::entry(
+        snapshot,
+        request.model.pool.as_str(),
+        request.model.model.as_str(),
+    );
+    let capability_epoch =
+        crate::model_catalog::catalog_revision(snapshot).map(|revision| revision.0);
     let env = native::Env {
-        served_revision: native::catalog::served_revision(),
+        revision: crate::model_catalog::request_controls_revision_matches(
+            &request.controls,
+            request.catalog_revision,
+            snapshot,
+        ),
         native_account: s
             .config
             .accounts
@@ -21174,7 +21258,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             .any(|account| native::serves_native_route(&account.provider)),
         principal: &principal.principal,
     };
-    let planned = native::plan(&request, &env, &entry, &mut |block_ref, key| {
+    let planned = native::plan(&request, &env, entry.as_ref(), &mut |block_ref, key| {
         custody
             .as_ref()
             .and_then(|custody| custody.lookup(block_ref, key, now))
@@ -21206,6 +21290,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     let context = Arc::new(native::NativeRouteContext::new(
         native::base_receipt(&plan),
         before,
+        capability_epoch,
     ));
     let mut builder = axum::http::Request::builder()
         .method("POST")
@@ -21312,12 +21397,22 @@ async fn openai_models_handler(
             .collect();
         return Ok(axum::Json(json!({ "object": "list", "data": data })).into_response());
     }
-    // One list with the native catalogue document (BEY-7522 wave 1 PR 3).
-    let data: Vec<serde_json::Value> = crate::native_inference::catalog::CLAUDE_MODELS
-        .iter()
-        .map(|id| json!({ "id": id, "object": "model", "owned_by": "anthropic" }))
-        .collect();
-    Ok(axum::Json(json!({ "object": "list", "data": data })).into_response())
+    Ok(axum::Json(json!({
+        "object": "list",
+        "data": [
+            { "id": "claude-fable-5-1",            "object": "model", "owned_by": "anthropic" },
+            { "id": "claude-fable-5",              "object": "model", "owned_by": "anthropic" },
+            { "id": "claude-mythos-5",             "object": "model", "owned_by": "anthropic" },
+            { "id": "claude-opus-5",               "object": "model", "owned_by": "anthropic" },
+            { "id": "claude-sonnet-5",             "object": "model", "owned_by": "anthropic" },
+            { "id": "claude-opus-4-8",             "object": "model", "owned_by": "anthropic" },
+            { "id": "claude-opus-4-7",             "object": "model", "owned_by": "anthropic" },
+            { "id": "claude-opus-4-6",             "object": "model", "owned_by": "anthropic" },
+            { "id": "claude-sonnet-4-6",           "object": "model", "owned_by": "anthropic" },
+            { "id": "claude-haiku-4-5-20251001",   "object": "model", "owned_by": "anthropic" },
+        ]
+    }))
+    .into_response())
 }
 
 /// Static `/v1/models` catalog for the Anthropic-wire pools whose namespace is

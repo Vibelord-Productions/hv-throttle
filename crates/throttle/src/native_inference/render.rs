@@ -8,13 +8,17 @@
 //! collide with). The serve loop forwards the body unchanged unless a strip
 //! site withholds a control, and every such strip is on the receipt.
 //!
-//! A control the request leaves unset is absent from the body: Throttle
-//! never fills one in. `max_output_tokens` included: the provider then
-//! answers its own `max_tokens` error, which reaches the engine as `failed`.
+//! Only the controls the validator forwarded are written; a control the
+//! request leaves unset, or one the catalogue could not cite (stripped as
+//! `catalogue_unknown`), is absent from the body: Throttle never fills one
+//! in. `max_output_tokens` included: the provider then answers its own
+//! `max_tokens` error, which reaches the engine as `failed`. The model is
+//! the catalogue entry's provider id when the catalogue serves the model.
 
 use base64::Engine as _;
 use hv_contracts::ports::inference::{
-    InferenceRequest, InlineBlob, Part, PromptRole, RequestControls, ServiceTier, ToolChoice,
+    Control, InferenceRequest, InlineBlob, OptionScalar, Part, PromptRole, RequestControls,
+    ServiceTier, ToolChoice,
 };
 use serde_json::{json, Value};
 
@@ -172,9 +176,29 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
     }
 
     let controls = &request.controls;
-    let mut members: Vec<(&str, Vec<u8>)> =
-        vec![("model", encode(&json!(request.model.model.as_str())))];
-    if let Some(max) = controls.max_output_tokens {
+    let on = |control: Control| plan.forwarded.contains(&control);
+    let model = plan
+        .upstream_model
+        .clone()
+        .unwrap_or_else(|| request.model.model.as_str().to_owned());
+    // A declared family option is a top-level member of its own name (the
+    // catalogue declares `speed`, choice `fast`; the serve loop adds the
+    // fast-mode beta itself). The validator checked each against its
+    // declaration and refused a repeated one.
+    let options: Vec<(String, Vec<u8>)> = if on(Control::FamilyOptions) {
+        controls
+            .family_options
+            .iter()
+            .map(|(name, value)| (name.as_str().to_owned(), encode(&option_value(value))))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut members: Vec<(&str, Vec<u8>)> = vec![("model", encode(&json!(model)))];
+    if let Some(max) = controls
+        .max_output_tokens
+        .filter(|_| on(Control::MaxOutputTokens))
+    {
         members.push(("max_tokens", encode(&json!(max))));
     }
     if !system.is_empty() {
@@ -197,10 +221,17 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
             .collect();
         members.push(("tools", array(&tools)));
     }
-    if let Some(choice) = tool_choice(controls) {
+    if let Some(choice) = tool_choice(
+        controls,
+        on(Control::ToolChoice),
+        on(Control::ParallelToolCalls),
+    ) {
         members.push(("tool_choice", encode(&choice)));
     }
-    if let Some(budget) = controls.thinking_budget {
+    if let Some(budget) = controls
+        .thinking_budget
+        .filter(|_| on(Control::ThinkingBudget))
+    {
         members.push((
             "thinking",
             encode(&json!({"type": "enabled", "budget_tokens": budget})),
@@ -210,37 +241,59 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
         let level = hv_contracts::model::WireEnum::wire(effort);
         members.push(("output_config", encode(&json!({"effort": level}))));
     }
-    if let Some(milli) = controls.temperature_milli {
+    if let Some(milli) = controls
+        .temperature_milli
+        .filter(|_| on(Control::TemperatureMilli))
+    {
         members.push(("temperature", encode(&milli_number(milli))));
     }
-    if let Some(milli) = controls.top_p_milli {
+    if let Some(milli) = controls.top_p_milli.filter(|_| on(Control::TopPMilli)) {
         members.push(("top_p", encode(&milli_number(milli))));
     }
-    if let Some(top_k) = controls.top_k {
+    if let Some(top_k) = controls.top_k.filter(|_| on(Control::TopK)) {
         members.push(("top_k", encode(&json!(top_k))));
     }
-    if !controls.stop.is_empty() {
+    if on(Control::Stop) {
         let stop: Vec<&str> = controls.stop.iter().map(|stop| stop.as_str()).collect();
         members.push(("stop_sequences", encode(&json!(stop))));
     }
-    match controls.service_tier {
-        Some(ServiceTier::Auto) => members.push(("service_tier", encode(&json!("auto")))),
-        Some(ServiceTier::Standard) => {
-            members.push(("service_tier", encode(&json!("standard_only"))));
+    if on(Control::ServiceTier) {
+        match controls.service_tier {
+            Some(ServiceTier::Auto) => members.push(("service_tier", encode(&json!("auto")))),
+            Some(ServiceTier::Standard) => {
+                members.push(("service_tier", encode(&json!("standard_only"))));
+            }
+            // The validator refuses every other tier before rendering.
+            _ => {}
         }
-        // The validator refuses every other tier before rendering.
-        _ => {}
+    }
+    for (name, value) in &options {
+        members.push((name.as_str(), value.clone()));
     }
     members.push(("stream", encode(&json!(true))));
-    let betas = controls
-        .betas
-        .iter()
-        .map(|beta| beta.as_str().to_owned())
-        .collect();
+    let betas = if on(Control::Betas) {
+        controls
+            .betas
+            .iter()
+            .map(|beta| beta.as_str().to_owned())
+            .collect()
+    } else {
+        Vec::new()
+    };
     Ok(Rendered {
         body: object(&members),
         betas,
     })
+}
+
+/// One family option's value as JSON.
+fn option_value(value: &OptionScalar) -> Value {
+    match value {
+        OptionScalar::Bool(flag) => json!(flag),
+        OptionScalar::Integer(number) => json!(number),
+        OptionScalar::Milli(milli) => milli_number(*milli),
+        OptionScalar::Name(choice) => json!(choice.as_str()),
+    }
 }
 
 /// Thousandths as a JSON number (`700` is `0.7`).
@@ -251,16 +304,18 @@ fn milli_number(milli: u32) -> Value {
 }
 
 /// The Anthropic `tool_choice`, with `disable_parallel_tool_use` when the
-/// request asked for sequential calls.
-fn tool_choice(controls: &RequestControls) -> Option<Value> {
-    let mut choice = match (&controls.tool_choice, controls.parallel_tool_calls) {
+/// request asked for sequential calls; each part only when forwarded.
+fn tool_choice(controls: &RequestControls, choice_on: bool, parallel_on: bool) -> Option<Value> {
+    let choice_set = controls.tool_choice.as_ref().filter(|_| choice_on);
+    let parallel = controls.parallel_tool_calls.filter(|_| parallel_on);
+    let mut choice = match (choice_set, parallel) {
         (None, None) => return None,
         (None, Some(_)) | (Some(ToolChoice::Auto), _) => json!({"type": "auto"}),
         (Some(ToolChoice::None), _) => json!({"type": "none"}),
         (Some(ToolChoice::Required), _) => json!({"type": "any"}),
         (Some(ToolChoice::Named { tool }), _) => json!({"type": "tool", "name": tool.as_str()}),
     };
-    if let (Some(parallel), Some(map)) = (controls.parallel_tool_calls, choice.as_object_mut()) {
+    if let (Some(parallel), Some(map)) = (parallel, choice.as_object_mut()) {
         map.insert(
             "disable_parallel_tool_use".to_owned(),
             Value::Bool(!parallel),
@@ -273,7 +328,7 @@ fn tool_choice(controls: &RequestControls) -> Option<Value> {
 mod tests {
     use super::*;
     use hv_contracts::ident::{BoundedVec, Content, Id, Name, ShortText};
-    use hv_contracts::ports::inference::{InlineBytes, PromptMessage, ToolSpec};
+    use hv_contracts::ports::inference::{InlineBytes, PromptMessage, Provenance, ToolSpec};
 
     fn request() -> InferenceRequest {
         serde_json::from_value(serde_json::json!({
@@ -330,6 +385,11 @@ mod tests {
         request.controls.tool_choice = Some(ToolChoice::Required);
         request.controls.parallel_tool_calls = Some(false);
         request.controls.service_tier = Some(ServiceTier::Standard);
+        request.controls.family_options = BoundedVec::new(vec![(
+            Name::new("speed").unwrap(),
+            OptionScalar::Name(Name::new("fast").unwrap()),
+        )])
+        .unwrap();
         request.controls.betas =
             BoundedVec::new(vec![Name::new("context-1m-2025-08-07").unwrap()]).unwrap();
         request.tools = vec![ToolSpec {
@@ -338,6 +398,19 @@ mod tests {
         }];
         let plan = Plan {
             effort: Some(hv_contracts::ports::inference::Effort::Max),
+            forwarded: vec![
+                Control::ThinkingBudget,
+                Control::TemperatureMilli,
+                Control::TopK,
+                Control::MaxOutputTokens,
+                Control::Stop,
+                Control::ToolChoice,
+                Control::ParallelToolCalls,
+                Control::ServiceTier,
+                Control::Betas,
+                Control::FamilyOptions,
+            ],
+            upstream_model: Some("claude-sonnet-4-6-20260101".to_owned()),
             ..Plan::default()
         };
         let rendered = render(&request, &plan).unwrap();
@@ -358,6 +431,32 @@ mod tests {
         assert_eq!(body["service_tier"], "standard_only");
         assert_eq!(body["tools"][0]["input_schema"], json!({"type": "object"}));
         assert_eq!(rendered.betas, vec!["context-1m-2025-08-07".to_owned()]);
+        assert_eq!(body["speed"], "fast");
+        assert_eq!(body["model"], "claude-sonnet-4-6-20260101");
+        // A control the validator did not forward is never written.
+        let stripped = Plan {
+            forwarded: vec![Control::MaxOutputTokens],
+            ..Plan::default()
+        };
+        let rendered = render(&request, &stripped).unwrap();
+        let body: Value = serde_json::from_slice(&rendered.body).unwrap();
+        assert_eq!(body["max_tokens"], 4096);
+        for absent in [
+            "thinking",
+            "temperature",
+            "top_k",
+            "stop_sequences",
+            "tool_choice",
+            "service_tier",
+            "speed",
+        ] {
+            assert!(
+                body.get(absent).is_none(),
+                "{absent} was written though stripped"
+            );
+        }
+        assert!(rendered.betas.is_empty());
+        assert_eq!(body["model"], "claude-sonnet-4-6");
     }
 
     #[test]
@@ -389,6 +488,7 @@ mod tests {
                 },
             ])
             .unwrap(),
+            Provenance::Model,
         )
         .unwrap();
         request.messages.push(assistant);
@@ -406,6 +506,7 @@ mod tests {
                     )),
                 ])
                 .unwrap(),
+                Provenance::Human,
             )
             .unwrap(),
         );
@@ -449,6 +550,7 @@ mod tests {
                     )),
                 ])
                 .unwrap(),
+                Provenance::Human,
             )
             .unwrap(),
         );

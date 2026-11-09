@@ -2520,6 +2520,16 @@ mod tests {
         ),
         ("lineage: Some(meta.lineage(settlement)),", 1),
         ("log.lineage = Some(meta.lineage(", 1),
+        // The native route (BEY-7522 wave 1 PR 3): the completion record
+        // stamps the controls receipt on the row's lineage, and a refused
+        // native request writes its own lineage-bearing row. Both write
+        // attribution; neither feeds a decision.
+        ("if let Some(lineage) = log.lineage.as_mut() {", 1),
+        (
+            "lineage: Some(crate::inference_outcome::RequestLineage {",
+            1,
+        ),
+        ("route: crate::inference_outcome::RouteReason::Refused,", 1),
         (
             "crate::inference_outcome::SettlementObservation::observe(",
             1,

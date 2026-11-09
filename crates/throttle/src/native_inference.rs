@@ -35,8 +35,10 @@
 //! `refusal_taxonomy`.
 //!
 //! `GET /hv.inference/1/catalog` with `Accept: application/vnd.hypervibe.inference.v1+json`
-//! answers the catalogue document (`CatalogDocument`: the served revision and
-//! each model's `ModelControls`, [`catalog::document`]) on the same socket.
+//! answers the catalogue document on the same socket: PR 2b's
+//! `CachedCatalog::inference_catalog_body`, the exact `CatalogDocument` bytes
+//! of the model catalogue's current projection, whose revision a request
+//! names and whose `ModelControls` the validator reads ([`catalog`]).
 //!
 //! The socket authenticates every connection by its peer credentials before
 //! any byte is read (the composition root's [`socket::NativeAdmission`]) and
@@ -119,7 +121,7 @@ pub const REFUSAL_FILE: &str = "src/native_inference.rs";
 
 /// One registered refusal of the native route: `(status, code)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NativeRefusalSite {
+pub struct NativeRefusalRow {
     /// The HTTP status.
     pub status: u16,
     /// The machine code.
@@ -128,8 +130,8 @@ pub struct NativeRefusalSite {
     pub file: &'static str,
 }
 
-const fn site(status: u16, code: &'static str) -> NativeRefusalSite {
-    NativeRefusalSite {
+const fn site(status: u16, code: &'static str) -> NativeRefusalRow {
+    NativeRefusalRow {
         status,
         code,
         file: REFUSAL_FILE,
@@ -139,7 +141,7 @@ const fn site(status: u16, code: &'static str) -> NativeRefusalSite {
 /// Every refusal the native route emits, one status per code. The five
 /// `InferenceRefusal` rows come first; a pool with no capacity is not a row
 /// (it keeps the serve loop's own typed `429` as `InferenceError::Capacity`).
-pub const REFUSALS: &[NativeRefusalSite] = &[
+pub const REFUSALS: &[NativeRefusalRow] = &[
     site(422, "reasoning_route_unavailable"),
     site(422, "reasoning_block_unavailable"),
     site(422, "control_unsupported_by_model"),
@@ -153,6 +155,7 @@ pub const REFUSALS: &[NativeRefusalSite] = &[
     site(400, "native_request_invalid"),
     site(413, "native_request_too_large"),
     site(503, "native_route_disabled"),
+    site(503, "native_catalog_unavailable"),
 ];
 
 /// A refusal of the native route.
@@ -176,6 +179,8 @@ pub enum NativeRefusal {
     RequestTooLarge,
     /// `inference.native_route = false`.
     Disabled,
+    /// The model catalogue cannot be projected into a catalogue document.
+    CatalogUnavailable,
 }
 
 impl NativeRefusal {
@@ -191,17 +196,18 @@ impl NativeRefusal {
             Self::RequestInvalid => "native_request_invalid",
             Self::RequestTooLarge => "native_request_too_large",
             Self::Disabled => "native_route_disabled",
+            Self::CatalogUnavailable => "native_catalog_unavailable",
         }
     }
 
     /// The registered row.
-    pub fn site(self) -> NativeRefusalSite {
+    pub fn site(self) -> NativeRefusalRow {
         let code = self.code();
         REFUSALS
             .iter()
             .copied()
             .find(|site| site.code == code)
-            .unwrap_or(NativeRefusalSite {
+            .unwrap_or(NativeRefusalRow {
                 status: 500,
                 code,
                 file: REFUSAL_FILE,
@@ -227,9 +233,10 @@ pub fn refusal_error(
             control,
             part_index,
         },
-        NativeRefusal::SocketOnly | NativeRefusal::UnknownPath | NativeRefusal::Disabled => {
-            InferenceError::Unreachable
-        }
+        NativeRefusal::SocketOnly
+        | NativeRefusal::UnknownPath
+        | NativeRefusal::Disabled
+        | NativeRefusal::CatalogUnavailable => InferenceError::Unreachable,
         NativeRefusal::PeerNotAdmitted
         | NativeRefusal::CredentialPresented
         | NativeRefusal::MediaTypeRequired
@@ -276,18 +283,6 @@ pub fn accepts_v1(headers: &HeaderMap) -> bool {
         .flat_map(|value| value.split(','))
         .filter_map(|range| range.split(';').next())
         .any(|media| media.trim().eq_ignore_ascii_case(MEDIA_TYPE))
-}
-
-/// The catalogue document as the socket's `GET /hv.inference/1/catalog`
-/// answer.
-pub fn catalog_response() -> Response {
-    let body = serde_json::to_vec(&catalog::document()).unwrap_or_default();
-    let mut response = Response::new(Body::from(body));
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static(MEDIA_TYPE),
-    );
-    response
 }
 
 /// A pool with no capacity, keeping the serve loop's status and
@@ -445,18 +440,26 @@ pub struct NativeAttempt {
 pub struct NativeRouteContext {
     ledger: StripLedger,
     base: ControlsReceipt,
+    capability_epoch: Option<u64>,
     before: HashMap<String, (Option<f64>, Option<f64>)>,
     attempts: Mutex<Vec<NativeAttempt>>,
     recorded: tokio::sync::Notify,
 }
 
 impl NativeRouteContext {
-    /// A context whose pre-dispatch receipt is `base` and whose accounts'
-    /// utilisation before dispatch is `before`.
-    pub fn new(base: ControlsReceipt, before: HashMap<String, (Option<f64>, Option<f64>)>) -> Self {
+    /// A context whose pre-dispatch receipt is `base`, whose accounts'
+    /// utilisation before dispatch is `before`, and whose catalogue revision
+    /// (the T2 capability epoch the controls were validated under) is
+    /// `capability_epoch`.
+    pub fn new(
+        base: ControlsReceipt,
+        before: HashMap<String, (Option<f64>, Option<f64>)>,
+        capability_epoch: Option<u64>,
+    ) -> Self {
         Self {
             ledger: StripLedger::new(),
             base,
+            capability_epoch,
             before,
             attempts: Mutex::new(Vec::new()),
             recorded: tokio::sync::Notify::new(),
@@ -703,7 +706,7 @@ pub fn outcome(
             attempts: u32::try_from(attempts.len()).unwrap_or(u32::MAX),
             stripped_betas,
             reasoning_scope: request.reasoning_scope.clone(),
-            capability_epoch: Some(catalog::served_revision().0),
+            capability_epoch: context.capability_epoch,
         }),
         cache: None,
         attempts: facts,
@@ -985,6 +988,7 @@ mod tests {
             NativeRefusal::RequestInvalid,
             NativeRefusal::RequestTooLarge,
             NativeRefusal::Disabled,
+            NativeRefusal::CatalogUnavailable,
         ] {
             assert_ne!(refusal.site().status, 500, "{refusal:?} is not registered");
         }
@@ -1124,7 +1128,7 @@ mod tests {
             forwarded: BoundedVec::new(vec![Control::MaxOutputTokens, Control::Betas]).unwrap(),
             ..ControlsReceipt::default()
         };
-        let context = NativeRouteContext::new(base, HashMap::new());
+        let context = NativeRouteContext::new(base, HashMap::new(), None);
         crate::strip_ledger::record(
             Some(context.ledger()),
             crate::strip_ledger::StripSite::LongContextBeta,
@@ -1141,6 +1145,7 @@ mod tests {
         let context = Arc::new(NativeRouteContext::new(
             ControlsReceipt::default(),
             HashMap::new(),
+            None,
         ));
         // Nothing recorded: the bounded wait returns empty.
         let none = context.attempts_after(Duration::from_millis(20)).await;

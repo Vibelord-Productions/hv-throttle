@@ -9,10 +9,11 @@
 //! byte of it**: a refused peer gets one typed `403 native_peer_not_admitted`
 //! response and the connection closes. An admitted connection is served as
 //! HTTP with a [`NativeConnection`] extension on every request, through a
-//! gate that answers only [`NATIVE_ROUTE_PATH`](super::NATIVE_ROUTE_PATH)
-//! (`404 native_route_unknown_path` otherwise) and refuses any credential
-//! header (`400 native_credential_presented`). The other routes of the
-//! listener's app never answer on the socket.
+//! gate that passes only `POST` [`NATIVE_ROUTE_PATH`](super::NATIVE_ROUTE_PATH)
+//! and `GET` [`CATALOG_PATH`](super::CATALOG_PATH) under the
+//! `hv.inference/1` media type (`404 native_route_unknown_path` for any other
+//! path) and refuses any credential header (`400 native_credential_presented`).
+//! The other routes of the listener's app never answer on the socket.
 
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Arc;
@@ -29,9 +30,8 @@ use tokio_util::sync::CancellationToken;
 pub use tokio_util::sync::CancellationToken as ShutdownToken;
 
 use super::{
-    accepts_v1, catalog_response, presents_credential, refusal_body, refusal_response,
-    NativeConnection, NativePrincipal, NativeRefusal, NativeServices, CATALOG_PATH,
-    NATIVE_ROUTE_PATH,
+    accepts_v1, presents_credential, refusal_body, refusal_response, NativeConnection,
+    NativePrincipal, NativeRefusal, NativeServices, CATALOG_PATH, NATIVE_ROUTE_PATH,
 };
 
 /// Who the socket admits. The composition root implements it from the
@@ -78,7 +78,6 @@ async fn gate(request: Request, next: Next) -> Response {
                 "accept application/vnd.hypervibe.inference.v1+json",
             );
         }
-        return catalog_response();
     }
     next.run(request).await
 }
@@ -208,6 +207,7 @@ mod tests {
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         let app = Router::new()
             .route(NATIVE_ROUTE_PATH, axum::routing::post(echo_principal))
+            .route(CATALOG_PATH, axum::routing::get(|| async { "catalogue" }))
             .route(
                 "/v1/messages",
                 axum::routing::post(|| async { "data plane" }),
@@ -271,10 +271,7 @@ mod tests {
         )
         .await;
         assert!(catalog.starts_with("HTTP/1.1 200"), "{catalog}");
-        let body = catalog.split("\r\n\r\n").nth(1).unwrap_or_default();
-        let document: hv_contracts::ports::inference::CatalogDocument =
-            serde_json::from_str(body).unwrap();
-        assert_eq!(document, super::super::catalog::document());
+        assert!(catalog.ends_with("catalogue"), "{catalog}");
         let plain = exchange(
             &path,
             "GET /hv.inference/1/catalog HTTP/1.1\r\nhost: hv\r\naccept: application/json\r\nconnection: close\r\n\r\n",

@@ -10,11 +10,14 @@
 //!    is `reasoning_route_unavailable`.
 //! 2. **Catalogue revision.** A request that sets a control and names a
 //!    revision other than the served one is `control_unsupported_by_model`
-//!    (PR 1's landed rule; a request that sets no control is not refused for
-//!    its revision).
-//! 3. **Controls,** in `Control` order: a control the route does not carry
-//!    is `control_unsupported_by_route`; one the model does not take, or a
-//!    value outside its declared range or ladder, is
+//!    (PR 2b's `model_catalog::request_controls_revision_matches`; a request
+//!    that sets no control is not refused for its revision). A request that
+//!    sets a control for a model the catalogue does not serve is refused the
+//!    same way.
+//! 3. **Controls,** in `Control` order, against the served catalogue entry
+//!    ([`super::catalog`]): a control the route does not carry is
+//!    `control_unsupported_by_route`; one a cited cell says the model
+//!    rejects, or a value outside its declared range or ladder, is
 //!    `control_unsupported_by_model`; one the catalogue cannot cite is
 //!    stripped as `catalogue_unknown`, never defaulted; family options are
 //!    checked against the declared list (`family_options_invalid`).
@@ -31,12 +34,12 @@ use std::collections::BTreeMap;
 
 use hv_contracts::ident::Name;
 use hv_contracts::ports::inference::{
-    CatalogRevision, Control, Effort, FamilyOptionSpec, InferenceRefusal, InferenceRequest,
-    OptionKind, OptionScalar, Part, PromptMessage, PromptRole, ReasoningDisposition,
-    RequestControls, ServiceTier, StripReason, StrippedControl,
+    Control, Effort, FamilyOptionSpec, InferenceRefusal, InferenceRequest, OptionKind,
+    OptionScalar, Part, PromptMessage, PromptRole, ReasoningDisposition, RequestControls,
+    ServiceTier, StripReason, StrippedControl,
 };
 
-use super::catalog::{Entry, ROUTE_CONTROLS};
+use super::catalog::{Entry, Verdict, ROUTE_CONTROLS};
 use crate::reasoning_custody::CustodyKey;
 
 /// The pool whose native route wave 1 serves.
@@ -45,8 +48,9 @@ pub const NATIVE_POOL: &str = "claude";
 /// What the validator needs from the daemon.
 #[derive(Clone, Copy, Debug)]
 pub struct Env<'a> {
-    /// The catalogue revision the daemon serves.
-    pub served_revision: CatalogRevision,
+    /// PR 2b's verdict on the request's catalogue revision
+    /// (`model_catalog::request_controls_revision_matches`).
+    pub revision: Result<(), InferenceRefusal>,
     /// Whether any configured account can serve the native route.
     pub native_account: bool,
     /// The authenticated principal (`local:<uid>`).
@@ -91,6 +95,10 @@ pub struct Plan {
     /// The concrete effort level to send (`hyperthink` resolved to the
     /// family maximum); `None` when unset or stripped.
     pub effort: Option<Effort>,
+    /// The model id the provider is called with, from the catalogue entry;
+    /// `None` when the request sets no control and the catalogue does not
+    /// serve the model (the request's own model is sent).
+    pub upstream_model: Option<String>,
 }
 
 /// The controls `controls` sets, in `Control` order.
@@ -161,12 +169,13 @@ pub fn open_turn(messages: &[PromptMessage]) -> Option<usize> {
     answered.then_some(last)
 }
 
-/// Validate `request` against `entry` and resolve its reasoning parts
+/// Validate `request` against the served catalogue `entry` (`None` when the
+/// catalogue does not serve the model) and resolve its reasoning parts
 /// through `lookup` (custody: the stored bytes, or `None`).
 pub fn plan(
     request: &InferenceRequest,
     env: &Env<'_>,
-    entry: &Entry,
+    entry: Option<&Entry>,
     lookup: &mut dyn FnMut(&str, &CustodyKey) -> Option<Vec<u8>>,
 ) -> Result<Plan, Refusal> {
     if request.model.pool.as_str() != NATIVE_POOL {
@@ -190,76 +199,93 @@ pub fn plan(
     }
     let controls = &request.controls;
     let set = set_controls(controls);
+    if let Err(refusal) = env.revision {
+        return Err(Refusal {
+            refusal,
+            control: set.first().copied(),
+            part_index: None,
+            detail: format!(
+                "catalogue revision {} is not the one this daemon serves; read the catalogue again",
+                request.catalog_revision.0
+            ),
+        });
+    }
+    let mut plan = Plan {
+        upstream_model: entry.map(|entry| entry.upstream_model.clone()),
+        ..Plan::default()
+    };
     if let Some(first) = set.first() {
-        if request.catalog_revision != env.served_revision {
+        let Some(entry) = entry else {
             return Err(Refusal::control(
                 InferenceRefusal::ControlUnsupportedByModel,
                 *first,
                 format!(
-                    "the request names catalogue revision {}; this daemon serves {}",
-                    request.catalog_revision.0, env.served_revision.0
-                ),
-            ));
-        }
-    }
-    let mut plan = Plan::default();
-    for control in &set {
-        let control = *control;
-        if control == Control::FamilyOptions {
-            check_family_options(controls, &entry.controls.family_options)?;
-            plan.forwarded.push(control);
-            continue;
-        }
-        if !ROUTE_CONTROLS.contains(&control) {
-            return Err(Refusal::control(
-                InferenceRefusal::ControlUnsupportedByRoute,
-                control,
-                format!("the Anthropic-native route does not carry `{control}`"),
-            ));
-        }
-        if control == Control::ServiceTier
-            && !matches!(
-                controls.service_tier,
-                Some(ServiceTier::Auto | ServiceTier::Standard)
-            )
-        {
-            return Err(Refusal::control(
-                InferenceRefusal::ControlUnsupportedByRoute,
-                control,
-                "the Anthropic-native route carries only the `auto` and `standard` service tiers",
-            ));
-        }
-        if entry.unknown.contains(&control) {
-            plan.stripped.push(StrippedControl {
-                control,
-                item: None,
-                reason: StripReason::CatalogueUnknown,
-                policy: Name::new("catalogue.model_controls").expect("a static token"),
-            });
-            continue;
-        }
-        if !entry.controls.supported.contains(&control) {
-            return Err(Refusal::control(
-                InferenceRefusal::ControlUnsupportedByModel,
-                control,
-                format!(
-                    "`{}` does not take `{control}`",
+                    "the catalogue does not serve `{}`",
                     request.model.model.as_str()
                 ),
             ));
+        };
+        for control in &set {
+            let control = *control;
+            if !ROUTE_CONTROLS.contains(&control) {
+                return Err(Refusal::control(
+                    InferenceRefusal::ControlUnsupportedByRoute,
+                    control,
+                    format!("the Anthropic-native route does not carry `{control}`"),
+                ));
+            }
+            if control == Control::ServiceTier
+                && !matches!(
+                    controls.service_tier,
+                    Some(ServiceTier::Auto | ServiceTier::Standard)
+                )
+            {
+                return Err(Refusal::control(
+                    InferenceRefusal::ControlUnsupportedByRoute,
+                    control,
+                    "the Anthropic-native route carries only the `auto` and `standard` service tiers",
+                ));
+            }
+            if control == Control::FamilyOptions {
+                check_family_options(controls, &entry.controls.family_options)?;
+                plan.forwarded.push(control);
+                continue;
+            }
+            match entry.verdict(control) {
+                Verdict::Takes => {}
+                Verdict::Refuses => {
+                    return Err(Refusal::control(
+                        InferenceRefusal::ControlUnsupportedByModel,
+                        control,
+                        format!(
+                            "`{}` does not take `{control}`",
+                            request.model.model.as_str()
+                        ),
+                    ));
+                }
+                Verdict::Unknown => {
+                    plan.stripped.push(StrippedControl {
+                        control,
+                        item: None,
+                        reason: StripReason::CatalogueUnknown,
+                        policy: Name::new("catalogue.model_controls").expect("a static token"),
+                    });
+                    continue;
+                }
+            }
+            check_range(controls, entry, control)?;
+            if control == Control::Effort {
+                plan.effort = Some(resolve_effort(controls, entry)?);
+            }
+            plan.forwarded.push(control);
         }
-        check_range(controls, entry, control)?;
-        if control == Control::Effort {
-            plan.effort = Some(resolve_effort(controls, entry)?);
-        }
-        plan.forwarded.push(control);
     }
     resolve_reasoning(request, env, lookup, &mut plan)?;
     Ok(plan)
 }
 
-/// The concrete level for a set effort: `hyperthink` is the last level of
-/// the cited ladder; any other level must be on it.
+/// The concrete level for a set effort: `hyperthink` is the entry's family
+/// maximum; any other level must be on its ladder.
 fn resolve_effort(controls: &RequestControls, entry: &Entry) -> Result<Effort, Refusal> {
     let refuse = |detail: &str| {
         Refusal::control(
@@ -271,14 +297,12 @@ fn resolve_effort(controls: &RequestControls, entry: &Entry) -> Result<Effort, R
     let Some(level) = controls.effort else {
         return Err(refuse("no effort is set"));
     };
-    let ladder = entry.ladder.as_deref().unwrap_or_default();
     if level == Effort::Hyperthink {
-        return ladder
-            .last()
-            .copied()
-            .ok_or_else(|| refuse("the model has no effort ladder"));
+        return entry
+            .family_max()
+            .ok_or_else(|| refuse("the model has no family maximum"));
     }
-    if ladder.contains(&level) {
+    if entry.ladder().contains(&level) {
         Ok(level)
     } else {
         Err(refuse("the effort level is not on the model's ladder"))
@@ -439,10 +463,10 @@ fn resolve_reasoning(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_inference::catalog;
+    use crate::native_inference::catalog::tests::built;
     use hv_contracts::ident::{BoundedVec, Content, Id};
     use hv_contracts::model::{Engine, ModelRef, ReasoningForm};
-    use hv_contracts::ports::inference::{ReasoningOrigin, ToolChoice};
+    use hv_contracts::ports::inference::{Provenance, ReasoningOrigin, ToolChoice, Verbosity};
 
     fn name(text: &str) -> Name {
         Name::new(text).unwrap()
@@ -456,8 +480,22 @@ mod tests {
         }
     }
 
+    fn provenance(role: &PromptRole) -> Provenance {
+        if *role == PromptRole::Assistant {
+            Provenance::Model
+        } else {
+            Provenance::Human
+        }
+    }
+
     fn text(role: PromptRole, body: &str) -> PromptMessage {
-        PromptMessage::from_text(role, Content::new(body).unwrap())
+        let provenance = provenance(&role);
+        PromptMessage::from_text(role, Content::new(body).unwrap(), provenance)
+    }
+
+    fn message(role: PromptRole, parts: Vec<Part>) -> PromptMessage {
+        let provenance = provenance(&role);
+        PromptMessage::new(role, BoundedVec::new(parts).unwrap(), provenance).unwrap()
     }
 
     fn reasoning(block_ref: &str) -> Part {
@@ -473,10 +511,6 @@ mod tests {
             block_ref: Id::new(block_ref).unwrap(),
             bytes: 64,
         }
-    }
-
-    fn message(role: PromptRole, parts: Vec<Part>) -> PromptMessage {
-        PromptMessage::new(role, BoundedVec::new(parts).unwrap()).unwrap()
     }
 
     fn tool_use(call: &str) -> Part {
@@ -506,7 +540,7 @@ mod tests {
                 "max_output_tokens": null, "stop": [], "tool_choice": null,
                 "parallel_tool_calls": null, "response_format": null, "service_tier": null,
                 "betas": [], "family_options": []},
-            "catalog_revision": catalog::served_revision().0,
+            "catalog_revision": 7,
             "session": "rk_session_1"
         }))
         .unwrap();
@@ -516,16 +550,20 @@ mod tests {
 
     fn env() -> Env<'static> {
         Env {
-            served_revision: catalog::served_revision(),
+            revision: Ok(()),
             native_account: true,
             principal: "local:1000",
         }
     }
 
+    fn entry_for(request: &InferenceRequest) -> Entry {
+        built(request.model.model.as_str(), 64_000)
+    }
+
     fn run(request: &InferenceRequest, held: &[&str]) -> (Result<Plan, Refusal>, Vec<CustodyKey>) {
         let mut asked = Vec::new();
-        let entry = catalog::entry(request.model.model.as_str());
-        let result = plan(request, &env(), &entry, &mut |block_ref, key| {
+        let entry = entry_for(request);
+        let result = plan(request, &env(), Some(&entry), &mut |block_ref, key| {
             asked.push(key.clone());
             held.contains(&block_ref)
                 .then(|| block_ref.as_bytes().to_vec())
@@ -537,20 +575,17 @@ mod tests {
     fn native_inference_validator_refuses_another_family_and_a_daemon_without_a_native_account() {
         let mut other = request(vec![text(PromptRole::User, "go")]);
         other.model = model("codex", "gpt-6");
-        let (result, _) = run(&other, &[]);
-        assert_eq!(
-            result.unwrap_err().refusal,
-            InferenceRefusal::ReasoningRouteUnavailable
-        );
+        let refused = plan(&other, &env(), None, &mut |_, _| None).unwrap_err();
+        assert_eq!(refused.refusal, InferenceRefusal::ReasoningRouteUnavailable);
         let plain = request(vec![text(PromptRole::User, "go")]);
-        let entry = catalog::entry("claude-sonnet-4-6");
+        let entry = entry_for(&plain);
         let refused = plan(
             &plain,
             &Env {
                 native_account: false,
                 ..env()
             },
-            &entry,
+            Some(&entry),
             &mut |_, _| None,
         )
         .unwrap_err();
@@ -558,21 +593,37 @@ mod tests {
     }
 
     #[test]
-    fn native_inference_validator_refuses_a_stale_revision_only_when_a_control_is_set() {
+    fn native_inference_validator_applies_the_catalogue_revision_verdict() {
         let mut stale = request(vec![text(PromptRole::User, "go")]);
-        stale.catalog_revision = CatalogRevision(1);
-        assert!(run(&stale, &[]).0.is_ok());
         stale.controls.max_output_tokens = Some(64);
-        let refused = run(&stale, &[]).0.unwrap_err();
+        let entry = entry_for(&stale);
+        let refused = plan(
+            &stale,
+            &Env {
+                revision: Err(InferenceRefusal::ControlUnsupportedByModel),
+                ..env()
+            },
+            Some(&entry),
+            &mut |_, _| None,
+        )
+        .unwrap_err();
         assert_eq!(refused.refusal, InferenceRefusal::ControlUnsupportedByModel);
         assert_eq!(refused.control, Some(Control::MaxOutputTokens));
+        // A model the catalogue does not serve takes no control.
+        let refused = plan(&stale, &env(), None, &mut |_, _| None).unwrap_err();
+        assert_eq!(refused.refusal, InferenceRefusal::ControlUnsupportedByModel);
+        // With no control set, neither refuses: the request's model is sent.
+        let plain = request(vec![text(PromptRole::User, "go")]);
+        let plan = plan(&plain, &env(), None, &mut |_, _| None).unwrap();
+        assert_eq!(plan.upstream_model, None);
+        assert!(plan.forwarded.is_empty());
     }
 
     #[test]
     fn native_inference_validator_splits_route_model_and_unknown_controls() {
         // Not carried by the route at all.
         let mut verbose = request(vec![text(PromptRole::User, "go")]);
-        verbose.controls.verbosity = Some(hv_contracts::ports::inference::Verbosity::Low);
+        verbose.controls.verbosity = Some(Verbosity::Low);
         let refused = run(&verbose, &[]).0.unwrap_err();
         assert_eq!(refused.refusal, InferenceRefusal::ControlUnsupportedByRoute);
         assert_eq!(refused.control, Some(Control::Verbosity));
@@ -583,33 +634,36 @@ mod tests {
             run(&flex, &[]).0.unwrap_err().refusal,
             InferenceRefusal::ControlUnsupportedByRoute
         );
-        // Haiku takes no effort: the model refuses it.
+        // Haiku: a cited cell says it rejects effort.
         let mut haiku = request(vec![text(PromptRole::User, "go")]);
         haiku.model = model("claude", "claude-haiku-4-5");
         haiku.controls.effort = Some(Effort::High);
         let refused = run(&haiku, &[]).0.unwrap_err();
         assert_eq!(refused.refusal, InferenceRefusal::ControlUnsupportedByModel);
         assert_eq!(refused.control, Some(Control::Effort));
-        // Forwarded controls are listed in order.
+        // Taken controls are forwarded in order; uncited ones are stripped.
         let mut ok = request(vec![text(PromptRole::User, "go")]);
         ok.controls.max_output_tokens = Some(256);
+        ok.controls.parallel_tool_calls = Some(false);
         ok.controls.tool_choice = Some(ToolChoice::Auto);
+        ok.controls.betas = BoundedVec::new(vec![name("context-1m-2025-08-07")]).unwrap();
         let plan = run(&ok, &[]).0.unwrap();
         assert_eq!(
             plan.forwarded,
-            vec![Control::MaxOutputTokens, Control::ToolChoice]
+            vec![Control::MaxOutputTokens, Control::ParallelToolCalls]
         );
-        assert!(plan.stripped.is_empty());
+        let stripped: Vec<Control> = plan.stripped.iter().map(|entry| entry.control).collect();
+        assert_eq!(stripped, vec![Control::ToolChoice, Control::Betas]);
+        assert!(plan
+            .stripped
+            .iter()
+            .all(|entry| entry.reason == StripReason::CatalogueUnknown));
+        assert_eq!(plan.upstream_model.as_deref(), Some("claude-sonnet-4-6"));
     }
 
     #[test]
     fn native_inference_validator_strips_a_control_the_catalogue_cannot_cite() {
-        // Opus 4.8's ladder is not cited: effort is stripped, never guessed.
-        let entry = catalog::entry("claude-opus-4-8");
-        assert!(
-            entry.unknown.contains(&Control::Effort),
-            "the caps table cites no effort ladder for Opus 4.8"
-        );
+        // Opus 4.8's ladder is uncited: effort is stripped, never guessed.
         let mut opus = request(vec![text(PromptRole::User, "go")]);
         opus.model = model("claude", "claude-opus-4-8");
         opus.controls.effort = Some(Effort::Hyperthink);
@@ -621,27 +675,40 @@ mod tests {
     }
 
     #[test]
-    fn native_inference_validator_resolves_hyperthink_to_the_family_maximum() {
-        let entry = catalog::entry("claude-sonnet-4-6");
-        let ladder = entry
-            .ladder
-            .clone()
-            .expect("the caps table cites Sonnet 4.6's ladder");
-        assert!(!ladder.is_empty());
+    fn native_inference_validator_resolves_hyperthink_and_checks_ranges() {
         let mut sonnet = request(vec![text(PromptRole::User, "go")]);
         sonnet.controls.effort = Some(Effort::Hyperthink);
-        assert_eq!(run(&sonnet, &[]).0.unwrap().effort, ladder.last().copied());
+        let entry = entry_for(&sonnet);
+        assert_eq!(run(&sonnet, &[]).0.unwrap().effort, entry.family_max());
+        assert!(entry.family_max().is_some());
+        // The thinking budget's cited range: at least 1024.
+        let mut small = request(vec![text(PromptRole::User, "go")]);
+        small.controls.thinking_budget = Some(16);
+        let refused = run(&small, &[]).0.unwrap_err();
+        assert_eq!(refused.refusal, InferenceRefusal::ControlUnsupportedByModel);
+        assert_eq!(refused.control, Some(Control::ThinkingBudget));
     }
 
     #[test]
     fn native_inference_validator_checks_family_options_against_the_declared_list() {
+        // Sonnet 4.6 declares no family option.
         let mut options = request(vec![text(PromptRole::User, "go")]);
         options.controls.family_options =
-            BoundedVec::new(vec![(name("cache_mode"), OptionScalar::Bool(true))]).unwrap();
+            BoundedVec::new(vec![(name("speed"), OptionScalar::Name(name("fast")))]).unwrap();
         let refused = run(&options, &[]).0.unwrap_err();
         assert_eq!(refused.refusal, InferenceRefusal::FamilyOptionsInvalid);
         assert_eq!(refused.control, Some(Control::FamilyOptions));
-        // The generic rule, against a declared option.
+        // Opus 4.8 declares `speed`, choice `fast`.
+        options.model = model("claude", "claude-opus-4-8");
+        let plan = run(&options, &[]).0.unwrap();
+        assert_eq!(plan.forwarded, vec![Control::FamilyOptions]);
+        options.controls.family_options =
+            BoundedVec::new(vec![(name("speed"), OptionScalar::Name(name("slow")))]).unwrap();
+        assert_eq!(
+            run(&options, &[]).0.unwrap_err().refusal,
+            InferenceRefusal::FamilyOptionsInvalid
+        );
+        // The generic rule, against a declared integer option.
         let declared = [FamilyOptionSpec {
             name: name("depth"),
             kind: OptionKind::Integer,
@@ -649,22 +716,33 @@ mod tests {
             max: Some(3),
             choices: BoundedVec::empty(),
         }];
-        let mut controls = RequestControls::default();
-        controls.family_options =
-            BoundedVec::new(vec![(name("depth"), OptionScalar::Integer(2))]).unwrap();
-        assert!(check_family_options(&controls, &declared).is_ok());
-        controls.family_options =
-            BoundedVec::new(vec![(name("depth"), OptionScalar::Integer(9))]).unwrap();
-        assert!(check_family_options(&controls, &declared).is_err());
-        controls.family_options = BoundedVec::new(vec![
-            (name("depth"), OptionScalar::Integer(2)),
-            (name("depth"), OptionScalar::Integer(2)),
-        ])
-        .unwrap();
-        assert!(check_family_options(&controls, &declared).is_err());
-        controls.family_options =
-            BoundedVec::new(vec![(name("depth"), OptionScalar::Bool(true))]).unwrap();
-        assert!(check_family_options(&controls, &declared).is_err());
+        let with = |options: Vec<(Name, OptionScalar)>| RequestControls {
+            family_options: BoundedVec::new(options).unwrap(),
+            ..RequestControls::default()
+        };
+        assert!(check_family_options(
+            &with(vec![(name("depth"), OptionScalar::Integer(2))]),
+            &declared
+        )
+        .is_ok());
+        assert!(check_family_options(
+            &with(vec![(name("depth"), OptionScalar::Integer(9))]),
+            &declared
+        )
+        .is_err());
+        assert!(check_family_options(
+            &with(vec![
+                (name("depth"), OptionScalar::Integer(2)),
+                (name("depth"), OptionScalar::Integer(2)),
+            ]),
+            &declared
+        )
+        .is_err());
+        assert!(check_family_options(
+            &with(vec![(name("depth"), OptionScalar::Bool(true))]),
+            &declared
+        )
+        .is_err());
     }
 
     #[test]

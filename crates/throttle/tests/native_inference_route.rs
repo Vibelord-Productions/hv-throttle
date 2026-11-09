@@ -1,17 +1,22 @@
 //! hv.inference/1 end to end (BEY-7522 wave 1 PR 3): the daemon's native
 //! route served on a local socket through the real pool app, against a mock
 //! Anthropic upstream that streams a recorded-shape Claude exchange with a
-//! thinking block and its signature.
+//! thinking block and its signature, with the catalogue PR 2b projects from
+//! declared models.
 //!
-//! Proven here: a thinking block round-trips by reference and is forwarded
-//! byte-identical to what custody stored; an unavailable block in the open
-//! turn refuses the whole request before any upstream byte, with a
-//! lineage-bearing `refused` row and no usage fact; in a closed turn the part
-//! is forwarded without, disposition `refused`; a request with no custody
-//! session gets no block reference; the serve loop's strips (simple-model
-//! betas, 1M, fast mode, the 1M self-heal) all reach the receipt; the
-//! outcome reports each attempt's cost basis (subscription quota movement,
-//! allocated fee unknown); the route never answers on a TCP listener.
+//! Proven here: the catalogue document is served on the socket and its
+//! revision gates a request that sets a control; a thinking block
+//! round-trips by reference and is forwarded byte-identical to what custody
+//! stored; an unavailable block in the open turn refuses the whole request
+//! before any upstream byte, with a lineage-bearing `refused` row and no
+//! usage fact; in a closed turn the part is forwarded without, disposition
+//! `refused`; a request with no custody session gets no block reference; a
+//! control a cited cell rejects is refused before dispatch, an uncited one
+//! (the betas, the 1M beta included) is stripped `catalogue_unknown` and
+//! never sent, and the serve loop's fast-mode self-heal reaches the receipt;
+//! the outcome reports each attempt's cost basis (subscription quota
+//! movement, allocated fee unknown); the route never answers on a TCP
+//! listener.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,12 +30,13 @@ use bytes::Bytes;
 use hv_contracts::ident::{BoundedVec, Content, Id, Name};
 use hv_contracts::model::{Engine, ModelRef, ReasoningForm};
 use hv_contracts::ports::inference::{
-    CostBasisKind, InferenceError, InferenceEvent, InferenceOutcome, InferenceRefusal,
-    InferenceRequest, Part, PromptMessage, PromptRole, QuotaWindow, ReasoningDisposition,
-    ReasoningOrigin, StripReason,
+    CatalogDocument, CatalogRevision, Control, CostBasisKind, InferenceError, InferenceEvent,
+    InferenceOutcome, InferenceRefusal, InferenceRequest, OptionScalar, Part, PromptMessage,
+    PromptRole, Provenance, QuotaWindow, ReasoningDisposition, ReasoningOrigin, StripReason,
 };
 use throttle::config::{AccountConfig, Config, ServerConfig};
 use throttle::credential::Credential;
+use throttle::model_catalog::{Modality, ModelCapabilities, ModelDeclaration, ModelLimits};
 use throttle::native_inference::socket::NativeAdmission;
 use throttle::native_inference::{NativePrincipal, NativeServices, MEDIA_TYPE};
 use throttle::oauth::OAuthCredential;
@@ -130,6 +136,19 @@ impl Upstream {
                 ))
                 .unwrap();
         }
+        // The fast-mode leg: this account's upstream refuses `speed`.
+        let body_text =
+            String::from_utf8_lossy(&self.captured.lock().unwrap().last().unwrap().body)
+                .into_owned();
+        if body_text.contains("\"speed\":\"fast\"") {
+            return Response::builder()
+                .status(400)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    r#"{"type":"error","error":{"type":"invalid_request_error","message":"speed: fast mode is not available for this account."}}"#,
+                ))
+                .unwrap();
+        }
         // Each served exchange moves the five-hour window by two points.
         let served = self.served.fetch_add(1, Ordering::SeqCst);
         let utilization = format!("{:.2}", 0.10 + 0.02 * served as f64);
@@ -213,8 +232,32 @@ fn oauth_account(name: &str) -> AccountConfig {
     }
 }
 
+/// A declared Claude model of the catalogue (PR 2b reads its controls from
+/// the capability table; the automatic inventory is off, as in PR 2b's
+/// declaration tests).
+fn claude_model(id: &str, output: u64) -> ModelDeclaration {
+    ModelDeclaration {
+        provider_id: "anthropic".into(),
+        id: id.into(),
+        name: format!("Declared {id}"),
+        enabled: true,
+        pool: "claude".into(),
+        request_model: id.into(),
+        limits: ModelLimits {
+            context: 200_000,
+            output,
+            input: None,
+        },
+        capabilities: ModelCapabilities {
+            tools: true,
+            input: vec![Modality::Text],
+            output: vec![Modality::Text],
+        },
+    }
+}
+
 fn config(upstream_url: String) -> Config {
-    Config {
+    let mut config = Config {
         server: ServerConfig {
             upstream_url,
             host: "127.0.0.1".into(),
@@ -235,7 +278,14 @@ fn config(upstream_url: String) -> Config {
         budgets: Default::default(),
         context: Default::default(),
         tier_targets: Default::default(),
-    }
+    };
+    config.pools.model_catalog.automatic = false;
+    config.pools.model_catalog.models = vec![
+        claude_model("claude-sonnet-4-6", 64_000),
+        claude_model("claude-haiku-4-5", 64_000),
+        claude_model("claude-opus-4-8", 128_000),
+    ];
+    config
 }
 
 struct Daemon {
@@ -247,6 +297,8 @@ struct Daemon {
     custody: Arc<ReasoningCustody>,
     shutdown: CancellationToken,
     app: Router,
+    /// The catalogue revision, read through the socket as a client reads it.
+    revision: CatalogRevision,
 }
 
 impl Drop for Daemon {
@@ -305,6 +357,7 @@ async fn start_daemon() -> Daemon {
         }),
         shutdown.clone(),
     ));
+    let document = catalog(&socket).await;
     Daemon {
         _scratch: scratch,
         socket,
@@ -314,7 +367,30 @@ async fn start_daemon() -> Daemon {
         custody,
         shutdown,
         app,
+        revision: document.revision,
     }
+}
+
+/// `GET /hv.inference/1/catalog` over the socket: the catalogue document.
+async fn catalog(socket: &Path) -> CatalogDocument {
+    let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    let head = format!(
+        "GET /hv.inference/1/catalog HTTP/1.1\r\nhost: hv-inferenced\r\naccept: {MEDIA_TYPE}\r\nconnection: close\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    assert!(head.contains(MEDIA_TYPE), "{head}");
+    let rest = &raw[split + 4..];
+    let body = if head.contains("transfer-encoding: chunked") {
+        dechunk(rest)
+    } else {
+        rest.to_vec()
+    };
+    serde_json::from_slice(&body).unwrap()
 }
 
 // ---------------------------------------------------------------------------
@@ -366,7 +442,7 @@ async fn infer(socket: &Path, body: &[u8]) -> Reply {
     Reply { status, body }
 }
 
-fn events(reply: &Reply) -> Vec<InferenceEvent> {
+fn decode_events(reply: &Reply) -> Vec<InferenceEvent> {
     reply
         .body
         .split(|byte| *byte == b'\n')
@@ -401,12 +477,22 @@ fn sonnet() -> ModelRef {
     }
 }
 
+fn provenance(role: &PromptRole) -> Provenance {
+    if *role == PromptRole::Assistant {
+        Provenance::Model
+    } else {
+        Provenance::Human
+    }
+}
+
 fn text(role: PromptRole, body: &str) -> PromptMessage {
-    PromptMessage::from_text(role, Content::new(body).unwrap())
+    let provenance = provenance(&role);
+    PromptMessage::from_text(role, Content::new(body).unwrap(), provenance)
 }
 
 fn message(role: PromptRole, parts: Vec<Part>) -> PromptMessage {
-    PromptMessage::new(role, BoundedVec::new(parts).unwrap()).unwrap()
+    let provenance = provenance(&role);
+    PromptMessage::new(role, BoundedVec::new(parts).unwrap(), provenance).unwrap()
 }
 
 fn reasoning(block_ref: &str) -> Part {
@@ -440,6 +526,7 @@ fn tool_result() -> Part {
 }
 
 fn request(
+    revision: CatalogRevision,
     model: ModelRef,
     messages: Vec<PromptMessage>,
     session: Option<&str>,
@@ -463,7 +550,7 @@ fn request(
     request.messages = messages;
     request.session = session.map(|session| Id::new(session).unwrap());
     request.controls.max_output_tokens = Some(4096);
-    request.catalog_revision = throttle::native_inference::catalog::served_revision();
+    request.catalog_revision = revision;
     request
 }
 
@@ -474,6 +561,7 @@ fn encode(request: &InferenceRequest) -> Vec<u8> {
 /// The first turn: a thinking budget, one user message. Returns its events.
 async fn first_turn(daemon: &Daemon, session: Option<&str>) -> Vec<InferenceEvent> {
     let mut first = request(
+        daemon.revision,
         sonnet(),
         vec![text(PromptRole::User, "list files")],
         session,
@@ -486,7 +574,7 @@ async fn first_turn(daemon: &Daemon, session: Option<&str>) -> Vec<InferenceEven
         "{}",
         String::from_utf8_lossy(&reply.body)
     );
-    events(&reply)
+    decode_events(&reply)
 }
 
 fn block_ref_of(events: &[InferenceEvent]) -> Option<Id> {
@@ -556,6 +644,7 @@ async fn a_thinking_block_round_trips_by_reference_byte_identical() {
     // The open turn presents the block by reference: it is replayed byte for
     // byte as custody stored it.
     let replay = request(
+        daemon.revision,
         sonnet(),
         vec![
             text(PromptRole::User, "list files"),
@@ -574,7 +663,7 @@ async fn a_thinking_block_round_trips_by_reference_byte_identical() {
         "{}",
         String::from_utf8_lossy(&reply.body)
     );
-    let second = completed(&events(&reply));
+    let second = completed(&decode_events(&reply));
     let forwarded = daemon.upstream.get(1).body;
     let needle = STORED_BLOCK.as_bytes();
     assert!(
@@ -608,6 +697,7 @@ async fn a_thinking_block_round_trips_by_reference_byte_identical() {
     // Another principal's session cannot replay it: same answer as a block
     // that does not exist.
     let other_session = request(
+        daemon.revision,
         sonnet(),
         vec![
             text(PromptRole::User, "list files"),
@@ -649,6 +739,7 @@ async fn the_open_turn_refuses_and_a_closed_turn_forwards_without() {
 
     // Parts: 0 user text, 1 reasoning (open turn), 2 tool use, 3 tool result.
     let open = request(
+        daemon.revision,
         sonnet(),
         vec![
             text(PromptRole::User, "list files"),
@@ -699,6 +790,7 @@ async fn the_open_turn_refuses_and_a_closed_turn_forwards_without() {
 
     // A closed turn's missing block is forwarded without.
     let closed = request(
+        daemon.revision,
         sonnet(),
         vec![
             text(PromptRole::User, "list files"),
@@ -722,7 +814,7 @@ async fn the_open_turn_refuses_and_a_closed_turn_forwards_without() {
         "{}",
         String::from_utf8_lossy(&reply.body)
     );
-    let outcome = completed(&events(&reply));
+    let outcome = completed(&decode_events(&reply));
     assert!(matches!(
         outcome.controls.reasoning.as_slice(),
         [ReasoningDisposition::Refused {
@@ -753,6 +845,7 @@ async fn a_request_without_a_custody_session_gets_no_block_reference() {
     // A reasoning part presented without a session is refused: in the open
     // turn that refuses the request.
     let open = request(
+        daemon.revision,
         sonnet(),
         vec![
             text(PromptRole::User, "list files"),
@@ -766,24 +859,81 @@ async fn a_request_without_a_custody_session_gets_no_block_reference() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_serve_loops_strips_reach_the_receipt() {
+async fn the_catalogue_is_served_and_a_stale_revision_is_refused() {
     let daemon = start_daemon().await;
-    // Haiku is a simple model: the thinking beta and the 1M beta are
-    // withheld, and Haiku takes no fast mode.
+    let document = catalog(&daemon.socket).await;
+    assert_ne!(document.revision, CatalogRevision::default());
+    let ids: Vec<&str> = document
+        .models
+        .iter()
+        .map(|model| model.model.model.as_str())
+        .collect();
+    for id in ["claude-sonnet-4-6", "claude-haiku-4-5", "claude-opus-4-8"] {
+        assert!(ids.contains(&id), "{id} missing from {ids:?}");
+    }
+    // A request that sets a control under another revision is refused
+    // before any upstream byte; one that sets none is not.
+    let calls_before = daemon.upstream.len();
+    let mut stale = request(
+        CatalogRevision(document.revision.0 ^ 1),
+        sonnet(),
+        vec![text(PromptRole::User, "hi")],
+        Some("rk_session_1"),
+    );
+    let reply = infer(&daemon.socket, &encode(&stale)).await;
+    assert_eq!(reply.status, 422);
+    let error: InferenceError = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(
+        error,
+        InferenceError::Refused {
+            refusal: InferenceRefusal::ControlUnsupportedByModel,
+            control: Some(Control::MaxOutputTokens),
+            part_index: None,
+        }
+    );
+    assert_eq!(daemon.upstream.len(), calls_before);
+    stale.controls = Default::default();
+    let reply = infer(&daemon.socket, &encode(&stale)).await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn strips_reach_the_receipt_and_refusals_come_before_dispatch() {
+    let daemon = start_daemon().await;
+    let haiku_model = ModelRef {
+        pool: name("claude"),
+        model: name("claude-haiku-4-5"),
+        effort: None,
+    };
+    // Haiku rejects effort (a cited cell): refused before dispatch.
+    let calls_before = daemon.upstream.len();
+    let mut effort = request(
+        daemon.revision,
+        haiku_model.clone(),
+        vec![text(PromptRole::User, "hi")],
+        Some("rk_session_1"),
+    );
+    effort.controls.effort = Some(hv_contracts::ports::inference::Effort::High);
+    let reply = infer(&daemon.socket, &encode(&effort)).await;
+    assert_eq!(reply.status, 422);
+    assert_eq!(daemon.upstream.len(), calls_before);
+
+    // Betas are uncited in the catalogue: stripped `catalogue_unknown`
+    // before dispatch and never sent, the 1M beta included.
     let mut haiku = request(
-        ModelRef {
-            pool: name("claude"),
-            model: name("claude-haiku-4-5"),
-            effort: None,
-        },
+        daemon.revision,
+        haiku_model,
         vec![text(PromptRole::User, "hi")],
         Some("rk_session_1"),
     );
     haiku.controls.betas = BoundedVec::new(vec![
         name("interleaved-thinking-2025-05-14"),
         name("context-1m-2025-08-07"),
-        name("fast-mode-2026-02-01"),
-        name("oauth-2025-04-20"),
     ])
     .unwrap();
     let reply = infer(&daemon.socket, &encode(&haiku)).await;
@@ -793,71 +943,66 @@ async fn the_serve_loops_strips_reach_the_receipt() {
         "{}",
         String::from_utf8_lossy(&reply.body)
     );
-    let outcome = completed(&events(&reply));
-    let policies: Vec<&str> = outcome
-        .controls
-        .stripped
-        .iter()
-        .map(|entry| entry.policy.as_str())
-        .collect();
-    for policy in [
-        "proxy.simple_model_betas",
-        "proxy.long_context_beta",
-        "model_caps.supports_fast",
-    ] {
-        assert!(
-            policies.contains(&policy),
-            "{policy} missing from {policies:?}"
-        );
-    }
-    assert!(outcome
-        .controls
-        .stripped
-        .iter()
-        .all(|entry| entry.reason == StripReason::UnsupportedByModel));
+    let outcome = completed(&decode_events(&reply));
+    assert!(
+        outcome
+            .controls
+            .stripped
+            .iter()
+            .any(|entry| entry.control == Control::Betas
+                && entry.reason == StripReason::CatalogueUnknown),
+        "{:?}",
+        outcome.controls.stripped
+    );
+    assert!(!outcome.controls.forwarded.contains(&Control::Betas));
     let sent = daemon.upstream.get(daemon.upstream.len() - 1);
     let beta = sent.beta.unwrap_or_default();
     assert!(
-        !beta.contains("thinking") && !beta.contains("context-1m") && !beta.contains("fast-mode")
-    );
-    assert!(beta.contains("oauth-2025-04-20"), "{beta}");
-    assert_eq!(
-        outcome.route.as_ref().unwrap().stripped_betas,
-        vec![
-            "context-1m-2025-08-07".to_owned(),
-            "fast-mode-2026-02-01".to_owned()
-        ]
+        !beta.contains("interleaved-thinking") && !beta.contains("context-1m"),
+        "{beta}"
     );
 
-    // The 1M self-heal on a model with a 1M window: the provider refuses
-    // the beta for this account, the serve loop strips it and retries, and
-    // the receipt says so.
-    let mut long = request(
-        sonnet(),
+    // The fast-mode self-heal: Opus 4.8 declares `speed`; this account's
+    // upstream refuses it, the serve loop strips it and retries, and the
+    // receipt names the strip.
+    let mut fast = request(
+        daemon.revision,
+        ModelRef {
+            pool: name("claude"),
+            model: name("claude-opus-4-8"),
+            effort: None,
+        },
         vec![text(PromptRole::User, "hi")],
         Some("rk_session_1"),
     );
-    long.controls.betas = BoundedVec::new(vec![name("context-1m-2025-08-07")]).unwrap();
-    let reply = infer(&daemon.socket, &encode(&long)).await;
+    fast.controls.family_options =
+        BoundedVec::new(vec![(name("speed"), OptionScalar::Name(name("fast")))]).unwrap();
+    let calls_before = daemon.upstream.len();
+    let reply = infer(&daemon.socket, &encode(&fast)).await;
     assert_eq!(
         reply.status,
         200,
         "{}",
         String::from_utf8_lossy(&reply.body)
     );
-    let outcome = completed(&events(&reply));
+    let outcome = completed(&decode_events(&reply));
+    assert!(outcome.controls.forwarded.contains(&Control::FamilyOptions));
     assert!(
         outcome
             .controls
             .stripped
             .iter()
-            .any(
-                |entry| entry.policy.as_str() == "proxy.long_context_self_heal"
-                    && entry.item.as_ref().map(Name::as_str) == Some("context-1m-2025-08-07")
-            ),
+            .any(|entry| entry.policy.as_str() == "proxy.speed_self_heal"
+                && entry.reason == StripReason::UnsupportedByModel),
         "{:?}",
         outcome.controls.stripped
     );
+    // Two upstream attempts: the refused fast one, then the healed one.
+    assert_eq!(daemon.upstream.len(), calls_before + 2);
+    let first = String::from_utf8_lossy(&daemon.upstream.get(calls_before).body).into_owned();
+    let healed = String::from_utf8_lossy(&daemon.upstream.get(calls_before + 1).body).into_owned();
+    assert!(first.contains("\"speed\":\"fast\""), "{first}");
+    assert!(!healed.contains("\"speed\""), "{healed}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -870,6 +1015,7 @@ async fn the_native_route_never_answers_on_a_tcp_listener() {
         axum::serve(listener, app).await.ok();
     });
     let body = encode(&request(
+        daemon.revision,
         sonnet(),
         vec![text(PromptRole::User, "hi")],
         Some("rk_session_1"),
