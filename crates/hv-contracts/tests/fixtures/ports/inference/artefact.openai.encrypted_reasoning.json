@@ -1,0 +1,1 @@
+{"kind":"openai.encrypted_reasoning","payload":"art_oai_enc_01","provenance":{"provider":"openai","api":"openai.responses","served_model":{"pool":"codex","model":"gpt-codex","effort":"medium"},"account_ref":"acct-hk-91c04e7a","prefix_digest":"sha256:fe184666adbbb344a73b6060e3b4b628de688b1d603589b6ba9419e053002427","catalog_revision":7,"produced_at_unix_ms":1762560000000}}
