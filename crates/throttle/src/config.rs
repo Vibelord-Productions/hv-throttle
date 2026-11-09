@@ -1925,6 +1925,10 @@ struct RawConfig {
     /// the other subtrees the root does not keep lax.
     #[serde(default)]
     router: Option<RawRouter>,
+    /// `[inference]` (BEY-7522 wave 1 PR 3): the native route
+    /// `hv.inference/1` and its reasoning custody. Strict.
+    #[serde(default)]
+    inference: Option<RawInference>,
     /// Compatibility tombstone for the removed reconciler goal surface.
     /// Presence is rejected after deserialization with migration guidance.
     #[serde(default)]
@@ -1950,6 +1954,81 @@ fn resolve_router(raw: Option<&RawRouter>) -> RouterConfig {
             .and_then(|router| router.advisory_estimates)
             .unwrap_or(false),
     }
+}
+
+/// Raw root `[inference]` table (BEY-7522 wave 1 PR 3). Every key is refused
+/// unless named here.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInference {
+    #[serde(default)]
+    native_route: Option<bool>,
+    #[serde(default)]
+    socket_path: Option<PathBuf>,
+    #[serde(default)]
+    allowed_peer_uids: Option<Vec<u32>>,
+    #[serde(default)]
+    reasoning_block_retention: Option<u64>,
+    #[serde(default)]
+    reasoning_block_max_bytes: Option<u64>,
+    #[serde(default)]
+    reasoning_blocks_max_count: Option<u64>,
+}
+
+/// Resolve `[inference]` against the descriptor document's ranges
+/// (`docs/contracts/throttle/settings-registry.json`): absence means every
+/// default; a value outside its range is refused, never clamped.
+fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
+    let defaults = InferenceConfig::default();
+    let Some(raw) = raw else {
+        return Ok(defaults);
+    };
+    let ranged = |key: &str, value: Option<u64>, default: u64, (min, max): (u64, u64)| {
+        let value = value.unwrap_or(default);
+        if value < min || value > max {
+            bail!("inference.{key} = {value} is outside [{min}, {max}]");
+        }
+        Ok(value)
+    };
+    let allowed_peer_uids = raw.allowed_peer_uids.clone().unwrap_or_default();
+    if allowed_peer_uids.len() > InferenceConfig::ALLOWED_PEER_UIDS_MAX {
+        bail!(
+            "inference.allowed_peer_uids names {} uids; at most {} are allowed",
+            allowed_peer_uids.len(),
+            InferenceConfig::ALLOWED_PEER_UIDS_MAX
+        );
+    }
+    if let Some(path) = raw.socket_path.as_ref() {
+        if !path.is_absolute() {
+            bail!(
+                "inference.socket_path = {} must be an absolute path",
+                path.display()
+            );
+        }
+    }
+    Ok(InferenceConfig {
+        native_route: raw.native_route.unwrap_or(defaults.native_route),
+        socket_path: raw.socket_path.clone(),
+        allowed_peer_uids,
+        reasoning_block_retention_secs: ranged(
+            "reasoning_block_retention",
+            raw.reasoning_block_retention,
+            defaults.reasoning_block_retention_secs,
+            InferenceConfig::RETENTION_SECS_RANGE,
+        )?,
+        reasoning_block_max_bytes: ranged(
+            "reasoning_block_max_bytes",
+            raw.reasoning_block_max_bytes,
+            defaults.reasoning_block_max_bytes,
+            InferenceConfig::MAX_BYTES_RANGE,
+        )?,
+        reasoning_blocks_max_count: ranged(
+            "reasoning_blocks_max_count",
+            raw.reasoning_blocks_max_count,
+            defaults.reasoning_blocks_max_count,
+            InferenceConfig::MAX_COUNT_RANGE,
+        )?,
+    })
 }
 
 /// Reject every retired reconciler-owned key while it can still be named
@@ -4544,6 +4623,70 @@ pub struct PoolsConfig {
     /// Strict root `[router]` (SEC-10, D9), stored here to preserve public
     /// `Config` literals; read through [`Config::router`].
     pub router: RouterConfig,
+    /// Strict root `[inference]` (BEY-7522 wave 1 PR 3), stored here to
+    /// preserve public `Config` literals; read through [`Config::inference`].
+    pub inference: InferenceConfig,
+}
+
+/// Resolved root `[inference]` table (BEY-7522 wave 1 PR 3): the native
+/// route `hv.inference/1` and its reasoning custody. The defaults and ranges
+/// are the descriptor document's (`docs/contracts/throttle/settings-registry.json`,
+/// pinned by `native_inference` tests).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InferenceConfig {
+    /// `inference.native_route = true`: a composition that mounts the native
+    /// socket (`hv-inferenced`) serves `hv.inference/1` on it. `false` binds
+    /// no socket and the route answers `native_route_disabled`. The classic
+    /// daemon mounts no socket either way.
+    pub native_route: bool,
+    /// `inference.socket_path` (unset): the socket's absolute path; unset,
+    /// the composition root's default `$HYPER_HOME/run/hv-inferenced.sock`.
+    pub socket_path: Option<PathBuf>,
+    /// `inference.allowed_peer_uids = []`: user ids admitted on the socket
+    /// besides the daemon's own, each as the local person `local:<uid>`.
+    pub allowed_peer_uids: Vec<u32>,
+    /// `inference.reasoning_block_retention = 604800` (seconds, 168 h): how
+    /// long custody keeps an opaque reasoning block.
+    pub reasoning_block_retention_secs: u64,
+    /// `inference.reasoning_block_max_bytes = 268435456` (256 MiB): the most
+    /// bytes custody keeps across every block.
+    pub reasoning_block_max_bytes: u64,
+    /// `inference.reasoning_blocks_max_count = 100000`: the most blocks
+    /// custody keeps.
+    pub reasoning_blocks_max_count: u64,
+}
+
+impl InferenceConfig {
+    /// `inference.reasoning_block_retention`'s range, seconds (1 h to 30 days).
+    pub const RETENTION_SECS_RANGE: (u64, u64) = (3_600, 2_592_000);
+    /// `inference.reasoning_block_max_bytes`'s range (1 MiB to 8 GiB).
+    pub const MAX_BYTES_RANGE: (u64, u64) = (1_048_576, 8_589_934_592);
+    /// `inference.reasoning_blocks_max_count`'s range.
+    pub const MAX_COUNT_RANGE: (u64, u64) = (1, 10_000_000);
+    /// The most uids `inference.allowed_peer_uids` may name.
+    pub const ALLOWED_PEER_UIDS_MAX: usize = 64;
+
+    /// The custody bounds these settings give.
+    pub fn custody_limits(&self) -> crate::reasoning_custody::CustodyLimits {
+        crate::reasoning_custody::CustodyLimits {
+            retention_ms: self.reasoning_block_retention_secs.saturating_mul(1000),
+            max_bytes: self.reasoning_block_max_bytes,
+            max_count: self.reasoning_blocks_max_count,
+        }
+    }
+}
+
+impl Default for InferenceConfig {
+    fn default() -> Self {
+        Self {
+            native_route: true,
+            socket_path: None,
+            allowed_peer_uids: Vec::new(),
+            reasoning_block_retention_secs: 604_800,
+            reasoning_block_max_bytes: 268_435_456,
+            reasoning_blocks_max_count: 100_000,
+        }
+    }
 }
 
 /// Resolved root `[router]` table (SEC-10, subscription-economics wave E8,
@@ -4577,6 +4720,7 @@ impl Default for PoolsConfig {
             profiles: ProviderProfilesConfig::default(),
             plan_type_sources: BTreeMap::new(),
             router: RouterConfig::default(),
+            inference: InferenceConfig::default(),
         }
     }
 }
@@ -4775,6 +4919,11 @@ impl Config {
     /// advisory estimate.
     pub fn router(&self) -> &RouterConfig {
         &self.pools.router
+    }
+
+    /// The resolved root `[inference]` table (BEY-7522 wave 1 PR 3).
+    pub fn inference(&self) -> &InferenceConfig {
+        &self.pools.inference
     }
 
     /// Whether the daemon's production composition root will bind the Claude
@@ -5673,6 +5822,7 @@ fn load_config_text_with_broker(
         profiles: raw.profiles.clone(),
         plan_type_sources: BTreeMap::new(),
         router: resolve_router(raw.router.as_ref()),
+        inference: resolve_inference(raw.inference.as_ref())?,
     };
     validate_traffic_control("claude", &pools.claude.traffic_control)?;
     validate_traffic_control("codex", &pools.codex.traffic_control)?;
@@ -8948,6 +9098,65 @@ mod tests {
         }
         toml::from_str::<RawConfig>("unrelated_root_key = true\n")
             .expect("the existing root compatibility contract remains permissive");
+    }
+
+    /// BEY-7522 wave 1 PR 3: the root `[inference]` table. Absent means every
+    /// descriptor default; each key parses; a value outside its range and an
+    /// unknown key are refused naming the key, never clamped.
+    #[test]
+    fn the_inference_table_defaults_parses_and_refuses_out_of_range() {
+        let dir = temp_dir("config-inference-table");
+        let path = dir.join("config.toml");
+        let base = "schema_version = 4\n[pools.claude]\nport = 8082\n\
+                    [[pools.claude.accounts]]\nname = \"main\"\nprovider = \"anthropic\"\n\
+                    credential_source = \"throttle_store\"\ncredential_id = \"main\"\n";
+        let absent = load_config_text(&path, base).expect("no [inference] table resolves");
+        assert_eq!(absent.inference(), &InferenceConfig::default());
+        assert!(absent.inference().native_route);
+        assert_eq!(absent.inference().reasoning_block_retention_secs, 604_800);
+
+        let table = "[inference]\nnative_route = false\nsocket_path = \"/run/h/s.sock\"\n\
+                     allowed_peer_uids = [1001]\nreasoning_block_retention = 3600\n\
+                     reasoning_block_max_bytes = 1048576\nreasoning_blocks_max_count = 7\n";
+        let set = load_config_text(&path, &format!("{base}{table}")).expect("the table resolves");
+        let inference = set.inference();
+        assert!(!inference.native_route);
+        assert_eq!(
+            inference.socket_path.as_deref(),
+            Some(Path::new("/run/h/s.sock"))
+        );
+        assert_eq!(inference.allowed_peer_uids, vec![1001]);
+        let limits = inference.custody_limits();
+        assert_eq!(limits.retention_ms, 3_600_000);
+        assert_eq!(limits.max_bytes, 1_048_576);
+        assert_eq!(limits.max_count, 7);
+
+        for (table, key) in [
+            (
+                "[inference]\nreasoning_block_retention = 59\n",
+                "reasoning_block_retention",
+            ),
+            (
+                "[inference]\nreasoning_block_max_bytes = 1\n",
+                "reasoning_block_max_bytes",
+            ),
+            (
+                "[inference]\nreasoning_blocks_max_count = 0\n",
+                "reasoning_blocks_max_count",
+            ),
+            (
+                "[inference]\nsocket_path = \"relative.sock\"\n",
+                "socket_path",
+            ),
+            ("[inference]\nnative_routes = true\n", "native_routes"),
+        ] {
+            let error = load_config_text(&path, &format!("{base}{table}"))
+                .expect_err("the loader refuses the value");
+            assert!(
+                format!("{error:#}").contains(key),
+                "the refusal names {key}: {error:#}"
+            );
+        }
     }
 
     /// SEC-10 (D9): the root `[router]` table. Absent ⇒ `advisory_estimates`
