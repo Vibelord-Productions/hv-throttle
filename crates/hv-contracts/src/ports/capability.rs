@@ -11,19 +11,39 @@
 //! (`docs/architecture/authority-and-commands.md`: "Local navigation and pure
 //! reads need no synthetic durable work record"). A call with any effect is
 //! refused here ([`CapabilityError::NotPureRead`]); it goes through policy
-//! and then to Work as an attempt (decision A21). The one implementation this
-//! port anticipates is `hv-capabilities`, which is not in this cut.
+//! and then to Work as an attempt (decision A21). A pure read may also go to
+//! Work, so one executor serves reads and effects until a capability adapter
+//! serves reads ([`crate::ports::work::AttemptPayload`]). The one
+//! implementation this port anticipates is `hv-capabilities`, which is not
+//! in this cut.
+//!
+//! A pack has a generation (an MCP server connection's; 1 for the native
+//! pack) and a state, so the engine refuses a call admitted under a stale
+//! descriptor and can say why a pack is empty (PRD RKT-TL-2; SPEC-TOOLS
+//! section 8.2). A running read may ask for input ([`Poll::NeedsInput`], an
+//! MCP elicitation); the answer goes back through [`CapabilityPort::answer`]
+//! and the connector continues the same call (SPEC-TOOLS decision D-T12).
 
 use serde::{Deserialize, Serialize};
 
 use crate::ident::{CONTENT_MAX_BYTES, OperationId};
+use crate::model::wire_enum;
 use crate::ports::inference::ToolSpec;
+use crate::ports::policy::Layer;
+use crate::ports::work::ApprovalRef;
+use crate::tools::footprint::RequestFootprint;
+use crate::tools::result::{
+    ArtifactRef, ElicitationAnswer, McpElicitationRequest, StructuredResult,
+};
 
 /// One tool's versioned descriptor. The field names after `description` are
 /// the contract value `tool_descriptor_fields` of the Rocket! settings
 /// registry (bw-tools `3f5742997d`), spelled exactly as listed there; `name`,
 /// `version` and `description` are the identity fields that list does not
-/// repeat.
+/// repeat. The three members after those ten (`input_schema`, `source_layer`
+/// and `max_concurrent`) are SPEC-TOOLS additions proposed to the registry;
+/// they are written only when set, so a descriptor without them has
+/// exactly the registry's fields.
 ///
 /// ```
 /// use hv_contracts::ports::capability::{EffectClass, ToolDescriptor};
@@ -70,6 +90,20 @@ pub struct ToolDescriptor {
     /// The argument fields that key verified-artifact reuse (cache contract,
     /// meaning 3). Empty means no reuse.
     pub exact_reuse_key_fields: Vec<String>,
+    /// The JSON Schema text of the tool's arguments, which the model sees
+    /// ([`ToolSpec::input_schema`]): generated for a native tool, the
+    /// connector's for an MCP tool. `None` when the tool brings none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_schema: Option<String>,
+    /// The settings layer that declared the tool's server; `None` is the
+    /// shipped layer. An untrusted workspace excludes repository-declared
+    /// servers (SPEC-TOOLS section 6.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_layer: Option<Layer>,
+    /// The most calls of this tool that may run at once, as its server
+    /// reports it; `None` when it reports none (SPEC-TOOLS section 7.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent: Option<u32>,
 }
 
 /// Whether the model sees a tool (PRD RKT-CE-5).
@@ -188,14 +222,19 @@ impl ToolDescriptor {
             },
             reconciliation_method: ReconciliationMethod::None,
             exact_reuse_key_fields: Vec::new(),
+            input_schema: None,
+            source_layer: None,
+            max_concurrent: None,
         }
     }
 
-    /// The model-facing shape the inference port carries.
+    /// The model-facing shape the inference port carries, with the
+    /// descriptor's argument schema.
     pub fn to_tool_spec(&self) -> ToolSpec {
         ToolSpec {
             name: self.name.clone(),
             description: self.description.clone(),
+            input_schema: self.input_schema.clone(),
         }
     }
 
@@ -230,7 +269,14 @@ pub struct DescriptorRef {
     pub version: u32,
 }
 
-/// What the engine asks a pure-read capability to run.
+/// What the engine asks a pure-read capability to run. The engine fills the
+/// footprint and the arguments digest for every call it invokes: from the
+/// typed arguments for a native tool, pure reads included, and as an opaque
+/// footprint over the raw text otherwise. They are the footprint and the
+/// digest policy admitted the call on (`ToolRequest::footprint` and
+/// `ToolRequest::arguments_digest`, at the first admission and at the
+/// recheck), so an adapter refuses an invocation without a footprint:
+/// nothing was admitted without one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Invocation {
@@ -245,6 +291,27 @@ pub struct Invocation {
     pub arguments: String,
     /// The working directory, when the call names one.
     pub cwd: Option<String>,
+    /// The footprint the engine admitted
+    /// ([`RequestFootprint::of`] for a native tool). `None` only in records
+    /// written before the engine filled it; an adapter refuses it then.
+    #[serde(default)]
+    pub footprint: Option<RequestFootprint>,
+    /// `sha256:<hex>` of the canonical arguments the engine admitted: the
+    /// one canonical arguments digest
+    /// ([`crate::tools::native::ToolArguments::digest`] for a native tool,
+    /// the digest of the raw text otherwise), which the adapter recomputes.
+    #[serde(default)]
+    pub arguments_digest: Option<String>,
+    /// The approval that admitted the call, when policy asked: the same
+    /// shape as [`crate::ports::work::AttemptSpec::approval`]. With one, a
+    /// read outside the workspace root may run when policy allows it;
+    /// without one it stays refused.
+    #[serde(default)]
+    pub approval: Option<ApprovalRef>,
+    /// The output the engine wants inline, in bytes; the rest goes to an
+    /// artifact.
+    #[serde(default)]
+    pub inline_output_max_bytes: Option<u64>,
 }
 
 /// A running pure-read invocation, as the capability owner names it. Opaque
@@ -253,10 +320,10 @@ pub struct Invocation {
 #[serde(transparent)]
 pub struct InvocationHandle(pub String);
 
-/// How a pure-read invocation ended. The variants are the contract value
-/// `mcp.call_outcome` without `tool_error_malformed`, which the connector
-/// owner reports as [`InvocationOutcome::ToolError`] with its raw bytes by
-/// reference (PRD RKT-TL-2).
+/// How a pure-read invocation ended. The first five variants are the
+/// contract value `mcp.call_outcome`, in its order (PRD RKT-TL-2).
+/// [`InvocationOutcome::Cancelled`] is the port's own: a call stopped by a
+/// cancel says so, and is never a tool error with a prefix.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum InvocationOutcome {
@@ -269,6 +336,12 @@ pub enum InvocationOutcome {
         truncated: bool,
         /// How long it ran, in milliseconds.
         duration_ms: u64,
+        /// The result's typed head.
+        #[serde(default)]
+        structured: Option<StructuredResult>,
+        /// The whole output, by reference.
+        #[serde(default)]
+        artifact: Option<ArtifactRef>,
     },
     /// The tool reported an error.
     ToolError {
@@ -280,9 +353,65 @@ pub enum InvocationOutcome {
         /// What did not match.
         message: String,
     },
+    /// The tool's error payload itself did not parse. Its bytes stay by
+    /// reference and are never interpreted.
+    ToolErrorMalformed {
+        /// The raw payload.
+        raw: ArtifactRef,
+    },
     /// The owner cannot say what happened. The engine records the effect
     /// as unresolved, as for Work's unknown outcome (PRD section 5B.20).
     Unknown,
+    /// The call stopped on [`CapabilityPort::cancel`] before it ended. A
+    /// pure read changes nothing, so a cancelled read is settled; its
+    /// partial output, if any, is dropped.
+    Cancelled,
+}
+
+/// Where a started invocation is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Poll {
+    /// It still runs.
+    Running,
+    /// Its connector needs input (an MCP elicitation). The invocation stays
+    /// open until [`CapabilityPort::answer`] or a cancel.
+    NeedsInput(McpElicitationRequest),
+    /// It ended.
+    Done(InvocationOutcome),
+}
+
+wire_enum! {
+    /// Why a pack is empty: the contract value `mcp.discovery_empty_reason`
+    /// (PRD RKT-TL-2).
+    pub enum DiscoveryEmptyReason {
+        /// The server is still connecting.
+        Connecting = "connecting",
+        /// The connection failed.
+        Failed = "failed",
+        /// Policy blocks the server.
+        PolicyBlocked = "policy_blocked",
+        /// The server offers no tools.
+        Empty = "empty",
+    }
+}
+
+/// Where a pack is (SPEC-TOOLS section 8.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum PackState {
+    /// Its descriptors are current.
+    Ready,
+    /// It has no descriptors, and why.
+    Empty {
+        /// Why.
+        reason: DiscoveryEmptyReason,
+    },
+    /// Its owner cannot be reached now.
+    Unavailable {
+        /// Why, for a person.
+        reason: String,
+    },
 }
 
 /// Why the capability port refused a call.
@@ -301,6 +430,15 @@ pub enum CapabilityError {
         /// The tool.
         name: String,
     },
+    /// The owner knows no invocation by this handle: it never started
+    /// here, or its outcome was already delivered or lost. It is not a
+    /// refusal of a call, so the caller cannot tell from it whether a read
+    /// ran.
+    #[error("unknown invocation handle: {handle}")]
+    UnknownHandle {
+        /// The handle, as the caller gave it.
+        handle: String,
+    },
     /// The capability owner cannot be reached now.
     #[error("capability unavailable: {reason}")]
     Unavailable {
@@ -315,25 +453,40 @@ pub enum CapabilityError {
     },
 }
 
-/// The capability port (PRD RKT-TL-1). Every call is synchronous and
-/// returns at once; the engine polls [`CapabilityPort::poll`] instead of
+/// The capability port (PRD RKT-TL-1, RKT-TL-2). Every call is synchronous
+/// and returns at once; the engine polls [`CapabilityPort::poll`] instead of
 /// waiting.
 pub trait CapabilityPort {
     /// The descriptors of the pack `pack`, in a stable order. A reorder is a
     /// prefix change for the prompt cache (cache contract, meaning 1).
     fn descriptors(&self, pack: &str) -> Vec<ToolDescriptor>;
 
+    /// The pack's current generation: the server connection's for an MCP
+    /// pack, 1 for the native pack. A descriptor whose `version` differs is
+    /// stale and its call is refused before dispatch.
+    fn generation(&self, pack: &str) -> u32;
+
+    /// Where the pack is, so an empty pack says why.
+    fn pack_state(&self, pack: &str) -> PackState;
+
     /// Start one pure read. Anything with an effect is refused with
     /// [`CapabilityError::NotPureRead`].
     fn invoke(&mut self, invocation: Invocation) -> Result<InvocationHandle, CapabilityError>;
 
-    /// Read a started invocation: `None` while it still runs.
-    fn poll(
+    /// Read a started invocation. A handle the owner does not know is
+    /// [`CapabilityError::UnknownHandle`].
+    fn poll(&mut self, handle: &InvocationHandle) -> Result<Poll, CapabilityError>;
+
+    /// Answer the input a started invocation needs ([`Poll::NeedsInput`]).
+    /// The connector continues the same call; nothing is sent again.
+    fn answer(
         &mut self,
         handle: &InvocationHandle,
-    ) -> Result<Option<InvocationOutcome>, CapabilityError>;
+        answer: ElicitationAnswer,
+    ) -> Result<(), CapabilityError>;
 
     /// Stop a started invocation. An acknowledgement does not prove it
-    /// stopped; the next poll says.
+    /// stopped; the next poll says, with [`InvocationOutcome::Cancelled`]
+    /// when the cancel stopped it.
     fn cancel(&mut self, handle: &InvocationHandle) -> Result<(), CapabilityError>;
 }
