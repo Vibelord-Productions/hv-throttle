@@ -86,7 +86,7 @@ impl Migration {
 }
 
 /// Every pair, in order.
-pub const MIGRATIONS: [Migration; 4] = [
+pub const MIGRATIONS: [Migration; 7] = [
     Migration {
         version: 1,
         slug: "usage_facts_baseline",
@@ -113,12 +113,32 @@ pub const MIGRATIONS: [Migration; 4] = [
         sqlite: include_str!("../../migrations/sqlite/0004_fact_seq.sql"),
         postgres: include_str!("../../migrations/postgres/0004_fact_seq.sql"),
     },
+    // Team wave PR 6 (the team daily budget, BEY-7684): the next free numbers
+    // after PR 5's 0005 in the one forward-only chain.
+    Migration {
+        version: 6,
+        slug: "usage_fact_basis_turn_key",
+        sqlite: include_str!("../../migrations/sqlite/0006_usage_fact_basis_turn_key.sql"),
+        postgres: include_str!("../../migrations/postgres/0006_usage_fact_basis_turn_key.sql"),
+    },
+    Migration {
+        version: 7,
+        slug: "policy_applications",
+        sqlite: include_str!("../../migrations/sqlite/0007_policy_applications.sql"),
+        postgres: include_str!("../../migrations/postgres/0007_policy_applications.sql"),
+    },
+    Migration {
+        version: 8,
+        slug: "team_budget_burn",
+        sqlite: include_str!("../../migrations/sqlite/0008_team_budget_burn.sql"),
+        postgres: include_str!("../../migrations/postgres/0008_team_budget_burn.sql"),
+    },
 ];
 
 /// The writer schema this build moves a store to: the highest pair.
 pub const WRITER_SCHEMA: u64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
-const _: () = assert!(WRITER_SCHEMA == 4, "0001..0004 set the writer schema to 4");
+const _: () = assert!(WRITER_SCHEMA == 8, "0001..0008 set the writer schema to 8");
 
 /// One journal row as an adapter read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -258,13 +278,13 @@ mod tests {
             let all = pending(dialect, &[], WRITER_SCHEMA).expect("plan");
             assert_eq!(
                 all.iter().map(|m| m.version).collect::<Vec<_>>(),
-                vec![1, 2, 3, 4]
+                vec![1, 2, 3, 4, 5, 6, 7, 8]
             );
-            let journal: Vec<JournalRow> = (1..=4).map(|v| row(v, dialect)).collect();
+            let journal: Vec<JournalRow> = (1..=8).map(|v| row(v, dialect)).collect();
             assert!(pending(dialect, &journal, WRITER_SCHEMA)
                 .expect("plan")
                 .is_empty());
-            assert_eq!(writer_schema(&journal), 4);
+            assert_eq!(writer_schema(&journal), 8);
             let partial = pending(dialect, &journal[..1], 2).expect("plan");
             assert_eq!(
                 partial.iter().map(|m| m.version).collect::<Vec<_>>(),

@@ -82,7 +82,10 @@ impl StoreRegistration {
 
     /// What each step does to old readers. Every pair only adds: 0001 creates
     /// the store, 0002 adds nullable columns with no default, 0003 adds a
-    /// table, 0004 adds the store-assigned `fact_seq` and its cursor table.
+    /// table, 0004 adds the store-assigned `fact_seq` and its cursor table,
+    /// 0006 adds nullable fact columns (team wave PR 6: the cost basis, the
+    /// turn key, the commission and the R5 join keys), and 0007 and 0008 add
+    /// the policy application record and the team budget authority.
     /// None rewrites or removes what an older reader needs. 0004's column is
     /// NOT NULL, so a build older than 0004 cannot write a store at 0004; it
     /// already refuses a store ahead of its writer schema, and marking the
@@ -123,11 +126,11 @@ mod tests {
                 .map(|v| format!("{}@{v}", registration.store))
                 .collect();
             assert_eq!(steps, expected);
-            assert_eq!(registration.writer_schema(), 4);
+            assert_eq!(registration.writer_schema(), 8);
             assert_eq!(registration.step_kind(1), Some(StepKind::Expand));
-            assert_eq!(registration.step_kind(4), Some(StepKind::Expand));
+            assert_eq!(registration.step_kind(8), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(0), None);
-            assert_eq!(registration.step_kind(5), None);
+            assert_eq!(registration.step_kind(9), None);
             assert_eq!(registration.migration_digest().len(), 64);
         }
         assert_ne!(

@@ -1212,8 +1212,11 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                         .context("native inference socket: set non-blocking")?;
                     let native_listener = tokio::net::UnixListener::from_std(native_listener)
                         .context("native inference socket: adopt into the runtime")?;
+                    // The local socket serves the Just-me person, who has no
+                    // team: no team budget is mounted on it (team wave PR 6).
                     let services = std::sync::Arc::new(crate::native_inference::NativeServices {
                         custody,
+                        team_budget: None,
                     });
                     let native_app = app.clone();
                     let sd = shutdown.clone();

@@ -405,6 +405,7 @@ async fn start_daemon_with(tweak: impl FnOnce(&mut Config)) -> Daemon {
         Arc::new(LocalPerson),
         Arc::new(NativeServices {
             custody: Some(custody.clone()),
+            team_budget: None,
         }),
         shutdown.clone(),
     ));

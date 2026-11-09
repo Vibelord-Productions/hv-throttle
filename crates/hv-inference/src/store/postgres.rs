@@ -29,6 +29,11 @@ use super::rollup::{
 };
 use super::{now_ms, require_uuid, MigrationRefusal, Refusal, StoreError};
 
+// The team daily budget's transactions (team wave PR 6): a child module, so
+// they share this adapter's error mapping, its organization-scoped
+// transactions and its one fact writer.
+mod team_budget;
+
 /// The fold of one organization-day: `$1` organization, `$2` the day,
 /// `$3`/`$4` its `[start, end)` in microseconds since the epoch.
 pub const REFRESH_REQUEST_CLASS_DAILY: &str = concat!(
@@ -203,57 +208,7 @@ impl PgStore {
         )
         .await
         .map_err(map_err)?;
-        tx.execute(
-            "INSERT INTO hv_inference.fact_seq_cursors (organization_id, next_seq)
-             VALUES ($1::text::uuid, 1) ON CONFLICT (organization_id) DO NOTHING",
-            &[&first.organization_id],
-        )
-        .await
-        .map_err(map_err)?;
-        let next_seq: i64 = tx
-            .query_one(
-                "SELECT next_seq FROM hv_inference.fact_seq_cursors
-                  WHERE organization_id = $1::text::uuid
-                  FOR UPDATE",
-                &[&first.organization_id],
-            )
-            .await
-            .map_err(map_err)?
-            .get(0);
-        let count = i64::try_from(facts.len())
-            .map_err(|_| StoreError::InvalidInput("too many facts in one batch".to_owned()))?;
-        tx.execute(
-            "UPDATE hv_inference.fact_seq_cursors SET next_seq = $2
-              WHERE organization_id = $1::text::uuid",
-            &[&first.organization_id, &(next_seq + count)],
-        )
-        .await
-        .map_err(map_err)?;
-        for (offset, fact) in (0_i64..).zip(facts) {
-            let fact_seq = next_seq + offset;
-            let columns = fact.columns();
-            let mut names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
-            names.push("fact_seq");
-            let mut placeholders: Vec<String> = columns
-                .iter()
-                .enumerate()
-                .map(|(index, (_, value))| placeholder(index + 1, value))
-                .collect();
-            placeholders.push(format!("${}::bigint", columns.len() + 1));
-            let sql = format!(
-                "INSERT INTO hv_inference.usage_facts ({}) VALUES ({})",
-                names.join(", "),
-                placeholders.join(", ")
-            );
-            let owned: Vec<Box<dyn ToSql + Sync + Send + '_>> =
-                columns.iter().map(|(_, value)| boxed(*value)).collect();
-            let mut params: Vec<&(dyn ToSql + Sync)> = owned
-                .iter()
-                .map(|value| &**value as &(dyn ToSql + Sync))
-                .collect();
-            params.push(&fact_seq);
-            tx.execute(sql.as_str(), &params).await.map_err(map_err)?;
-        }
+        insert_facts_in(&tx, &first.organization_id, facts).await?;
         tx.commit().await.map_err(map_err)?;
         Ok(facts.len())
     }
@@ -609,6 +564,71 @@ impl PgStore {
         .map_err(map_err)?;
         Ok(tx)
     }
+}
+
+/// Write `facts`, all of `organization_id`, inside the caller's transaction,
+/// which has set `app.current_org` to it: the organization's cursor row is
+/// taken `FOR UPDATE`, its `n` facts get `next_seq .. next_seq + n - 1`, and
+/// `next_seq + n` is written back in the same transaction (0004). The one
+/// fact writer of this adapter: [`PgStore::insert_facts`] and the team
+/// budget's settlement (team wave PR 6) both write through it.
+async fn insert_facts_in(
+    tx: &tokio_postgres::Transaction<'_>,
+    organization_id: &str,
+    facts: &[FactRow],
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO hv_inference.fact_seq_cursors (organization_id, next_seq)
+         VALUES ($1::text::uuid, 1) ON CONFLICT (organization_id) DO NOTHING",
+        &[&organization_id],
+    )
+    .await
+    .map_err(map_err)?;
+    let next_seq: i64 = tx
+        .query_one(
+            "SELECT next_seq FROM hv_inference.fact_seq_cursors
+              WHERE organization_id = $1::text::uuid
+              FOR UPDATE",
+            &[&organization_id],
+        )
+        .await
+        .map_err(map_err)?
+        .get(0);
+    let count = i64::try_from(facts.len())
+        .map_err(|_| StoreError::InvalidInput("too many facts in one batch".to_owned()))?;
+    tx.execute(
+        "UPDATE hv_inference.fact_seq_cursors SET next_seq = $2
+          WHERE organization_id = $1::text::uuid",
+        &[&organization_id, &(next_seq + count)],
+    )
+    .await
+    .map_err(map_err)?;
+    for (offset, fact) in (0_i64..).zip(facts) {
+        let fact_seq = next_seq + offset;
+        let columns = fact.columns();
+        let mut names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
+        names.push("fact_seq");
+        let mut placeholders: Vec<String> = columns
+            .iter()
+            .enumerate()
+            .map(|(index, (_, value))| placeholder(index + 1, value))
+            .collect();
+        placeholders.push(format!("${}::bigint", columns.len() + 1));
+        let sql = format!(
+            "INSERT INTO hv_inference.usage_facts ({}) VALUES ({})",
+            names.join(", "),
+            placeholders.join(", ")
+        );
+        let owned: Vec<Box<dyn ToSql + Sync + Send + '_>> =
+            columns.iter().map(|(_, value)| boxed(*value)).collect();
+        let mut params: Vec<&(dyn ToSql + Sync)> = owned
+            .iter()
+            .map(|value| &**value as &(dyn ToSql + Sync))
+            .collect();
+        params.push(&fact_seq);
+        tx.execute(sql.as_str(), &params).await.map_err(map_err)?;
+    }
+    Ok(())
 }
 
 async fn read_journal<C: tokio_postgres::GenericClient>(

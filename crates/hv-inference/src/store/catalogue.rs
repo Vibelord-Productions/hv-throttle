@@ -212,6 +212,13 @@ pub const USAGE_FACT_COLUMNS: &[ColumnSpec] = &[
     col("service_tier", Text, true, 2),
     // This store's 0004: the per-organization watermark (team wave spec §4).
     col("fact_seq", Int64, false, 4),
+    // This store's 0006 (team wave PR 6): the cost basis, the turn key
+    // (display only), the commission and the R5 join keys.
+    col("basis", Text, true, 6),
+    col("turn_key", Text, true, 6),
+    col("commission", Text, true, 6),
+    col("request_id", Uuid, true, 6),
+    col("operation_id", Uuid, true, 6),
 ];
 
 const FACT_SEQ_CURSOR_COLUMNS: &[ColumnSpec] = &[
@@ -255,8 +262,44 @@ const REQUEST_CLASS_DAILY_COLUMNS: &[ColumnSpec] = &[
     col("last_fact_watermark", Int64, false, 3),
 ];
 
+// This store's 0007 (team wave PR 6): the policy application record
+// (DM-HVI-POLICY-APPLICATION).
+const POLICY_APPLICATION_COLUMNS: &[ColumnSpec] = &[
+    col("organization_id", Uuid, false, 7),
+    col("settings_revision", Int64, false, 7),
+    col("observed_at", Timestamp, false, 7),
+    col("applied_at", Timestamp, true, 7),
+    col("default_model", Text, true, 7),
+    col("daily_budget_pool", Text, true, 7),
+    col("daily_budget_kind", Text, true, 7),
+    col("daily_budget_micros", Int64, true, 7),
+    col("per_person_concurrency", Int32, true, 7),
+    col("cap_source", Text, false, 7),
+    col("source", Text, false, 7),
+    col("default_model_refusal", Text, true, 7),
+];
+
+// This store's 0008 (team wave PR 6): the team daily budget authority
+// (DM-HVI-TEAM-BURN), one row per money domain.
+const TEAM_BUDGET_BURN_COLUMNS: &[ColumnSpec] = &[
+    col("organization_id", Uuid, false, 8),
+    col("pool", Text, false, 8),
+    col("kind", Text, false, 8),
+    col("utc_day", Date, false, 8),
+    col("amount_micros", Int64, false, 8),
+    col("burn_micros", Int64, false, 8),
+    col("held_micros", Int64, false, 8),
+    col("settings_revision", Int64, false, 8),
+    col("updated_at", Timestamp, false, 8),
+];
+
+/// The one table that holds a team's budget amount, and its domain key: the
+/// team daily budget is the overflow pool's cap, so no other table holds a
+/// cap row (team wave PR 6; `crate::team_budget::second_authority_findings`).
+pub const TEAM_BUDGET_TABLE: &str = "team_budget_burn";
+
 /// Every table of the store at [`super::WRITER_SCHEMA`].
-pub const TABLES: [TableSpec; 4] = [
+pub const TABLES: [TableSpec; 6] = [
     TableSpec {
         name: "schema_migrations",
         since: 1,
@@ -320,6 +363,8 @@ pub const TABLES: [TableSpec; 4] = [
             ("facts_client_class_check", 2),
             ("facts_service_tier_check", 2),
             ("facts_fact_seq_check", 4),
+            ("facts_basis_check", 6),
+            ("facts_commission_check", 6),
         ],
     },
     TableSpec {
@@ -354,6 +399,50 @@ pub const TABLES: [TableSpec; 4] = [
         uniques: &[],
         indexes: &[],
         checks: &[("fact_seq_cursors_next_seq_check", 4)],
+    },
+    TableSpec {
+        name: "policy_applications",
+        since: 7,
+        columns: POLICY_APPLICATION_COLUMNS,
+        primary_key: Some((
+            "policy_applications_pkey",
+            &["organization_id", "settings_revision"],
+        )),
+        uniques: &[],
+        indexes: &[],
+        checks: &[
+            ("policy_applications_settings_revision_check", 7),
+            ("policy_applications_default_model_check", 7),
+            ("policy_applications_daily_budget_pool_check", 7),
+            ("policy_applications_daily_budget_kind_check", 7),
+            ("policy_applications_daily_budget_micros_check", 7),
+            ("policy_applications_per_person_concurrency_check", 7),
+            ("policy_applications_source_check", 7),
+            ("policy_applications_daily_budget_check", 7),
+            ("policy_applications_cap_source_check", 7),
+            ("policy_applications_applied_check", 7),
+            ("policy_applications_default_model_refusal_check", 7),
+            ("policy_applications_refused_model_check", 7),
+        ],
+    },
+    TableSpec {
+        name: TEAM_BUDGET_TABLE,
+        since: 8,
+        columns: TEAM_BUDGET_BURN_COLUMNS,
+        primary_key: Some((
+            "team_budget_burn_pkey",
+            &["organization_id", "pool", "kind", "utc_day"],
+        )),
+        uniques: &[],
+        indexes: &[],
+        checks: &[
+            ("team_budget_burn_pool_check", 8),
+            ("team_budget_burn_kind_check", 8),
+            ("team_budget_burn_amount_micros_check", 8),
+            ("team_budget_burn_burn_micros_check", 8),
+            ("team_budget_burn_held_micros_check", 8),
+            ("team_budget_burn_settings_revision_check", 8),
+        ],
     },
 ];
 
@@ -594,6 +683,26 @@ mod tests {
                 four.tables["fact_seq_cursors"].primary_key,
                 vec!["organization_id".to_owned()]
             );
+            // Team wave PR 6: 0006 adds five fact columns and two CHECKs,
+            // 0007 and 0008 a table each.
+            let six = expected(dialect, 6);
+            assert_eq!(six.tables["usage_facts"].columns.len(), 73);
+            assert_eq!(six.tables["usage_facts"].checks.len(), 27);
+            assert!(!six.tables.contains_key("policy_applications"));
+            let seven = expected(dialect, 7);
+            assert_eq!(seven.tables["policy_applications"].columns.len(), 12);
+            assert_eq!(seven.tables["policy_applications"].checks.len(), 12);
+            assert!(!seven.tables.contains_key(TEAM_BUDGET_TABLE));
+            let eight = expected(dialect, 8);
+            assert_eq!(eight.tables[TEAM_BUDGET_TABLE].columns.len(), 9);
+            assert_eq!(eight.tables[TEAM_BUDGET_TABLE].checks.len(), 6);
+            assert_eq!(
+                eight.tables[TEAM_BUDGET_TABLE].primary_key,
+                ["organization_id", "pool", "kind", "utc_day"]
+                    .iter()
+                    .map(|c| (*c).to_owned())
+                    .collect::<Vec<_>>()
+            );
         }
         assert_eq!(
             expected(Dialect::Postgres, crate::store::WRITER_SCHEMA)
@@ -618,6 +727,17 @@ mod tests {
             Some(vec!["organization_id".to_owned(), "fact_seq".to_owned()])
         );
         assert_eq!(key_columns("usage_facts", "facts_session_ix"), None);
+        assert_eq!(
+            key_columns(TEAM_BUDGET_TABLE, "team_budget_burn_pkey").map(|c| c.len()),
+            Some(4)
+        );
+        assert_eq!(
+            key_columns("policy_applications", "policy_applications_pkey"),
+            Some(vec![
+                "organization_id".to_owned(),
+                "settings_revision".to_owned()
+            ])
+        );
     }
 
     #[test]

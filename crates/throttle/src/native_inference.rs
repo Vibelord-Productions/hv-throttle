@@ -63,6 +63,7 @@ pub mod catalog;
 mod render;
 pub mod socket;
 mod stream;
+pub mod team_budget;
 mod validate;
 
 pub use render::{render, RenderError, Rendered};
@@ -361,6 +362,11 @@ pub struct NativePrincipal {
     pub principal: String,
     /// The peer's user id.
     pub uid: u32,
+    /// The team the principal speaks for, as a canonical organization uuid:
+    /// the organization a team server's introspection named (team wave
+    /// PR 5), never a claim of the request. `None` for the Just-me person,
+    /// who passes no team budget (team wave PR 6, [`team_budget`]).
+    pub organization: Option<String>,
 }
 
 impl NativePrincipal {
@@ -370,6 +376,18 @@ impl NativePrincipal {
         Self {
             principal: format!("local:{uid}"),
             uid,
+            organization: None,
+        }
+    }
+
+    /// A team member admitted on a team server: `principal` speaks for
+    /// `organization`, whose daily budget the call passes before any
+    /// upstream byte.
+    pub fn team_person(principal: String, uid: u32, organization: String) -> Self {
+        Self {
+            principal,
+            uid,
+            organization: Some(organization),
         }
     }
 
@@ -387,6 +405,9 @@ pub struct NativeServices {
     /// Reasoning custody; `None` fails closed (no reference is issued and
     /// every reasoning part is refused).
     pub custody: Option<Arc<ReasoningCustody>>,
+    /// The team budget authority (team wave PR 6). A call of a team
+    /// principal is refused, fail closed, when the composition mounted none.
+    pub team_budget: Option<team_budget::TeamBudgetMount>,
 }
 
 /// The extension every request of an admitted socket connection carries.
