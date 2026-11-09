@@ -1,0 +1,87 @@
+{
+  "spec": {
+    "operation_id": "018f6b1e-7c3a-7d4e-9f00-00000000000d",
+    "scope": {
+      "principal": "owner",
+      "session": "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    },
+    "generation": 1,
+    "thread": "t-1",
+    "turn": "turn-1",
+    "call_id": "call-13",
+    "tool": "grep",
+    "command": "grep fn main src",
+    "cwd": null,
+    "descriptor": {
+      "name": "grep",
+      "version": 1
+    },
+    "payload": {
+      "kind": "grep",
+      "body": {
+        "pattern": "fn main",
+        "path": "src",
+        "glob": "*.rs",
+        "case_insensitive": false,
+        "context": 0,
+        "max_matches": 20
+      }
+    },
+    "footprint": {
+      "reads": [
+        "src"
+      ],
+      "writes": [],
+      "network": [],
+      "programs": [],
+      "sudo": false,
+      "pipe_download_to_shell": false,
+      "stream": false,
+      "opaque": false
+    },
+    "arguments_digest": "sha256:06e5cbf8a2025b017ff86451a238de4b0eb2636ba200c2d178ddb78444bcb116",
+    "context": {
+      "workspace_root": "/work/repo",
+      "isolation": "none"
+    },
+    "env_refs": [],
+    "credential_refs": [],
+    "effect_digest": "sha256:98940b234446cbb964199ef14a4667e7c0b4588c37dc04285b30f2b8f0f0b808",
+    "approval": null,
+    "policy_revision": 1,
+    "inline_output_max_bytes": 65536
+  },
+  "statuses": [
+    {
+      "completed": {
+        "exit_code": 0,
+        "output": "src/main.rs:1:fn main() {}",
+        "truncated": false,
+        "duration_ms": 3,
+        "structured": {
+          "kind": "grep",
+          "body": {
+            "matches": [
+              {
+                "path": "src/main.rs",
+                "line": 1,
+                "column": 1,
+                "text": "fn main() {}"
+              }
+            ],
+            "total": 1
+          }
+        },
+        "artifact": null,
+        "preimage": null,
+        "postimage": null
+      }
+    },
+    {
+      "failed": {
+        "reason": "src does not exist",
+        "code": "path_not_found"
+      }
+    }
+  ]
+}
