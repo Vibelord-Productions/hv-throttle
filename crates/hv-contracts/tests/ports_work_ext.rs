@@ -899,10 +899,12 @@ impl WorkPort for Ledger {
         }
         // An operation id names one Work operation: a model call's record or
         // a run attempt's start holds it.
-        if let Some(used) = self.use_of(&spec.scope, &spec.operation_id)? {
-            if !matches!(used, Use::Submission(_)) && self.broken != Some(Broken::OneRunAttempt) {
-                return Err(WorkError::Conflicting);
-            }
+        let named = matches!(
+            self.use_of(&spec.scope, &spec.operation_id)?,
+            Some(Use::ModelCall(_) | Use::RunStart(_))
+        );
+        if named && self.broken != Some(Broken::OneRunAttempt) {
+            return Err(WorkError::Conflicting);
         }
         spec.verified_payload()
             .map_err(|refusal| WorkError::Refused {
@@ -1864,8 +1866,8 @@ fn run(
 ) -> Run {
     Run {
         begun_by: begun_by.cloned(),
-        model_calls: model_calls.iter().map(|id| (*id).clone()).collect(),
-        tool_attempts: tool_attempts.iter().map(|id| (*id).clone()).collect(),
+        model_calls: model_calls.iter().copied().cloned().collect(),
+        tool_attempts: tool_attempts.iter().copied().cloned().collect(),
     }
 }
 
