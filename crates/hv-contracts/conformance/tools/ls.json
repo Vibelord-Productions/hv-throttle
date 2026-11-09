@@ -1,0 +1,87 @@
+{
+  "spec": {
+    "operation_id": "018f6b1e-7c3a-7d4e-9f00-00000000000b",
+    "scope": {
+      "principal": "owner",
+      "session": "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    },
+    "generation": 1,
+    "thread": "t-1",
+    "turn": "turn-1",
+    "call_id": "call-11",
+    "tool": "ls",
+    "command": "ls src",
+    "cwd": null,
+    "descriptor": {
+      "name": "ls",
+      "version": 1
+    },
+    "payload": {
+      "kind": "ls",
+      "body": {
+        "path": "src",
+        "depth": 2
+      }
+    },
+    "footprint": {
+      "reads": [
+        "src"
+      ],
+      "writes": [],
+      "network": [],
+      "programs": [],
+      "sudo": false,
+      "pipe_download_to_shell": false,
+      "stream": false,
+      "opaque": false
+    },
+    "arguments_digest": "sha256:48e16438dda6f9a3afe2ad76b0b641400ad459fd8db9e229758e62a398b5c156",
+    "context": {
+      "workspace_root": "/work/repo",
+      "isolation": "none"
+    },
+    "env_refs": [],
+    "credential_refs": [],
+    "effect_digest": "sha256:f48733b3b8308baa0556a033dec922cf84cfa1f1234d5bd42dff3397cadbb4e9",
+    "approval": null,
+    "policy_revision": 1,
+    "inline_output_max_bytes": 65536
+  },
+  "statuses": [
+    {
+      "completed": {
+        "exit_code": 0,
+        "output": "src/lib/\nsrc/main.rs",
+        "truncated": false,
+        "duration_ms": 1,
+        "structured": {
+          "kind": "ls",
+          "body": {
+            "entries": [
+              {
+                "path": "src/lib",
+                "kind": "directory",
+                "bytes": null
+              },
+              {
+                "path": "src/main.rs",
+                "kind": "file",
+                "bytes": 13
+              }
+            ],
+            "total": 2
+          }
+        },
+        "artifact": null,
+        "preimage": null,
+        "postimage": null
+      }
+    },
+    {
+      "failed": {
+        "reason": "src does not exist",
+        "code": "path_not_found"
+      }
+    }
+  ]
+}

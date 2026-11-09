@@ -54,12 +54,16 @@
 //! * [`ports`], the small transport-neutral ports the Rocket! engine drives,
 //!   each a trait plus the plain values that cross it (A21, Rocket! plan
 //!   section 4): work, inference and the model catalog, policy,
-//!   capabilities, the generic inbox, session identity, the context store,
-//!   settings reads, instruction documents, the checkout owner and the
-//!   control store; the inference port carries message parts with inline
-//!   attachments, opaque reasoning by reference, request controls with their
-//!   receipt and typed inference refusals, and its one catalogue read port
-//!   serves the catalogue document;
+//!   capabilities, hooks, the generic inbox, session identity, the context
+//!   store, settings reads, instruction documents, the checkout owner and
+//!   the control store; the inference port carries message parts with
+//!   inline attachments, opaque reasoning by reference, request controls
+//!   with their receipt and typed inference refusals, and its one catalogue
+//!   read port serves the catalogue document;
+//! * [`tools`], the native tool set's typed arguments, hand-written
+//!   schemas, native descriptors, request footprint, resolved effect,
+//!   secret references and typed results (PRD RKT-TL-1), feature-free so
+//!   the node executor and `hv-policy` read them without the body protocol;
 //! * [`conversation`]: the Lanes-owned decision members that grow outside
 //!   the frozen `lanes-protocol::envelope` (the routing block and its
 //!   `lanes.routing/1` sibling, the `command.inbox.reassign` payload and
@@ -89,4 +93,5 @@ pub mod ports;
 pub mod refusal;
 pub mod run_receipt;
 pub mod settings;
+pub mod tools;
 pub mod usage;
