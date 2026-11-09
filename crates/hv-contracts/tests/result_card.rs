@@ -189,13 +189,14 @@ fn a_card_without_a_verdict_needs_its_unverified_reason() {
     // "Not checked" is presentation only: the wire has no such state.
     let json = common::fixture_json("request work/result");
     assert!(json.contains(r#""outcome":"pass","unverified_reason":null"#));
-    let (pointer, message) = invalid_at(&common::mutate(
-        &json,
-        r#""outcome":"pass""#,
-        r#""outcome":"not_checked""#,
-    ));
-    assert!(pointer.ends_with("/outcome"), "{pointer}");
-    assert!(message.contains("not_checked"), "{message}");
+    let not_checked = common::mutate(&json, r#""outcome":"pass""#, r#""outcome":"not_checked""#);
+    match decode(&not_checked, BODY_MAX) {
+        Err(DecodeError::Enum { pointer, value }) => {
+            assert_eq!(pointer, "/params/body/payload/body/verdict/outcome");
+            assert_eq!(value, "not_checked");
+        }
+        other => panic!("expected an unknown outcome, got {other:?}"),
+    }
     // The decoder refuses a missing reason and a reason beside a verdict.
     let (pointer, message) = invalid_at(&common::mutate(
         &json,

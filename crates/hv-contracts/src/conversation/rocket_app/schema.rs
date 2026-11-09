@@ -71,13 +71,13 @@ use super::workflow::{
     PlanBody, PlanStage, StageState, WorkflowRunState, WorkflowRunView, WorkflowSource,
     WorkflowStageBody,
 };
+use crate::eval::{Outcome, RejectCategory, RejectReason};
 use crate::ident::{
     BoundedVec, Content, DIGEST_BYTES, Digest, Generation, Id, LIST_MAX, Label, Limit, Name,
     OPERATION_ID_BYTES, Opaque, OperationId, PAGE_MAX_ITEMS, PROMPT_OPTIONS_MAX, Revision,
     ShortText, TABLE_COLUMNS_MAX, Text, Token,
 };
 use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
-use crate::eval::{Outcome, RejectCategory, RejectReason};
 use crate::ports::checkout::GitObjectId;
 
 pub use crate::ident::{ALPHABET_PAYLOAD_DIGEST, ALPHABET_TEXT, ALPHABET_TOKEN};
