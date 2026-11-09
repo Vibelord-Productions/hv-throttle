@@ -37,18 +37,29 @@
 //!   executed it and the independent [`eval::Verdict`] bound to the candidate
 //!   digest and the base, with the pure checks that refuse a mismatched
 //!   source revision, a rewritten candidate and a self-verifying producer
-//!   (BEY-7593; Reactor owns them since 8 November 2026);
+//!   (BEY-7593; Reactor owns them since 8 November 2026), the bounded
+//!   reason a rejection carries ([`eval::RejectReason`], C-10), and the one
+//!   definition of the receiver's [`eval::Disposition`] (ruling C-10), which
+//!   the service records;
 //! * [`installation`], the installation contracts (HV-INST-01): release set,
 //!   trust policy, installation policy, local installation, bootstrap
 //!   bindings, activation receipt, `doctor/1` and the setup outcome, plus
 //!   the owner migration contract (`hypervibe.migration/1`, installer
 //!   gate 3) in [`installation::migration`];
+//! * [`run_receipt`], the run receipt `hypervibe.run-receipt/1`: one
+//!   commissioned run's full cost, joined from the service store,
+//!   hv-inference's usage store and Reactor's job receipts by a pure
+//!   [`run_receipt::assemble`], where an unknown cost is never zero (HV-06,
+//!   BEY-7611);
 //! * [`ports`], the small transport-neutral ports the Rocket! engine drives,
 //!   each a trait plus the plain values that cross it (A21, Rocket! plan
 //!   section 4): work, inference and the model catalog, policy,
 //!   capabilities, the generic inbox, session identity, the context store,
 //!   settings reads, instruction documents, the checkout owner and the
-//!   control store;
+//!   control store; the inference port carries message parts with inline
+//!   attachments, opaque reasoning by reference, request controls with their
+//!   receipt and typed inference refusals, and its one catalogue read port
+//!   serves the catalogue document;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
@@ -71,5 +82,6 @@ pub mod model;
 pub mod money;
 pub mod ports;
 pub mod refusal;
+pub mod run_receipt;
 pub mod settings;
 pub mod usage;

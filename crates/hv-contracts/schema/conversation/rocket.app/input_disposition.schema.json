@@ -101,6 +101,7 @@
         "approval/permissions",
         "input/request",
         "mcp/elicitation",
+        "work/result",
         "event"
       ],
       "type": "string"

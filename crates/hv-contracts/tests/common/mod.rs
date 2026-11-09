@@ -5,6 +5,8 @@
 #![allow(dead_code)]
 
 use hv_contracts::conversation::rocket_app::*;
+use hv_contracts::eval::{Outcome, RejectCategory, RejectReason};
+use hv_contracts::ports::checkout::GitObjectId;
 
 /// CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4.
 pub const BODY_MAX: usize = 1_032_192; // CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4
@@ -369,6 +371,73 @@ pub fn error_item() -> ItemBody {
     })
 }
 
+/// A git object id fixture: 40 hex digits of `nibble`.
+pub fn commit(nibble: char) -> GitObjectId {
+    GitObjectId::parse(&nibble.to_string().repeat(40)).expect("fixture commit")
+}
+
+/// The Result card of Work operation 0x40 with `verdict`: a candidate ref,
+/// two evidence lines, one limitation, a known cost and a paged diff.
+pub fn result_request(verdict: VerdictSummary) -> ResultRequest {
+    ResultRequest {
+        work_operation_id: op(0x40),
+        candidate: Candidate {
+            reference: label("refs/hyper/select-window"),
+            digest: commit('c'),
+            base: commit('b'),
+        },
+        verdict,
+        evidence: BoundedVec::new(vec![
+            EvidenceLine {
+                label: label("cargo test -p pool: 14 passed, 0 failed"),
+                digest: Some(digest('e')),
+            },
+            EvidenceLine {
+                label: label("verifier: an evaluator other than the producer"),
+                digest: None,
+            },
+        ])
+        .expect("evidence"),
+        limitations: labels(&["The 7-day window is checked on fixtures only."]),
+        cost: ResultCost::Known {
+            line: label("$0.42 over 2 attempts"),
+        },
+        diff: Some(content_ref(
+            BodyKind::DiffRef,
+            PagePart::Content,
+            2048,
+            Some("@@ fn choose(pool: &Pool, role: Role) -> Engine"),
+        )),
+    }
+}
+
+/// A passing verdict with its record.
+pub fn pass() -> VerdictSummary {
+    VerdictSummary::verified(Outcome::Pass, Some(digest('f')))
+}
+
+/// A reject answer with `category` and no text.
+pub fn reject(category: RejectCategory) -> ResultAnswer {
+    ResultAnswer::Reject {
+        reason: RejectReason {
+            category,
+            text: None,
+        },
+    }
+}
+
+/// The Result card item body of server request `n`.
+pub fn result_card(n: u32, decision: Option<ResultAnswer>) -> ItemBody {
+    ItemBody::Result(ResultCard {
+        request: request_id(n),
+        operation_id: request_op(n),
+        revision: Revision(1),
+        generation: Generation(1),
+        result: Box::new(result_request(pass())),
+        decision,
+    })
+}
+
 /// A digest fixture: `sha256:` and 64 hex digits of `nibble`.
 pub fn digest(nibble: char) -> Digest {
     Digest::new(&format!("sha256:{}", nibble.to_string().repeat(64))).expect("fixture digest")
@@ -635,6 +704,7 @@ pub fn items_every_kind() -> Vec<Item> {
         item(21, ItemStatus::Completed, branch_summary()),
         item(22, ItemStatus::Completed, omission()),
         item(23, ItemStatus::Failed, artifact()),
+        item(24, ItemStatus::AwaitingApproval, result_card(6, None)),
     ]
 }
 
@@ -721,6 +791,13 @@ pub fn server_requests() -> Vec<ServerRequest> {
                 .expect("fields"),
             }),
         ),
+        {
+            // The result's card is the last item of `items_every_kind`.
+            let card = Box::new(result_request(pass()));
+            let mut result = server_request(6, ServerRequestPayload::Result(card));
+            result.item = item_id(24);
+            result
+        },
     ]
 }
 
@@ -1313,7 +1390,7 @@ pub fn exec_result() -> ExecResult {
     .expect("still consistent")
 }
 
-/// One request per method: the client methods and the five server
+/// One request per method: the client methods and the six server
 /// requests.
 pub fn requests() -> Vec<(String, Request)> {
     let mut requests = vec![
@@ -1409,6 +1486,7 @@ pub fn responses() -> Vec<(String, Response)> {
             }])
             .expect("values"),
         },
+        AnswerBody::Result(ResultAnswer::Accept {}),
     ];
     let mut results = vec![
         ResultBody::Initialize(InitializeResult {
@@ -1465,7 +1543,8 @@ pub fn responses() -> Vec<(String, Response)> {
             "req-2" => 2,
             "req-3" => 3,
             "req-4" => 4,
-            _ => 5,
+            "req-5" => 5,
+            _ => 6,
         };
         let reply = answer(n, body);
         results.push(match request.payload {
@@ -1474,6 +1553,7 @@ pub fn responses() -> Vec<(String, Response)> {
             ServerRequestPayload::ApprovalPermissions(_) => ResultBody::ApprovalPermissions(reply),
             ServerRequestPayload::InputRequest(_) => ResultBody::InputRequest(reply),
             ServerRequestPayload::McpElicitation(_) => ResultBody::McpElicitation(reply),
+            ServerRequestPayload::Result(_) => ResultBody::WorkResult(reply),
         });
     }
     for outcome in [
