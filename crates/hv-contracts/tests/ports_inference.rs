@@ -1,8 +1,9 @@
 //! The inference port's wire documents (BEY-7522, wave 1 PR 1): the
 //! one-text shortcut and its refusals, message parts with inline
 //! attachments, request controls with the catalogue revision and the custody
-//! session, the controls receipt, the start errors with typed refusals, and
-//! the catalogue document, each as a round-trip fixture under
+//! session, the controls receipt, the start errors with typed refusals and
+//! the capacity refusal's cause and scope (wave 1 PR 1b), and the catalogue
+//! document, each as a round-trip fixture under
 //! `tests/fixtures/ports/inference/`; the frozen tables of the new wire
 //! enums; and the largest legal document of each new shape against its
 //! bound.
@@ -470,14 +471,96 @@ fn no_capacity_is_its_own_error() {
     assert_eq!(
         error,
         InferenceError::Capacity {
+            cause: CapacityCause::Pool,
+            scope: CapacityScope::Person,
             retry_after_ms: Some(60_000),
             detail: ShortText::new("5h window full until 16:00 UTC").expect("text"),
         }
     );
     assert_eq!(
         error.to_string(),
-        "pool refused: 5h window full until 16:00 UTC"
+        "pool refused (person): 5h window full until 16:00 UTC"
     );
+}
+
+#[test]
+fn a_capacity_refusal_names_its_cause_and_scope() {
+    // The team budget stop is an admission refusal (coordinator ruling,
+    // 9 November 2026): cause `budget`, scope `team`, and no retry time
+    // unless the next UTC boundary is known.
+    let budget: InferenceError = round_trip("error.capacity_budget.json");
+    assert_eq!(
+        budget,
+        InferenceError::Capacity {
+            cause: CapacityCause::Budget,
+            scope: CapacityScope::Team,
+            retry_after_ms: None,
+            detail: ShortText::new("team daily budget reached").expect("text"),
+        }
+    );
+    assert_eq!(
+        budget.to_string(),
+        "budget refused (team): team daily budget reached"
+    );
+    // The per-person cap: cause `concurrency`, scope `person`, with the time
+    // until a permit in flight returns.
+    let cap: InferenceError = round_trip("error.capacity_concurrency.json");
+    assert!(
+        matches!(
+            cap,
+            InferenceError::Capacity {
+                cause: CapacityCause::Concurrency,
+                scope: CapacityScope::Person,
+                retry_after_ms: Some(1_500),
+                ..
+            }
+        ),
+        "{cap:?}"
+    );
+    // Every cause with every scope encodes its members in order and decodes
+    // back to the same bytes.
+    for cause in CapacityCause::ALL {
+        for scope in CapacityScope::ALL {
+            let error = InferenceError::Capacity {
+                cause: *cause,
+                scope: *scope,
+                retry_after_ms: Some(1),
+                detail: ShortText::new("x").expect("text"),
+            };
+            let json = serde_json::to_string(&error).expect("encode");
+            assert_eq!(
+                json,
+                format!(
+                    r#"{{"capacity":{{"cause":"{cause}","scope":"{scope}","retry_after_ms":1,"detail":"x"}}}}"#
+                )
+            );
+            let back: InferenceError = serde_json::from_str(&json).expect("decode");
+            assert_eq!(back, error);
+            assert_eq!(serde_json::to_string(&back).expect("encode"), json);
+        }
+    }
+}
+
+#[test]
+fn a_capacity_refusal_without_a_known_cause_and_scope_is_refused() {
+    let error = refused::<InferenceError>("error.capacity_unknown_cause.json");
+    assert!(
+        error.contains("unknown variant `credit`, expected one of `pool`, `concurrency`, `budget`"),
+        "{error}"
+    );
+    let error = refused::<InferenceError>("error.capacity_unknown_scope.json");
+    assert!(
+        error.contains("unknown variant `organization`, expected one of `team`, `person`"),
+        "{error}"
+    );
+    // Both members are required: an absent scope is refused, never read as
+    // a default, and the shape before the members no longer decodes.
+    let error = refused::<InferenceError>("error.capacity_missing_scope.json");
+    assert!(error.contains("missing field `scope`"), "{error}");
+    let error = refused::<InferenceError>("error.capacity_without_cause.json");
+    assert!(error.contains("missing field `cause`"), "{error}");
+    let error = refused::<InferenceError>("error.capacity_unknown_member.json");
+    assert!(error.contains("unknown field `pool`"), "{error}");
 }
 
 #[test]
@@ -868,6 +951,8 @@ fn every_new_wire_enum_has_its_frozen_table() {
             "catalogue_unknown",
         ]
     );
+    // Five rows: a spent budget is a capacity cause below, never a sixth
+    // row (coordinator ruling, 9 November 2026).
     agrees::<InferenceRefusal>();
     assert_eq!(
         wires::<InferenceRefusal>(),
@@ -879,6 +964,10 @@ fn every_new_wire_enum_has_its_frozen_table() {
             "family_options_invalid",
         ]
     );
+    agrees::<CapacityCause>();
+    assert_eq!(wires::<CapacityCause>(), ["pool", "concurrency", "budget"]);
+    agrees::<CapacityScope>();
+    assert_eq!(wires::<CapacityScope>(), ["team", "person"]);
     agrees::<OptionKind>();
     assert_eq!(wires::<OptionKind>(), ["bool", "integer", "milli", "name"]);
     agrees::<CatalogSourceKind>();
@@ -1359,12 +1448,15 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         part_index: Some(u32::MAX),
     };
     decodes_back(&refused);
+    // The longest cause and scope words.
     let capacity = InferenceError::Capacity {
+        cause: CapacityCause::Concurrency,
+        scope: CapacityScope::Person,
         retry_after_ms: Some(u64::MAX),
         detail: text::<TEXT_MAX_BYTES>(),
     };
     decodes_back(&capacity);
-    assert_eq!(size(&capacity), 8_256);
+    assert_eq!(size(&capacity), 8_295);
 
     // A catalogue entry, and the catalogue document full of them.
     let entry = largest_catalog_model();

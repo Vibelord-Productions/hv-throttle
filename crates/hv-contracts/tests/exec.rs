@@ -1,10 +1,11 @@
 //! The `rocket exec` contract (PRD RKT-RT-8, section 5B.17; Rocket!
 //! interface spec, part A, section 2): the exit-code table as data, the
-//! registry's words, the stream rules and the result's consistency, each
-//! with a sabotage case.
+//! registry's words with the amendments overlay, the stream rules and the
+//! result's consistency, each with a sabotage case.
 #![cfg(feature = "conv-rocket-app")]
 
 mod common;
+mod contract_values;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -22,7 +23,8 @@ type Row = (ExitReason, i32, Axis);
 
 /// PRD section 5B.17 and the contract values `exec.exit_codes` and
 /// `exec.outcome_exits`, as data. The four codes marked proposed have no
-/// source yet (owner rocket-cli).
+/// source yet (owner rocket-cli); the one marked ruled has the coordinator's
+/// ruling of 9 November 2026 as its source.
 const TABLE: &[Row] = &[
     (ExitReason::ThrottleUnreachable, 75, Axis::Execution),
     (ExitReason::PoolRefused, 75, Axis::Execution),
@@ -41,6 +43,8 @@ const TABLE: &[Row] = &[
     (ExitReason::SessionLive, 75, Axis::Execution),
     (ExitReason::WriterFenced, 75, Axis::Execution),
     (ExitReason::Cancelled, 130, Axis::Execution),
+    // Ruled: a capacity refusal whose cause is `budget`.
+    (ExitReason::BudgetRefused, 77, Axis::Execution),
     // Proposed.
     (ExitReason::UnresolvedEffects, 77, Axis::Effects),
     (ExitReason::SessionNameTaken, 77, Axis::Execution),
@@ -55,6 +59,10 @@ const PROPOSED: [ExitReason; 4] = [
     ExitReason::OutputSchemaUnmet,
     ExitReason::InferenceRefused,
 ];
+
+/// The reasons whose code is ruled, not registered: the word comes from the
+/// amendments overlay and the code from the ruling.
+const RULED: [ExitReason; 1] = [ExitReason::BudgetRefused];
 
 /// An outcome whose `axis` is unclean and every other axis clean.
 fn outcome_dirtying(axis: Axis, reason: ExitReason) -> TurnOutcome {
@@ -109,7 +117,7 @@ fn table_problems(table: &[Row]) -> Vec<String> {
 
 #[test]
 fn every_reason_has_one_row_and_the_row_holds() {
-    assert_eq!(ExitReason::ALL.len(), 21);
+    assert_eq!(ExitReason::ALL.len(), 22);
     assert_eq!(table_problems(TABLE), Vec::<String>::new());
 }
 
@@ -144,10 +152,64 @@ fn success_exits_zero_and_a_reasonless_failure_is_refused() {
     );
 }
 
-fn registry() -> Value {
+/// The checked-in registry copy, verbatim.
+fn pinned_registry() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/settings-registry.contract.json");
     serde_json::from_str(&fs::read_to_string(path).expect("read")).expect("JSON")
+}
+
+/// The registry copy with the amendments overlay applied.
+fn registry() -> Value {
+    let mut registry = pinned_registry();
+    contract_values::amend(&mut registry["values"]);
+    registry
+}
+
+/// The words of `exec.exit_reasons` in `values`.
+fn exit_reasons(values: &Value) -> Vec<String> {
+    contract_values::strings(&values["exec.exit_reasons"]["values"])
+}
+
+#[test]
+fn the_overlay_adds_budget_refused_over_both_pinned_copies() {
+    let mut pinned = pinned_registry();
+    assert!(!exit_reasons(&pinned["values"]).contains(&"budget_refused".to_owned()));
+    contract_values::try_amend(&mut pinned["values"]).expect("the overlay applies");
+    let amended = exit_reasons(&pinned["values"]);
+    let pool = amended
+        .iter()
+        .position(|word| word == "pool_refused")
+        .expect("pool_refused");
+    assert_eq!(amended[pool + 1], "budget_refused");
+    assert_eq!(
+        amended
+            .iter()
+            .filter(|word| *word == "budget_refused")
+            .count(),
+        1
+    );
+    // The other pinned copy takes the same overlay.
+    let mut values = contract_values::values();
+    contract_values::try_amend(&mut values).expect("the overlay applies");
+    assert!(exit_reasons(&values).contains(&"budget_refused".to_owned()));
+
+    // Sabotage: a copy that already carries the word, as a re-pinned
+    // registry would, refuses the overlay, so the amendment is retired
+    // instead of doubled.
+    let stale = contract_values::try_amend(&mut pinned["values"]).expect_err("stale");
+    assert!(
+        stale.contains("already carries `budget_refused`: retire the amendment"),
+        "{stale}"
+    );
+    // A copy without the word the amendment follows refuses too.
+    let mut moved = pinned_registry();
+    moved["values"]["exec.exit_reasons"]["values"] = serde_json::json!(["cancelled"]);
+    let unanchored = contract_values::try_amend(&mut moved["values"]).expect_err("no anchor");
+    assert!(
+        unanchored.contains("has no `pool_refused` to follow"),
+        "{unanchored}"
+    );
 }
 
 #[test]
@@ -160,7 +222,7 @@ fn every_registry_reason_and_code_has_a_variant() {
         .iter()
         .map(|word| word.as_str().expect("word"))
         .collect();
-    assert_eq!(reasons.len(), 12);
+    assert_eq!(reasons.len(), 13);
     let outcome_exits = values["exec.outcome_exits"]["values"]
         .as_object()
         .expect("outcome exits");
@@ -191,11 +253,35 @@ fn every_registry_reason_and_code_has_a_variant() {
     for reason in ExitReason::ALL {
         assert!(sourced.contains(reason.wire()), "{reason} has no source");
     }
-    // The proposed codes belong to reasons the registry names, without a code.
-    for reason in PROPOSED {
+    // The proposed and ruled codes belong to reasons the registry names,
+    // without a code.
+    for reason in PROPOSED.into_iter().chain(RULED) {
         assert!(reasons.contains(&reason.wire()), "{reason}");
         assert!(!outcome_exits.contains_key(reason.wire()), "{reason}");
     }
+}
+
+#[test]
+fn a_budget_refusal_needs_a_person_and_a_pool_refusal_waits() {
+    // Coordinator ruling, 9 November 2026: the capacity causes `pool` and
+    // `concurrency` are `pool_refused` (75), `budget` is `budget_refused`
+    // (77), each with its own reason word in the result.
+    for (reason, code) in [
+        (ExitReason::PoolRefused, EXIT_TEMPFAIL),
+        (ExitReason::BudgetRefused, EXIT_NO_PERMISSION),
+    ] {
+        let failed = outcome_dirtying(Axis::Execution, reason);
+        let result = ExecResult::new(failed, Some(reason), thread_id(), 1).expect("consistent");
+        assert_eq!(result.exit_code, code, "{reason}");
+        assert_eq!(result.reason, Some(reason));
+    }
+    assert_eq!((EXIT_TEMPFAIL, EXIT_NO_PERMISSION), (75, 77));
+    // A budget refusal is never spelled as a pool refusal.
+    let budget = outcome_dirtying(Axis::Execution, ExitReason::BudgetRefused);
+    assert_eq!(
+        ExecResult::new(budget, Some(ExitReason::PoolRefused), thread_id(), 1),
+        Err(ExecInvariant::ReasonWord(ExitReason::PoolRefused))
+    );
 }
 
 #[test]
