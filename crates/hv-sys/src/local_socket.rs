@@ -16,12 +16,21 @@
 //!
 //! [`bind`] creates the parent directory with mode `0700` when it is absent,
 //! tightens one this user owns to `0700`, and refuses one another user owns.
-//! It binds the socket under a temporary name in that directory, sets it to
-//! `0600`, and renames it over the final path, so the final path never names a
-//! socket with a wider mode and a client never sees a half-made one. A stale
-//! socket at the path (one nothing listens on) is replaced; a live one is
-//! refused with [`std::io::ErrorKind::AddrInUse`]; anything that is not a
-//! socket is refused and left untouched.
+//! It first takes an exclusive `flock(2)` (`LOCK_EX | LOCK_NB`) on a sibling
+//! lock file, `.<name>.lock` (mode `0600`), and holds it for the listener's
+//! lifetime ([`LocalListener`], [`PathLock`]): the stale check and the
+//! rename below run under that lock, so two binders of one path never race
+//! between them, and a second binder is refused with
+//! [`std::io::ErrorKind::AddrInUse`] for as long as the first one's listener
+//! lives. The lock file is left in place when the lock is released (removing
+//! it would reopen the race); the kernel drops the lock with the descriptor,
+//! a crashed holder's included. Under the lock it binds the socket under a
+//! temporary name in that directory, sets it to `0600`, and renames it over
+//! the final path, so the final path never names a socket with a wider mode
+//! and a client never sees a half-made one. A stale socket at the path (one
+//! nothing listens on) is replaced; a live one is refused with
+//! [`std::io::ErrorKind::AddrInUse`]; anything that is not a socket is
+//! refused and left untouched.
 //!
 //! [`peer_cred`] reads `SO_PEERCRED` on Linux (uid, gid and pid) and
 //! `getpeereid(3)` on macOS (uid and gid; no pid). Other platforms answer
@@ -58,9 +67,37 @@ pub fn effective_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// A listening socket [`bind`] placed, with the path lock it holds for as
+/// long as it lives.
+#[derive(Debug)]
+pub struct LocalListener {
+    listener: UnixListener,
+    lock: PathLock,
+}
+
+impl LocalListener {
+    /// The listening socket.
+    pub fn listener(&self) -> &UnixListener {
+        &self.listener
+    }
+
+    /// The socket and its path lock, for an owner that moves the socket into
+    /// an async runtime: keep the lock alive exactly as long as the listener.
+    pub fn into_parts(self) -> (UnixListener, PathLock) {
+        (self.listener, self.lock)
+    }
+}
+
+/// The exclusive `flock(2)` on a socket path's sibling lock file. Dropping
+/// it closes the descriptor, which releases the lock.
+#[derive(Debug)]
+pub struct PathLock {
+    _file: std::fs::File,
+}
+
 /// Bind a listening stream socket at `path` (see the module documentation
-/// for the directory, mode and stale-socket rules).
-pub fn bind(path: &Path) -> io::Result<UnixListener> {
+/// for the lock, directory, mode and stale-socket rules).
+pub fn bind(path: &Path) -> io::Result<LocalListener> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -77,6 +114,10 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
         )
     })?;
     private_directory(parent)?;
+    let mut lock_name = std::ffi::OsString::from(".");
+    lock_name.push(name);
+    lock_name.push(".lock");
+    let lock = lock_path(&parent.join(lock_name))?;
     clear_stale(path)?;
     let mut temporary_name = std::ffi::OsString::from(".");
     temporary_name.push(name);
@@ -101,7 +142,37 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
-    Ok(listener)
+    Ok(LocalListener { listener, lock })
+}
+
+/// Open (creating with mode `0600`) the lock file at `path` and take an
+/// exclusive, non-blocking `flock(2)` on it. A lock another descriptor
+/// holds answers [`std::io::ErrorKind::AddrInUse`].
+fn lock_path(path: &Path) -> io::Result<PathLock> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(SOCKET_MODE)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    // SAFETY: flock takes the live descriptor `file` owns and an operation
+    // flag; it touches no memory. The descriptor stays owned by `file`.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc != 0 {
+        let error = io::Error::last_os_error();
+        return Err(if error.kind() == io::ErrorKind::WouldBlock {
+            io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "another listener holds the socket path's lock",
+            )
+        } else {
+            error
+        });
+    }
+    Ok(PathLock { _file: file })
 }
 
 /// The credentials of `stream`'s peer.
@@ -266,12 +337,20 @@ mod tests {
             std::fs::symlink_metadata(&path).unwrap().uid(),
             effective_uid()
         );
-        // No temporary name is left beside it.
-        let names: Vec<_> = std::fs::read_dir(&dir)
+        // No temporary name is left beside it: the socket and its lock file.
+        let mut names: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect();
-        assert_eq!(names, vec![std::ffi::OsString::from("s.sock")]);
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                std::ffi::OsString::from(".s.sock.lock"),
+                std::ffi::OsString::from("s.sock")
+            ]
+        );
+        assert_eq!(mode(&dir.join(".s.sock.lock")), SOCKET_MODE);
         drop(listener);
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
@@ -291,7 +370,8 @@ mod tests {
     fn peer_credentials_are_this_process_on_both_ends() {
         let dir = scratch("peer");
         let path = dir.join("s.sock");
-        let listener = bind(&path).unwrap();
+        let bound = bind(&path).unwrap();
+        let listener = bound.listener();
         let mut client = UnixStream::connect(&path).unwrap();
         let (mut served, _) = listener.accept().unwrap();
         let cred = peer_cred(&served).unwrap();
@@ -307,7 +387,7 @@ mod tests {
         served.read_exact(&mut got).unwrap();
         assert_eq!(&got, b"ping");
         assert_eq!(peer_cred(&client).unwrap().uid, effective_uid());
-        drop(listener);
+        drop(bound);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -325,6 +405,47 @@ mod tests {
         let second = bind(&path).unwrap();
         assert!(UnixStream::connect(&path).is_ok());
         drop(second);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn two_concurrent_binds_make_one_listener_and_one_addr_in_use() {
+        let dir = scratch("race");
+        let path = dir.join("s.sock");
+        for _ in 0..16 {
+            let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let binders: Vec<_> = (0..2)
+                .map(|_| {
+                    let start = start.clone();
+                    let path = path.clone();
+                    std::thread::spawn(move || {
+                        start.wait();
+                        bind(&path)
+                    })
+                })
+                .collect();
+            let results: Vec<_> = binders
+                .into_iter()
+                .map(|binder| binder.join().unwrap())
+                .collect();
+            let listeners: Vec<_> = results.iter().filter(|result| result.is_ok()).collect();
+            assert_eq!(listeners.len(), 1, "exactly one bind wins: {results:?}");
+            let refused: Vec<_> = results
+                .iter()
+                .filter_map(|result| result.as_ref().err())
+                .collect();
+            assert_eq!(refused.len(), 1);
+            assert_eq!(refused[0].kind(), io::ErrorKind::AddrInUse);
+            // The winner's socket is the one at the path.
+            assert!(UnixStream::connect(&path).is_ok());
+            drop(results);
+        }
+        // While a listener lives, its lock refuses a later binder even
+        // before the stale check would; once dropped, the path binds again.
+        let held = bind(&path).unwrap();
+        assert_eq!(bind(&path).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        drop(held);
+        drop(bind(&path).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

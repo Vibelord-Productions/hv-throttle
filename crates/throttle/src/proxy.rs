@@ -316,6 +316,21 @@ fn fable_governor_repaces(
 /// Claude, Codex, and Kimi.
 type WarmStartMap = Arc<ParkingMutex<HashMap<String, (u64, u64)>>>;
 
+/// A pool's held slots ([`Runtime::pool_occupancy`]): each account's
+/// admission in flight, and the pool's concurrency permits, admitted
+/// tickets and queue.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PoolOccupancy {
+    /// Requests in flight per account (the admission limiter's slots).
+    pub account_in_flight: std::collections::BTreeMap<String, u32>,
+    /// Pool concurrency permits held.
+    pub pool_in_flight: usize,
+    /// Admission tickets outstanding (queued or in flight).
+    pub admission_outstanding: usize,
+    /// Requests waiting in the pool's queue.
+    pub queue_depth: usize,
+}
+
 /// Per-pool shared traffic-control state. All fields are cheap Arc-backed
 /// clones that share their underlying state.
 #[derive(Clone)]
@@ -609,6 +624,24 @@ impl Runtime {
     /// runtime (tests and diagnostics; no request content).
     pub fn ingress_snapshot(&self) -> Option<crate::ingress_manifest::IngressSnapshot> {
         self.ingress.get().map(|governor| governor.snapshot())
+    }
+
+    /// How many of `pool`'s admission and concurrency slots are held, once
+    /// its resources exist (tests and diagnostics; no request content).
+    pub fn pool_occupancy(&self, pool: &str) -> Option<PoolOccupancy> {
+        let resources = self.pools.lock().get(pool)?.clone();
+        let pressure = resources.controller.snapshot();
+        Some(PoolOccupancy {
+            account_in_flight: resources
+                .admission
+                .snapshot()
+                .into_iter()
+                .map(|(account, (in_flight, ..))| (account, in_flight))
+                .collect(),
+            pool_in_flight: pressure.in_flight,
+            admission_outstanding: pressure.admission_outstanding,
+            queue_depth: pressure.queue_depth,
+        })
     }
 
     /// Attach the autoupdate run-status file `/status.release` reads. Only the
@@ -21329,10 +21362,15 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             );
         }
     };
+    // Until the serve loop answers the head, a caller that hangs up leaves
+    // one `interrupted` row (the guard); the serve loop's own guards release
+    // its admission and concurrency slots as its future drops.
+    let head = native::HeadGuard::arm(s.state.clone(), &request, context.clone(), now);
     let response = match run_pipeline(s.clone(), inner, AnthropicDialect::CLAUDE).await {
         Ok(response) => response,
         Err(error) => error.into_response(),
     };
+    head.disarm();
     let status = response.status();
     // The serve loop's own typed capacity refusal (or the provider's 429),
     // carried as the port's `Capacity` start error with its Retry-After.

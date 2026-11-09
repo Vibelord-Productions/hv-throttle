@@ -476,6 +476,11 @@ pub enum RouteReason {
     /// The native route (`hv.inference/1`) refused the request before any
     /// account was chosen; the row carries the receipt (BEY-7522 wave 1 PR 3).
     Refused,
+    /// The native route's caller hung up before the response head: the serve
+    /// loop's work was abandoned and released, the call is not completed,
+    /// and its cost is unknown (no usage fact is minted). The row carries the
+    /// receipt as far as it got (BEY-7522 wave 1 PR 3, Rocket! wire review).
+    Interrupted,
     #[default]
     #[serde(other)]
     Unknown,
@@ -495,6 +500,7 @@ impl RouteReason {
             Self::Pinned => "pinned",
             Self::Forced => "forced",
             Self::Refused => "refused",
+            Self::Interrupted => "interrupted",
         }
     }
 }

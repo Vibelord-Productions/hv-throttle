@@ -1186,6 +1186,7 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                         listener: native_listener,
                         admission,
                         store_root,
+                        path_lock,
                     } = mount;
                     let custody_path =
                         store_root.join(crate::reasoning_custody::FILE_NAME);
@@ -1219,6 +1220,8 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                     let mut activation = serve_activation_rx.clone();
                     tracing::info!("native inference route (hv.inference/1) serving on its local socket");
                     handles.push(tokio::spawn(async move {
+                        // The socket path stays this daemon's while it serves.
+                        let _path_lock = path_lock;
                         if !crate::cli::await_serve_activation_or_shutdown(&mut activation, &sd)
                             .await
                         {

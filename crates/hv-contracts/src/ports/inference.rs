@@ -155,6 +155,14 @@ pub const PROMPT_MESSAGE_MAX_BYTES: usize = PROMPT_MESSAGE_ENCODED_MAX + PROMPT_
 /// 33,555,520 + 1,048,576 = 34,604,096 bytes. A conversation of several
 /// messages shares it, as it shares the provider's 32 MiB request ceiling.
 pub const INFERENCE_REQUEST_MAX_BYTES: usize = PROMPT_MESSAGE_MAX_BYTES + 1024 * 1024;
+/// Largest line of the `hv.inference/1` event stream, in bytes, its newline
+/// included: 1 MiB, the one-bus NDJSON codec's line cap. Both ends enforce
+/// it. The daemon splits a [`InferenceEvent::TextDelta`] or
+/// [`InferenceEvent::ReasoningDelta`] that would pass it into several
+/// events on character boundaries, and ends the stream with a typed
+/// [`InferenceEvent::Failed`] rather than write a longer line of any other
+/// event; a client refuses a longer line as a framing error.
+pub const INFERENCE_EVENT_LINE_MAX_BYTES: usize = 1024 * 1024;
 /// Largest number of stop sequences in [`RequestControls::stop`].
 pub const STOP_MAX: usize = 8;
 /// Largest number of betas in [`RequestControls::betas`].
@@ -1691,6 +1699,9 @@ pub struct AttemptFact {
 /// Largest number of provider windows one [`AttemptCostBasis`] reports.
 pub const QUOTA_WINDOWS_MAX: usize = 4;
 
+/// Largest window utilisation, in parts per million: the whole window.
+pub const QUOTA_PPM_MAX: u32 = 1_000_000;
+
 /// The cost basis of one attempt (BEY-7522 wave 1 PR 3). Every member is
 /// unknown when absent, never zero (settings invariant
 /// `usage.unknown_as_zero = false`): a subscription attempt whose allocation
@@ -1698,7 +1709,9 @@ pub const QUOTA_WINDOWS_MAX: usize = 4;
 /// whose provider reported no window utilisation has no `quota_movement`.
 ///
 /// ```
-/// use hv_contracts::ports::inference::{AttemptCostBasis, CostBasisKind};
+/// use hv_contracts::ports::inference::{
+///     AttemptCostBasis, CostBasisKind, QuotaMovement, QuotaMovements, QuotaWindow,
+/// };
 ///
 /// let unknown = AttemptCostBasis {
 ///     basis: CostBasisKind::Subscription,
@@ -1707,6 +1720,11 @@ pub const QUOTA_WINDOWS_MAX: usize = 4;
 /// };
 /// let json = serde_json::to_string(&unknown).unwrap();
 /// assert_eq!(json, r#"{"basis":"subscription","allocated_fee":null,"quota_movement":[]}"#);
+///
+/// // A reading past the whole window, and a window reported twice, are refused.
+/// assert!(QuotaMovement::new(QuotaWindow::FiveHour, 0, 1_000_001).is_err());
+/// let once = QuotaMovement::new(QuotaWindow::FiveHour, 100_000, 120_000).unwrap();
+/// assert!(QuotaMovements::new(vec![once, once]).is_err());
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1717,9 +1735,9 @@ pub struct AttemptCostBasis {
     /// Throttle's economics computes it; `None` where it is not computed.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub allocated_fee: Option<MicroDollars>,
-    /// The provider window utilisation the attempt consumed, per window the
-    /// provider reported before and after it.
-    pub quota_movement: BoundedVec<QuotaMovement, QUOTA_WINDOWS_MAX>,
+    /// The provider window utilisation the attempt consumed, at most one
+    /// movement per window the provider reported before and after it.
+    pub quota_movement: QuotaMovements,
 }
 
 wire_enum! {
@@ -1736,16 +1754,142 @@ wire_enum! {
 
 /// The utilisation one attempt moved in one provider window, as the
 /// provider reported it before and after the attempt, in parts per million
-/// of the window. A reading that did not move is a measured zero.
+/// of the window: each reading is at most [`QUOTA_PPM_MAX`], on construction
+/// and on decode. A reading that did not move is a measured zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "QuotaMovementWire")]
 pub struct QuotaMovement {
+    window: QuotaWindow,
+    before_ppm: u32,
+    after_ppm: u32,
+}
+
+impl QuotaMovement {
+    /// The movement in `window` from `before_ppm` to `after_ppm`; a reading
+    /// past [`QUOTA_PPM_MAX`] is refused ([`BoundError::OutOfRange`]).
+    pub fn new(window: QuotaWindow, before_ppm: u32, after_ppm: u32) -> Result<Self, BoundError> {
+        for value in [before_ppm, after_ppm] {
+            if value > QUOTA_PPM_MAX {
+                return Err(BoundError::OutOfRange {
+                    min: 0,
+                    max: u64::from(QUOTA_PPM_MAX),
+                    value: u64::from(value),
+                });
+            }
+        }
+        Ok(Self {
+            window,
+            before_ppm,
+            after_ppm,
+        })
+    }
+
     /// The window.
-    pub window: QuotaWindow,
+    pub fn window(&self) -> QuotaWindow {
+        self.window
+    }
+
     /// Utilisation before the attempt, in parts per million.
-    pub before_ppm: u32,
+    pub fn before_ppm(&self) -> u32 {
+        self.before_ppm
+    }
+
     /// Utilisation after the attempt, in parts per million.
-    pub after_ppm: u32,
+    pub fn after_ppm(&self) -> u32 {
+        self.after_ppm
+    }
+}
+
+/// The wire form of a [`QuotaMovement`], checked into one on decode.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuotaMovementWire {
+    window: QuotaWindow,
+    before_ppm: u32,
+    after_ppm: u32,
+}
+
+impl TryFrom<QuotaMovementWire> for QuotaMovement {
+    type Error = BoundError;
+
+    fn try_from(wire: QuotaMovementWire) -> Result<Self, BoundError> {
+        Self::new(wire.window, wire.before_ppm, wire.after_ppm)
+    }
+}
+
+/// An attempt's window movements: at most [`QUOTA_WINDOWS_MAX`], and at most
+/// one per window, on construction and on decode. Encoded as the list.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "BoundedVec<QuotaMovement, QUOTA_WINDOWS_MAX>")]
+pub struct QuotaMovements(BoundedVec<QuotaMovement, QUOTA_WINDOWS_MAX>);
+
+impl QuotaMovements {
+    /// The movements in `items`, refusing more than [`QUOTA_WINDOWS_MAX`]
+    /// and any window reported twice.
+    pub fn new(items: Vec<QuotaMovement>) -> Result<Self, QuotaMovementsError> {
+        let list = BoundedVec::new(items).map_err(QuotaMovementsError::Bound)?;
+        Self::checked(list)
+    }
+
+    fn checked(
+        list: BoundedVec<QuotaMovement, QUOTA_WINDOWS_MAX>,
+    ) -> Result<Self, QuotaMovementsError> {
+        let items = list.as_slice();
+        for (index, movement) in items.iter().enumerate() {
+            if items[..index]
+                .iter()
+                .any(|earlier| earlier.window == movement.window)
+            {
+                return Err(QuotaMovementsError::RepeatedWindow(movement.window));
+            }
+        }
+        Ok(Self(list))
+    }
+
+    /// The movements, in the order reported.
+    pub fn as_slice(&self) -> &[QuotaMovement] {
+        self.0.as_slice()
+    }
+
+    /// The movements, in the order reported.
+    pub fn iter(&self) -> std::slice::Iter<'_, QuotaMovement> {
+        self.0.as_slice().iter()
+    }
+
+    /// Whether no window was reported.
+    pub fn is_empty(&self) -> bool {
+        self.0.as_slice().is_empty()
+    }
+
+    /// How many windows were reported.
+    pub fn len(&self) -> usize {
+        self.0.as_slice().len()
+    }
+}
+
+impl Serialize for QuotaMovements {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl TryFrom<BoundedVec<QuotaMovement, QUOTA_WINDOWS_MAX>> for QuotaMovements {
+    type Error = QuotaMovementsError;
+
+    fn try_from(list: BoundedVec<QuotaMovement, QUOTA_WINDOWS_MAX>) -> Result<Self, Self::Error> {
+        Self::checked(list)
+    }
+}
+
+/// Why a list of window movements was refused.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum QuotaMovementsError {
+    /// More movements than [`QUOTA_WINDOWS_MAX`].
+    #[error("quota_movement: {0}")]
+    Bound(BoundError),
+    /// One window reported twice.
+    #[error("quota_movement: window {0} is reported twice")]
+    RepeatedWindow(QuotaWindow),
 }
 
 wire_enum! {

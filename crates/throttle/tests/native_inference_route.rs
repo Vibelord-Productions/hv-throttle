@@ -15,7 +15,11 @@
 //! (the betas, the 1M beta included) is stripped `catalogue_unknown` and
 //! never sent, and the serve loop's fast-mode self-heal reaches the receipt;
 //! the outcome reports each attempt's cost basis (subscription quota
-//! movement, allocated fee unknown); a frame one byte over the port's
+//! movement, allocated fee unknown); a caller that hangs up before the
+//! response head releases every admission and concurrency slot and leaves
+//! one `interrupted` row and no usage fact; after the head a provider
+//! failure is one terminal `Failed` line and never a second status; a frame
+//! one byte over the port's
 //! `INFERENCE_REQUEST_MAX_BYTES` is refused `413 native_request_too_large`
 //! before any upstream byte and one at the bound is served; the route never
 //! answers on a TCP listener.
@@ -92,6 +96,23 @@ const EXCHANGE: &str = concat!(
     "data: {\"type\":\"message_stop\"}\n\n",
 );
 
+/// A user text that makes the mock provider hold the call before its head.
+const HOLD_BEFORE_HEAD: &str = "hold the call before the head";
+/// A user text that makes the mock provider fail after it streamed content.
+const FAIL_MID_STREAM: &str = "fail the call mid-stream";
+
+/// A provider stream that answers `200`, streams content, then fails.
+const MID_STREAM_FAILURE: &str = concat!(
+    "event: message_start\n",
+    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_02\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\",\"content\":[],\"usage\":{\"input_tokens\":12,\"output_tokens\":1}}}\n\n",
+    "event: content_block_start\n",
+    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+    "event: content_block_delta\n",
+    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Partial.\"}}\n\n",
+    "event: error\n",
+    "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n",
+);
+
 #[derive(Clone)]
 struct Captured {
     beta: Option<String>,
@@ -122,10 +143,26 @@ impl Upstream {
         let body = axum::body::to_bytes(request.into_body(), usize::MAX)
             .await
             .unwrap();
+        let marked = |marker: &str| {
+            body.windows(marker.len())
+                .any(|window| window == marker.as_bytes())
+        };
+        let (hold, fail) = (marked(HOLD_BEFORE_HEAD), marked(FAIL_MID_STREAM));
         self.captured.lock().unwrap().push(Captured {
             beta: beta.clone(),
             body,
         });
+        if hold {
+            // Never answers: the caller hangs up while the call is pending.
+            return std::future::pending::<Response>().await;
+        }
+        if fail {
+            return Response::builder()
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(axum::body::Body::from(MID_STREAM_FAILURE))
+                .unwrap();
+        }
         // The 1M self-heal leg: an unentitled account refuses the 1M beta.
         if beta
             .as_deref()
@@ -300,6 +337,7 @@ struct Daemon {
     custody: Arc<ReasoningCustody>,
     shutdown: CancellationToken,
     app: Router,
+    runtime: Arc<throttle::proxy::Runtime>,
     /// The catalogue revision, read through the socket as a client reads it.
     revision: CatalogRevision,
 }
@@ -370,6 +408,7 @@ async fn start_daemon() -> Daemon {
         custody,
         shutdown,
         app,
+        runtime,
         revision: document.revision,
     }
 }
@@ -462,6 +501,20 @@ async fn infer_frame(socket: &Path, body: Vec<u8>) -> Reply {
     }
     drop(write.await);
     reply_of(&raw)
+}
+
+/// The raw HTTP bytes the socket answers `body` with, read to EOF.
+async fn infer_raw(socket: &Path, body: &[u8]) -> Vec<u8> {
+    let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    let head = format!(
+        "POST /hv.inference/1/infer HTTP/1.1\r\nhost: hv-inferenced\r\ncontent-type: {MEDIA_TYPE}\r\naccept: {MEDIA_TYPE}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    raw
 }
 
 fn reply_of(raw: &[u8]) -> Reply {
@@ -721,11 +774,11 @@ async fn a_thinking_block_round_trips_by_reference_byte_identical() {
     let movement = basis
         .quota_movement
         .iter()
-        .find(|movement| movement.window == QuotaWindow::FiveHour)
+        .find(|movement| movement.window() == QuotaWindow::FiveHour)
         .copied()
         .expect("a five-hour movement");
     assert_eq!(
-        (movement.before_ppm, movement.after_ppm),
+        (movement.before_ppm(), movement.after_ppm()),
         (100_000, 120_000)
     );
 
@@ -1088,6 +1141,202 @@ async fn the_request_frame_bound_is_the_ports_and_is_judged_before_dispatch() {
     );
     completed(&decode_events(&served));
     assert_eq!(daemon.upstream.len(), calls_before + 1);
+}
+
+/// The slots a call holds: admission in flight summed over the pool's
+/// accounts, the pool's concurrency permits, its admission tickets, its
+/// queue, and the ingress ledger's request streams.
+fn held_slots(daemon: &Daemon) -> (u32, usize, usize, usize, usize) {
+    let pool = daemon
+        .runtime
+        .pool_occupancy("claude")
+        .expect("the claude pool's resources exist once the app is built");
+    let streams = daemon
+        .runtime
+        .ingress_snapshot()
+        .map_or(0, |ingress| ingress.streams);
+    (
+        pool.account_in_flight.values().sum(),
+        pool.pool_in_flight,
+        pool.admission_outstanding,
+        pool.queue_depth,
+        streams,
+    )
+}
+
+async fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    for _ in 0..1_000 {
+        if ready() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn interrupted_rows(daemon: &Daemon) -> Vec<throttle::state::RequestLog> {
+    daemon
+        .state
+        .recent_requests_snapshot()
+        .into_iter()
+        .filter(|row| {
+            row.lineage.as_ref().is_some_and(|lineage| {
+                lineage.route == throttle::inference_outcome::RouteReason::Interrupted
+            })
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_caller_hanging_up_before_the_head_releases_its_slots_and_is_recorded_interrupted() {
+    let daemon = start_daemon().await;
+    let idle = (0, 0, 0, 0, 0);
+    wait_until("an idle pool", || held_slots(&daemon) == idle).await;
+    let calls_before = daemon.upstream.len();
+    let facts_before = daemon.sink.count();
+    let completions = |daemon: &Daemon| {
+        daemon
+            .state
+            .recent_requests_snapshot()
+            .iter()
+            .filter(|row| (200..300).contains(&row.status))
+            .count()
+    };
+    let completions_before = completions(&daemon);
+
+    let body = encode(&request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, HOLD_BEFORE_HEAD)],
+        Some("rk_session_1"),
+    ));
+    let mut caller = tokio::net::UnixStream::connect(&daemon.socket)
+        .await
+        .unwrap();
+    let head = format!(
+        "POST /hv.inference/1/infer HTTP/1.1\r\nhost: hv-inferenced\r\ncontent-type: {MEDIA_TYPE}\r\naccept: {MEDIA_TYPE}\r\ncontent-length: {}\r\n\r\n",
+        body.len()
+    );
+    caller.write_all(head.as_bytes()).await.unwrap();
+    caller.write_all(&body).await.unwrap();
+    // Dispatched: the provider holds the call before its head, and the call
+    // holds an account admission slot (positive control).
+    wait_until("the provider to hold the call", || {
+        daemon.upstream.len() == calls_before + 1
+    })
+    .await;
+    let held = held_slots(&daemon);
+    assert_eq!(held.0, 1, "one account admission slot is held: {held:?}");
+    assert_ne!(held, idle);
+
+    // The caller hangs up before the response head (its interrupt, or its
+    // first-event timeout).
+    drop(caller);
+    wait_until("the interrupted row", || {
+        !interrupted_rows(&daemon).is_empty()
+    })
+    .await;
+    wait_until("every slot released", || held_slots(&daemon) == idle).await;
+
+    // One durable row: interrupted, never completed, its cost unknown.
+    let rows = interrupted_rows(&daemon);
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.status, 499);
+    assert_eq!(
+        row.cancellation_origin,
+        Some(throttle::request_timing::CancellationOrigin::Consumer)
+    );
+    assert_eq!(row.delivered_output_tokens, None, "unknown, never 0");
+    let outcome = row.outcome.as_ref().expect("an outcome");
+    assert_eq!(
+        outcome.semantic_terminal,
+        throttle::quota::SseSemanticTerminal::Absent,
+        "never completed"
+    );
+    assert_eq!(
+        outcome.usage_completeness,
+        throttle::quota::UsageCompleteness::Dropped
+    );
+    assert_eq!(outcome.consumer_cancelled, Some(true));
+    assert_eq!(
+        outcome.effect,
+        throttle::inference_outcome::EffectEvidence::Unknown
+    );
+    let receipt = row.lineage.as_ref().unwrap().controls.as_ref();
+    assert!(receipt.is_some(), "the row carries the receipt");
+    assert_eq!(
+        completions(&daemon),
+        completions_before,
+        "no row records the call completed"
+    );
+    // No usage fact: the only fact is the forwarder's refusal for the
+    // abandoned attempt (DEF-724), which carries no token count and no cost.
+    // Unknown, never free.
+    let facts: Vec<UsageFact> = daemon.sink.0.lock().unwrap()[facts_before..].to_vec();
+    assert!(
+        facts
+            .iter()
+            .all(|fact| fact.kind == throttle::usage_fact::UsageKind::Refusal),
+        "no request (usage) fact is minted: {facts:?}"
+    );
+    for fact in &facts {
+        assert_eq!((fact.input, fact.output), (None, None), "{fact:?}");
+        assert_eq!(fact.settled_cost_micros, None, "{fact:?}");
+        assert_eq!(fact.list_cost_micros, None, "{fact:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_the_head_a_failure_is_one_terminal_failed_line_and_never_a_second_status() {
+    let daemon = start_daemon().await;
+    let body = encode(&request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, FAIL_MID_STREAM)],
+        None,
+    ));
+    let raw = infer_raw(&daemon.socket, &body).await;
+    // Read to EOF: the connection closed after the stream. Exactly one head.
+    let heads = raw
+        .windows(9)
+        .filter(|window| *window == b"HTTP/1.1 ")
+        .count();
+    assert_eq!(heads, 1, "{}", String::from_utf8_lossy(&raw));
+    let reply = reply_of(&raw);
+    assert_eq!(reply.status, 200);
+    let events = decode_events(&reply);
+    assert!(
+        matches!(events.first(), Some(InferenceEvent::ServedModel(_))),
+        "{events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, InferenceEvent::TextDelta(text) if text == "Partial.")),
+        "{events:?}"
+    );
+    // One terminal, the last line: the typed Failed.
+    assert_eq!(
+        events.last(),
+        Some(&InferenceEvent::Failed {
+            reason: "upstream_overloaded".to_owned(),
+            retryable: true,
+        })
+    );
+    let terminals = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                InferenceEvent::Failed { .. }
+                    | InferenceEvent::Completed(_)
+                    | InferenceEvent::Interrupted
+            )
+        })
+        .count();
+    assert_eq!(terminals, 1, "{events:?}");
+    assert!(reply.body.ends_with(b"\n"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

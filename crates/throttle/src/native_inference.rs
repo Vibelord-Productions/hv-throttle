@@ -65,7 +65,7 @@ mod stream;
 mod validate;
 
 pub use render::{render, RenderError, Rendered};
-pub use stream::{line, SseDecoder, Step};
+pub use stream::{line, lines, LineTooLarge, SseDecoder, Step};
 pub use validate::{open_turn, plan, set_controls, Env, Plan, Refusal, NATIVE_POOL};
 
 use std::collections::HashMap;
@@ -82,9 +82,9 @@ use hv_contracts::model::{Engine, ModelRef};
 use hv_contracts::ports::inference::{
     AttemptCostBasis, AttemptFact, AttemptOwner, CapacityClass, Control, ControlsReceipt,
     CostBasisKind, InferenceError, InferenceEvent, InferenceOutcome, InferenceRefusal,
-    InferenceRequest, NativeCounters, QuotaMovement, QuotaWindow, ReasoningDisposition,
-    RefusedControl, ServedRoute, Settlement, SettlementStatus, Usage, CONTROLS_MAX,
-    REASONING_DISPOSITIONS_MAX,
+    InferenceRequest, NativeCounters, QuotaMovement, QuotaMovements, QuotaWindow,
+    ReasoningDisposition, RefusedControl, ServedRoute, Settlement, SettlementStatus, Usage,
+    CONTROLS_MAX, INFERENCE_EVENT_LINE_MAX_BYTES, REASONING_DISPOSITIONS_MAX,
 };
 use parking_lot::Mutex;
 use sha2::Digest as _;
@@ -395,6 +395,10 @@ pub struct NativeInferenceMount {
     pub admission: Arc<dyn socket::NativeAdmission>,
     /// The directory that holds `reasoning-custody.sqlite`.
     pub store_root: std::path::PathBuf,
+    /// What the binder holds for the socket's lifetime (the root passes
+    /// `hv_sys::local_socket`'s path lock); the serve task keeps it until
+    /// the socket stops serving.
+    pub path_lock: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 impl std::fmt::Debug for NativeInferenceMount {
@@ -556,7 +560,7 @@ pub fn cost_basis(attempt: &NativeAttempt) -> AttemptCostBasis {
         return AttemptCostBasis {
             basis: CostBasisKind::Paid,
             allocated_fee: None,
-            quota_movement: BoundedVec::empty(),
+            quota_movement: QuotaMovements::default(),
         };
     }
     let mut movement = Vec::new();
@@ -565,17 +569,18 @@ pub fn cost_basis(attempt: &NativeAttempt) -> AttemptCostBasis {
         (QuotaWindow::SevenDay, attempt.before.1, attempt.after.1),
     ] {
         if let (Some(before), Some(after)) = (before.and_then(ppm), after.and_then(ppm)) {
-            movement.push(QuotaMovement {
-                window,
-                before_ppm: before,
-                after_ppm: after,
-            });
+            // `ppm` clamps to the whole window, so the bound always holds;
+            // a reading that did not would be reported as unknown.
+            if let Ok(moved) = QuotaMovement::new(window, before, after) {
+                movement.push(moved);
+            }
         }
     }
     AttemptCostBasis {
         basis: CostBasisKind::Subscription,
         allocated_fee: None,
-        quota_movement: BoundedVec::new(movement).unwrap_or_default(),
+        // One movement per window by construction (the two windows above).
+        quota_movement: QuotaMovements::new(movement).unwrap_or_default(),
     }
 }
 
@@ -782,19 +787,146 @@ fn reasoning_ref_at(request: &InferenceRequest, index: u32) -> Option<Id> {
 
 /// Stores each opaque block as the stream reaches it and turns decoder
 /// steps into NDJSON lines.
+/// The status a request-log row carries when the native route's caller hung
+/// up before the response head (the conventional "client closed request").
+pub const CLIENT_CLOSED_STATUS: u16 = 499;
+
+/// Armed across the native route's in-process dispatch, until the serve loop
+/// answers the response head. When the caller hangs up first (it closes the
+/// socket on its own interrupt or first-event timeout), the handler future is
+/// dropped with the serve loop's: every admission and concurrency slot
+/// releases through its own RAII guard, and this guard writes the call's
+/// one durable row: route `interrupted`, status [`CLIENT_CLOSED_STATUS`],
+/// never completed, usage dropped and effect unknown (the provider may have
+/// started), the receipt as far as it got. No usage fact is minted: the
+/// cost is unknown, never free (Rocket! wire review (a), BEY-7522 wave 1 PR 3).
+pub struct HeadGuard {
+    state: crate::state::StateStore,
+    model: String,
+    session: String,
+    context: Arc<NativeRouteContext>,
+    started_ms: u64,
+    armed: bool,
+}
+
+impl HeadGuard {
+    /// Arm the guard for `request`, dispatched at `started_ms`.
+    pub fn arm(
+        state: crate::state::StateStore,
+        request: &InferenceRequest,
+        context: Arc<NativeRouteContext>,
+        started_ms: u64,
+    ) -> Self {
+        Self {
+            state,
+            model: request.model.model.as_str().to_owned(),
+            session: request
+                .session
+                .as_ref()
+                .map(|session| session.as_str().to_owned())
+                .unwrap_or_default(),
+            context,
+            started_ms,
+            armed: true,
+        }
+    }
+
+    /// The serve loop answered the head: the call's own records take over.
+    pub fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for HeadGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        use crate::inference_outcome::{
+            AttemptOutcome, EffectEvidence, FailureKind, FailureStage, RecoveryAction,
+        };
+        let now = crate::state::now_ms_pub();
+        self.state.record_request(crate::state::RequestLog {
+            ts_ms: self.started_ms,
+            model: self.model.clone(),
+            requested_model: self.model.clone(),
+            status: CLIENT_CLOSED_STATUS,
+            outcome: Some(AttemptOutcome {
+                version: 1,
+                stage: FailureStage::UpstreamHeaders,
+                failure: Some(FailureKind::Delivery),
+                semantic_terminal: crate::quota::SseSemanticTerminal::Absent,
+                usage_completeness: crate::quota::UsageCompleteness::Dropped,
+                clean_eof: false,
+                consumer_cancelled: Some(true),
+                effect: EffectEvidence::Unknown,
+                recovery: RecoveryAction::Cancelled,
+            }),
+            delivered_output_tokens: None,
+            cancellation_origin: Some(crate::request_timing::CancellationOrigin::Consumer),
+            duration_ms: now.saturating_sub(self.started_ms),
+            session_id: self.session.clone(),
+            lineage: Some(crate::inference_outcome::RequestLineage {
+                version: crate::inference_outcome::REQUEST_LINEAGE_VERSION,
+                request_id: uuid::Uuid::new_v4().to_string(),
+                route: crate::inference_outcome::RouteReason::Interrupted,
+                controls: Some(self.context.receipt()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
+}
+
+/// The `Failed` reason that ends a stream whose next event no line can
+/// carry within [`INFERENCE_EVENT_LINE_MAX_BYTES`]: an existing
+/// `exec.exit_reasons` value, not retryable (the same call would produce the
+/// same event). A dedicated reason is Integration's follow-up in the port.
+pub const LINE_BOUND_REASON: &str = "stream_interrupted";
+
 struct Emitter {
     custody: Option<Arc<ReasoningCustody>>,
     principal: String,
     session: Option<String>,
     scope: Option<String>,
     fallback_model: String,
+    /// A terminal `Failed` was written: nothing follows it.
     failed: bool,
+    /// The stream was ended here (the line bound), so the provider's stream
+    /// is abandoned rather than read to its end.
+    cut: bool,
 }
 
 impl Emitter {
+    /// `event` as its lines, or, for an event no line can carry within the
+    /// bound, the stream's typed end.
+    fn encode(&mut self, event: &InferenceEvent) -> Vec<u8> {
+        match lines(event) {
+            Ok(lines) => lines.concat(),
+            Err(refused) => {
+                tracing::warn!(
+                    bound = INFERENCE_EVENT_LINE_MAX_BYTES,
+                    kind = refused.kind,
+                    bytes = refused.bytes,
+                    reason = LINE_BOUND_REASON,
+                    "an hv.inference/1 event would pass the INFERENCE_EVENT_LINE_MAX_BYTES line bound; the stream ends with a typed Failed"
+                );
+                self.failed = true;
+                self.cut = true;
+                line(&InferenceEvent::Failed {
+                    reason: LINE_BOUND_REASON.to_owned(),
+                    retryable: false,
+                })
+            }
+        }
+    }
+
     fn emit(&mut self, step: Step, served_model: Option<&str>) -> Option<Vec<u8>> {
+        if self.failed {
+            return None;
+        }
         match step {
-            Step::Event(event) => Some(line(&event)),
+            Step::Event(event) => Some(self.encode(&event)),
             Step::Opaque(bytes) => {
                 // No session: no reference is issued (fail closed). The
                 // readable deltas already reached the client.
@@ -810,7 +942,7 @@ impl Emitter {
                     session,
                 };
                 match custody.store(&key, &bytes, crate::state::now_ms_pub()) {
-                    Ok(block_ref) => Some(line(&InferenceEvent::OpaqueReasoning {
+                    Ok(block_ref) => Some(self.encode(&InferenceEvent::OpaqueReasoning {
                         bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
                         reasoning_scope: self.scope.clone(),
                         block_ref,
@@ -849,23 +981,31 @@ pub fn stream_response(
         scope: request.reasoning_scope.clone(),
         fallback_model: request.model.model.as_str().to_owned(),
         failed: false,
+        cut: false,
     };
+    // After the head every failure is one terminal `Failed` line, the last
+    // line of the stream: never a second status.
     let stream = async_stream::stream! {
         let mut data = upstream.into_body().into_data_stream();
         let mut decoder = SseDecoder::new(&request.model);
-        while let Some(chunk) = data.next().await {
+        'read: while let Some(chunk) = data.next().await {
             let Ok(chunk) = chunk else { break };
             for step in decoder.push(&chunk) {
                 let served = decoder.served_model().map(str::to_owned);
                 if let Some(bytes) = emitter.emit(step, served.as_deref()) {
                     yield Ok::<Bytes, std::convert::Infallible>(Bytes::from(bytes));
                 }
+                if emitter.cut {
+                    break 'read;
+                }
             }
         }
-        for step in decoder.finish() {
-            let served = decoder.served_model().map(str::to_owned);
-            if let Some(bytes) = emitter.emit(step, served.as_deref()) {
-                yield Ok(Bytes::from(bytes));
+        if !emitter.cut {
+            for step in decoder.finish() {
+                let served = decoder.served_model().map(str::to_owned);
+                if let Some(bytes) = emitter.emit(step, served.as_deref()) {
+                    yield Ok(Bytes::from(bytes));
+                }
             }
         }
         // Release the serve loop's body so it records the attempt, then wait
@@ -884,7 +1024,7 @@ pub fn stream_response(
             } else {
                 InferenceEvent::Interrupted
             };
-            yield Ok(Bytes::from(line(&terminal)));
+            yield Ok(Bytes::from(emitter.encode(&terminal)));
         }
     };
     let mut response = Response::new(Body::from_stream(stream));
@@ -1089,11 +1229,7 @@ mod tests {
         );
         assert_eq!(
             basis.quota_movement.as_slice(),
-            &[QuotaMovement {
-                window: QuotaWindow::FiveHour,
-                before_ppm: 100_000,
-                after_ppm: 120_000,
-            }]
+            &[QuotaMovement::new(QuotaWindow::FiveHour, 100_000, 120_000).unwrap()]
         );
         assert_eq!(fact.capacity_class, Some(CapacityClass::Subscription));
         assert_eq!(fact.settled_micros, None);

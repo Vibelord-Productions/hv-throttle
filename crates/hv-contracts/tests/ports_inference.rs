@@ -1381,6 +1381,13 @@ fn every_new_document_fits_its_bound_at_its_worst() {
 }
 
 #[test]
+fn the_event_line_bound_is_the_one_bus_codec_line_cap() {
+    // One MiB, newline included; the request frame is the larger bound.
+    assert_eq!(INFERENCE_EVENT_LINE_MAX_BYTES, 1_048_576);
+    assert!(INFERENCE_EVENT_LINE_MAX_BYTES < INFERENCE_REQUEST_MAX_BYTES);
+}
+
+#[test]
 fn an_attempt_reports_its_cost_basis_and_unknown_is_never_zero() {
     agrees::<CostBasisKind>();
     assert_eq!(
@@ -1392,11 +1399,9 @@ fn an_attempt_reports_its_cost_basis_and_unknown_is_never_zero() {
     let basis = AttemptCostBasis {
         basis: CostBasisKind::Subscription,
         allocated_fee: None,
-        quota_movement: BoundedVec::new(vec![QuotaMovement {
-            window: QuotaWindow::FiveHour,
-            before_ppm: 120_000,
-            after_ppm: 121_500,
-        }])
+        quota_movement: QuotaMovements::new(vec![
+            QuotaMovement::new(QuotaWindow::FiveHour, 120_000, 121_500).unwrap(),
+        ])
         .unwrap(),
     };
     let json = serde_json::to_value(&basis).unwrap();
@@ -1422,6 +1427,35 @@ fn an_attempt_reports_its_cost_basis_and_unknown_is_never_zero() {
         [window; QUOTA_WINDOWS_MAX + 1].join(",")
     );
     assert!(serde_json::from_str::<AttemptCostBasis>(&five).is_err());
+    // A reading is at most the whole window, on construction and on decode;
+    // the whole window itself is a reading.
+    assert_eq!(QUOTA_PPM_MAX, 1_000_000);
+    assert!(QuotaMovement::new(QuotaWindow::SevenDay, 0, QUOTA_PPM_MAX).is_ok());
+    assert_eq!(
+        QuotaMovement::new(QuotaWindow::SevenDay, QUOTA_PPM_MAX + 1, 0),
+        Err(BoundError::OutOfRange {
+            min: 0,
+            max: 1_000_000,
+            value: 1_000_001
+        })
+    );
+    let accepted: AttemptCostBasis = round_trip("cost_basis.subscription.json");
+    assert_eq!(accepted.quota_movement.len(), 2);
+    let over = refused::<AttemptCostBasis>("cost_basis.ppm_over_window.json");
+    assert!(over.contains("1000001 is outside 0..=1000000"), "{over}");
+    // At most one movement per window, on construction and on decode.
+    let five = QuotaMovement::new(QuotaWindow::FiveHour, 100_000, 110_000).unwrap();
+    let seven = QuotaMovement::new(QuotaWindow::SevenDay, 10_000, 10_500).unwrap();
+    assert!(QuotaMovements::new(vec![five, seven]).is_ok());
+    assert_eq!(
+        QuotaMovements::new(vec![five, seven, five]),
+        Err(QuotaMovementsError::RepeatedWindow(QuotaWindow::FiveHour))
+    );
+    let repeated = refused::<AttemptCostBasis>("cost_basis.repeated_window.json");
+    assert!(
+        repeated.contains("window five_hour is reported twice"),
+        "{repeated}"
+    );
     // An attempt without a basis decodes, and reads as unknown.
     let attempt: AttemptFact = serde_json::from_str(
         r#"{"attempt":1,"served_model":null,"capacity_class":null,"terminal_reason":null,"started_unix_ms":null,"duration_ms":null,"settled_micros":null}"#,

@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 
 use hv_contracts::ident::Name;
 use hv_contracts::model::{ModelRef, ReasoningForm};
-use hv_contracts::ports::inference::{InferenceEvent, Usage};
+use hv_contracts::ports::inference::{InferenceEvent, Usage, INFERENCE_EVENT_LINE_MAX_BYTES};
 use serde_json::{json, Value};
 
 /// One decoded step. The caller takes one at a time and moves it on, so the
@@ -364,6 +364,115 @@ pub fn line(event: &InferenceEvent) -> Vec<u8> {
     out
 }
 
+/// An event whose one line would pass the line bound and that is not a
+/// delta the encoder may split.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineTooLarge {
+    /// The event's kind (`tool_call`, `completed`, ...).
+    pub kind: &'static str,
+    /// Its one line's length, in bytes, newline included.
+    pub bytes: usize,
+}
+
+/// `event` as stream lines, each at most
+/// [`INFERENCE_EVENT_LINE_MAX_BYTES`] with its newline: one line when it
+/// fits; a `TextDelta` or `ReasoningDelta` that would not is split into
+/// several events of the same kind on character boundaries, whose texts
+/// concatenate to the original; any other event that would not fit is
+/// [`LineTooLarge`] (the caller ends the stream with a typed `Failed`).
+pub fn lines(event: &InferenceEvent) -> Result<Vec<Vec<u8>>, LineTooLarge> {
+    lines_within(event, INFERENCE_EVENT_LINE_MAX_BYTES)
+}
+
+/// [`lines`] under the bound `max`.
+pub(crate) fn lines_within(
+    event: &InferenceEvent,
+    max: usize,
+) -> Result<Vec<Vec<u8>>, LineTooLarge> {
+    let whole = line(event);
+    if whole.len() <= max {
+        return Ok(vec![whole]);
+    }
+    let refused = LineTooLarge {
+        kind: kind_of(event),
+        bytes: whole.len(),
+    };
+    let split = match event {
+        InferenceEvent::TextDelta(text) => split_text(text, max, &|piece: &str| {
+            InferenceEvent::TextDelta(piece.to_owned())
+        }),
+        InferenceEvent::ReasoningDelta { form, text } => {
+            let form = *form;
+            split_text(text, max, &|piece: &str| InferenceEvent::ReasoningDelta {
+                form,
+                text: piece.to_owned(),
+            })
+        }
+        _ => None,
+    };
+    split.ok_or(refused)
+}
+
+/// The most bytes `serde_json` writes for one character inside a string
+/// (`\u001f`).
+const ESCAPED_CHAR_MAX: usize = 6;
+
+/// Split `text` into the fewest events `make` builds whose lines each fit
+/// `max`, cutting only on character boundaries. `None` when even one
+/// character cannot fit beside the event's frame, or should a line come out
+/// longer than measured (fail closed).
+fn split_text(
+    text: &str,
+    max: usize,
+    make: &dyn Fn(&str) -> InferenceEvent,
+) -> Option<Vec<Vec<u8>>> {
+    let frame = line(&make("")).len();
+    let room = max.checked_sub(frame)?;
+    if room < ESCAPED_CHAR_MAX {
+        return None;
+    }
+    let mut out = Vec::new();
+    let (mut start, mut used) = (0usize, 0usize);
+    for (at, ch) in text.char_indices() {
+        let cost = escaped_len(ch);
+        if used + cost > room {
+            out.push(line(&make(&text[start..at])));
+            start = at;
+            used = 0;
+        }
+        used += cost;
+    }
+    out.push(line(&make(&text[start..])));
+    out.iter().all(|piece| piece.len() <= max).then_some(out)
+}
+
+/// The bytes `serde_json` writes for `ch` inside a string: two for a quote,
+/// a backslash and the five short escapes, six for any other control
+/// character, and its UTF-8 bytes for the rest.
+fn escaped_len(ch: char) -> usize {
+    match ch {
+        '"' | '\\' | '\u{8}' | '\u{c}' | '\n' | '\r' | '\t' => 2,
+        c if u32::from(c) < 0x20 => ESCAPED_CHAR_MAX,
+        c => c.len_utf8(),
+    }
+}
+
+/// The wire name of `event`'s kind, for a log line.
+fn kind_of(event: &InferenceEvent) -> &'static str {
+    match event {
+        InferenceEvent::TextDelta(_) => "text_delta",
+        InferenceEvent::ReasoningDelta { .. } => "reasoning_delta",
+        InferenceEvent::OpaqueReasoning { .. } => "opaque_reasoning",
+        InferenceEvent::ToolCall { .. } => "tool_call",
+        InferenceEvent::ServedModel(_) => "served_model",
+        InferenceEvent::Completed(_) => "completed",
+        InferenceEvent::Failed { .. } => "failed",
+        InferenceEvent::Interrupted => "interrupted",
+        InferenceEvent::Attempt(_) => "attempt",
+        InferenceEvent::ServedRoute(_) => "served_route",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,5 +608,163 @@ mod tests {
         let line = line(&InferenceEvent::TextDelta("a\nb".to_owned()));
         assert_eq!(line, b"{\"text_delta\":\"a\\nb\"}\n".to_vec());
         assert_eq!(line.iter().filter(|byte| **byte == b'\n').count(), 1);
+    }
+
+    /// Why `lines` for `event` under `max` is wrong, if it is: a line over
+    /// the bound or without its one newline, a line that is not an event of
+    /// the same kind, or delta texts that do not concatenate to the
+    /// original (every other event must be its one unchanged line).
+    fn split_violations(event: &InferenceEvent, lines: &[Vec<u8>], max: usize) -> Vec<String> {
+        let mut problems = Vec::new();
+        let mut text = String::new();
+        for (index, piece) in lines.iter().enumerate() {
+            if piece.len() > max {
+                problems.push(format!("line {index}: {} bytes over {max}", piece.len()));
+            }
+            if piece.last() != Some(&b'\n') || piece.iter().filter(|b| **b == b'\n').count() != 1 {
+                problems.push(format!("line {index}: not one newline-terminated line"));
+            }
+            match (serde_json::from_slice::<InferenceEvent>(piece), event) {
+                (Ok(InferenceEvent::TextDelta(chunk)), InferenceEvent::TextDelta(_)) => {
+                    text.push_str(&chunk);
+                }
+                (
+                    Ok(InferenceEvent::ReasoningDelta { form, text: chunk }),
+                    InferenceEvent::ReasoningDelta { form: want, .. },
+                ) if form == *want => text.push_str(&chunk),
+                (Ok(decoded), _) if lines.len() == 1 && decoded == *event => {}
+                (decoded, _) => problems.push(format!("line {index}: decoded as {decoded:?}")),
+            }
+        }
+        match event {
+            InferenceEvent::TextDelta(original)
+            | InferenceEvent::ReasoningDelta { text: original, .. }
+                if text != *original =>
+            {
+                problems.push("the pieces do not concatenate to the original text".to_owned());
+            }
+            _ => {}
+        }
+        problems
+    }
+
+    /// Text that exercises every escape class and every UTF-8 width.
+    fn mixed(bytes: usize) -> String {
+        let unit = "plain ascii é ü 😀 \"quoted\" back\\slash\nnew\tline \u{1}\u{1f} 漢字 ";
+        unit.repeat(bytes / unit.len() + 1)
+    }
+
+    #[test]
+    fn native_inference_a_delta_past_the_line_bound_splits_on_char_boundaries() {
+        let max = INFERENCE_EVENT_LINE_MAX_BYTES;
+        let big = InferenceEvent::TextDelta(mixed(max * 5 / 2));
+        assert!(
+            line(&big).len() > 2 * max,
+            "the delta is larger than the bound"
+        );
+        let pieces = lines(&big).unwrap();
+        assert!(pieces.len() >= 3, "{} pieces", pieces.len());
+        assert_eq!(split_violations(&big, &pieces, max), Vec::<String>::new());
+        // Each piece but the last is filled to within one escaped character.
+        for piece in &pieces[..pieces.len() - 1] {
+            assert!(piece.len() > max - ESCAPED_CHAR_MAX, "{}", piece.len());
+        }
+        let reasoning = InferenceEvent::ReasoningDelta {
+            form: ReasoningForm::Summary,
+            text: mixed(max + 17),
+        };
+        let pieces = lines(&reasoning).unwrap();
+        assert_eq!(pieces.len(), 2);
+        assert_eq!(
+            split_violations(&reasoning, &pieces, max),
+            Vec::<String>::new()
+        );
+        // A small bound walks every boundary of the mixed text.
+        for small in [ESCAPED_CHAR_MAX + 20, 41, 64, 97] {
+            let event = InferenceEvent::TextDelta(mixed(300));
+            let pieces = lines_within(&event, small).unwrap();
+            assert_eq!(
+                split_violations(&event, &pieces, small),
+                Vec::<String>::new()
+            );
+        }
+    }
+
+    #[test]
+    fn native_inference_line_bound_accepts_at_the_bound_and_refuses_a_tool_call_past_it() {
+        let max = INFERENCE_EVENT_LINE_MAX_BYTES;
+        // Accepted: a delta whose one line is exactly the bound is not split.
+        let frame = line(&InferenceEvent::TextDelta(String::new())).len();
+        let exact = InferenceEvent::TextDelta("a".repeat(max - frame));
+        let pieces = lines(&exact).unwrap();
+        assert_eq!(pieces, vec![line(&exact)]);
+        assert_eq!(pieces[0].len(), max);
+        // Accepted: a tool call at exactly the bound is one line.
+        let call = |arguments: usize| InferenceEvent::ToolCall {
+            call_id: "toolu_01".to_owned(),
+            tool: "shell".to_owned(),
+            arguments: "x".repeat(arguments),
+            summary: "shell".to_owned(),
+        };
+        let frame = line(&call(0)).len();
+        let at_bound = call(max - frame);
+        assert_eq!(lines(&at_bound).unwrap(), vec![line(&at_bound)]);
+        assert_eq!(line(&at_bound).len(), max);
+        // Refused: one byte past it is never split and never written.
+        assert_eq!(
+            lines(&call(max - frame + 1)),
+            Err(LineTooLarge {
+                kind: "tool_call",
+                bytes: max + 1,
+            })
+        );
+    }
+
+    #[test]
+    fn native_inference_line_splitter_detector_goes_red_on_a_bad_split() {
+        let event = InferenceEvent::TextDelta(mixed(300));
+        // Sabotage 1: no split at all under a small bound.
+        let unsplit = vec![line(&event)];
+        assert!(!split_violations(&event, &unsplit, 64).is_empty());
+        // The remaining sabotages are about content, under a bound every
+        // line fits.
+        let max = INFERENCE_EVENT_LINE_MAX_BYTES;
+        // Sabotage 2: a split that loses a character.
+        let InferenceEvent::TextDelta(text) = &event else {
+            unreachable!()
+        };
+        let mut cut: Vec<Vec<u8>> = Vec::new();
+        let mut rest = text.as_str();
+        while !rest.is_empty() {
+            let mut end = rest.len().min(20);
+            while !rest.is_char_boundary(end) {
+                end -= 1;
+            }
+            cut.push(line(&InferenceEvent::TextDelta(rest[..end].to_owned())));
+            rest = &rest[end..];
+        }
+        let dropped: Vec<Vec<u8>> = cut
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 3)
+            .map(|(_, piece)| piece.clone())
+            .collect();
+        assert!(
+            split_violations(&event, &cut, max).is_empty(),
+            "the control split is clean"
+        );
+        assert!(!split_violations(&event, &dropped, max).is_empty());
+        // Sabotage 3: a piece of another kind.
+        let mut swapped = cut.clone();
+        swapped[1] = line(&InferenceEvent::ReasoningDelta {
+            form: ReasoningForm::Summary,
+            text: "x".to_owned(),
+        });
+        assert!(!split_violations(&event, &swapped, max).is_empty());
+        // Sabotage 4: two events joined on one line.
+        let mut joined = cut;
+        let second = joined.remove(1);
+        joined[0].extend_from_slice(&second);
+        assert!(!split_violations(&event, &joined, max).is_empty());
     }
 }
