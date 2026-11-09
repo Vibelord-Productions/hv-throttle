@@ -769,7 +769,12 @@ excluded) is never listed. Its other members say only what the daemon knows:
 `output_reserve` is unknown, `aliases` is empty, and `admitted` is the answer
 dispatch gives: `true` today, since no dispatch site emits
 `client_not_admitted` (a test reads the dispatch sources and holds the two
-equal), and T9's answer later with no schema change.
+equal, with `dispatch_admits_client` the one decision site), and T9's answer
+later with no schema change. `admitted` answers T9, the client class, and
+never peer admission: the native socket refuses a peer, a credential, a
+media type or an invalid or oversized request (and PR 5 a session) with the
+port's not-admitted error before any model is chosen, and none of those
+changes a model's `admitted`.
 A request that sets a control under any other revision is refused with
 `control_unsupported_by_model` (`model_catalog::controls_revision_matches`): a
 mismatch means validate again, never older or newer. The classic `/v1/model-catalog`
