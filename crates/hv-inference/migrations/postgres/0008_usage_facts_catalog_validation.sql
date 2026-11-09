@@ -1,7 +1,7 @@
 -- hv-inference store, PostgreSQL edition, migration
 -- 0008_usage_facts_catalog_validation. Paired with
 -- sqlite/0008_usage_facts_catalog_validation.sql: the same number, the same
--- slug, the same numbered steps in the same order (lockstep), and the parity
+-- slug and the same logical changes (lockstep), and the parity
 -- test (src/store/parity.rs) holds the two to one logical schema.
 --
 -- CATALOGUE VALIDATION REPLACES THE PROVIDER CHECK (L11 wave 1, lock ruling
@@ -39,7 +39,7 @@ ALTER TABLE hv_inference.usage_facts DROP CONSTRAINT facts_provider_check;
 ALTER TABLE hv_inference.usage_facts
   ADD COLUMN catalog_revision text NOT NULL DEFAULT 'pre-catalog'
     CONSTRAINT facts_catalog_revision_check
-    CHECK (catalog_revision ~ '^[0-9a-f]{13}$' OR catalog_revision = 'pre-catalog');
+    CHECK (catalog_revision COLLATE "C" ~ '^[0-9a-f]{13}$' OR catalog_revision = 'pre-catalog');
 
 -- Step 3.
 ALTER TABLE hv_inference.usage_facts ALTER COLUMN catalog_revision DROP DEFAULT;

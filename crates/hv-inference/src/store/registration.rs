@@ -71,7 +71,7 @@ impl StoreRegistration {
     }
 
     /// The step id of every pair, in order: `<store>@1` creates the store
-    /// (schema 0, absent, to 1), and each later one moves it by one version.
+    /// (schema 0, absent, to 1), and each later one moves to its registered version.
     pub fn step_ids(&self) -> Result<Vec<Id>, BoundError> {
         let store = self.id()?;
         MIGRATIONS
@@ -83,13 +83,16 @@ impl StoreRegistration {
     /// What each step does to old readers. Every pair only adds: 0001 creates
     /// the store, 0002 adds nullable columns with no default, 0003 adds a
     /// table, 0004 adds the store-assigned `fact_seq` and its cursor table.
-    /// None rewrites or removes what an older reader needs. 0004's column is
+    /// 0008 removes the provider CHECK and adds a required catalogue revision
+    /// with a sentinel for existing rows. It preserves old readers' columns.
+    /// None removes what an older reader needs. 0004's column is
     /// NOT NULL, so a build older than 0004 cannot write a store at 0004; it
     /// already refuses a store ahead of its writer schema, and marking the
     /// plan's boundary belongs to the composition root (BEY-7531).
     pub fn step_kind(&self, to_schema: u64) -> Option<StepKind> {
-        (1..=WRITER_SCHEMA)
-            .contains(&to_schema)
+        MIGRATIONS
+            .iter()
+            .any(|migration| migration.version == to_schema)
             .then_some(StepKind::Expand)
     }
 
@@ -119,15 +122,17 @@ mod tests {
                 .into_iter()
                 .map(Id::into_string)
                 .collect();
-            let expected: Vec<String> = (1..=WRITER_SCHEMA)
-                .map(|v| format!("{}@{v}", registration.store))
+            let expected: Vec<String> = MIGRATIONS
+                .iter()
+                .map(|m| format!("{}@{}", registration.store, m.version))
                 .collect();
             assert_eq!(steps, expected);
-            assert_eq!(registration.writer_schema(), 4);
+            assert_eq!(registration.writer_schema(), WRITER_SCHEMA);
             assert_eq!(registration.step_kind(1), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(4), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(0), None);
-            assert_eq!(registration.step_kind(5), None);
+            assert_eq!(registration.step_kind(WRITER_SCHEMA + 1), None);
+            assert_eq!(registration.step_kind(8), Some(StepKind::Expand));
             assert_eq!(registration.migration_digest().len(), 64);
         }
         assert_ne!(

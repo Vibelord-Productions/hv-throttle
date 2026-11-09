@@ -108,7 +108,9 @@ mod tests {
     fn lower_case_hex_of_the_width_is_a_revision() {
         assert_eq!(
             parse_catalog_revision("0123456789abc"),
-            Ok(CatalogRevisionRef::Revision(CatalogRevision(0x0123_4567_89ab_c)))
+            Ok(CatalogRevisionRef::Revision(CatalogRevision(
+                0x0000_1234_5678_9abc
+            )))
         );
         assert_eq!(
             parse_catalog_revision("fffffffffffff"),
@@ -174,6 +176,8 @@ mod tests {
             "0123456789abg",
             "0x0123456789a",
             "0123456789abé",
+            "0123456789abc\0",
+            "0123456789ab\0c",
         ] {
             assert_eq!(
                 parse_catalog_revision(stored),
@@ -185,7 +189,12 @@ mod tests {
 
     #[test]
     fn the_stored_form_round_trips() {
-        for stored in ["0123456789abc", "0000000000000", "fffffffffffff", PRE_CATALOG] {
+        for stored in [
+            "0123456789abc",
+            "0000000000000",
+            "fffffffffffff",
+            PRE_CATALOG,
+        ] {
             let read = parse_catalog_revision(stored).expect("a stored form");
             assert_eq!(read.to_stored().as_deref(), Some(stored));
         }

@@ -106,6 +106,9 @@ pub struct FactRow {
     pub capacity_class: Option<String>,
     pub client_class: Option<String>,
     pub service_tier: Option<String>,
+    /// The admitted catalogue revision as 13 lowercase hex digits (0008).
+    /// Absent is refused NOT NULL; admission belongs to the runtime writer.
+    pub catalog_revision: Option<String>,
 }
 
 impl FactRow {
@@ -244,6 +247,7 @@ impl FactRow {
             ("capacity_class", text(&self.capacity_class)),
             ("client_class", text(&self.client_class)),
             ("service_tier", text(&self.service_tier)),
+            ("catalog_revision", text(&self.catalog_revision)),
         ]
     }
 }

@@ -3,12 +3,13 @@
 -- postgres/0008_usage_facts_catalog_validation.sql, which carries the
 -- provenance (L11 wave 1, lock ruling Q2) and the meaning of
 -- `catalog_revision` and the `pre-catalog` sentinel. The two files take the
--- same four numbered steps; this file records only how SQLite takes them.
+-- same logical changes; this file records how SQLite takes them.
 --
 -- SQLite cannot drop a CHECK (there is no ALTER TABLE ... DROP CONSTRAINT),
--- so step 1 is SQLite's table rebuild, inside the adapter's one IMMEDIATE
+-- so SQLite adds the column with its temporary default, then rebuilds the
+-- table inside the adapter's one IMMEDIATE
 -- migration transaction: rename the table aside, create it again without
--- `facts_provider_check` and with `catalog_revision`, copy every row, drop the
+-- `facts_provider_check` or the temporary default, copy every row, drop the
 -- old table, and create its four indexes again under their own names (the
 -- primary key and `facts_source_identity` come back with the table). Every
 -- other column, CHECK and default is the table as 0001, 0002 and 0004 left
@@ -17,18 +18,23 @@
 --
 --   Step 1. The rebuilt table declares no `facts_provider_check`.
 --   Step 2. `catalog_revision TEXT NOT NULL` is the last column, as
---     PostgreSQL's ADD COLUMN places it. The copy writes the literal
---     `pre-catalog` into every existing row: the role PostgreSQL's
---     ALTER-only default plays. No guessed revision is backfilled.
+--     PostgreSQL's ADD COLUMN places it. The ALTER-only default writes
+--     `pre-catalog` into every existing row before the rebuild. No guessed revision is backfilled.
 --   Step 3. The column declares no default, so an insert that omits it is
 --     refused NOT NULL, as PostgreSQL refuses it once its default is dropped.
 --   Step 4. `facts_catalog_revision_check`: exactly 13 characters none of
 --     which is outside [0-9a-f], or exactly `pre-catalog`. `length` counts
---     characters and the GLOB refuses any character outside the class, so
+--     characters; the byte length also refuses embedded NULs (SQLite text
+--     functions stop at NUL). The GLOB refuses characters outside the class, so
 --     upper case, another width, whitespace and the empty string are refused
 --     by name, as PostgreSQL's `^[0-9a-f]{13}$` refuses them.
 --
 -- No trigger or view names the table, so nothing else is rebuilt.
+
+-- Give existing rows the sentinel with an ALTER-only default. The rebuilt
+-- declaration below removes that default: new inserts must supply a value.
+ALTER TABLE hv_inference_usage_facts
+  ADD COLUMN catalog_revision TEXT NOT NULL DEFAULT 'pre-catalog';
 
 -- Step 1: the rebuild.
 ALTER TABLE hv_inference_usage_facts RENAME TO hv_inference_usage_facts_pre_0008;
@@ -156,7 +162,9 @@ CREATE TABLE hv_inference_usage_facts (
   -- revision; the copy below gives existing rows the sentinel.
   catalog_revision          TEXT    NOT NULL
     CONSTRAINT facts_catalog_revision_check
-    CHECK ((length(catalog_revision) = 13 AND catalog_revision NOT GLOB '*[^0-9a-f]*')
+    CHECK ((length(catalog_revision) = 13
+            AND length(CAST(catalog_revision AS BLOB)) = 13
+            AND catalog_revision NOT GLOB '*[^0-9a-f]*')
            OR catalog_revision = 'pre-catalog'),
 
   CONSTRAINT usage_facts_pkey PRIMARY KEY (id, occurred_at),
@@ -240,7 +248,7 @@ SELECT
   input_includes_cache, output_includes_reasoning,
   native_cache_write_5m_tokens, native_cache_write_1h_tokens, request_class,
   capacity_class, client_class, service_tier, fact_seq,
-  'pre-catalog'
+  catalog_revision
   FROM hv_inference_usage_facts_pre_0008;
 
 DROP TABLE hv_inference_usage_facts_pre_0008;

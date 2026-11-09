@@ -141,18 +141,15 @@ impl PgStore {
         }
         let plan = migrations::pending(Dialect::Postgres, &journal, target)?;
         let mut applied = Vec::new();
+        let mut expected = migrations::writer_schema(&journal);
         for migration in plan {
             let tx = self.client.transaction().await.map_err(map_err)?;
             tx.execute("SELECT pg_advisory_xact_lock($1)", &[&MIGRATION_LOCK])
                 .await
                 .map_err(map_err)?;
             let found = migrations::writer_schema(&read_journal(&tx).await?);
-            if found + 1 != migration.version {
-                return Err(MigrationRefusal::Concurrent {
-                    expected: migration.version - 1,
-                    found,
-                }
-                .into());
+            if found != expected {
+                return Err(MigrationRefusal::Concurrent { expected, found }.into());
             }
             tx.batch_execute(migration.postgres)
                 .await
@@ -167,8 +164,14 @@ impl PgStore {
             .map_err(map_err)?;
             tx.commit().await.map_err(map_err)?;
             applied.push(migration.version);
+            expected = migration.version;
         }
         Ok(applied)
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_client(&self) -> &tokio_postgres::Client {
+        &self.client
     }
 
     /// Insert one fact in its own transaction.
