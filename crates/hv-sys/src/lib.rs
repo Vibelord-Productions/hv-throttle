@@ -5,8 +5,9 @@
 //! It holds operating-system mechanisms that several owners need and none
 //! should reimplement: the pre-exec primitives of a child command (a new
 //! session, the parent-death signal and liveness-descriptor inheritance), the
-//! in-process process-group kill and same-UID process-state hardening
-//! ([`process`]), the monotonic and wall-clock readings behind a system
+//! in-process process-group kill, same-UID process-state hardening and the
+//! process's effective uid reading ([`process`]), the monotonic and
+//! wall-clock readings behind a system
 //! clock ([`clock`]), and, on unix, a `poll(2)` wait for one input
 //! descriptor or a wake descriptor another thread makes readable (an
 //! eventfd on Linux and Android, a pipe pair elsewhere) with the input's
