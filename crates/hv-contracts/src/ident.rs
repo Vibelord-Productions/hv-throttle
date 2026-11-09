@@ -437,10 +437,79 @@ string_type!(Digest, check_digest);
 /// bytes (harness model HC-3 item 7). It identifies one logical invocation
 /// across retries. The lanes2 subset has no `uuid` alphabet yet, so the
 /// exported schema calls it a 36-byte token and the decoder checks the form.
+///
+/// This is the one definition of an operation id (AR-3, BEY-7629). Lanes
+/// (`lanes_core::ident`), the classic lane bus (`throttle::lane_bus::lookup`)
+/// and the platform lane-message owner
+/// (`throttle_platform::repo::lane_messages`) re-export it and keep only
+/// their own constructors and typed refusals. Equality, hashing and order
+/// are the canonical text's, so ids order by issue time first.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OperationId(String);
 
 string_type!(OperationId, check_operation_id);
+
+/// The bits of a UUIDv7 `unix_ts_ms` field: 48.
+const OPERATION_MS_MASK: u64 = (1 << 48) - 1;
+/// The bits of a UUIDv7 `rand_a` field: 12.
+const OPERATION_RAND_A_MASK: u16 = (1 << 12) - 1;
+/// The bits of a UUIDv7 `rand_b` field: 62.
+const OPERATION_RAND_B_MASK: u64 = (1 << 62) - 1;
+
+impl OperationId {
+    /// The UUIDv7 (RFC 9562 section 5.7) whose `unix_ts_ms` is the low 48
+    /// bits of `unix_ms`, whose `rand_a` is the low 12 bits of `rand_a` and
+    /// whose `rand_b` is the low 62 bits of `rand_b`, in canonical form. The
+    /// version and variant bits are set here, so every input is an operation
+    /// id. A caller that must refuse an issue time beyond 48 bits checks it
+    /// before calling.
+    pub fn from_fields(unix_ms: u64, rand_a: u16, rand_b: u64) -> Self {
+        let value = (u128::from(unix_ms & OPERATION_MS_MASK) << 80)
+            | (0x7_u128 << 76)
+            | (u128::from(rand_a & OPERATION_RAND_A_MASK) << 64)
+            | (0b10_u128 << 62)
+            | u128::from(rand_b & OPERATION_RAND_B_MASK);
+        let hex = format!("{value:032x}");
+        Self(format!(
+            "{}-{}-{}-{}-{}",
+            &hex[..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..]
+        ))
+    }
+
+    /// The 16 bytes of the UUID in network order (RFC 9562 section 4), the
+    /// binary form a UUID column stores.
+    pub fn to_bytes(&self) -> [u8; 16] {
+        self.0
+            .bytes()
+            .filter(|byte| *byte != b'-')
+            .fold(0_u128, |value, byte| {
+                (value << 4) | u128::from(operation_hex_digit(byte))
+            })
+            .to_be_bytes()
+    }
+
+    /// The issue time in Unix milliseconds: the first 48 bits.
+    pub fn issued_ms(&self) -> u64 {
+        let bytes = self.to_bytes();
+        u64::from_be_bytes([
+            0, 0, bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5],
+        ])
+    }
+}
+
+/// The value of one hex digit of a checked operation id. The check admits
+/// only `0-9` and `a-f` there, so the last arm is never taken.
+fn operation_hex_digit(byte: u8) -> u8 {
+    match byte {
+        b'0'..=b'9' => byte - b'0',
+        b'a'..=b'f' => byte - b'a' + 10,
+        _ => 0,
+    }
+}
 
 /// A list of at most `MAX` items. Decoding refuses the first item beyond the
 /// bound instead of collecting the whole array.
