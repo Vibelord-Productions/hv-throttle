@@ -2268,7 +2268,7 @@ pub(crate) mod google_test_support {
                     .unwrap();
             }
         }
-        let tokens = throttle_base::ManagedLocalClientTokens::establish().unwrap();
+        let tokens = crate::test_support::managed_tokens::shared();
         let source = FakeLeaseSource::new();
         let mut lease = super::super::integration::testing::lease("user-word-id-1", u64::MAX);
         lease.claims = claims;
@@ -2522,7 +2522,7 @@ mod tests {
         super::super::registry::RegistryStateStore::new(paths.state.clone())
             .bind_workspace(&workspace, Some("calm-river-owl"))
             .unwrap();
-        let tokens = throttle_base::ManagedLocalClientTokens::establish().unwrap();
+        let tokens = crate::test_support::managed_tokens::shared();
         let source = FakeLeaseSource::new();
         let mut runtime = GatewayRuntime::load_with_composition(
             paths,
@@ -3851,7 +3851,7 @@ mod tests {
         let binding = super::super::registry::RegistryStateStore::new(paths.state.clone())
             .bind_workspace(&workspace, Some("calm-river-owl"))
             .unwrap();
-        let tokens = throttle_base::ManagedLocalClientTokens::establish().unwrap();
+        let tokens = crate::test_support::managed_tokens::shared();
         let mut runtime = GatewayRuntime::load(paths, config_dir.join("config.toml"), tokens)
             .unwrap()
             .unwrap();
@@ -3938,7 +3938,7 @@ mod tests {
         super::super::registry::RegistryStateStore::new(paths.state.clone())
             .bind_workspace(&workspace, Some("calm-river-owl"))
             .unwrap();
-        let tokens = throttle_base::ManagedLocalClientTokens::establish().unwrap();
+        let tokens = crate::test_support::managed_tokens::shared();
         let runtime = GatewayRuntime::load(paths.clone(), config_dir.join("config.toml"), tokens)
             .unwrap()
             .unwrap();
@@ -4001,7 +4001,7 @@ mod tests {
                 .set_workspace_grant("calm-river-owl", "credential:lease", true)
                 .unwrap();
         }
-        let tokens = throttle_base::ManagedLocalClientTokens::establish().unwrap();
+        let tokens = crate::test_support::managed_tokens::shared();
         let mut runtime = GatewayRuntime::load(paths, config_dir.join("config.toml"), tokens)
             .unwrap()
             .unwrap();
@@ -4109,7 +4109,7 @@ mod tests {
                 .set_workspace_grant("calm-river-owl", "credential:lease", true)
                 .unwrap();
         }
-        let tokens = throttle_base::ManagedLocalClientTokens::establish().unwrap();
+        let tokens = crate::test_support::managed_tokens::shared();
         // The wire leases exactly this bearer; capture it so the redaction
         // assertions below hunt for the real secret, not a canary stand-in.
         let bearer = tokens.bridge().to_owned();
