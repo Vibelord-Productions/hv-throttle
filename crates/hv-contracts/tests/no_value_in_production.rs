@@ -35,6 +35,12 @@ const EXEMPT: &[(&str, &str)] = &[
         "crates/hv-engine/src/config.rs",
         "SPEC-TOOLS section 10.2: the one typed read of a resolved setting",
     ),
+    (
+        "crates/hv-contracts/src/installation/mod.rs",
+        "the installation contracts name every unresolved placeholder by its JSON pointer, \
+         walking their own serialized form (installer gate 3); they predate this scan on \
+         hypervibe-e2e",
+    ),
 ];
 
 fn root() -> PathBuf {
