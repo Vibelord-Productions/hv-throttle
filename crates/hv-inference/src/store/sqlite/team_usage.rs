@@ -305,6 +305,26 @@ fn snapshot(tx: &Transaction<'_>, request: &SnapshotRequest) -> Result<UsageSnap
     })
 }
 
+fn insert_usage_read(tx: &Transaction<'_>, row: &UsageReadRow) -> Result<(), StoreError> {
+    row.validate()?;
+    tx.execute(
+        INSERT_USAGE_READ,
+        params![
+            row.read_id,
+            row.read_at_us,
+            row.reader_principal_id,
+            row.organization_id,
+            row.role,
+            row.window_from_us,
+            row.window_to_us,
+            row.commission,
+            i64::try_from(row.facts_through).unwrap_or(i64::MAX)
+        ],
+    )
+    .map_err(map_err)?;
+    Ok(())
+}
+
 impl SqliteStore {
     /// Serve one team usage read: in one IMMEDIATE transaction, read the
     /// snapshot `request` names, let `decide` answer it, and write the read's
@@ -325,22 +345,7 @@ impl SqliteStore {
             Ok(served) => served,
             Err(refused) => return Ok(Err(refused)),
         };
-        row.validate()?;
-        tx.execute(
-            INSERT_USAGE_READ,
-            params![
-                row.read_id,
-                row.read_at_us,
-                row.reader_principal_id,
-                row.organization_id,
-                row.role,
-                row.window_from_us,
-                row.window_to_us,
-                row.commission,
-                i64::try_from(row.facts_through).unwrap_or(i64::MAX)
-            ],
-        )
-        .map_err(map_err)?;
+        insert_usage_read(&tx, &row)?;
         tx.commit().map_err(map_err)?;
         Ok(Ok(answer))
     }
@@ -356,6 +361,18 @@ impl SqliteStore {
         let read = snapshot(&tx, request)?;
         tx.commit().map_err(map_err)?;
         Ok(read)
+    }
+
+    /// Record one served read's audit row in its own transaction: what
+    /// [`SqliteStore::serve_team_usage`] writes, for a restore drill and the
+    /// watermark tests.
+    pub fn record_usage_read(&mut self, row: &UsageReadRow) -> Result<(), StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_err)?;
+        insert_usage_read(&tx, row)?;
+        tx.commit().map_err(map_err)
     }
 
     /// Record one quota reading.
