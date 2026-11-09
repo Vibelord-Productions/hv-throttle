@@ -76,7 +76,9 @@ impl LeaseTtl {
 
 /// A timestamp supplied by the implementation, measured in Unix seconds.
 /// Constructing one reads no clock; the caller supplies the value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(transparent)]
 pub struct LeaseTimestamp(u64);
 
@@ -250,4 +252,3 @@ pub trait LeasePort {
         page: LeasePageBound,
     ) -> Result<LeasePage, LeaseRefusal>;
 }
-

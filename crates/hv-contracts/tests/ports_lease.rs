@@ -30,11 +30,17 @@ fn golden_record_and_page_round_trip_byte_for_byte() {
     assert_eq!(record.scope, LeaseScope::Workspace);
     assert_eq!(record.state, LeaseState::Active);
     assert_eq!(record.material, Redacted::new());
-    assert_eq!(serde_json::to_string(&record).unwrap(), fixture("record.active.json"));
+    assert_eq!(
+        serde_json::to_string(&record).unwrap(),
+        fixture("record.active.json")
+    );
 
     let page: LeasePage = serde_json::from_str(&fixture("page.one.json")).unwrap();
     assert_eq!(page.leases.len(), 1);
-    assert_eq!(serde_json::to_string(&page).unwrap(), fixture("page.one.json"));
+    assert_eq!(
+        serde_json::to_string(&page).unwrap(),
+        fixture("page.one.json")
+    );
 }
 
 #[test]
@@ -54,8 +60,14 @@ fn ttl_default_max_and_over_max_refusal_are_typed() {
     assert_eq!(LEASE_DEFAULT_TTL_SECS, 600);
     assert_eq!(LEASE_MAX_TTL_SECS, 600);
     assert_eq!(LeaseTtl::resolve(None).unwrap(), LeaseTtl::DEFAULT);
-    assert_eq!(LeaseTtl::resolve(Some(LeaseTtl::seconds(0))).unwrap(), LeaseTtl::DEFAULT);
-    assert_eq!(LeaseTtl::resolve(Some(LeaseTtl::MAX)).unwrap(), LeaseTtl::MAX);
+    assert_eq!(
+        LeaseTtl::resolve(Some(LeaseTtl::seconds(0))).unwrap(),
+        LeaseTtl::DEFAULT
+    );
+    assert_eq!(
+        LeaseTtl::resolve(Some(LeaseTtl::MAX)).unwrap(),
+        LeaseTtl::MAX
+    );
     assert!(matches!(
         serde_json::from_str::<LeaseTtl>(&fixture("refused/ttl_over_max.json"))
             .ok()
@@ -70,7 +82,8 @@ fn ttl_default_max_and_over_max_refusal_are_typed() {
 fn material_is_a_non_serializable_redacted_marker() {
     let marker = Redacted::new();
     assert_eq!(format!("{marker:?}"), "<redacted>");
-    let authority: AuthorityRef = PrincipalRef::new(PrincipalKind::Person, "person-1", "org-1").unwrap();
+    let authority: AuthorityRef =
+        PrincipalRef::new(PrincipalKind::Person, "person-1", "org-1").unwrap();
     let record = LeaseRecord {
         lease_id: LeaseId(hv_contracts::ident::Token::new("lease-1").unwrap()),
         record_id: Id::new("secret-1").unwrap(),
@@ -91,6 +104,8 @@ fn page_bound_refuses_zero_and_over_max() {
     assert!(LeasePageBound::new(0).is_err());
     assert!(LeasePageBound::new((PAGE_MAX_ITEMS + 1) as u32).is_err());
     assert_eq!(LeasePageBound::new(1).unwrap().get(), 1);
-    assert_eq!(LeasePageBound::new(PAGE_MAX_ITEMS as u32).unwrap().get(), PAGE_MAX_ITEMS as u32);
+    assert_eq!(
+        LeasePageBound::new(PAGE_MAX_ITEMS as u32).unwrap().get(),
+        PAGE_MAX_ITEMS as u32
+    );
 }
-
