@@ -1,5 +1,5 @@
--- hv-inference store, PostgreSQL edition, migration 0008_team_budget_burn.
--- Paired with sqlite/0008_team_budget_burn.sql.
+-- hv-inference store, PostgreSQL edition, migration 0007_team_budget_burn.
+-- Paired with sqlite/0007_team_budget_burn.sql.
 --
 -- THE TEAM DAILY BUDGET AUTHORITY (DM-HVI-TEAM-BURN; team wave PR 6,
 -- docs/implementation/inference/team-prs-5-8.md section 2, "Admission and
@@ -15,7 +15,7 @@
 --
 --   amount_micros: the budget of the day, seeded if absent from the applied
 --     settings revision (`settings_revision`, a row of policy_applications,
---     0007). A same-day revision never rewrites it (seed-if-absent, never a
+--     0006). A same-day revision never rewrites it (seed-if-absent, never a
 --     mid-day refill); a revision applies to a day whose row it seeds. A
 --     revision without a budget seeds 0, so a removed budget expires to zero
 --     at the next UTC boundary.
@@ -28,6 +28,16 @@
 --     is booked as burn, conservatively, before that organization's next
 --     admission.
 --   updated_at: the last write.
+--   valuation_basis, burn_known_micros, burn_unknown_micros, settled_calls,
+--     unknown_calls, pending_calls: the valuation basis and the settlement
+--     coverage of the burn (L24 A09/A10). The burn is valued at the overflow
+--     lane's list price and conserved across its parts: `burn_micros` is
+--     exactly the known costs plus the reserved micros booked for unknown
+--     ones (`team_budget_burn_conservation_check`); the calls settled at a
+--     known cost, booked as unknown, and still pending (held) are counted.
+--     A quota observation (a provider's rate-limit or usage reading) never
+--     moves a burn or a hold: only the allocation an admission held and its
+--     settlement do.
 
 CREATE TABLE hv_inference.team_budget_burn (
   organization_id    uuid        NOT NULL,
@@ -45,6 +55,20 @@ CREATE TABLE hv_inference.team_budget_burn (
   settings_revision  bigint      NOT NULL
     CONSTRAINT team_budget_burn_settings_revision_check CHECK (settings_revision >= 0),
   updated_at         timestamptz NOT NULL,
+  valuation_basis      text NOT NULL
+    CONSTRAINT team_budget_burn_valuation_basis_check
+    CHECK (valuation_basis IN ('overflow_list_price')),
+  burn_known_micros    bigint NOT NULL,
+  burn_unknown_micros  bigint NOT NULL,
+  settled_calls        bigint NOT NULL,
+  unknown_calls        bigint NOT NULL,
+  pending_calls        bigint NOT NULL,
+  CONSTRAINT team_budget_burn_parts_check
+    CHECK (burn_known_micros >= 0 AND burn_unknown_micros >= 0),
+  CONSTRAINT team_budget_burn_calls_check
+    CHECK (settled_calls >= 0 AND unknown_calls >= 0 AND pending_calls >= 0),
+  CONSTRAINT team_budget_burn_conservation_check
+    CHECK (burn_micros = burn_known_micros + burn_unknown_micros),
   CONSTRAINT team_budget_burn_pkey PRIMARY KEY (organization_id, pool, kind, utc_day)
 );
 

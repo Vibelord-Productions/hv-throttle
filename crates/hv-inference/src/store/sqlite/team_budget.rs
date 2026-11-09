@@ -1,6 +1,6 @@
 //! The team daily budget on the owner SQLite store (team wave PR 6,
-//! BEY-7684): the policy application record (0007) and the team budget
-//! authority (0008). Every write is one IMMEDIATE transaction, so the single
+//! BEY-7684): the policy application record (0006) and the team budget
+//! authority (0007). Every write is one IMMEDIATE transaction, so the single
 //! writer serializes admissions and settlements of a domain.
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -9,16 +9,40 @@ use super::{insert_facts_in, map_err, SqliteStore};
 use crate::store::fact::{validate_uuids, FactRow};
 use crate::store::{require_uuid, StoreError};
 use crate::team_budget::{
-    utc_day, Admission, BudgetKind, BudgetPool, BudgetRefusal, BudgetRow, FactKeys, Hold,
-    PolicyApplication,
+    settlement_parts, utc_day, Admission, BudgetKind, BudgetPool, BudgetRefusal, BudgetRow,
+    Coverage, FactKeys, Hold, PolicyApplication,
 };
 
 const POLICY_COLUMNS: &str = "organization_id, settings_revision, observed_at, applied_at, \
      default_model, daily_budget_pool, daily_budget_kind, daily_budget_micros, \
-     per_person_concurrency, cap_source, source, default_model_refusal";
+     per_person_concurrency, cap_source, source, default_model_refusal, budget_valuation_basis";
 
 const BURN_COLUMNS: &str = "organization_id, pool, kind, utc_day, amount_micros, burn_micros, \
-     held_micros, settings_revision, updated_at";
+     held_micros, settings_revision, updated_at, valuation_basis, burn_known_micros, \
+     burn_unknown_micros, settled_calls, unknown_calls, pending_calls";
+
+/// The burn row's fifteen values, in [`BURN_COLUMNS`] order.
+macro_rules! burn_params {
+    ($row:expr) => {
+        params![
+            $row.organization_id,
+            $row.pool,
+            $row.kind,
+            $row.utc_day,
+            $row.amount_micros,
+            $row.burn_micros,
+            $row.held_micros,
+            $row.settings_revision,
+            $row.updated_at_us,
+            $row.valuation_basis,
+            $row.burn_known_micros,
+            $row.burn_unknown_micros,
+            $row.settled_calls,
+            $row.unknown_calls,
+            $row.pending_calls,
+        ]
+    };
+}
 
 /// Milliseconds since the epoch as the store's microseconds.
 fn micros(epoch_ms: u64) -> i64 {
@@ -46,6 +70,7 @@ fn read_policy(row: &rusqlite::Row<'_>) -> rusqlite::Result<PolicyApplication> {
         cap_source: row.get(9)?,
         source: row.get(10)?,
         default_model_refusal: row.get(11)?,
+        budget_valuation_basis: row.get(12)?,
     })
 }
 
@@ -60,6 +85,12 @@ fn read_burn(row: &rusqlite::Row<'_>) -> rusqlite::Result<BudgetRow> {
         held_micros: row.get(6)?,
         settings_revision: row.get(7)?,
         updated_at_us: row.get(8)?,
+        valuation_basis: row.get(9)?,
+        burn_known_micros: row.get(10)?,
+        burn_unknown_micros: row.get(11)?,
+        settled_calls: row.get(12)?,
+        unknown_calls: row.get(13)?,
+        pending_calls: row.get(14)?,
     })
 }
 
@@ -88,20 +119,10 @@ fn seed_if_absent(conn: &Connection, row: &BudgetRow) -> Result<(), StoreError> 
     conn.execute(
         &format!(
             "INSERT INTO hv_inference_team_budget_burn ({BURN_COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT (organization_id, pool, kind, utc_day) DO NOTHING"
         ),
-        params![
-            row.organization_id,
-            row.pool,
-            row.kind,
-            row.utc_day,
-            row.amount_micros,
-            row.burn_micros,
-            row.held_micros,
-            row.settings_revision,
-            row.updated_at_us,
-        ],
+        burn_params!(row),
     )
     .map_err(map_err)?;
     Ok(())
@@ -141,7 +162,7 @@ impl SqliteStore {
             .execute(
                 &format!(
                     "INSERT INTO hv_inference_policy_applications ({POLICY_COLUMNS})
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
                 ),
                 params![
                     proposal.organization_id,
@@ -156,6 +177,7 @@ impl SqliteStore {
                     proposal.cap_source,
                     proposal.source,
                     proposal.default_model_refusal,
+                    proposal.budget_valuation_basis,
                 ],
             )
             .map_err(map_err)?;
@@ -246,7 +268,8 @@ impl SqliteStore {
         }
         tx.execute(
             "UPDATE hv_inference_team_budget_burn
-                SET held_micros = held_micros + ?5, updated_at = ?6
+                SET held_micros = held_micros + ?5, pending_calls = pending_calls + 1,
+                    updated_at = ?6
               WHERE organization_id = ?1 AND pool = ?2 AND kind = ?3 AND utc_day = ?4",
             params![organization_id, row.pool, row.kind, day, reserve, now_us],
         )
@@ -271,6 +294,7 @@ impl SqliteStore {
         &mut self,
         hold: &Hold,
         burn_micros: u64,
+        coverage: Coverage,
         facts: &[FactRow],
         now_ms: u64,
     ) -> Result<(), StoreError> {
@@ -285,6 +309,8 @@ impl SqliteStore {
         }
         let reserved = signed("reservation", hold.reserved_micros)?;
         let burn = signed("burn", burn_micros)?;
+        let (known, unknown, settled_calls, unknown_calls) = settlement_parts(coverage, burn)
+            .ok_or_else(|| StoreError::InvalidInput("a settlement is never pending".to_owned()))?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -296,10 +322,15 @@ impl SqliteStore {
             .execute(
                 "UPDATE hv_inference_team_budget_burn
                     SET held_micros = held_micros - ?5,
+                        pending_calls = pending_calls - 1,
                         burn_micros = burn_micros + ?6,
+                        burn_known_micros = burn_known_micros + ?8,
+                        burn_unknown_micros = burn_unknown_micros + ?9,
+                        settled_calls = settled_calls + ?10,
+                        unknown_calls = unknown_calls + ?11,
                         updated_at = ?7
                   WHERE organization_id = ?1 AND pool = ?2 AND kind = ?3 AND utc_day = ?4
-                    AND held_micros >= ?5",
+                    AND held_micros >= ?5 AND pending_calls >= 1",
                 params![
                     hold.organization_id,
                     hold.pool,
@@ -307,7 +338,11 @@ impl SqliteStore {
                     hold.utc_day,
                     reserved,
                     burn,
-                    micros(now_ms)
+                    micros(now_ms),
+                    known,
+                    unknown,
+                    settled_calls,
+                    unknown_calls
                 ],
             )
             .map_err(map_err)?;
@@ -344,8 +379,11 @@ impl SqliteStore {
             .map_err(map_err)?;
         tx.execute(
             "UPDATE hv_inference_team_budget_burn
-                SET burn_micros = burn_micros + held_micros, held_micros = 0, updated_at = ?2
-              WHERE organization_id = ?1 AND held_micros > 0",
+                SET burn_micros = burn_micros + held_micros,
+                    burn_unknown_micros = burn_unknown_micros + held_micros,
+                    unknown_calls = unknown_calls + pending_calls,
+                    held_micros = 0, pending_calls = 0, updated_at = ?2
+              WHERE organization_id = ?1 AND (held_micros > 0 OR pending_calls > 0)",
             params![organization_id, micros(now_ms)],
         )
         .map_err(map_err)?;
@@ -424,7 +462,8 @@ impl SqliteStore {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT request_id, operation_id, basis, settled_cost_micros, turn_key, commission
+                "SELECT request_id, operation_id, basis, settled_cost_micros, turn_key, commission,
+                        settlement_coverage
                    FROM hv_inference_usage_facts
                   WHERE organization_id = ?1
                   ORDER BY fact_seq",
@@ -439,6 +478,7 @@ impl SqliteStore {
                     settled_cost_micros: row.get(3)?,
                     turn_key: row.get(4)?,
                     commission: row.get(5)?,
+                    settlement_coverage: row.get(6)?,
                 })
             })
             .map_err(map_err)?
@@ -455,19 +495,9 @@ impl SqliteStore {
             .execute(
                 &format!(
                     "INSERT INTO hv_inference_team_budget_burn ({BURN_COLUMNS})
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
                 ),
-                params![
-                    row.organization_id,
-                    row.pool,
-                    row.kind,
-                    row.utc_day,
-                    row.amount_micros,
-                    row.burn_micros,
-                    row.held_micros,
-                    row.settings_revision,
-                    row.updated_at_us,
-                ],
+                burn_params!(row),
             )
             .map_err(map_err)?;
         Ok(())

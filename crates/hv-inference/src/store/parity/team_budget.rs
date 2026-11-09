@@ -1,7 +1,7 @@
 //! The team daily budget through both adapters (team wave PR 6, BEY-7684).
 //!
 //! Each half migrates a fresh store and records a [`LedgerBehaviour`]: the
-//! verdict on every CHECK fixture row of 0007 and 0008, then every step of
+//! verdict on every CHECK fixture row of 0006 and 0007, then every step of
 //! one ledger scenario (a missing revision refused fail-closed; a revision
 //! proposed and applied; admissions held and refused at the cap before any
 //! debit; settlements that write the usage fact and move burn in one
@@ -28,7 +28,7 @@ use crate::store::fact::FactRow;
 use crate::store::sqlite::SqliteStore;
 use crate::store::StoreError;
 use crate::team_budget::{
-    cost_of, utc_day, Admission, BudgetRefusalKind, BudgetRow, Cost, FactKeys, Hold,
+    cost_of, utc_day, Admission, BudgetRefusalKind, BudgetRow, Cost, Coverage, FactKeys, Hold,
     ObservedAttempt, PolicyApplication, TeamSettingsDocument, CAP_SOURCE_DEFAULT, DAILY_BUDGET_KEY,
     MS_PER_DAY,
 };
@@ -75,7 +75,7 @@ fn proposal(
     .expect("a valid revision")
 }
 
-/// The CHECK fixture of 0007: each refused row breaks exactly one constraint.
+/// The CHECK fixture of 0006: each refused row breaks exactly one constraint.
 fn policy_cases() -> Vec<(String, PolicyApplication, Verdict)> {
     let base = proposal(FIXTURE_ORG, 10, Some(1_000), at(0, 0));
     let with = |revision: i64, edit: &dyn Fn(&mut PolicyApplication)| -> PolicyApplication {
@@ -194,6 +194,20 @@ fn policy_cases() -> Vec<(String, PolicyApplication, Verdict)> {
             Verdict::Accepted,
         ),
         (
+            "a budget valued at another basis".into(),
+            with(25, &|r: &mut PolicyApplication| {
+                r.budget_valuation_basis = Some("subscription".to_owned());
+            }),
+            check("policy_applications_budget_valuation_basis_check"),
+        ),
+        (
+            "a budget that states no valuation basis".into(),
+            with(26, &|r: &mut PolicyApplication| {
+                r.budget_valuation_basis = None
+            }),
+            check("policy_applications_budget_valuation_check"),
+        ),
+        (
             "a revision with a team cap".into(),
             with(21, &|r: &mut PolicyApplication| {
                 r.per_person_concurrency = Some(4);
@@ -204,7 +218,7 @@ fn policy_cases() -> Vec<(String, PolicyApplication, Verdict)> {
     ]
 }
 
-/// The CHECK fixture of 0008: each refused row breaks exactly one
+/// The CHECK fixture of 0007: each refused row breaks exactly one
 /// constraint. The domain key refuses a second row for one domain, and the
 /// pool CHECK a subscription cap row: the store's half of the
 /// no-second-authority rule.
@@ -220,6 +234,8 @@ fn burn_cases() -> Vec<(String, BudgetRow, Verdict)> {
         held_micros: 0,
         settings_revision: 10,
         updated_at_us: us(at(0, 0)),
+        valuation_basis: "overflow_list_price".to_owned(),
+        ..BudgetRow::default()
     };
     let with = |edit: &dyn Fn(&mut BudgetRow)| -> BudgetRow {
         let mut row = base.clone();
@@ -252,12 +268,37 @@ fn burn_cases() -> Vec<(String, BudgetRow, Verdict)> {
             check("team_budget_burn_amount_micros_check"),
         ),
         (
-            "a negative burn".into(),
+            "a burn not conserved across its parts".into(),
             with(&|r: &mut BudgetRow| {
                 r.utc_day = utc_day(at(1, 0));
-                r.burn_micros = -1;
+                r.burn_micros = 5;
             }),
-            check("team_budget_burn_burn_micros_check"),
+            check("team_budget_burn_conservation_check"),
+        ),
+        (
+            "a negative part that still sums".into(),
+            with(&|r: &mut BudgetRow| {
+                r.utc_day = utc_day(at(1, 0));
+                r.burn_known_micros = -1;
+                r.burn_unknown_micros = 1;
+            }),
+            check("team_budget_burn_parts_check"),
+        ),
+        (
+            "a negative pending count".into(),
+            with(&|r: &mut BudgetRow| {
+                r.utc_day = utc_day(at(1, 0));
+                r.pending_calls = -1;
+            }),
+            check("team_budget_burn_calls_check"),
+        ),
+        (
+            "a burn valued at the subscription".into(),
+            with(&|r: &mut BudgetRow| {
+                r.utc_day = utc_day(at(1, 0));
+                r.valuation_basis = "subscription".to_owned();
+            }),
+            check("team_budget_burn_valuation_basis_check"),
         ),
         (
             "a negative hold".into(),
@@ -302,6 +343,7 @@ fn settled_fact(n: u32, now_ms: u64, cost: &Cost) -> FactRow {
     fact.turn_key = Some(format!("turn-{n}"));
     fact.request_id = Some(uuid(6_000 + n));
     fact.operation_id = Some(uuid(7_000 + n));
+    fact.settlement_coverage = Some(cost.coverage().wire().to_owned());
     fact
 }
 
@@ -393,6 +435,7 @@ fn observe_sqlite() -> Result<LedgerBehaviour, StoreError> {
         outcome(&store.settle_team_budget(
             &h1,
             priced.burn_micros(&h1),
+            priced.coverage(),
             &[settled_fact(1, t + 5, &priced)],
             t + 5,
         )),
@@ -403,6 +446,7 @@ fn observe_sqlite() -> Result<LedgerBehaviour, StoreError> {
         outcome(&store.settle_team_budget(
             &h2,
             unknown.burn_micros(&h2),
+            unknown.coverage(),
             &[settled_fact(2, t + 6, &unknown)],
             t + 6,
         )),
@@ -420,13 +464,14 @@ fn observe_sqlite() -> Result<LedgerBehaviour, StoreError> {
         outcome(&store.settle_team_budget(
             &h3,
             subscription.burn_micros(&h3),
+            subscription.coverage(),
             &[settled_fact(3, t + 9, &subscription)],
             t + 9,
         )),
     );
     step(
         "a hold settles once",
-        outcome(&store.settle_team_budget(&h3, 0, &[], t + 9)),
+        outcome(&store.settle_team_budget(&h3, 0, Coverage::Known, &[], t + 9)),
     );
     store.record_policy_proposal(&proposal(OTHER_ORG, 1, Some(50), t))?;
     step(
@@ -459,7 +504,7 @@ fn observe_sqlite() -> Result<LedgerBehaviour, StoreError> {
     let h4 = hold_of(&fourth);
     step(
         "a recovered hold cannot settle again",
-        outcome(&store.settle_team_budget(&h4, 10, &[], day1 + 5)),
+        outcome(&store.settle_team_budget(&h4, 10, Coverage::Known, &[], day1 + 5)),
     );
     step(
         "a removed budget is zero after the boundary",
@@ -535,6 +580,7 @@ async fn observe_postgres(
         .settle_team_budget(
             &h1,
             priced.burn_micros(&h1),
+            priced.coverage(),
             &[settled_fact(1, t + 5, &priced)],
             t + 5,
         )
@@ -548,6 +594,7 @@ async fn observe_postgres(
         .settle_team_budget(
             &h2,
             unknown.burn_micros(&h2),
+            unknown.coverage(),
             &[settled_fact(2, t + 6, &unknown)],
             t + 6,
         )
@@ -566,6 +613,7 @@ async fn observe_postgres(
         .settle_team_budget(
             &h3,
             subscription.burn_micros(&h3),
+            subscription.coverage(),
             &[settled_fact(3, t + 9, &subscription)],
             t + 9,
         )
@@ -574,7 +622,9 @@ async fn observe_postgres(
         "a subscription settlement books nothing and keeps its fact".into(),
         outcome(&r),
     ));
-    let r = store.settle_team_budget(&h3, 0, &[], t + 9).await;
+    let r = store
+        .settle_team_budget(&h3, 0, Coverage::Known, &[], t + 9)
+        .await;
     steps.push(("a hold settles once".into(), outcome(&r)));
     store
         .record_policy_proposal(&proposal(OTHER_ORG, 1, Some(50), t))
@@ -616,7 +666,9 @@ async fn observe_postgres(
         outcome(&r),
     ));
     let h4 = hold_of(&fourth);
-    let r = store.settle_team_budget(&h4, 10, &[], day1 + 5).await;
+    let r = store
+        .settle_team_budget(&h4, 10, Coverage::Known, &[], day1 + 5)
+        .await;
     steps.push(("a recovered hold cannot settle again".into(), outcome(&r)));
     let r = store.admit_team_budget(ORG, 1, at(2, 5)).await;
     steps.push((
@@ -644,6 +696,9 @@ async fn observe_postgres(
     })
 }
 
+/// A row of `ORG` with its money, its revision, its last write and its
+/// coverage: `(burn_known, burn_unknown, settled_calls, unknown_calls,
+/// pending_calls)`.
 fn budget_row(
     day: u64,
     amount: i64,
@@ -651,6 +706,7 @@ fn budget_row(
     held: i64,
     revision: i64,
     updated_ms: u64,
+    coverage: (i64, i64, i64, i64, i64),
 ) -> BudgetRow {
     BudgetRow {
         organization_id: ORG.to_owned(),
@@ -662,6 +718,12 @@ fn budget_row(
         held_micros: held,
         settings_revision: revision,
         updated_at_us: us(updated_ms),
+        valuation_basis: "overflow_list_price".to_owned(),
+        burn_known_micros: coverage.0,
+        burn_unknown_micros: coverage.1,
+        settled_calls: coverage.2,
+        unknown_calls: coverage.3,
+        pending_calls: coverage.4,
     }
 }
 
@@ -751,14 +813,19 @@ fn assert_ledger(behaviour: &LedgerBehaviour, dialect: &str) {
     // 0 (subscription) of 1,000, and was never rewritten by revision 2; day 1
     // was seeded from revision 2 and its holds were booked; day 2 was seeded
     // from revision 3, which carries no budget.
-    let day2 = budget_row(2, 0, 0, 0, 3, at(2, 5));
-    let day1 = budget_row(1, 5_000, 2_001, 0, 2, at(1, 9));
-    let day0 = budget_row(0, 1_000, 700, 0, 1, at(0, 1_009));
+    let day2 = budget_row(2, 0, 0, 0, 3, at(2, 5), (0, 0, 0, 0, 0));
+    let day1 = budget_row(1, 5_000, 2_001, 0, 2, at(1, 9), (0, 2_001, 0, 2, 0));
+    let day0 = budget_row(0, 1_000, 700, 0, 1, at(0, 1_009), (300, 400, 2, 1, 0));
     assert_eq!(behaviour.rows, vec![day2, day1, day0], "{dialect}");
     for row in &behaviour.rows {
         assert!(
             row.burn_micros + row.held_micros <= row.amount_micros || row.amount_micros == 0,
             "{dialect}: conservation: {row:?}"
+        );
+        assert_eq!(
+            row.burn_micros,
+            row.burn_known_micros + row.burn_unknown_micros,
+            "{dialect}: the burn is conserved across its parts (L24 A09/A10)"
         );
     }
     // Non-fungible: another team's admission held on its own domain only.
@@ -768,27 +835,29 @@ fn assert_ledger(behaviour: &LedgerBehaviour, dialect: &str) {
         (
             other[0].amount_micros,
             other[0].held_micros,
-            other[0].burn_micros
+            other[0].burn_micros,
+            other[0].pending_calls
         ),
-        (50, 10, 0),
+        (50, 10, 0, 1),
         "{dialect}"
     );
     // The three settled facts carry both join keys; the basis and cost are
     // the settlement's, unknown left NULL, never zero.
-    let fact = |n: u32, basis: Option<&str>, cost: Option<i64>| FactKeys {
+    let fact = |n: u32, basis: Option<&str>, cost: Option<i64>, coverage: &str| FactKeys {
         request_id: Some(uuid(6_000 + n)),
         operation_id: Some(uuid(7_000 + n)),
         basis: basis.map(str::to_owned),
         settled_cost_micros: cost,
         turn_key: Some(format!("turn-{n}")),
         commission: None,
+        settlement_coverage: Some(coverage.to_owned()),
     };
     assert_eq!(
         behaviour.facts,
         vec![
-            fact(1, Some("overflow_list_price"), Some(300)),
-            fact(2, None, None),
-            fact(3, Some("subscription"), None),
+            fact(1, Some("overflow_list_price"), Some(300), "known"),
+            fact(2, None, None, "unknown"),
+            fact(3, Some("subscription"), None, "known"),
         ],
         "{dialect}"
     );

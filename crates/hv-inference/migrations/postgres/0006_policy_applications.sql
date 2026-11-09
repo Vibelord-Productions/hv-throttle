@@ -1,5 +1,5 @@
--- hv-inference store, PostgreSQL edition, migration 0007_policy_applications.
--- Paired with sqlite/0007_policy_applications.sql.
+-- hv-inference store, PostgreSQL edition, migration 0006_policy_applications.
+-- Paired with sqlite/0006_policy_applications.sql.
 --
 -- THE POLICY APPLICATION RECORD (DM-HVI-POLICY-APPLICATION; team wave PR 6,
 -- docs/implementation/inference/team-prs-5-8.md section 2, "Authority and
@@ -9,7 +9,7 @@
 -- hv-service is applied through a recorded proposal/apply pair: the observed
 -- revision is recorded here with `applied_at` NULL (a proposal), and applying
 -- it sets `applied_at` in the one transaction that seeds the day's budget row
--- from it (`team_budget_burn`, 0008). Nothing applies without a revision to
+-- from it (`team_budget_burn`, 0007). Nothing applies without a revision to
 -- cite; the human decision happened at the service's write.
 --
 --   organization_id, settings_revision: the team (the organization) and the
@@ -35,6 +35,9 @@
 --     id or alias the catalogue lists: a typed refusal recorded on the
 --     application, never a silent fallback to the previous or the registered
 --     default. The rest of the revision applies.
+--   budget_valuation_basis: the basis the budget's micros are valued at,
+--     `overflow_list_price` (the overflow lane's list price); NULL exactly
+--     when the revision carries no budget (L24 A09/A10).
 
 CREATE TABLE hv_inference.policy_applications (
   organization_id         uuid        NOT NULL,
@@ -62,6 +65,9 @@ CREATE TABLE hv_inference.policy_applications (
   default_model_refusal   text
     CONSTRAINT policy_applications_default_model_refusal_check
     CHECK (default_model_refusal IN ('model_not_in_catalog')),
+  budget_valuation_basis  text
+    CONSTRAINT policy_applications_budget_valuation_basis_check
+    CHECK (budget_valuation_basis IN ('overflow_list_price')),
   CONSTRAINT policy_applications_pkey PRIMARY KEY (organization_id, settings_revision),
   CONSTRAINT policy_applications_daily_budget_check
     CHECK ((daily_budget_pool IS NULL) = (daily_budget_kind IS NULL)
@@ -73,7 +79,9 @@ CREATE TABLE hv_inference.policy_applications (
   CONSTRAINT policy_applications_applied_check
     CHECK (applied_at IS NULL OR applied_at >= observed_at),
   CONSTRAINT policy_applications_refused_model_check
-    CHECK (default_model_refusal IS NULL OR default_model IS NOT NULL)
+    CHECK (default_model_refusal IS NULL OR default_model IS NOT NULL),
+  CONSTRAINT policy_applications_budget_valuation_check
+    CHECK ((budget_valuation_basis IS NULL) = (daily_budget_pool IS NULL))
 );
 
 ALTER TABLE hv_inference.policy_applications ENABLE ROW LEVEL SECURITY;

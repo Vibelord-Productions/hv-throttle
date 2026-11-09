@@ -106,7 +106,7 @@ pub struct FactRow {
     pub capacity_class: Option<String>,
     pub client_class: Option<String>,
     pub service_tier: Option<String>,
-    // This store's 0006 (team wave PR 6): the cost basis
+    // This store's 0005 (team wave PR 6): the cost basis
     // (`overflow_list_price` | `subscription`; NULL when unknown), the turn
     // key (display and grouping only), the commission, and the R5 join keys
     // (`request_id`, Throttle's; `operation_id`, the engine's).
@@ -115,6 +115,9 @@ pub struct FactRow {
     pub commission: Option<String>,
     pub request_id: Option<String>,
     pub operation_id: Option<String>,
+    /// `known` | `pending` | `unknown`: how much of the fact's valuation is
+    /// settled (L24 A09/A10).
+    pub settlement_coverage: Option<String>,
 }
 
 impl FactRow {
@@ -258,6 +261,7 @@ impl FactRow {
             ("commission", text(&self.commission)),
             ("request_id", uuid(&self.request_id)),
             ("operation_id", uuid(&self.operation_id)),
+            ("settlement_coverage", text(&self.settlement_coverage)),
         ]
     }
 }

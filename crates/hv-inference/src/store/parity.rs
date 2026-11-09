@@ -269,7 +269,7 @@ fn check_cases() -> Vec<(String, FactRow, Verdict)> {
             check("facts_cache_write_state_check"),
         ),
         (
-            "a settled fact's basis, turn key, commission and join keys (0006)".into(),
+            "a settled fact's basis, turn key, commission and join keys (0005)".into(),
             with(26, |f| {
                 f.basis = some("overflow_list_price");
                 f.turn_key = some("turn-26");

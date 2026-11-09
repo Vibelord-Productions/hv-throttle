@@ -1,6 +1,6 @@
 //! The team daily budget on the PostgreSQL adapter (team wave PR 6,
-//! BEY-7684): the policy application record (0007) and the team budget
-//! authority (0008), the team server's store. Every statement runs in a
+//! BEY-7684): the policy application record (0006) and the team budget
+//! authority (0007), the team server's store. Every statement runs in a
 //! transaction scoped to the organization (`app.current_org`, which the
 //! tables' row-level security reads), and an admission takes the domain's
 //! row `FOR UPDATE`, so concurrent admissions of one domain serialize.
@@ -11,8 +11,8 @@ use super::{insert_facts_in, map_err, PgStore};
 use crate::store::fact::{validate_uuids, FactRow};
 use crate::store::{require_uuid, StoreError};
 use crate::team_budget::{
-    utc_day, Admission, BudgetKind, BudgetPool, BudgetRefusal, BudgetRow, FactKeys, Hold,
-    PolicyApplication,
+    settlement_parts, utc_day, Admission, BudgetKind, BudgetPool, BudgetRefusal, BudgetRow,
+    Coverage, FactKeys, Hold, PolicyApplication,
 };
 
 /// The policy application's columns as read back: uuids as text, instants as
@@ -21,13 +21,16 @@ const POLICY_SELECT: &str = "SELECT organization_id::text, settings_revision,
         (extract(epoch FROM observed_at) * 1000000)::bigint,
         (extract(epoch FROM applied_at) * 1000000)::bigint,
         default_model, daily_budget_pool, daily_budget_kind, daily_budget_micros,
-        per_person_concurrency, cap_source, source, default_model_refusal
+        per_person_concurrency, cap_source, source, default_model_refusal,
+        budget_valuation_basis
    FROM hv_inference.policy_applications";
 
 /// The burn row's columns as read back: the day as `YYYY-MM-DD`.
 const BURN_SELECT: &str = "SELECT organization_id::text, pool, kind,
         to_char(utc_day, 'YYYY-MM-DD'), amount_micros, burn_micros, held_micros,
-        settings_revision, (extract(epoch FROM updated_at) * 1000000)::bigint
+        settings_revision, (extract(epoch FROM updated_at) * 1000000)::bigint,
+        valuation_basis, burn_known_micros, burn_unknown_micros, settled_calls,
+        unknown_calls, pending_calls
    FROM hv_inference.team_budget_burn";
 
 /// The domain's row: `$1` organization, `$2` pool, `$3` kind, `$4` day.
@@ -60,6 +63,7 @@ fn read_policy(row: &Row) -> PolicyApplication {
         cap_source: row.get(9),
         source: row.get(10),
         default_model_refusal: row.get(11),
+        budget_valuation_basis: row.get(12),
     }
 }
 
@@ -74,6 +78,12 @@ fn read_burn(row: &Row) -> BudgetRow {
         held_micros: row.get(6),
         settings_revision: row.get(7),
         updated_at_us: row.get(8),
+        valuation_basis: row.get(9),
+        burn_known_micros: row.get(10),
+        burn_unknown_micros: row.get(11),
+        settled_calls: row.get(12),
+        unknown_calls: row.get(13),
+        pending_calls: row.get(14),
     }
 }
 
@@ -103,9 +113,11 @@ async fn seed_if_absent(
     tx.execute(
         "INSERT INTO hv_inference.team_budget_burn
            (organization_id, pool, kind, utc_day, amount_micros, burn_micros, held_micros,
-            settings_revision, updated_at)
+            settings_revision, updated_at, valuation_basis, burn_known_micros,
+            burn_unknown_micros, settled_calls, unknown_calls, pending_calls)
          VALUES ($1::text::uuid, $2::text, $3::text, $4::text::date, $5::bigint, $6::bigint,
-                 $7::bigint, $8::bigint, timestamptz 'epoch' + $9::bigint * interval '1 microsecond')
+                 $7::bigint, $8::bigint, timestamptz 'epoch' + $9::bigint * interval '1 microsecond',
+                 $10::text, $11::bigint, $12::bigint, $13::bigint, $14::bigint, $15::bigint)
          ON CONFLICT (organization_id, pool, kind, utc_day) DO NOTHING",
         &[
             &row.organization_id,
@@ -117,6 +129,12 @@ async fn seed_if_absent(
             &row.held_micros,
             &row.settings_revision,
             &row.updated_at_us,
+            &row.valuation_basis,
+            &row.burn_known_micros,
+            &row.burn_unknown_micros,
+            &row.settled_calls,
+            &row.unknown_calls,
+            &row.pending_calls,
         ],
     )
     .await
@@ -157,12 +175,13 @@ impl PgStore {
             "INSERT INTO hv_inference.policy_applications
                (organization_id, settings_revision, observed_at, applied_at, default_model,
                 daily_budget_pool, daily_budget_kind, daily_budget_micros,
-                per_person_concurrency, cap_source, source, default_model_refusal)
+                per_person_concurrency, cap_source, source, default_model_refusal,
+                budget_valuation_basis)
              VALUES ($1::text::uuid, $2::bigint,
                      timestamptz 'epoch' + $3::bigint * interval '1 microsecond',
                      timestamptz 'epoch' + $4::bigint * interval '1 microsecond',
                      $5::text, $6::text, $7::text, $8::bigint, $9::integer, $10::text, $11::text,
-                     $12::text)",
+                     $12::text, $13::text)",
             &[
                 &proposal.organization_id,
                 &proposal.settings_revision,
@@ -176,6 +195,7 @@ impl PgStore {
                 &proposal.cap_source,
                 &proposal.source,
                 &proposal.default_model_refusal,
+                &proposal.budget_valuation_basis,
             ],
         )
         .await
@@ -270,6 +290,7 @@ impl PgStore {
             &format!(
                 "UPDATE hv_inference.team_budget_burn
                     SET held_micros = held_micros + $5::bigint,
+                        pending_calls = pending_calls + 1,
                         updated_at = timestamptz 'epoch' + $6::bigint * interval '1 microsecond'
                   WHERE {DOMAIN}"
             ),
@@ -304,6 +325,7 @@ impl PgStore {
         &mut self,
         hold: &Hold,
         burn_micros: u64,
+        coverage: Coverage,
         facts: &[FactRow],
         now_ms: u64,
     ) -> Result<(), StoreError> {
@@ -318,6 +340,8 @@ impl PgStore {
         }
         let reserved = signed("reservation", hold.reserved_micros)?;
         let burn = signed("burn", burn_micros)?;
+        let (known, unknown, settled_calls, unknown_calls) = settlement_parts(coverage, burn)
+            .ok_or_else(|| StoreError::InvalidInput("a settlement is never pending".to_owned()))?;
         let now_us = micros(now_ms);
         let tx = self.org_transaction(&hold.organization_id).await?;
         if !facts.is_empty() {
@@ -328,9 +352,14 @@ impl PgStore {
                 &format!(
                     "UPDATE hv_inference.team_budget_burn
                         SET held_micros = held_micros - $5::bigint,
+                            pending_calls = pending_calls - 1,
                             burn_micros = burn_micros + $6::bigint,
+                            burn_known_micros = burn_known_micros + $8::bigint,
+                            burn_unknown_micros = burn_unknown_micros + $9::bigint,
+                            settled_calls = settled_calls + $10::bigint,
+                            unknown_calls = unknown_calls + $11::bigint,
                             updated_at = timestamptz 'epoch' + $7::bigint * interval '1 microsecond'
-                      WHERE {DOMAIN} AND held_micros >= $5::bigint"
+                      WHERE {DOMAIN} AND held_micros >= $5::bigint AND pending_calls >= 1"
                 ),
                 &[
                     &hold.organization_id,
@@ -340,6 +369,10 @@ impl PgStore {
                     &reserved,
                     &burn,
                     &now_us,
+                    &known,
+                    &unknown,
+                    &settled_calls,
+                    &unknown_calls,
                 ],
             )
             .await
@@ -376,9 +409,12 @@ impl PgStore {
             .get(0);
         tx.execute(
             "UPDATE hv_inference.team_budget_burn
-                SET burn_micros = burn_micros + held_micros, held_micros = 0,
+                SET burn_micros = burn_micros + held_micros,
+                    burn_unknown_micros = burn_unknown_micros + held_micros,
+                    unknown_calls = unknown_calls + pending_calls,
+                    held_micros = 0, pending_calls = 0,
                     updated_at = timestamptz 'epoch' + $2::bigint * interval '1 microsecond'
-              WHERE organization_id = $1::text::uuid AND held_micros > 0",
+              WHERE organization_id = $1::text::uuid AND (held_micros > 0 OR pending_calls > 0)",
             &[&organization_id, &now_us],
         )
         .await
@@ -478,7 +514,7 @@ impl PgStore {
         let rows = tx
             .query(
                 "SELECT request_id::text, operation_id::text, basis, settled_cost_micros,
-                        turn_key, commission
+                        turn_key, commission, settlement_coverage
                    FROM hv_inference.usage_facts
                   WHERE organization_id = $1::text::uuid
                   ORDER BY fact_seq",
@@ -496,6 +532,7 @@ impl PgStore {
                 settled_cost_micros: row.get(3),
                 turn_key: row.get(4),
                 commission: row.get(5),
+                settlement_coverage: row.get(6),
             })
             .collect())
     }
@@ -511,10 +548,12 @@ impl PgStore {
         tx.execute(
             "INSERT INTO hv_inference.team_budget_burn
                (organization_id, pool, kind, utc_day, amount_micros, burn_micros, held_micros,
-                settings_revision, updated_at)
+                settings_revision, updated_at, valuation_basis, burn_known_micros,
+                burn_unknown_micros, settled_calls, unknown_calls, pending_calls)
              VALUES ($1::text::uuid, $2::text, $3::text, $4::text::date, $5::bigint, $6::bigint,
                      $7::bigint, $8::bigint,
-                     timestamptz 'epoch' + $9::bigint * interval '1 microsecond')",
+                     timestamptz 'epoch' + $9::bigint * interval '1 microsecond',
+                     $10::text, $11::bigint, $12::bigint, $13::bigint, $14::bigint, $15::bigint)",
             &[
                 &row.organization_id,
                 &row.pool,
@@ -525,6 +564,12 @@ impl PgStore {
                 &row.held_micros,
                 &row.settings_revision,
                 &row.updated_at_us,
+                &row.valuation_basis,
+                &row.burn_known_micros,
+                &row.burn_unknown_micros,
+                &row.settled_calls,
+                &row.unknown_calls,
+                &row.pending_calls,
             ],
         )
         .await

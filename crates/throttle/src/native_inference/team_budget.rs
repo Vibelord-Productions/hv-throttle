@@ -45,7 +45,7 @@ use hv_contracts::ports::inference::InferenceRequest;
 use hv_inference::store::fact::FactRow;
 use hv_inference::store::is_canonical_uuid;
 use hv_inference::team_budget::{
-    cost_of, Basis, BudgetRefusal, BudgetRow, Cost, Hold, ObservedAttempt,
+    cost_of, Basis, BudgetRefusal, BudgetRow, Cost, Coverage, Hold, ObservedAttempt,
 };
 
 use super::{NativeAttempt, NativeRouteContext, CAPACITY_STATUS};
@@ -107,16 +107,44 @@ pub struct AttemptRecord {
     pub request_id: String,
     /// The attempt's number, from 1: the serve loop's ordinal plus one.
     pub number: u32,
-    /// Its HTTP status (2xx: it served the call).
+    /// Its HTTP status; 0 when no response head arrived.
     pub status: u16,
     /// Dispatched on the overflow lane.
     pub paid: bool,
+    /// It served the call: the 2xx body the route read
+    /// ([`NativeAttempt::serves`]).
+    pub serving: bool,
+    /// Why it ended without serving, as the serve loop reported it:
+    /// `http_<status>`, `timeout` or `transport` at the header stage,
+    /// `replaced_before_content` for an attempt replaced before content.
+    pub reason: Option<String>,
 }
 
 impl AttemptRecord {
     /// Whether it served the call.
     pub fn served(&self) -> bool {
-        (200..300).contains(&self.status)
+        self.serving
+    }
+
+    /// The record of one attempt the serve loop recorded, numbered `number`.
+    pub fn of(attempt: &NativeAttempt, number: u32) -> Self {
+        let reason = attempt.header_stage.clone().or_else(|| {
+            if attempt.parked {
+                Some("replaced_before_content".to_owned())
+            } else if attempt.serves() {
+                None
+            } else {
+                Some(format!("http_{}", attempt.status))
+            }
+        });
+        Self {
+            request_id: attempt.request_id.clone(),
+            number,
+            status: attempt.status,
+            paid: attempt.paid,
+            serving: attempt.serves(),
+            reason,
+        }
     }
 
     /// The attempt fact's `source_event_id`: `<request id>/a<ordinal>`, the
@@ -207,8 +235,15 @@ impl SettledCall {
         fact.provider = Some("anthropic".to_owned());
         fact.model = self.model.clone();
         fact.attempt = i32::try_from(attempt.number).ok();
-        fact.http_status = i16::try_from(attempt.status).ok();
-        fact.refusal_reason = Some(format!("http_{}", attempt.status));
+        fact.http_status = (attempt.status != 0)
+            .then(|| i16::try_from(attempt.status).ok())
+            .flatten();
+        fact.refusal_reason = Some(
+            attempt
+                .reason
+                .clone()
+                .unwrap_or_else(|| format!("http_{}", attempt.status)),
+        );
         let (lane, capacity_class) = if attempt.paid {
             ("paid", "overflow")
         } else {
@@ -219,6 +254,9 @@ impl SettledCall {
         fact.turn_key = self.turn_key.clone();
         fact.request_id =
             is_canonical_uuid(&attempt.request_id).then(|| attempt.request_id.clone());
+        // Its cost basis is unknown and never settles: no quota observation
+        // values it (L24 A09/A10).
+        fact.settlement_coverage = Some(Coverage::Unknown.wire().to_owned());
         fact.operation_id = self.operation_id.clone();
         fact
     }
@@ -270,6 +308,7 @@ impl SettledCall {
         fact.capacity_class = capacity_class.map(str::to_owned);
         fact.basis = cost.basis().map(|basis| basis.wire().to_owned());
         fact.settled_cost_micros = cost.fact_cost_micros();
+        fact.settlement_coverage = Some(cost.coverage().wire().to_owned());
         fact.turn_key = self.turn_key.clone();
         fact.request_id = self
             .request_id
@@ -311,7 +350,7 @@ pub fn observed(attempt: &NativeAttempt) -> ObservedAttempt {
     use crate::inference_outcome::SettlementStatus as Observed;
     ObservedAttempt {
         paid: attempt.paid,
-        served: (200..300).contains(&attempt.status),
+        served: attempt.serves(),
         settled_micros: match attempt.settlement {
             Observed::Exact | Observed::Conservative => attempt.settled_micros,
             _ => None,
@@ -373,10 +412,7 @@ impl TeamHold {
     /// attempt's record.
     fn recorded(&self) -> Recorded {
         let attempts = self.context.attempts.lock().clone();
-        let serving = attempts
-            .iter()
-            .rev()
-            .find(|attempt| (200..300).contains(&attempt.status));
+        let serving = attempts.iter().rev().find(|attempt| attempt.serves());
         let request_id = serving
             .or_else(|| attempts.last())
             .map(|attempt| attempt.request_id.clone())
@@ -384,15 +420,13 @@ impl TeamHold {
         let records = attempts
             .iter()
             .enumerate()
-            .map(|(index, attempt)| AttemptRecord {
-                request_id: attempt.request_id.clone(),
-                number: if attempt.upstream_attempt == 0 {
+            .map(|(index, attempt)| {
+                let number = if attempt.upstream_attempt == 0 {
                     u32::try_from(index + 1).unwrap_or(u32::MAX)
                 } else {
                     u32::from(attempt.upstream_attempt)
-                },
-                status: attempt.status,
-                paid: attempt.paid,
+                };
+                AttemptRecord::of(attempt, number)
             })
             .collect();
         Recorded {
@@ -570,6 +604,7 @@ mod tests {
             operation_id: Some("01890a5d-ac96-774b-bcce-b302099a8057".to_owned()),
             turn_key: Some("turn-9".to_owned()),
             model: Some("claude-sonnet-4-6".to_owned()),
+            attempts: Vec::new(),
         };
         let deployment = "11111111-1111-4111-8111-111111111111";
         let unknown = call
@@ -669,22 +704,20 @@ mod tests {
     }
 
     /// The serve loop's record of one provider attempt that ended at the
-    /// header stage with `status`.
+    /// header stage with `status` (BEY-7675's report to the route).
     fn header_stage(context: &NativeRouteContext, attempt: u16, status: u16, paid: bool) {
-        context.observe(
-            &crate::state::RequestLog {
-                account: "acct-1".to_owned(),
-                status,
+        context.observe_header_stage(
+            &super::super::HeaderStageEnd {
+                request_id: REQUEST,
+                attempt_ordinal: usize::from(attempt) - 1,
+                account: "acct-1",
                 paid,
-                model: "claude-sonnet-4-6".to_owned(),
-                lineage: Some(crate::inference_outcome::RequestLineage {
-                    request_id: REQUEST.to_owned(),
-                    upstream_attempt: attempt,
-                    ..Default::default()
-                }),
-                ..Default::default()
+                model: "claude-sonnet-4-6",
+                status: Some(status),
+                timed_out: false,
+                started_ms: 1,
             },
-            (None, None),
+            2,
         );
     }
 
@@ -719,6 +752,7 @@ mod tests {
             );
             assert_eq!(fact.basis, None, "the attempt's cost basis is unknown");
             assert_eq!(fact.settled_cost_micros, None, "never free");
+            assert_eq!(fact.settlement_coverage.as_deref(), Some("unknown"));
         }
     }
 

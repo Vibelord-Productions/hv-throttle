@@ -138,7 +138,7 @@ impl BudgetKind {
     }
 }
 
-/// The cost basis of a settled usage fact (`usage_facts.basis`, 0006).
+/// The cost basis of a settled usage fact (`usage_facts.basis`, 0005).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Basis {
     /// Served on the API-key overflow lane, priced at list.
@@ -164,6 +164,49 @@ impl Basis {
         Self::ALL.iter().copied().find(|basis| basis.wire() == text)
     }
 }
+
+/// How much of a valuation is settled (L24 A09/A10): a fact's, or each
+/// call a burn row counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Coverage {
+    /// The cost settled at its basis.
+    Known,
+    /// Not settled yet.
+    Pending,
+    /// It never will be: the price or the attempt record is unknown, so the
+    /// budget booked the reserved micros.
+    Unknown,
+}
+
+impl Coverage {
+    /// Every coverage.
+    pub const ALL: [Coverage; 3] = [Coverage::Known, Coverage::Pending, Coverage::Unknown];
+
+    /// The stored spelling.
+    pub const fn wire(self) -> &'static str {
+        match self {
+            Coverage::Known => "known",
+            Coverage::Pending => "pending",
+            Coverage::Unknown => "unknown",
+        }
+    }
+}
+
+/// What one settlement moves on its row besides `held` and `burn`, by its
+/// coverage: `(burn_known, burn_unknown, settled_calls, unknown_calls)`, so
+/// the burn stays conserved across its parts. `None` for `pending`: a
+/// settlement is never pending.
+pub fn settlement_parts(coverage: Coverage, burn_micros: i64) -> Option<(i64, i64, i64, i64)> {
+    match coverage {
+        Coverage::Known => Some((burn_micros, 0, 1, 0)),
+        Coverage::Unknown => Some((0, burn_micros, 0, 1)),
+        Coverage::Pending => None,
+    }
+}
+
+/// The basis a team budget's micros, and a burn row's, are valued at: the
+/// overflow lane's list price (L24 A09/A10).
+pub const VALUATION_BASIS: Basis = Basis::OverflowListPrice;
 
 /// Why a settings revision could not become a policy application. Nothing is
 /// recorded and the last applied revision stays in force.
@@ -272,7 +315,7 @@ pub struct TeamSettingsDocument {
 }
 
 /// One row of `hv_inference.policy_applications` (DM-HVI-POLICY-APPLICATION,
-/// 0007). Labels are text, as on the fact row, so a bad label reaches the
+/// 0006). Labels are text, as on the fact row, so a bad label reaches the
 /// CHECK that refuses it by name; [`PolicyApplication::observe`] is the one
 /// constructor a producer uses.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -296,6 +339,9 @@ pub struct PolicyApplication {
     /// id or alias the catalogue lists: the refusal is recorded on the
     /// application, and the default model is not in force.
     pub default_model_refusal: Option<String>,
+    /// [`VALUATION_BASIS`] when the revision carries a budget: the basis its
+    /// micros are valued at.
+    pub budget_valuation_basis: Option<String>,
 }
 
 impl PolicyApplication {
@@ -367,6 +413,7 @@ impl PolicyApplication {
             cap_source,
             source: SETTINGS_SOURCE.to_owned(),
             default_model_refusal,
+            budget_valuation_basis: budget.map(|_| VALUATION_BASIS.wire().to_owned()),
         })
     }
 
@@ -391,7 +438,7 @@ impl PolicyApplication {
     }
 }
 
-/// One row of `hv_inference.team_budget_burn` (DM-HVI-TEAM-BURN, 0008): the
+/// One row of `hv_inference.team_budget_burn` (DM-HVI-TEAM-BURN, 0007): the
 /// team budget authority of one money domain.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BudgetRow {
@@ -409,6 +456,19 @@ pub struct BudgetRow {
     pub settings_revision: i64,
     /// Microseconds since the Unix epoch, UTC.
     pub updated_at_us: i64,
+    /// The basis the row's micros are valued at: `overflow_list_price`.
+    pub valuation_basis: String,
+    /// The burn settled at known costs.
+    pub burn_known_micros: i64,
+    /// The burn booked at the reserved micros for unknown costs; with
+    /// `burn_known_micros` it is exactly `burn_micros` (conserved).
+    pub burn_unknown_micros: i64,
+    /// Calls settled at a known cost.
+    pub settled_calls: i64,
+    /// Calls booked as unknown.
+    pub unknown_calls: i64,
+    /// Calls admitted and still held (pending).
+    pub pending_calls: i64,
 }
 
 impl BudgetRow {
@@ -425,6 +485,12 @@ impl BudgetRow {
             held_micros: 0,
             settings_revision: policy.settings_revision,
             updated_at_us: now_us,
+            valuation_basis: VALUATION_BASIS.wire().to_owned(),
+            burn_known_micros: 0,
+            burn_unknown_micros: 0,
+            settled_calls: 0,
+            unknown_calls: 0,
+            pending_calls: 0,
         }
     }
 
@@ -604,6 +670,14 @@ impl Cost {
         }
     }
 
+    /// The settlement coverage the cost gives a fact and a burn row.
+    pub fn coverage(&self) -> Coverage {
+        match self {
+            Cost::Known { .. } => Coverage::Known,
+            Cost::Unknown => Coverage::Unknown,
+        }
+    }
+
     /// The fact's basis; `None` when unknown.
     pub fn basis(&self) -> Option<Basis> {
         match self {
@@ -661,6 +735,7 @@ pub struct FactKeys {
     pub settled_cost_micros: Option<i64>,
     pub turn_key: Option<String>,
     pub commission: Option<String>,
+    pub settlement_coverage: Option<String>,
 }
 
 /// The UTC day of `epoch_ms`, `YYYY-MM-DD`.
@@ -709,7 +784,7 @@ pub fn doctor_detail(rows: &[BudgetRow], now_ms: u64) -> String {
         .iter()
         .map(|row| {
             format!(
-                "{} {} {}/{}: budget {} micros, burn {}, held {}, revision {}, boundary {}T00:00:00Z",
+                "{} {} {}/{}: budget {} micros, burn {}, held {}, revision {}, boundary {}T00:00:00Z, valued at {}, burn known {} and unknown {}, calls settled {}, unknown {}, pending {}",
                 row.organization_id,
                 row.utc_day,
                 row.pool,
@@ -719,6 +794,12 @@ pub fn doctor_detail(rows: &[BudgetRow], now_ms: u64) -> String {
                 row.held_micros,
                 row.settings_revision,
                 utc_day(boundary),
+                row.valuation_basis,
+                row.burn_known_micros,
+                row.burn_unknown_micros,
+                row.settled_calls,
+                row.unknown_calls,
+                row.pending_calls,
             )
         })
         .collect();
@@ -933,6 +1014,7 @@ mod tests {
             held_micros: held,
             settings_revision: 7,
             updated_at_us: 0,
+            ..BudgetRow::default()
         }
     }
 
@@ -977,10 +1059,16 @@ mod tests {
         assert_eq!(applied.daily_budget_pool.as_deref(), Some("overflow"));
         assert_eq!(applied.seed_amount_micros(), 25_000_000);
         assert_eq!(applied.source, SETTINGS_SOURCE);
+        assert_eq!(
+            applied.budget_valuation_basis.as_deref(),
+            Some("overflow_list_price"),
+            "the budget states its valuation basis"
+        );
         let bare =
             PolicyApplication::observe(&document(json!({})), 1_000, &|_| true).expect("valid");
         assert_eq!(bare.cap_source, CAP_SOURCE_DEFAULT);
         assert_eq!(bare.daily_budget(), None);
+        assert_eq!(bare.budget_valuation_basis, None);
         assert_eq!(
             bare.seed_amount_micros(),
             0,
@@ -1267,19 +1355,19 @@ mod tests {
                 name: "organization_id",
                 logical: Logical::Uuid,
                 nullable: false,
-                since: 8,
+                since: 7,
             },
             ColumnSpec {
                 name: "hard_cap_micros",
                 logical: Logical::Int64,
                 nullable: false,
-                since: 8,
+                since: 7,
             },
         ];
         let mut planted: Vec<TableSpec> = TABLES.to_vec();
         planted.push(TableSpec {
             name: "overflow_hard_caps",
-            since: 8,
+            since: 7,
             columns: HARD_CAP_COLUMNS,
             primary_key: Some(("overflow_hard_caps_pkey", &["organization_id"])),
             uniques: &[],

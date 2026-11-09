@@ -1,11 +1,11 @@
--- hv-inference store, SQLite edition, migration 0007_policy_applications.
--- Paired with postgres/0007_policy_applications.sql, which carries the
+-- hv-inference store, SQLite edition, migration 0006_policy_applications.
+-- Paired with postgres/0006_policy_applications.sql, which carries the
 -- provenance (team wave PR 6, team-prs-5-8.md section 2) and the meaning of
 -- each column.
 --
 -- Dialect differences only:
 --   * uuid columns are TEXT with an unnamed shape CHECK, and timestamptz is
---     INTEGER microseconds since the epoch, as in 0001 to 0006.
+--     INTEGER microseconds since the epoch, as in 0001 to 0005.
 --   * SQLite has no row-level security: one person owns the file, and every
 --     read binds the organization.
 
@@ -35,6 +35,9 @@ CREATE TABLE hv_inference_policy_applications (
   default_model_refusal   TEXT
     CONSTRAINT policy_applications_default_model_refusal_check
     CHECK (default_model_refusal IN ('model_not_in_catalog')),
+  budget_valuation_basis  TEXT
+    CONSTRAINT policy_applications_budget_valuation_basis_check
+    CHECK (budget_valuation_basis IN ('overflow_list_price')),
   CONSTRAINT policy_applications_pkey PRIMARY KEY (organization_id, settings_revision),
   CONSTRAINT policy_applications_daily_budget_check
     CHECK ((daily_budget_pool IS NULL) = (daily_budget_kind IS NULL)
@@ -46,5 +49,7 @@ CREATE TABLE hv_inference_policy_applications (
   CONSTRAINT policy_applications_applied_check
     CHECK (applied_at IS NULL OR applied_at >= observed_at),
   CONSTRAINT policy_applications_refused_model_check
-    CHECK (default_model_refusal IS NULL OR default_model IS NOT NULL)
+    CHECK (default_model_refusal IS NULL OR default_model IS NOT NULL),
+  CONSTRAINT policy_applications_budget_valuation_check
+    CHECK ((budget_valuation_basis IS NULL) = (daily_budget_pool IS NULL))
 ) STRICT;
