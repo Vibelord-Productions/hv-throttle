@@ -161,6 +161,10 @@ pub struct JobRecord {
     pub error_class: Option<ErrorClass>,
     /// The receipt's `error_cause`, when it carries one the reader knows.
     pub error_cause: Option<ErrorCause>,
+    /// The receipt's `error_cause`, verbatim, when it carries a word the
+    /// reader does not know ([`ErrorCause::read`]); the class then stands
+    /// alone.
+    pub error_cause_raw: Option<Name>,
     /// What a billing owner settled for the job's resources, when one did.
     pub settled_micros: Option<MicroDollars>,
     /// The job's measured resource use at the economics owner's machine
@@ -189,17 +193,22 @@ impl JobRecord {
     }
 
     /// The outcome: the receipt's own class and cause when it reports them
-    /// (checked against the cause map), else the ones [`derive_error`] reads
-    /// from the state, `exit_code`, `oom_killed` and `memory.events`.
+    /// (checked against the cause map; a raw word needs a class and is kept
+    /// beside it), else the ones [`derive_error`] reads from the state,
+    /// `exit_code`, `oom_killed` and `memory.events`.
     pub fn outcome(&self) -> Result<JobOutcome, ReceiptError> {
-        let (error_class, error_cause) = match (self.error_class, self.error_cause) {
-            (None, None) => derive_error(
-                self.state,
-                self.exit_code,
-                self.oom_killed,
-                self.memory_events.as_ref(),
-            ),
-            reported => reported,
+        let reported = (self.error_class, self.error_cause, &self.error_cause_raw);
+        let (error_class, error_cause, error_cause_raw) = match reported {
+            (None, None, None) => {
+                let (class, cause) = derive_error(
+                    self.state,
+                    self.exit_code,
+                    self.oom_killed,
+                    self.memory_events.as_ref(),
+                );
+                (class, cause, None)
+            }
+            (class, cause, raw) => (class, cause, raw.clone()),
         };
         let outcome = JobOutcome {
             state: self.state,
@@ -208,6 +217,7 @@ impl JobRecord {
             memory_events: self.memory_events.clone(),
             error_class,
             error_cause,
+            error_cause_raw,
         };
         outcome.check()?;
         Ok(outcome)

@@ -165,6 +165,7 @@ pub fn job(
         memory_events: Some(events(QUIET)),
         error_class: None,
         error_cause: None,
+        error_cause_raw: None,
         settled_micros: settled.map(MicroDollars),
         rated_micros: rated.map(MicroDollars),
     }
