@@ -149,6 +149,8 @@ wire_enum! {
         InputRequest = "input/request",
         /// Relay an MCP server's form (server request).
         McpElicitation = "mcp/elicitation",
+        /// Ask to accept or reject a Work result (server request).
+        WorkResult = "work/result",
         /// An event of the item stream (notification).
         Event = "event",
     }
@@ -156,7 +158,7 @@ wire_enum! {
 
 impl MethodName {
     /// Whether a client sends this method to the engine: every method but
-    /// the five server requests and the `event` notification.
+    /// the six server requests and the `event` notification.
     pub fn is_client_method(self) -> bool {
         !self.is_server_request() && self != MethodName::Event
     }
@@ -183,6 +185,7 @@ impl MethodName {
             | MethodName::ApprovalPermissions
             | MethodName::InputRequest
             | MethodName::McpElicitation
+            | MethodName::WorkResult
             | MethodName::Event => None,
             MethodName::ThreadFork
             | MethodName::ThreadList
@@ -251,11 +254,12 @@ impl MethodName {
                 | MethodName::ApprovalPermissions
                 | MethodName::InputRequest
                 | MethodName::McpElicitation
+                | MethodName::WorkResult
         )
     }
 }
 
-/// A request's parameters, adjacently tagged (`method`, `body`). The five
+/// A request's parameters, adjacently tagged (`method`, `body`). The six
 /// server-request variants each require a payload of their own kind; the
 /// codec refuses any other (`DecodeError::MethodMismatch`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -393,6 +397,9 @@ pub enum Params {
     /// `mcp/elicitation`, sent by the engine.
     #[serde(rename = "mcp/elicitation")]
     McpElicitation(ServerRequest),
+    /// `work/result`, sent by the engine.
+    #[serde(rename = "work/result")]
+    WorkResult(ServerRequest),
 }
 
 impl Params {
@@ -443,10 +450,11 @@ impl Params {
             Params::ApprovalPermissions(_) => MethodName::ApprovalPermissions,
             Params::InputRequest(_) => MethodName::InputRequest,
             Params::McpElicitation(_) => MethodName::McpElicitation,
+            Params::WorkResult(_) => MethodName::WorkResult,
         }
     }
 
-    /// The server request these parameters carry, for the five
+    /// The server request these parameters carry, for the six
     /// server-request methods.
     pub fn server_request(&self) -> Option<&ServerRequest> {
         match self {
@@ -454,7 +462,8 @@ impl Params {
             | Params::ApprovalFileChange(request)
             | Params::ApprovalPermissions(request)
             | Params::InputRequest(request)
-            | Params::McpElicitation(request) => Some(request),
+            | Params::McpElicitation(request)
+            | Params::WorkResult(request) => Some(request),
             _ => None,
         }
     }
@@ -469,6 +478,7 @@ impl Params {
             Payload::ApprovalPermissions(_) => Params::ApprovalPermissions,
             Payload::InputRequest(_) => Params::InputRequest,
             Payload::McpElicitation(_) => Params::McpElicitation,
+            Payload::Result(_) => Params::WorkResult,
         };
         variant(request)
     }
@@ -612,6 +622,9 @@ pub enum ResultBody {
     /// A client's answer to `mcp/elicitation`.
     #[serde(rename = "mcp/elicitation")]
     McpElicitation(Answer),
+    /// A client's answer to `work/result`.
+    #[serde(rename = "work/result")]
+    WorkResult(Answer),
 }
 
 impl ResultBody {
@@ -662,6 +675,7 @@ impl ResultBody {
             ResultBody::ApprovalPermissions(_) => MethodName::ApprovalPermissions,
             ResultBody::InputRequest(_) => MethodName::InputRequest,
             ResultBody::McpElicitation(_) => MethodName::McpElicitation,
+            ResultBody::WorkResult(_) => MethodName::WorkResult,
         }
     }
 }

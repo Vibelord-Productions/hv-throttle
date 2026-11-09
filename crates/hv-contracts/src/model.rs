@@ -125,6 +125,7 @@ macro_rules! wire_enum {
         }
     };
 }
+// The feature-free ports use it too (`ports::inference`).
 pub(crate) use wire_enum;
 
 /// A model reference: a pool, a model and an optional effort (PRD section

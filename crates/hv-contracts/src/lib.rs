@@ -37,7 +37,8 @@
 //!   executed it and the independent [`eval::Verdict`] bound to the candidate
 //!   digest and the base, with the pure checks that refuse a mismatched
 //!   source revision, a rewritten candidate and a self-verifying producer
-//!   (BEY-7593; Reactor owns them since 8 November 2026);
+//!   (BEY-7593; Reactor owns them since 8 November 2026), and the bounded
+//!   reason a rejection carries ([`eval::RejectReason`], C-10);
 //! * [`installation`], the installation contracts (HV-INST-01): release set,
 //!   trust policy, installation policy, local installation, bootstrap
 //!   bindings, activation receipt, `doctor/1` and the setup outcome, plus
@@ -53,7 +54,10 @@
 //!   section 4): work, inference and the model catalog, policy,
 //!   capabilities, the generic inbox, session identity, the context store,
 //!   settings reads, instruction documents, the checkout owner and the
-//!   control store;
+//!   control store; the inference port carries message parts with inline
+//!   attachments, opaque reasoning by reference, request controls with their
+//!   receipt and typed inference refusals, and its one catalogue read port
+//!   serves the catalogue document;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
