@@ -395,6 +395,7 @@ mod tests {
         request.tools = vec![ToolSpec {
             name: "shell".to_owned(),
             description: "Run a command.".to_owned(),
+            input_schema: None,
         }];
         let plan = Plan {
             effort: Some(hv_contracts::ports::inference::Effort::Max),
