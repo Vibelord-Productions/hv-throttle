@@ -10,6 +10,7 @@ mod contract_values;
 
 use contract_values::{keys_of, list, set, values, variant_name};
 use hv_contracts::ident::CONTENT_MAX_BYTES;
+use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::WireEnum;
 use hv_contracts::ports::capability::{
     CancellationPolicy, CapabilityError, DescriptorRef, DiscoveryEmptyReason, EffectClass,
@@ -356,6 +357,7 @@ fn an_invocation_carries_its_admission_and_an_older_one_still_decodes() {
             decision: ApprovalDecisionWord::AllowOnce,
             answered_via: Some("terminal".to_owned()),
             principal: Some("owner".to_owned()),
+            approver: Some(PrincipalRef::new(PrincipalKind::Person, "owner", "org-1").unwrap()),
             effect_digest: None,
             policy_revision: Some(4),
             expires_at_unix_ms: Some(1_762_611_060_000),

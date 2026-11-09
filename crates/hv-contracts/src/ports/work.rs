@@ -36,6 +36,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ident::{Generation, OperationId};
+use crate::identity::PrincipalRef;
 use crate::model::wire_enum;
 use crate::ports::capability::DescriptorRef;
 use crate::tools::effect::{ExecutionContext, ResolvedEffect};
@@ -360,9 +361,19 @@ pub struct ApprovalRef {
     /// The surface that answered, as the host asserted it.
     #[serde(default)]
     pub answered_via: Option<String>,
-    /// The person, as the host asserted it.
+    /// The person, as the host asserted it: a display name. Policy never
+    /// reads it; it reads [`ApprovalRef::approver`].
     #[serde(default)]
     pub principal: Option<String>,
+    /// The principal that answered, as the host asserted it from its
+    /// authenticated transport (`hv_contracts::identity`; a reference is
+    /// not a credential). A `human_only` request needs a person here
+    /// ([`ApprovalRef::satisfies_human_only`]); a lane agent, a machine, a
+    /// device or no approver is refused `human_only_requires_person`
+    /// (DECISIONS "E1 policy gaps from Reactor's hv-policy draft (#189)",
+    /// item 3). `None` in references written before it existed.
+    #[serde(default)]
+    pub approver: Option<PrincipalRef>,
     /// The effect digest the answer binds
     /// ([`ResolvedEffect::effect_digest`]). The executor refuses an attempt
     /// whose effect digest is another one.
@@ -375,6 +386,22 @@ pub struct ApprovalRef {
     /// Unix epoch. The effect owner rechecks it at dispatch.
     #[serde(default)]
     pub expires_at_unix_ms: Option<u64>,
+}
+
+impl ApprovalRef {
+    /// Whether this approval satisfies a `human_only` request
+    /// (`ToolRequest::human_only`): a one-time answer
+    /// ([`ApprovalDecisionWord::AllowOnce`]) whose [`approver`](Self::approver)
+    /// is a person principal. An `allow_always` answer names a session
+    /// grant, and a grant never satisfies `human_only`, so it does not
+    /// either; nor does a lane agent's, a machine's or a device's answer,
+    /// or one with no approver. Policy refuses each with
+    /// `PolicyRefusal::HumanOnlyRequiresPerson`. It judges the approver and
+    /// the answer only; the binding members are rechecked as before.
+    pub fn satisfies_human_only(&self) -> bool {
+        self.decision == ApprovalDecisionWord::AllowOnce
+            && self.approver.as_ref().is_some_and(PrincipalRef::is_person)
+    }
 }
 
 /// An attempt, as Work names it. Opaque to the engine.

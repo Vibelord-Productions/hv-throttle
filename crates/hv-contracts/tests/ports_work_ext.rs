@@ -8,8 +8,9 @@
 //! `conformance/tools/` decode typed, re-encode byte for byte, carry the
 //! digest of their payload, the effect digest of their resolved effect and
 //! the footprint of their arguments, and use only the listed failure codes;
-//! a changed effect or an approval bound to another effect is refused; no
-//! attempt carries a credential-shaped member. A reference Work ledger shows
+//! a changed effect or an approval bound to another effect is refused; only
+//! a person's one-time answer satisfies a `human_only` request; no attempt
+//! carries a credential-shaped member. A reference Work ledger shows
 //! the retry contract of hypervibe #135: an identical retry returns the
 //! original attempt, a changed payload is conflicting and runs nothing, and
 //! another scope reads as not found.
@@ -22,6 +23,7 @@ use std::path::Path;
 
 use contract_values::all_keys;
 use hv_contracts::ident::{Generation, OperationId};
+use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::WireEnum;
 use hv_contracts::ports::work::{
     ApprovalDecisionWord, ApprovalRef, AttemptControl, AttemptId, AttemptPayload, AttemptReceipt,
@@ -341,6 +343,72 @@ fn an_approval_reference_written_before_the_binding_members_decodes() {
     assert_eq!(old.effect_digest, None);
     assert_eq!(old.policy_revision, None);
     assert_eq!(old.expires_at_unix_ms, None);
+    assert_eq!(old.approver, None);
+    assert!(!old.satisfies_human_only(), "no approver is no person");
+}
+
+/// An approval of `decision` answered by `approver`.
+fn approval_by(approver: Option<PrincipalRef>, decision: ApprovalDecisionWord) -> ApprovalRef {
+    ApprovalRef {
+        request: "req-1".to_owned(),
+        revision: 1,
+        decision,
+        answered_via: Some("desk".to_owned()),
+        principal: Some("owner".to_owned()),
+        approver,
+        effect_digest: None,
+        policy_revision: Some(1),
+        expires_at_unix_ms: Some(1_762_611_060_000),
+    }
+}
+
+#[test]
+fn only_a_persons_one_time_answer_satisfies_human_only() {
+    let principal = |kind| PrincipalRef::new(kind, "lanes/hypervibe/rocket", "org-1").unwrap();
+    for kind in PrincipalKind::ALL {
+        let once = approval_by(Some(principal(kind)), ApprovalDecisionWord::AllowOnce);
+        assert_eq!(
+            once.satisfies_human_only(),
+            kind == PrincipalKind::Person,
+            "{kind}"
+        );
+        // An allow_always answer names a session grant, and a grant never
+        // satisfies human_only, whoever answered.
+        let always = approval_by(Some(principal(kind)), ApprovalDecisionWord::AllowAlways);
+        assert!(!always.satisfies_human_only(), "{kind}");
+    }
+    // The display name is never read: no approver is no person.
+    let unnamed = approval_by(None, ApprovalDecisionWord::AllowOnce);
+    assert_eq!(unnamed.principal.as_deref(), Some("owner"));
+    assert!(!unnamed.satisfies_human_only());
+    // The approver round-trips as a principal reference and refuses a
+    // planted member.
+    let person = approval_by(
+        Some(principal(PrincipalKind::Person)),
+        ApprovalDecisionWord::AllowOnce,
+    );
+    let value = serde_json::to_value(&person).unwrap();
+    assert_eq!(
+        value["approver"],
+        json!({"kind": "person", "id": "lanes/hypervibe/rocket", "org": "org-1"})
+    );
+    assert_eq!(
+        serde_json::from_value::<ApprovalRef>(value.clone()).unwrap(),
+        person
+    );
+    let mut planted = value;
+    planted["approver"]["delegated_by"] = json!("planted");
+    assert!(serde_json::from_value::<ApprovalRef>(planted).is_err());
+}
+
+#[test]
+fn the_shell_fixtures_approval_is_a_persons() {
+    let approval = fixture_spec("shell")
+        .approval
+        .expect("the shell is approved");
+    let approver = approval.approver.as_ref().expect("the approver is named");
+    assert_eq!(approver.kind, PrincipalKind::Person);
+    assert!(approval.satisfies_human_only());
 }
 
 #[test]
@@ -436,6 +504,7 @@ fn a_payload_changed_after_admission_is_refused() {
             decision: ApprovalDecisionWord::AllowAlways,
             answered_via: None,
             principal: Some("christian".to_owned()),
+            approver: Some(PrincipalRef::new(PrincipalKind::Person, "christian", "org-1").unwrap()),
             effect_digest: None,
             policy_revision: Some(4),
             expires_at_unix_ms: Some(1_762_611_060_000),

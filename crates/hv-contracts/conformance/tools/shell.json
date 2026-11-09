@@ -57,6 +57,11 @@
       "decision": "allow_once",
       "answered_via": "desk",
       "principal": null,
+      "approver": {
+        "kind": "person",
+        "id": "owner",
+        "org": "org-1"
+      },
       "effect_digest": "sha256:27caef6196605d718a9e7ccf3934617d82bb6700a485da79aafa1fb386d318c0",
       "policy_revision": 1,
       "expires_at_unix_ms": 1762611060000

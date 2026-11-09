@@ -22,7 +22,13 @@ cross them: work, inference and the Throttle-facing request and receipt
 types, the model catalog, policy, capabilities and tool descriptors, hooks,
 the generic inbox, session identity, the context store, settings reads and
 instruction documents. No port carries provider windows, paid overflow or
-other subscription economics. `contribution` holds the tier table and the
+other subscription economics. A policy request carries the time it is
+judged at and, before dispatch, the approval a person gave it: policy
+judges every grant's expiry itself (the decision source `grant_expired`),
+a read-protected floor entry refuses reads as well as writes, and a
+`human_only` request needs a person's one-time approval, refused
+`human_only_requires_person` otherwise (`PolicyRefusal`, the policy's
+typed refusal words). `contribution` holds the tier table and the
 contribution types only; manifests, signing, hosts and activation belong to
 other owners. `docs/architecture/rocket-interfaces.md` indexes every Rocket!
 interface, its owner and its state.
