@@ -54,18 +54,22 @@
 //! * [`ports`], the small transport-neutral ports the Rocket! engine drives,
 //!   each a trait plus the plain values that cross it (A21, Rocket! plan
 //!   section 4): work, inference and the model catalog, policy,
-//!   capabilities, the generic inbox, session identity, the context store,
-//!   settings reads, instruction documents, the checkout owner and the
-//!   control store; the inference port carries message parts with inline
-//!   attachments, opaque reasoning by reference, request controls with their
-//!   receipt and typed inference refusals, and its one catalogue read port
-//!   serves the catalogue document;
+//!   capabilities, hooks, the generic inbox, session identity, the context
+//!   store, settings reads, instruction documents, the checkout owner and
+//!   the control store; the inference port carries message parts with
+//!   inline attachments, opaque reasoning by reference, request controls
+//!   with their receipt and typed inference refusals, and its one catalogue
+//!   read port serves the catalogue document;
 //! * [`build`], the finite build job contracts (HV-REACTOR-03, BEY-7489):
 //!   validated ids, the full BuildCTL job state union, the custody identity,
 //!   the store/epoch/sequence cursor with the event page, the cancel and
 //!   priority receipts and the worker's admission refusal, where no state
 //!   collapses into a generic finished flag and the worker receipt keeps
 //!   unknown additive keys in an explicit `extra` map;
+//! * [`tools`], the native tool set's typed arguments, hand-written
+//!   schemas, native descriptors, request footprint, resolved effect,
+//!   secret references and typed results (PRD RKT-TL-1), feature-free so
+//!   the node executor and `hv-policy` read them without the body protocol;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
@@ -91,4 +95,5 @@ pub mod ports;
 pub mod refusal;
 pub mod run_receipt;
 pub mod settings;
+pub mod tools;
 pub mod usage;
