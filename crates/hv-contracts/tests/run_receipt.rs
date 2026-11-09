@@ -16,6 +16,7 @@ use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::inference::Usage;
 use hv_contracts::ports::work::{AttemptStatus, RunAttemptId};
 use hv_contracts::run_receipt::*;
+use hv_contracts::tools::result::McpElicitationRequest;
 use run_receipt_fixtures::*;
 use serde_json::{Value, json};
 
@@ -432,18 +433,32 @@ fn the_attempt_state_follows_the_work_status() {
     let cases = [
         (AttemptStatus::Queued, AttemptState::Queued),
         (AttemptStatus::Running, AttemptState::Running),
+        // Waiting for an answer is still running: live, not settled.
+        (
+            AttemptStatus::AwaitingInput(McpElicitationRequest {
+                server: "issues".to_owned(),
+                message: "Which project?".to_owned(),
+                fields: Vec::new(),
+            }),
+            AttemptState::Running,
+        ),
         (
             AttemptStatus::Completed {
                 exit_code: 0,
                 output: String::new(),
                 truncated: false,
                 duration_ms: 1,
+                structured: None,
+                artifact: None,
+                preimage: None,
+                postimage: None,
             },
             AttemptState::Completed,
         ),
         (
             AttemptStatus::Failed {
                 reason: "no worker".to_owned(),
+                code: None,
             },
             AttemptState::Failed,
         ),
