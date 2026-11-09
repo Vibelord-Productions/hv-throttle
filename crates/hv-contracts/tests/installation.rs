@@ -1,6 +1,7 @@
 //! The installation contracts (HV-INST-01) against the examples under
 //! `docs/operations/examples/`, plus the safety rules each document carries.
 
+use hv_contracts::identity::SigningPurpose;
 use hv_contracts::installation::{
     ActivationReceipt, Bootstrap, Change, ChangeKind, ContractError, DoctorReport, DoctorState,
     Document, InstallationPolicy, LocalInstallation, NodeBootstrap, Publication, ReleaseSet,
@@ -164,6 +165,57 @@ fn a_release_set_names_artifacts_once() {
     let mut empty: ReleaseSet = parse(&text);
     empty.artifacts.clear();
     assert!(invalid(empty.check()).contains("no artifact"));
+}
+
+/// A48: Throttle's local signer admits a purpose only for an executable whose
+/// artifact lists it; each purpose once, and only on an executable.
+#[test]
+fn an_executable_lists_each_signer_purpose_once() {
+    let text = resolve_all(&example("release-set"));
+    let release: ReleaseSet = parse(&text);
+    let hyper = release
+        .artifacts
+        .iter()
+        .find(|a| a.public_executable.as_deref() == Some("hyper"))
+        .expect("the hyper artifact");
+    assert_eq!(
+        hyper.signer_purposes,
+        [SigningPurpose::AttachRemote, SigningPurpose::Usage]
+    );
+    let node = release
+        .artifacts
+        .iter()
+        .find(|a| a.role.as_deref() == Some("hv-node"))
+        .expect("the hv-node artifact");
+    assert!(node.signer_purposes.is_empty(), "absent is none");
+    let mut twice = release.clone();
+    twice.artifacts[0].signer_purposes = vec![SigningPurpose::Usage, SigningPurpose::Usage];
+    assert!(invalid(twice.check()).contains("appears twice"));
+    let mut not_executable = release.clone();
+    not_executable.artifacts[0].public_executable = None;
+    not_executable.artifacts[0].role = None;
+    not_executable.artifacts[0].signer_purposes = vec![SigningPurpose::Inference];
+    assert!(invalid(not_executable.check()).contains("is no executable"));
+    let unknown = edit(
+        &text,
+        r#"signer_purposes = ["attach-remote", "usage"]"#,
+        r#"signer_purposes = ["helper"]"#,
+    );
+    assert!(
+        toml::from_str::<ReleaseSet>(&unknown).is_err(),
+        "an unknown purpose"
+    );
+    for purpose in [
+        SigningPurpose::Inference,
+        SigningPurpose::AttachRemote,
+        SigningPurpose::Usage,
+    ] {
+        let wire = serde_json::to_string(&purpose).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<SigningPurpose>(&wire).expect("round trip"),
+            purpose
+        );
+    }
 }
 
 /// The internal (unsigned) release-set example with its build-time values
