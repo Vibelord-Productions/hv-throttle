@@ -1965,6 +1965,71 @@ mod tests {
         source.contains(&format!("\"{code}\"")) || source.contains(&variant)
     }
 
+    /// The native route's transport admission (BEY-7522 wave 1 PR 3). Its
+    /// socket answers the port's not-admitted variant for a peer it does not
+    /// admit, and for a request that carries a credential, lacks the media
+    /// type, does not decode or passes the frame bound: registered rows
+    /// `native_*` in `refusal_taxonomy.rs`, all before any model is chosen,
+    /// so none is T9's per-model client-class refusal the catalogue's
+    /// `admitted` answers. Each line is registered with its count (`{V}`
+    /// spells the variant at run time, like the needles): any other mention
+    /// of the variant, in those files or anywhere, still counts as dispatch
+    /// refusing, and a registered line seen more often fails the count.
+    const TRANSPORT_ADMISSION_LINES: &[(&str, &str, usize)] = &[
+        ("native_inference.rs", "Peer{V},", 1),
+        (
+            "native_inference.rs",
+            "Self::Peer{V} => \"native_peer_not_admitted\",",
+            1,
+        ),
+        ("native_inference.rs", "NativeRefusal::Peer{V}", 1),
+        (
+            "native_inference.rs",
+            "| NativeRefusal::RequestTooLarge => InferenceError::{V} {",
+            1,
+        ),
+        ("native_inference.rs", "NativeRefusal::Peer{V},", 1),
+        ("native_inference.rs", "InferenceError::{V} {", 1),
+        (
+            "native_inference/socket.rs",
+            "let refusal = NativeRefusal::Peer{V};",
+            1,
+        ),
+        (
+            "native_inference/socket.rs",
+            "hv_contracts::ports::inference::InferenceError::{V} {",
+            1,
+        ),
+    ];
+
+    /// `source`, at `relative` under the crate's `src`, without its
+    /// registered transport admission lines, and how often each was there.
+    fn without_transport_admission(relative: &str, source: &str) -> (String, Vec<usize>) {
+        let variant = ["Not", "Admitted"].concat();
+        let registered: Vec<(&str, String)> = TRANSPORT_ADMISSION_LINES
+            .iter()
+            .map(|(file, line, _)| (*file, line.replace("{V}", &variant)))
+            .collect();
+        let mut counts = vec![0; registered.len()];
+        let kept: Vec<&str> = source
+            .lines()
+            .filter(|text| {
+                let trimmed = text.trim();
+                match registered
+                    .iter()
+                    .position(|(file, line)| *file == relative && line == trimmed)
+                {
+                    Some(at) => {
+                        counts[at] += 1;
+                        false
+                    }
+                    None => true,
+                }
+            })
+            .collect();
+        (kept.join("\n"), counts)
+    }
+
     fn rust_sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -1991,16 +2056,53 @@ mod tests {
         assert!(!emits_client_not_admitted(
             "InferenceRefusal::ControlUnsupportedByModel"
         ));
+        // A registered transport admission line answers for itself only,
+        // and only in the file it is registered for.
+        let unregistered = format!("    InferenceError::{variant} {{ reason }}\n");
+        let registered_line = format!("    InferenceError::{variant} {{\n");
+        assert!(emits_client_not_admitted(
+            &without_transport_admission("native_inference.rs", &unregistered).0
+        ));
+        assert!(emits_client_not_admitted(
+            &without_transport_admission("proxy.rs", &registered_line).0
+        ));
+        assert!(!emits_client_not_admitted(
+            &without_transport_admission("native_inference.rs", &registered_line).0
+        ));
         // The dispatch sources: the daemon and the inference domain.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let src = root.join("src");
         let mut sources = Vec::new();
-        rust_sources(&root.join("src"), &mut sources);
+        rust_sources(&src, &mut sources);
         rust_sources(&root.join("../hv-inference/src"), &mut sources);
         assert!(sources.len() > 100, "the dispatch sources were read");
+        let mut transport = vec![0; TRANSPORT_ADMISSION_LINES.len()];
         let refused: Vec<_> = sources
             .iter()
-            .filter(|path| emits_client_not_admitted(&std::fs::read_to_string(path).unwrap()))
+            .filter(|path| {
+                let source = std::fs::read_to_string(path).unwrap();
+                let relative = path
+                    .strip_prefix(&src)
+                    .ok()
+                    .and_then(|relative| relative.to_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                let (kept, counts) = without_transport_admission(&relative, &source);
+                for (total, count) in transport.iter_mut().zip(counts) {
+                    *total += count;
+                }
+                emits_client_not_admitted(&kept)
+            })
             .collect();
+        // Each registered line is there exactly as often as registered.
+        let expected: Vec<usize> = TRANSPORT_ADMISSION_LINES
+            .iter()
+            .map(|(_, _, count)| *count)
+            .collect();
+        assert_eq!(
+            transport, expected,
+            "the native route's transport admission lines"
+        );
         let dispatch_refuses = !refused.is_empty();
         assert!(!dispatch_refuses, "dispatch now refuses: {refused:?}");
         // Every listed model's `admitted` is what dispatch answers.
