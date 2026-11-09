@@ -307,6 +307,11 @@ pub struct Artifact {
     /// The runtime role the artifact serves (`hv-node`), when it serves one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// A helper executable a root runs from `$HYPER_HOME/libexec/`, such as
+    /// `throttle-rc` (A43), when the artifact is one. An artifact names at
+    /// most one of `public_executable`, `role` and `helper`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper: Option<String>,
     pub target: String,
     pub digest: String,
     pub source_revision: String,
@@ -319,7 +324,7 @@ pub struct Artifact {
     /// digest and admits a purpose only when the artifact with that digest
     /// lists it. Empty, the default, admits the artifact for none. Each
     /// purpose appears once, and only an executable (one with a
-    /// `public_executable` or a `role`) may list any.
+    /// `public_executable`, a `role` or a `helper`) may list any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signer_purposes: Vec<SigningPurpose>,
 }
@@ -449,14 +454,31 @@ impl Document for ReleaseSet {
             self.artifacts.iter().map(|a| a.id.as_str()),
         )?;
         for artifact in &self.artifacts {
-            if artifact.signer_purposes.is_empty() {
-                continue;
-            }
-            if artifact.public_executable.is_none() && artifact.role.is_none() {
+            let kinds = [
+                artifact.public_executable.is_some(),
+                artifact.role.is_some(),
+                artifact.helper.is_some(),
+            ]
+            .into_iter()
+            .filter(|named| *named)
+            .count();
+            if kinds > 1 {
                 return Err(invalid(
                     Self::NAME,
                     format!(
-                        "artifact {} lists signer purposes but is no executable (neither public_executable nor role)",
+                        "artifact {} names more than one of public_executable, role and helper",
+                        artifact.id
+                    ),
+                ));
+            }
+            if artifact.signer_purposes.is_empty() {
+                continue;
+            }
+            if kinds == 0 {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "artifact {} lists signer purposes but is no executable (no public_executable, role or helper)",
                         artifact.id
                     ),
                 ));
