@@ -130,11 +130,84 @@
           "additionalProperties": false,
           "properties": {
             "body": {
-              "enum": [
-                "accept",
-                "reject"
-              ],
-              "type": "string"
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "body": {
+                      "additionalProperties": false,
+                      "properties": {},
+                      "required": [],
+                      "type": "object"
+                    },
+                    "kind": {
+                      "const": "accept"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "body"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "body": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "reason": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "category": {
+                              "enum": [
+                                "needs_revision",
+                                "incorrect",
+                                "wrong_target",
+                                "insufficient_evidence",
+                                "not_needed",
+                                "other"
+                              ],
+                              "type": "string"
+                            },
+                            "text": {
+                              "oneOf": [
+                                {
+                                  "maxLength": 4096,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "text",
+                                  "x-lanes-max-bytes": 4096
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "category",
+                            "text"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    "kind": {
+                      "const": "reject"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "body"
+                  ],
+                  "type": "object"
+                }
+              ]
             },
             "kind": {
               "const": "result"

@@ -42,7 +42,9 @@
       "must_show": [
         "not checked",
         "blocked: no worker",
-        "decided: reject"
+        "decided: rejected",
+        "reason: insufficient evidence",
+        "cost pending"
       ],
       "risk_flags": [],
       "status": "completed",
@@ -62,7 +64,6 @@
       ],
       "must_show": [
         "inconclusive",
-        "timed out",
         "cost unknown"
       ],
       "risk_flags": [],

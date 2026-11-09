@@ -491,6 +491,25 @@
                           "type": "object"
                         },
                         "kind": {
+                          "const": "pending"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "body"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "body": {
+                          "additionalProperties": false,
+                          "properties": {},
+                          "required": [],
+                          "type": "object"
+                        },
+                        "kind": {
                           "const": "unknown"
                         }
                       },
@@ -632,7 +651,23 @@
                 "verdict": {
                   "additionalProperties": false,
                   "properties": {
-                    "reason": {
+                    "outcome": {
+                      "oneOf": [
+                        {
+                          "enum": [
+                            "pass",
+                            "fail",
+                            "inconclusive",
+                            "error"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "unverified_reason": {
                       "oneOf": [
                         {
                           "maxLength": 4096,
@@ -645,16 +680,6 @@
                           "type": "null"
                         }
                       ]
-                    },
-                    "state": {
-                      "enum": [
-                        "pass",
-                        "fail",
-                        "inconclusive",
-                        "error",
-                        "not_checked"
-                      ],
-                      "type": "string"
                     },
                     "verdict_ref": {
                       "oneOf": [
@@ -672,8 +697,8 @@
                     }
                   },
                   "required": [
-                    "state",
-                    "reason",
+                    "outcome",
+                    "unverified_reason",
                     "verdict_ref"
                   ],
                   "type": "object"

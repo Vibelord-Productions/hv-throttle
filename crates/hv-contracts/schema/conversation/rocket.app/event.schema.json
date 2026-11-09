@@ -2990,11 +2990,84 @@
                                 "decision": {
                                   "oneOf": [
                                     {
-                                      "enum": [
-                                        "accept",
-                                        "reject"
-                                      ],
-                                      "type": "string"
+                                      "oneOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {},
+                                              "required": [],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "accept"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "reason": {
+                                                  "additionalProperties": false,
+                                                  "properties": {
+                                                    "category": {
+                                                      "enum": [
+                                                        "needs_revision",
+                                                        "incorrect",
+                                                        "wrong_target",
+                                                        "insufficient_evidence",
+                                                        "not_needed",
+                                                        "other"
+                                                      ],
+                                                      "type": "string"
+                                                    },
+                                                    "text": {
+                                                      "oneOf": [
+                                                        {
+                                                          "maxLength": 4096,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "text",
+                                                          "x-lanes-max-bytes": 4096
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "category",
+                                                    "text"
+                                                  ],
+                                                  "type": "object"
+                                                }
+                                              },
+                                              "required": [
+                                                "reason"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "reject"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        }
+                                      ]
                                     },
                                     {
                                       "type": "null"
@@ -3077,6 +3150,25 @@
                                             },
                                             "kind": {
                                               "const": "known"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {},
+                                              "required": [],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "pending"
                                             }
                                           },
                                           "required": [
@@ -3236,7 +3328,23 @@
                                     "verdict": {
                                       "additionalProperties": false,
                                       "properties": {
-                                        "reason": {
+                                        "outcome": {
+                                          "oneOf": [
+                                            {
+                                              "enum": [
+                                                "pass",
+                                                "fail",
+                                                "inconclusive",
+                                                "error"
+                                              ],
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "unverified_reason": {
                                           "oneOf": [
                                             {
                                               "maxLength": 4096,
@@ -3249,16 +3357,6 @@
                                               "type": "null"
                                             }
                                           ]
-                                        },
-                                        "state": {
-                                          "enum": [
-                                            "pass",
-                                            "fail",
-                                            "inconclusive",
-                                            "error",
-                                            "not_checked"
-                                          ],
-                                          "type": "string"
                                         },
                                         "verdict_ref": {
                                           "oneOf": [
@@ -3276,8 +3374,8 @@
                                         }
                                       },
                                       "required": [
-                                        "state",
-                                        "reason",
+                                        "outcome",
+                                        "unverified_reason",
                                         "verdict_ref"
                                       ],
                                       "type": "object"
@@ -6297,11 +6395,84 @@
                                 "decision": {
                                   "oneOf": [
                                     {
-                                      "enum": [
-                                        "accept",
-                                        "reject"
-                                      ],
-                                      "type": "string"
+                                      "oneOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {},
+                                              "required": [],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "accept"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "reason": {
+                                                  "additionalProperties": false,
+                                                  "properties": {
+                                                    "category": {
+                                                      "enum": [
+                                                        "needs_revision",
+                                                        "incorrect",
+                                                        "wrong_target",
+                                                        "insufficient_evidence",
+                                                        "not_needed",
+                                                        "other"
+                                                      ],
+                                                      "type": "string"
+                                                    },
+                                                    "text": {
+                                                      "oneOf": [
+                                                        {
+                                                          "maxLength": 4096,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "text",
+                                                          "x-lanes-max-bytes": 4096
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "category",
+                                                    "text"
+                                                  ],
+                                                  "type": "object"
+                                                }
+                                              },
+                                              "required": [
+                                                "reason"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "reject"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        }
+                                      ]
                                     },
                                     {
                                       "type": "null"
@@ -6384,6 +6555,25 @@
                                             },
                                             "kind": {
                                               "const": "known"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {},
+                                              "required": [],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "pending"
                                             }
                                           },
                                           "required": [
@@ -6543,7 +6733,23 @@
                                     "verdict": {
                                       "additionalProperties": false,
                                       "properties": {
-                                        "reason": {
+                                        "outcome": {
+                                          "oneOf": [
+                                            {
+                                              "enum": [
+                                                "pass",
+                                                "fail",
+                                                "inconclusive",
+                                                "error"
+                                              ],
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "unverified_reason": {
                                           "oneOf": [
                                             {
                                               "maxLength": 4096,
@@ -6556,16 +6762,6 @@
                                               "type": "null"
                                             }
                                           ]
-                                        },
-                                        "state": {
-                                          "enum": [
-                                            "pass",
-                                            "fail",
-                                            "inconclusive",
-                                            "error",
-                                            "not_checked"
-                                          ],
-                                          "type": "string"
                                         },
                                         "verdict_ref": {
                                           "oneOf": [
@@ -6583,8 +6779,8 @@
                                         }
                                       },
                                       "required": [
-                                        "state",
-                                        "reason",
+                                        "outcome",
+                                        "unverified_reason",
                                         "verdict_ref"
                                       ],
                                       "type": "object"
@@ -9562,11 +9758,84 @@
                                 "decision": {
                                   "oneOf": [
                                     {
-                                      "enum": [
-                                        "accept",
-                                        "reject"
-                                      ],
-                                      "type": "string"
+                                      "oneOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {},
+                                              "required": [],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "accept"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "reason": {
+                                                  "additionalProperties": false,
+                                                  "properties": {
+                                                    "category": {
+                                                      "enum": [
+                                                        "needs_revision",
+                                                        "incorrect",
+                                                        "wrong_target",
+                                                        "insufficient_evidence",
+                                                        "not_needed",
+                                                        "other"
+                                                      ],
+                                                      "type": "string"
+                                                    },
+                                                    "text": {
+                                                      "oneOf": [
+                                                        {
+                                                          "maxLength": 4096,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "text",
+                                                          "x-lanes-max-bytes": 4096
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "category",
+                                                    "text"
+                                                  ],
+                                                  "type": "object"
+                                                }
+                                              },
+                                              "required": [
+                                                "reason"
+                                              ],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "reject"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        }
+                                      ]
                                     },
                                     {
                                       "type": "null"
@@ -9649,6 +9918,25 @@
                                             },
                                             "kind": {
                                               "const": "known"
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "body"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "body": {
+                                              "additionalProperties": false,
+                                              "properties": {},
+                                              "required": [],
+                                              "type": "object"
+                                            },
+                                            "kind": {
+                                              "const": "pending"
                                             }
                                           },
                                           "required": [
@@ -9808,7 +10096,23 @@
                                     "verdict": {
                                       "additionalProperties": false,
                                       "properties": {
-                                        "reason": {
+                                        "outcome": {
+                                          "oneOf": [
+                                            {
+                                              "enum": [
+                                                "pass",
+                                                "fail",
+                                                "inconclusive",
+                                                "error"
+                                              ],
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "unverified_reason": {
                                           "oneOf": [
                                             {
                                               "maxLength": 4096,
@@ -9821,16 +10125,6 @@
                                               "type": "null"
                                             }
                                           ]
-                                        },
-                                        "state": {
-                                          "enum": [
-                                            "pass",
-                                            "fail",
-                                            "inconclusive",
-                                            "error",
-                                            "not_checked"
-                                          ],
-                                          "type": "string"
                                         },
                                         "verdict_ref": {
                                           "oneOf": [
@@ -9848,8 +10142,8 @@
                                         }
                                       },
                                       "required": [
-                                        "state",
-                                        "reason",
+                                        "outcome",
+                                        "unverified_reason",
                                         "verdict_ref"
                                       ],
                                       "type": "object"
@@ -10739,6 +11033,25 @@
                                           "type": "object"
                                         },
                                         "kind": {
+                                          "const": "pending"
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "body"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "body": {
+                                          "additionalProperties": false,
+                                          "properties": {},
+                                          "required": [],
+                                          "type": "object"
+                                        },
+                                        "kind": {
                                           "const": "unknown"
                                         }
                                       },
@@ -10880,7 +11193,23 @@
                                 "verdict": {
                                   "additionalProperties": false,
                                   "properties": {
-                                    "reason": {
+                                    "outcome": {
+                                      "oneOf": [
+                                        {
+                                          "enum": [
+                                            "pass",
+                                            "fail",
+                                            "inconclusive",
+                                            "error"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "unverified_reason": {
                                       "oneOf": [
                                         {
                                           "maxLength": 4096,
@@ -10893,16 +11222,6 @@
                                           "type": "null"
                                         }
                                       ]
-                                    },
-                                    "state": {
-                                      "enum": [
-                                        "pass",
-                                        "fail",
-                                        "inconclusive",
-                                        "error",
-                                        "not_checked"
-                                      ],
-                                      "type": "string"
                                     },
                                     "verdict_ref": {
                                       "oneOf": [
@@ -10920,8 +11239,8 @@
                                     }
                                   },
                                   "required": [
-                                    "state",
-                                    "reason",
+                                    "outcome",
+                                    "unverified_reason",
                                     "verdict_ref"
                                   ],
                                   "type": "object"
