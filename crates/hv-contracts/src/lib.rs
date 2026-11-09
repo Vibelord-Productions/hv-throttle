@@ -30,7 +30,10 @@
 //!   device, machine or lane agent acting inside one organization, as the
 //!   service's `identity` module records it, the [`identity::GrantSubject`]
 //!   a grant is for: a principal, a team or a workspace (hypervibe-service),
-//!   and the [`identity::TeamRef`] a record names for its team scope;
+//!   the [`identity::TeamRef`] a record names for its team scope,
+//!   the person's [`identity::MembershipRole`], and the session-introspection
+//!   documents `hypervibe.session-introspection/1` in
+//!   [`identity::introspection`] (S2, BEY-7637);
 //! * [`model`], model references, engine kinds, request classes and the other
 //!   contract enums the ports and protocols name;
 //! * [`eval`], the evaluation contracts for one candidate: the
