@@ -4,21 +4,19 @@
 //!
 //! The registry words are read from `tests/fixtures/settings-registry.contract.json`,
 //! a checked-in copy of the contract values at bw-tools `3f5742997d`, so a
-//! registry change is a deliberate fixture change. Each check is a function
-//! that a sabotage case feeds a planted registry.
+//! registry change is a deliberate fixture change. They are read through
+//! `tests/contract_values`, which applies the amendments overlay. Each check
+//! is a function that a sabotage case feeds a planted registry.
 #![cfg(feature = "conv-rocket-app")]
 
-use std::fs;
-use std::path::Path;
+mod contract_values;
 
 use hv_contracts::conversation::rocket_app::*;
 use serde_json::Value;
 
+/// The registry copy with the amendments overlay applied.
 fn registry() -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/settings-registry.contract.json");
-    let text = fs::read_to_string(&path).expect("read the registry fixture");
-    serde_json::from_str(&text).expect("the registry fixture is JSON")
+    contract_values::registry()
 }
 
 /// The string list at `field` of the contract value `key`.

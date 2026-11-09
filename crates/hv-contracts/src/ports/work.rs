@@ -425,6 +425,17 @@ impl ApprovalRef {
 #[serde(transparent)]
 pub struct AttemptId(pub String);
 
+/// A run attempt, as Work names it: one numbered try of a commission's run,
+/// the grain a rework or retry renumbers. It lists the run's model-call
+/// operation ids (reported through `WorkPort::record_inference`), the tool
+/// attempts it made (each an [`AttemptId`]) and its jobs. It is a different
+/// grain from [`AttemptId`], which names one tool call's attempt (E1), so it
+/// has its own type (coordinator ruling, 9 November 2026). The run receipt
+/// (`run_receipt::join::AttemptRecord`) is keyed by it. Opaque to the engine.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RunAttemptId(pub String);
+
 /// A control the engine may send to a submitted attempt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
