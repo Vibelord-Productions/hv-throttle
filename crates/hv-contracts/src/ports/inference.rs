@@ -2110,11 +2110,11 @@ pub struct CatalogModel {
     pub controls: ModelControls,
 }
 
-/// The revision of the [`CatalogDocument`]: its T2 capability epoch. A
+/// The revision of the [`CatalogDocument`]: an opaque content revision of
+/// the catalogue snapshot: equal snapshots have equal revisions. Compare
+/// revisions only for equality, never for order. 0 means no snapshot. A
 /// request names the revision its controls were validated against.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct CatalogRevision(pub u64);
 

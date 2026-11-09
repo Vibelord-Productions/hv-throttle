@@ -906,12 +906,13 @@ fn row_controls(row: &CatalogModel) -> Option<port::ModelControls> {
 
 /// The inference catalogue revision of `snapshot` (BEY-7522 decision 3): the
 /// leading 52 bits of its SHA-256 `revision`, an integer JavaScript keeps
-/// exactly. Equal snapshots have equal revisions, and a change to anything
-/// the revision digests (a row, a row's controls, the capability table's
-/// version) changes it, but for a 2^-52 collision. `0` is the port's default
-/// revision, the one a reader that never read the catalogue holds, so it is
-/// never served: a digest whose leading 52 bits are zero is served as `1`.
-/// `None` when `revision` is not a sealed one.
+/// exactly. It is an opaque content revision, compared only for equality,
+/// never for order: equal snapshots have equal revisions, and a change to
+/// anything the revision digests (a row, a row's controls, the capability
+/// table's version) changes it, but for a 2^-52 collision. `0` means no
+/// snapshot (the port's default, the revision of a reader that never read
+/// the catalogue), so it is never served: a digest whose leading 52 bits are
+/// zero is served as `1`. `None` when `revision` is not a sealed one.
 pub fn catalog_revision(snapshot: &ModelCatalogSnapshot) -> Option<port::CatalogRevision> {
     let revision = snapshot.revision.as_str();
     if revision.len() != 64
@@ -941,9 +942,12 @@ pub fn catalog_revision(snapshot: &ModelCatalogSnapshot) -> Option<port::Catalog
 /// marked `family_max`), `context_window` is its catalogue context limit,
 /// `output_reserve` is unknown (`None`: the daemon publishes no reserve),
 /// `aliases` is empty (the daemon publishes no request alias here), and
-/// `admitted` is `true`: the daemon has no per-client-class model refusal
-/// (T9), so a served model is admitted and the native route stays the
-/// authority on the request itself.
+/// `admitted` is [`dispatch_admits_client`], the same answer dispatch gives.
+///
+/// Only a model the daemon can dispatch is listed. A row that is not
+/// `enabled` (no credential-backed listener for its pool, disabled by the
+/// operator, or excluded) stays out of the document: it is never listed, as
+/// admitted or otherwise.
 pub fn catalog_document(snapshot: &ModelCatalogSnapshot) -> Result<port::CatalogDocument> {
     let Some(revision) = catalog_revision(snapshot) else {
         bail!("the model catalog snapshot is not sealed");
@@ -974,7 +978,7 @@ pub fn catalog_document(snapshot: &ModelCatalogSnapshot) -> Result<port::Catalog
                 efforts: hv_contracts::ident::BoundedVec::new(efforts).ok()?,
                 context_window: Some(row.limits.context),
                 output_reserve: None,
-                admitted: true,
+                admitted: dispatch_admits_client(row),
                 controls,
             })
         })
@@ -1001,11 +1005,24 @@ pub fn catalog_document(snapshot: &ModelCatalogSnapshot) -> Result<port::Catalog
     })
 }
 
+/// T9's answer for the engine's client class on `row`: `false` exactly when
+/// the native route would refuse the model with `client_not_admitted`. The
+/// daemon has no per-client-class model refusal: no dispatch site emits
+/// `client_not_admitted` (the test
+/// `catalog_document_admitted_matches_what_dispatch_refuses` holds the two
+/// equal by reading the dispatch sources), so every listed model is
+/// admitted. When T9 lands, this answers from the decision dispatch uses, and
+/// the document's `admitted` carries it with no schema change.
+const fn dispatch_admits_client(_row: &CatalogModel) -> bool {
+    true
+}
+
 /// Whether a request's catalogue revision is `snapshot`'s (BEY-7522 decision
 /// 3). The engine validated the request's controls against the catalogue
 /// document it read, so a revision other than the current one, stale or never
 /// served, is refused with `control_unsupported_by_model`, and the engine
-/// reads the catalogue and validates again. `snapshot` is the complete
+/// reads the catalogue and validates again. Revisions are compared for
+/// equality only: a mismatch means "validate again", never older or newer. `snapshot` is the complete
 /// projection the document was served from. The native route applies it
 /// (PR 3) through [`request_controls_revision_matches`].
 pub fn controls_revision_matches(
@@ -1937,5 +1954,97 @@ mod tests {
             request_controls_revision_matches(&set, catalog_revision(&next).unwrap(), &next),
             Ok(())
         );
+    }
+
+    /// Whether `source` emits the `client_not_admitted` refusal, by its wire
+    /// code or the port's `InferenceError` variant. The needles are built at
+    /// run time so this file does not match itself.
+    fn emits_client_not_admitted(source: &str) -> bool {
+        let code = ["client", "not", "admitted"].join("_");
+        let variant = ["Not", "Admitted"].concat();
+        source.contains(&format!("\"{code}\"")) || source.contains(&variant)
+    }
+
+    fn rust_sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_sources(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn catalog_document_admitted_matches_what_dispatch_refuses() {
+        // Sabotage twin: the detector finds a planted emission in either
+        // spelling and nothing else.
+        let code = ["client", "not", "admitted"].join("_");
+        let variant = ["Not", "Admitted"].concat();
+        assert!(emits_client_not_admitted(&format!(
+            "json!({{\"code\": \"{code}\"}})"
+        )));
+        assert!(emits_client_not_admitted(&format!(
+            "InferenceError::{variant} {{ reason }}"
+        )));
+        assert!(!emits_client_not_admitted(
+            "InferenceRefusal::ControlUnsupportedByModel"
+        ));
+        // The dispatch sources: the daemon and the inference domain.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut sources = Vec::new();
+        rust_sources(&root.join("src"), &mut sources);
+        rust_sources(&root.join("../hv-inference/src"), &mut sources);
+        assert!(sources.len() > 100, "the dispatch sources were read");
+        let refused: Vec<_> = sources
+            .iter()
+            .filter(|path| emits_client_not_admitted(&std::fs::read_to_string(path).unwrap()))
+            .collect();
+        let dispatch_refuses = !refused.is_empty();
+        assert!(!dispatch_refuses, "dispatch now refuses: {refused:?}");
+        // Every listed model's `admitted` is what dispatch answers.
+        let document = catalog_document(&snapshot(&claude_config()).unwrap()).unwrap();
+        assert!(!document.models.as_slice().is_empty());
+        for entry in document.models.as_slice() {
+            assert_eq!(entry.admitted, !dispatch_refuses, "{}", entry.model.model);
+        }
+    }
+
+    #[test]
+    fn catalog_document_lists_only_models_the_daemon_can_dispatch() {
+        let listed = |config: &Config| -> Vec<String> {
+            catalog_document(&snapshot(config).unwrap())
+                .unwrap()
+                .models
+                .as_slice()
+                .iter()
+                .map(|entry| entry.model.model.as_str().to_owned())
+                .collect()
+        };
+        let dispatchable = claude_config();
+        assert_eq!(listed(&dispatchable), ["claude-haiku-4-5", "claude-opus-5"]);
+        // No credential: the rows stay in the snapshot, with their controls,
+        // as rows the daemon cannot dispatch, and the document lists none.
+        let mut no_credential = claude_config();
+        no_credential.accounts[0].credential = None;
+        let projected = snapshot(&no_credential).unwrap();
+        let opus = row(&projected, "claude-opus-5");
+        assert!(!opus.enabled && opus.controls.is_some());
+        assert!(listed(&no_credential).is_empty());
+        // No account for the pool at all: no route.
+        let mut no_route = claude_config();
+        no_route.accounts.clear();
+        assert!(listed(&no_route).is_empty());
+        // An operator exclusion and an operator-disabled declaration.
+        let mut excluded = claude_config();
+        excluded.pools.model_catalog.exclude = vec![ModelExclusion {
+            pool: "claude".into(),
+            request_model: "claude-opus-5".into(),
+        }];
+        assert_eq!(listed(&excluded), ["claude-haiku-4-5"]);
+        let mut disabled = claude_config();
+        disabled.pools.model_catalog.models[1].enabled = false;
+        assert_eq!(listed(&disabled), ["claude-opus-5"]);
     }
 }
