@@ -1564,7 +1564,9 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let registry = hv_contracts::settings::Registry::from_json(&text)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        assert_eq!(registry.len(), 6);
+        // The six keys below and the three team keys, `inference.team.*`, that
+        // hv-control's team layer stores and its tests pin (HVS-FR-16).
+        assert_eq!(registry.len(), 9);
         let defaults = crate::config::InferenceConfig::default();
         let descriptor = |key: &str| {
             registry
