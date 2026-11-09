@@ -309,10 +309,10 @@ impl SseDecoder {
                     let summary = summarize(&name, &arguments);
                     let event = (|| {
                         Ok::<_, BoundError>(InferenceEvent::ToolCall {
-                            call_id: Id::new(id)?,
-                            tool: Name::new(name)?,
+                            call_id: Id::new(&id)?,
+                            tool: Name::new(&name)?,
                             arguments: ToolCallArguments::new(arguments)?,
-                            summary: Label::new(summary)?,
+                            summary: Label::new(&summary)?,
                         })
                     })();
                     match event {
