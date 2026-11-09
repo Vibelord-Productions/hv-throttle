@@ -40,15 +40,20 @@
 //! `hv-agent` can share one executor behind an `Arc`.
 
 use super::work::{AttemptControl, AttemptId, AttemptSpec, AttemptStatus};
+use crate::tools::effect::IsolationMechanism;
 
 /// The executor's answer to a successful hand-off.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Taken {
     /// The isolation the executor runs this attempt under, which Work
-    /// records in the attempt's receipt: `none` on v1 "Just me", a container
-    /// when policy asks for one, the node's containment on a team node. Only
-    /// the executor knows it, and it can differ per attempt.
-    pub isolation: String,
+    /// records in the attempt's receipt (`AttemptReceipt::isolation`). Only
+    /// the executor knows it, and it can differ per attempt. It is the
+    /// typed word the declared context and the receipt use, so the
+    /// executor, Work and the engine's resolver spell it one way: `none` on
+    /// v1 "Just me"; a container when policy asks for one and the node's
+    /// containment on a team node join [`IsolationMechanism`] as new words
+    /// when they land.
+    pub isolation: IsolationMechanism,
 }
 
 /// Why a hand-off did not end with the executor holding the attempt.

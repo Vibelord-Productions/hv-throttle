@@ -11,6 +11,7 @@ use hv_contracts::ports::work::{
     AttemptControl, AttemptId, AttemptSpec, AttemptStatus, DispatchError, ExecutionError,
     ExecutionPort, Observation, Taken, WorkScope,
 };
+use hv_contracts::tools::effect::IsolationMechanism;
 
 /// One ledger record: the spec it was dispatched with and whether it settled.
 #[derive(Clone)]
@@ -32,7 +33,7 @@ impl ExecutionPort for Toy {
         if let Some(record) = ledger.get(attempt) {
             return if record.spec == *spec {
                 Ok(Taken {
-                    isolation: "none".into(),
+                    isolation: IsolationMechanism::None,
                 })
             } else {
                 Err(DispatchError::Conflicting)
@@ -48,7 +49,7 @@ impl ExecutionPort for Toy {
         );
         *self.runs.lock().expect("runs") += 1;
         Ok(Taken {
-            isolation: "none".into(),
+            isolation: IsolationMechanism::None,
         })
     }
 
@@ -112,11 +113,11 @@ fn dispatch_is_idempotent_by_attempt_id_and_refuses_another_spec() {
     let executor = Toy::default();
     let attempt = AttemptId("a-1".into());
     let taken = executor.dispatch(&attempt, &spec("ls")).expect("taken");
-    assert_eq!(taken.isolation, "none");
+    assert_eq!(taken.isolation, IsolationMechanism::None);
     assert_eq!(
         executor.dispatch(&attempt, &spec("ls")),
         Ok(Taken {
-            isolation: "none".into()
+            isolation: IsolationMechanism::None
         }),
         "a repeat answers Ok again"
     );
