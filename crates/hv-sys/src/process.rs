@@ -95,16 +95,6 @@ pub fn kill_process_group(pgid: u32) -> std::io::Result<()> {
     }
 }
 
-/// This process's effective user id (`geteuid(2)`), the uid the kernel
-/// checks for its file access and reports to the peer of a Unix socket it
-/// connects (`SO_PEERCRED`). A composition root names the local OS user's
-/// principal from it; this function names nothing itself.
-#[cfg(unix)]
-pub fn effective_uid() -> u32 {
-    // SAFETY: geteuid takes no arguments, touches no memory and cannot fail.
-    unsafe { libc::geteuid() }
-}
-
 /// The reviewed pre-exec primitives of a child command, implemented for
 /// [`std::process::Command`].
 ///
@@ -211,19 +201,6 @@ impl ChildCommandExt for std::process::Command {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The effective uid is the one the kernel stamps on a file this
-    /// process creates.
-    #[cfg(unix)]
-    #[test]
-    fn effective_uid_owns_the_files_this_process_creates() {
-        use std::os::unix::fs::MetadataExt as _;
-        let path = std::env::temp_dir().join(format!("hv-sys-euid-{}", std::process::id()));
-        std::fs::write(&path, b"").expect("a scratch file");
-        let owner = std::fs::metadata(&path).expect("its metadata").uid();
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(effective_uid(), owner);
-    }
 
     /// FC-C3: a helper spawned with `die_with_parent` gets SIGKILL from the
     /// kernel when the thread that spawned it ends. Without the policy the
