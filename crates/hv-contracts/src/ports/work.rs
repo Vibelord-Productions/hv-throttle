@@ -770,10 +770,14 @@ impl CandidateVerdict {
     }
 
     /// Whether the receiver may accept the candidate: its verdict is a
-    /// `pass`. A rejection is open whatever the verdict. The Result card
-    /// enables Accept on this alone.
+    /// `pass` on this candidate. A verdict bound to another candidate,
+    /// which breaks the field rules, admits nothing, so a record that
+    /// drifted cannot open an acceptance. A rejection is open whatever the
+    /// verdict. The Result card enables Accept on this alone.
     pub fn admits_acceptance(&self) -> bool {
-        self.outcome() == Some(Outcome::Pass)
+        self.verdict.as_ref().is_some_and(|verdict| {
+            verdict.candidate == self.candidate && verdict.outcome == Outcome::Pass
+        })
     }
 
     /// Check the field rules (the type's documentation).
@@ -820,7 +824,9 @@ impl CandidateVerdict {
 ///    disposition.
 /// 4. `already_decided`: another disposition already stands.
 /// 5. `not_verified`: an `Accepted` without a `pass` on the current
-///    candidate. A rejection is allowed whatever the verdict.
+///    candidate ([`CandidateVerdict::admits_acceptance`]): a `pass` bound to
+///    another candidate, as a record that breaks the field rules would
+///    hold, is not one. A rejection is allowed whatever the verdict.
 pub fn admit_disposition(
     current: Option<&CandidateVerdict>,
     receiver: &PrincipalRef,
