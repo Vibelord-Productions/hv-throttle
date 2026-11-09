@@ -106,6 +106,11 @@ fn tool_input(arguments: &str) -> Result<Value, RenderError> {
 /// `required`, `additionalProperties`, enums). A schema text that does not
 /// parse, or parses to anything but a JSON object, refuses the request
 /// before dispatch: it is never replaced with a permissive schema.
+///
+/// The same rule, with mirrored tests, as hv-agent's Messages hedge
+/// (`apps/hv-agent/src/inference/throttle/fallback.rs`, `tool_schema`); each
+/// reader holds its own copy because hv-contracts builds no
+/// `serde_json::Value` in production (decision D-T1).
 fn tool_schema(tool: &ToolSpec) -> Result<Value, RenderError> {
     let Some(text) = tool.input_schema.as_deref() else {
         // The tool's descriptor names no schema; the route takes any object
