@@ -23,9 +23,14 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::Value;
 
-/// A file under the crate root, as JSON.
+/// A file under `hv-contracts`' root, as JSON. The root is reached from the
+/// including crate's manifest directory through `../hv-contracts`, so a
+/// sibling crate under `crates/` (such as `hv-engine`, through `#[path]`)
+/// reads the same copies and the same overlay.
 fn json(relative: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../hv-contracts")
+        .join(relative);
     let text = fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
     serde_json::from_str(&text).unwrap_or_else(|error| panic!("{relative} is JSON: {error}"))
