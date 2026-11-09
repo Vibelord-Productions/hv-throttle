@@ -49,7 +49,10 @@
 //!   section 4): work, inference and the model catalog, policy,
 //!   capabilities, the generic inbox, session identity, the context store,
 //!   settings reads, instruction documents, the checkout owner and the
-//!   control store;
+//!   control store; the inference port carries message parts with inline
+//!   attachments, opaque reasoning by reference, request controls with their
+//!   receipt and typed inference refusals, and its one catalogue read port
+//!   serves the catalogue document;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).

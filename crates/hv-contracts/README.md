@@ -23,7 +23,20 @@ cross them: work, inference and the Throttle-facing request and receipt
 types, the model catalog, policy, capabilities and tool descriptors, the
 generic inbox, session identity, the context store, settings reads and
 instruction documents. No port carries provider windows, paid overflow or
-other subscription economics. `contribution` holds the tier table and the
+other subscription economics.
+
+The inference port's documents are the ones the Throttle adapter and the
+engine exchange. A message of one text part is spelled `{role, text,
+provenance}` and only that way, so every message has one encoding, and a
+message's parts sum to at most 32 MiB encoded; reasoning crosses by
+reference and stays in Throttle's custody; an attachment crosses inline as
+canonical base64 checked against its digest. `CatalogReadPort` is the one
+catalogue read path: one method returns the catalogue document with each
+model's controls. `tests/ports_inference.rs` round-trips the fixtures under
+`tests/fixtures/ports/inference/`, decodes the refused ones under
+`refused/`, pins every new wire enum's spellings and encodes the largest
+legal message, request, receipt, start error and catalogue document against
+their bounds. The fixtures are hand-written, not generated. `contribution` holds the tier table and the
 contribution types only; manifests, signing, hosts and activation belong to
 other owners. `docs/architecture/rocket-interfaces.md` indexes every Rocket!
 interface, its owner and its state.
