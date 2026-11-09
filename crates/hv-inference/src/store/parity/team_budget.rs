@@ -1,7 +1,7 @@
 //! The team daily budget through both adapters (team wave PR 6, BEY-7684).
 //!
 //! Each half migrates a fresh store and records a [`LedgerBehaviour`]: the
-//! verdict on every CHECK fixture row of 0006 and 0007, then every step of
+//! verdict on every CHECK fixture row of 0006, then every step of
 //! one ledger scenario (a missing revision refused fail-closed; a revision
 //! proposed and applied; admissions held and refused at the cap before any
 //! debit; settlements that write the usage fact and move burn in one
@@ -75,7 +75,8 @@ fn proposal(
     .expect("a valid revision")
 }
 
-/// The CHECK fixture of 0006: each refused row breaks exactly one constraint.
+/// The policy application CHECK fixture of 0006: each refused row breaks
+/// exactly one constraint.
 fn policy_cases() -> Vec<(String, PolicyApplication, Verdict)> {
     let base = proposal(FIXTURE_ORG, 10, Some(1_000), at(0, 0));
     let with = |revision: i64, edit: &dyn Fn(&mut PolicyApplication)| -> PolicyApplication {
@@ -218,7 +219,7 @@ fn policy_cases() -> Vec<(String, PolicyApplication, Verdict)> {
     ]
 }
 
-/// The CHECK fixture of 0007: each refused row breaks exactly one
+/// The burn row CHECK fixture of 0006: each refused row breaks exactly one
 /// constraint. The domain key refuses a second row for one domain, and the
 /// pool CHECK a subscription cap row: the store's half of the
 /// no-second-authority rule.

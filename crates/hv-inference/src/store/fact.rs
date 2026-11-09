@@ -106,7 +106,7 @@ pub struct FactRow {
     pub capacity_class: Option<String>,
     pub client_class: Option<String>,
     pub service_tier: Option<String>,
-    // This store's 0005 (team wave PR 6): the cost basis
+    // This store's 0006 (team wave PR 6): the cost basis
     // (`overflow_list_price` | `subscription`; NULL when unknown), the turn
     // key (display and grouping only), the commission, and the R5 join keys
     // (`request_id`, Throttle's; `operation_id`, the engine's).

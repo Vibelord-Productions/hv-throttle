@@ -1,6 +1,6 @@
 //! The team daily budget on the owner SQLite store (team wave PR 6,
 //! BEY-7684): the policy application record (0006) and the team budget
-//! authority (0007). Every write is one IMMEDIATE transaction, so the single
+//! authority (0006). Every write is one IMMEDIATE transaction, so the single
 //! writer serializes admissions and settlements of a domain.
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};

@@ -22,7 +22,7 @@
 //! [`team_budget`] is the team daily budget's vocabulary and decisions (team
 //! wave PR 6): the overflow pool's cap per organization and UTC day, applied
 //! from the team settings revision, refused as the port's `Capacity` with
-//! cause `budget` and scope `team`. Its rows are the store's 0006 and 0007.
+//! cause `budget` and scope `team`. Its rows are the store's 0006.
 //!
 //! Three modules here read `hv-contracts`: [`catalog::controls`],
 //! [`store::registration`] (the owner migration contract's ids, step ids and

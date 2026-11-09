@@ -1,6 +1,6 @@
 //! The team daily budget on the PostgreSQL adapter (team wave PR 6,
 //! BEY-7684): the policy application record (0006) and the team budget
-//! authority (0007), the team server's store. Every statement runs in a
+//! authority (0006), the team server's store. Every statement runs in a
 //! transaction scoped to the organization (`app.current_org`, which the
 //! tables' row-level security reads), and an admission takes the domain's
 //! row `FOR UPDATE`, so concurrent admissions of one domain serialize.

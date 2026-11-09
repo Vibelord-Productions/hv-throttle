@@ -212,14 +212,14 @@ pub const USAGE_FACT_COLUMNS: &[ColumnSpec] = &[
     col("service_tier", Text, true, 2),
     // This store's 0004: the per-organization watermark (team wave spec §4).
     col("fact_seq", Int64, false, 4),
-    // This store's 0005 (team wave PR 6): the cost basis, the turn key
+    // This store's 0006 (team wave PR 6): the cost basis, the turn key
     // (display only), the commission and the R5 join keys.
-    col("basis", Text, true, 5),
-    col("turn_key", Text, true, 5),
-    col("commission", Text, true, 5),
-    col("request_id", Uuid, true, 5),
-    col("operation_id", Uuid, true, 5),
-    col("settlement_coverage", Text, true, 5),
+    col("basis", Text, true, 6),
+    col("turn_key", Text, true, 6),
+    col("commission", Text, true, 6),
+    col("request_id", Uuid, true, 6),
+    col("operation_id", Uuid, true, 6),
+    col("settlement_coverage", Text, true, 6),
 ];
 
 const FACT_SEQ_CURSOR_COLUMNS: &[ColumnSpec] = &[
@@ -281,24 +281,24 @@ const POLICY_APPLICATION_COLUMNS: &[ColumnSpec] = &[
     col("budget_valuation_basis", Text, true, 6),
 ];
 
-// This store's 0007 (team wave PR 6): the team daily budget authority
+// This store's 0006 (team wave PR 6): the team daily budget authority
 // (DM-HVI-TEAM-BURN), one row per money domain.
 const TEAM_BUDGET_BURN_COLUMNS: &[ColumnSpec] = &[
-    col("organization_id", Uuid, false, 7),
-    col("pool", Text, false, 7),
-    col("kind", Text, false, 7),
-    col("utc_day", Date, false, 7),
-    col("amount_micros", Int64, false, 7),
-    col("burn_micros", Int64, false, 7),
-    col("held_micros", Int64, false, 7),
-    col("settings_revision", Int64, false, 7),
-    col("updated_at", Timestamp, false, 7),
-    col("valuation_basis", Text, false, 7),
-    col("burn_known_micros", Int64, false, 7),
-    col("burn_unknown_micros", Int64, false, 7),
-    col("settled_calls", Int64, false, 7),
-    col("unknown_calls", Int64, false, 7),
-    col("pending_calls", Int64, false, 7),
+    col("organization_id", Uuid, false, 6),
+    col("pool", Text, false, 6),
+    col("kind", Text, false, 6),
+    col("utc_day", Date, false, 6),
+    col("amount_micros", Int64, false, 6),
+    col("burn_micros", Int64, false, 6),
+    col("held_micros", Int64, false, 6),
+    col("settings_revision", Int64, false, 6),
+    col("updated_at", Timestamp, false, 6),
+    col("valuation_basis", Text, false, 6),
+    col("burn_known_micros", Int64, false, 6),
+    col("burn_unknown_micros", Int64, false, 6),
+    col("settled_calls", Int64, false, 6),
+    col("unknown_calls", Int64, false, 6),
+    col("pending_calls", Int64, false, 6),
 ];
 
 /// The one table that holds a team's budget amount, and its domain key: the
@@ -371,9 +371,9 @@ pub const TABLES: [TableSpec; 6] = [
             ("facts_client_class_check", 2),
             ("facts_service_tier_check", 2),
             ("facts_fact_seq_check", 4),
-            ("facts_basis_check", 5),
-            ("facts_commission_check", 5),
-            ("facts_settlement_coverage_check", 5),
+            ("facts_basis_check", 6),
+            ("facts_commission_check", 6),
+            ("facts_settlement_coverage_check", 6),
         ],
     },
     TableSpec {
@@ -438,7 +438,7 @@ pub const TABLES: [TableSpec; 6] = [
     },
     TableSpec {
         name: TEAM_BUDGET_TABLE,
-        since: 7,
+        since: 6,
         columns: TEAM_BUDGET_BURN_COLUMNS,
         primary_key: Some((
             "team_budget_burn_pkey",
@@ -447,16 +447,16 @@ pub const TABLES: [TableSpec; 6] = [
         uniques: &[],
         indexes: &[],
         checks: &[
-            ("team_budget_burn_pool_check", 7),
-            ("team_budget_burn_kind_check", 7),
-            ("team_budget_burn_amount_micros_check", 7),
-            ("team_budget_burn_burn_micros_check", 7),
-            ("team_budget_burn_held_micros_check", 7),
-            ("team_budget_burn_settings_revision_check", 7),
-            ("team_budget_burn_valuation_basis_check", 7),
-            ("team_budget_burn_parts_check", 7),
-            ("team_budget_burn_calls_check", 7),
-            ("team_budget_burn_conservation_check", 7),
+            ("team_budget_burn_pool_check", 6),
+            ("team_budget_burn_kind_check", 6),
+            ("team_budget_burn_amount_micros_check", 6),
+            ("team_budget_burn_burn_micros_check", 6),
+            ("team_budget_burn_held_micros_check", 6),
+            ("team_budget_burn_settings_revision_check", 6),
+            ("team_budget_burn_valuation_basis_check", 6),
+            ("team_budget_burn_parts_check", 6),
+            ("team_budget_burn_calls_check", 6),
+            ("team_budget_burn_conservation_check", 6),
         ],
     },
 ];
@@ -698,26 +698,25 @@ mod tests {
                 four.tables["fact_seq_cursors"].primary_key,
                 vec!["organization_id".to_owned()]
             );
-            // Team wave PR 6: 0005 adds five fact columns and two CHECKs,
-            // 0006 and 0007 a table each.
-            let five = expected(dialect, 5);
-            assert_eq!(five.tables["usage_facts"].columns.len(), 74);
-            assert_eq!(five.tables["usage_facts"].checks.len(), 28);
-            assert!(!five.tables.contains_key("policy_applications"));
+            // Team wave PR 6: 0006 adds six fact columns and three CHECKs,
+            // and two tables.
             let six = expected(dialect, 6);
+            assert_eq!(six.tables["usage_facts"].columns.len(), 74);
+            assert_eq!(six.tables["usage_facts"].checks.len(), 28);
             assert_eq!(six.tables["policy_applications"].columns.len(), 13);
             assert_eq!(six.tables["policy_applications"].checks.len(), 14);
-            assert!(!six.tables.contains_key(TEAM_BUDGET_TABLE));
-            let seven = expected(dialect, 7);
-            assert_eq!(seven.tables[TEAM_BUDGET_TABLE].columns.len(), 15);
-            assert_eq!(seven.tables[TEAM_BUDGET_TABLE].checks.len(), 10);
+            assert_eq!(six.tables[TEAM_BUDGET_TABLE].columns.len(), 15);
+            assert_eq!(six.tables[TEAM_BUDGET_TABLE].checks.len(), 10);
             assert_eq!(
-                seven.tables[TEAM_BUDGET_TABLE].primary_key,
+                six.tables[TEAM_BUDGET_TABLE].primary_key,
                 ["organization_id", "pool", "kind", "utc_day"]
                     .iter()
                     .map(|c| (*c).to_owned())
                     .collect::<Vec<_>>()
             );
+            assert!(!expected(dialect, 4)
+                .tables
+                .contains_key("policy_applications"));
         }
         assert_eq!(
             expected(Dialect::Postgres, crate::store::WRITER_SCHEMA)

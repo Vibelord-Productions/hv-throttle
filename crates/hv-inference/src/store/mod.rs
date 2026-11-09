@@ -28,15 +28,16 @@
 //!   inside the insert transaction (the team wave spec's R5 join; PR 6's
 //!   `team_budget_burn` and `policy_applications` follow on top of this
 //!   chain).
-//! - 0005 (team wave PR 6, the team daily budget): five nullable fact
+//! - 0006 (team wave PR 6, the team daily budget; the number the coordinator
+//!   assigned across the team chain, after PR 5's 0005): six nullable fact
 //!   columns, the cost `basis` (`overflow_list_price` | `subscription`), the
-//!   `turn_key` (display only), the `commission`, and the R5 join keys
-//!   `request_id` and `operation_id`.
-//! - 0006: `hv_inference.policy_applications`, the proposal/apply record of
-//!   each team settings revision hv-inferenced applies.
-//! - 0007: `hv_inference.team_budget_burn`, the team budget authority: one
-//!   row per `(organization_id, pool, kind, utc_day)` with its amount, burn
-//!   and held micros ([`crate::team_budget`]).
+//!   `turn_key` (display only), the `commission`, the `settlement_coverage`
+//!   and the R5 join keys `request_id` and `operation_id`;
+//!   `hv_inference.policy_applications`, the proposal/apply record of each
+//!   team settings revision hv-inferenced applies; and
+//!   `hv_inference.team_budget_burn`, the team budget authority: one row per
+//!   `(organization_id, pool, kind, utc_day)` with its amount, burn and held
+//!   micros ([`crate::team_budget`]).
 //!
 //! The logical schema both dialects must produce is pinned once, in
 //! [`catalogue`]; [`parity`](self) (the test module) migrates both stores,

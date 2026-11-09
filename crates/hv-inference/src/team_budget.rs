@@ -138,7 +138,7 @@ impl BudgetKind {
     }
 }
 
-/// The cost basis of a settled usage fact (`usage_facts.basis`, 0005).
+/// The cost basis of a settled usage fact (`usage_facts.basis`, 0006).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Basis {
     /// Served on the API-key overflow lane, priced at list.
@@ -438,7 +438,7 @@ impl PolicyApplication {
     }
 }
 
-/// One row of `hv_inference.team_budget_burn` (DM-HVI-TEAM-BURN, 0007): the
+/// One row of `hv_inference.team_budget_burn` (DM-HVI-TEAM-BURN, 0006): the
 /// team budget authority of one money domain.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BudgetRow {
@@ -1355,19 +1355,19 @@ mod tests {
                 name: "organization_id",
                 logical: Logical::Uuid,
                 nullable: false,
-                since: 7,
+                since: 6,
             },
             ColumnSpec {
                 name: "hard_cap_micros",
                 logical: Logical::Int64,
                 nullable: false,
-                since: 7,
+                since: 6,
             },
         ];
         let mut planted: Vec<TableSpec> = TABLES.to_vec();
         planted.push(TableSpec {
             name: "overflow_hard_caps",
-            since: 7,
+            since: 6,
             columns: HARD_CAP_COLUMNS,
             primary_key: Some(("overflow_hard_caps_pkey", &["organization_id"])),
             uniques: &[],
