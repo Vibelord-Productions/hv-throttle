@@ -10,7 +10,9 @@
 //! clock ([`clock`]), and, on unix, a `poll(2)` wait for one input
 //! descriptor or a wake descriptor another thread makes readable (an
 //! eventfd on Linux and Android, a pipe pair elsewhere) with the input's
-//! reads ([`poll_wake`]). The last is what the pausable terminal reader's
+//! reads ([`poll_wake`]), and the terminal line-discipline calls a view's
+//! claim needs: the modes, a raw copy, the window size and a wake the
+//! `SIGWINCH` handler makes readable ([`tty`]). The poll is what the pausable terminal reader's
 //! input is built on (HVQ-145); hv-terminal's `PausableInput` and
 //! `InputWake` traits are implemented over it in hv-terminal's `input::sys`,
 //! behind its `sys` feature (hv-terminal's optional dependency on this
@@ -39,3 +41,5 @@ pub mod clock;
 #[cfg(unix)]
 pub mod poll_wake;
 pub mod process;
+#[cfg(unix)]
+pub mod tty;
