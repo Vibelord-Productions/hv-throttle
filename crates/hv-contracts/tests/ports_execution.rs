@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use hv_contracts::ident::{Generation, OperationId};
 use hv_contracts::ports::work::{
     AttemptControl, AttemptId, AttemptSpec, AttemptStatus, DispatchError, ExecutionError,
-    ExecutionPort, Observation, Taken,
+    ExecutionPort, ExecutorId, Observation, Taken,
 };
 
 /// One ledger record: the spec it was dispatched with and whether it settled.
@@ -145,4 +145,25 @@ fn the_port_is_shared_behind_an_arc_across_threads() {
         executor.observe(&AttemptId("a-3".into())),
         Ok(Observation::Status(AttemptStatus::Unknown))
     );
+}
+
+/// A ledger id as the node executor writes it: 32 hex characters.
+const LEDGER: &str = "6f1c2a9e4b7d40e8a3c5f0d2b9e81c47";
+
+#[test]
+fn executor_ids_are_short_tokens() {
+    assert_eq!(
+        ExecutorId::new(LEDGER).expect("a ledger id").as_str(),
+        LEDGER
+    );
+    assert!(ExecutorId::new(&"f".repeat(64)).is_ok());
+    for refused in [String::new(), "f".repeat(65), "node 1".to_owned()] {
+        assert!(ExecutorId::new(&refused).is_err(), "{refused:?} accepted");
+    }
+}
+
+#[test]
+fn the_executor_id_is_one_type_at_both_paths() {
+    let id: hv_contracts::ports::execution::ExecutorId = ExecutorId::new(LEDGER).expect("an id");
+    assert_eq!(id, ExecutorId::new(LEDGER).expect("an id"));
 }

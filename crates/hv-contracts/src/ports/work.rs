@@ -16,7 +16,9 @@ use crate::ports::capability::DescriptorRef;
 
 /// The executor port under Work, re-exported here (the one-bus design: one
 /// trait in `hv-contracts::ports::work`).
-pub use super::execution::{DispatchError, ExecutionError, ExecutionPort, Observation, Taken};
+pub use super::execution::{
+    DispatchError, ExecutionError, ExecutionPort, ExecutorId, Observation, Taken,
+};
 
 /// What the engine asks Work to run: one tool call of one turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
