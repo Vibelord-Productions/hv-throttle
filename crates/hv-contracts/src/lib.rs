@@ -11,6 +11,10 @@
 //!   and the handler port that connects an ActionId to its owner (A03);
 //! * [`contribution`], what an extension package may contribute to the
 //!   Rocket! engine by tier, as types only (PRD section 5B.13);
+//! * [`effect`], the one effect vocabulary and the one exposure vocabulary
+//!   (A47), with their projections to the engine's effect and visibility
+//!   classes, the gateway's effect word and the command registry's effect
+//!   words;
 //! * [`money`], the money types and arithmetic over supplied integer rates
 //!   (HVT-EDGE-03), whose rate source is the inference domain's price table;
 //! * [`usage`], the `QuotaObservation` v1 usage observation types: the raw
@@ -74,6 +78,7 @@ pub mod attempt;
 pub mod command;
 pub mod contribution;
 pub mod conversation;
+pub mod effect;
 pub mod eval;
 pub mod ident;
 pub mod identity;

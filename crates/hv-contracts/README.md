@@ -17,8 +17,28 @@ one definition of the receiver's decision: accepted, or rejected with a
 shares), the
 Rocket! conversation body protocol `rocket.app/1`
 (`conversation::rocket_app`), the small ports the Rocket! engine drives
-(`ports`), and the types an extension package may contribute to the engine
-(`contribution`).
+(`ports`), the types an extension package may contribute to the engine
+(`contribution`), and the one effect and exposure vocabulary (`effect`).
+
+## Effects and exposure
+
+`effect` holds the one effect vocabulary and the one exposure vocabulary of
+decision A47. `Effect` has nine classes, snake case on the wire: `read`,
+`local_write`, `owner_record`, `authority`, `work_control`, `send`,
+`external_write`, `execution` and `unknown`, the default. A package declares
+one of the other eight; only the host sets `unknown`, and admission treats it
+as an effect, never as a read. `Exposure` is `common`, `advanced` or
+`internal`, the default.
+
+Every other effect or exposure word is a projection: a total function from
+the class, never read back into one. `Effect::effect_class` gives the
+engine's `EffectClass` (`pure_read`, `workspace`, `external`, `unknown`).
+`Effect::gateway_word` gives the gateway's word (`read`, `exec`, `write`)
+without depending on the gateway. `Exposure::visibility_class` gives
+`VisibilityClass`. `REGISTRY_EFFECT_WORDS` gives each of the command
+registry's 17 effect words its class. `tests/effect.rs` checks every
+projection over every class and that every effect word in
+`docs/brand/command-registry.json` has a row.
 
 ## Ports and contributions
 
