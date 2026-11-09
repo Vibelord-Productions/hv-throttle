@@ -12,10 +12,10 @@
 //!
 //! The exit codes are registered contract values (PRD section 10.1, class
 //! 3): `exec.exit_codes` for 75, 77 and 130, and `exec.outcome_exits` for the
-//! outcome failures. Three reasons have a code in neither source and take a
-//! proposed one, owner rocket-cli: `unresolved_effects` and
-//! `session_name_taken` exit 77 (a person must act), and
-//! `output_schema_unmet` exits 1, as a failed required validation does.
+//! outcome failures. Four reasons have a code in neither source and take a
+//! proposed one, owner rocket-cli: `unresolved_effects`,
+//! `session_name_taken` and `inference_refused` exit 77 (a person must act),
+//! and `output_schema_unmet` exits 1, as a failed required validation does.
 
 use serde::{Deserialize, Serialize};
 
@@ -50,7 +50,7 @@ pub const EXIT_IO_ERROR: i32 = 74;
 pub const EXIT_CONFIG: i32 = 78;
 
 wire_enum! {
-    /// Why a `rocket exec` run did not succeed: the eleven words of the
+    /// Why a `rocket exec` run did not succeed: the twelve words of the
     /// contract value `exec.exit_reasons`, the eight keys of
     /// `exec.outcome_exits`, and `cancelled` (`exec.exit_codes.cancelled`),
     /// spelled exactly as the registry has them.
@@ -64,6 +64,9 @@ wire_enum! {
         BindingRefused = "binding_refused",
         /// The pool refused past the wait bound.
         PoolRefused = "pool_refused",
+        /// Throttle refused the request as asked, with a typed inference
+        /// refusal (`ports::inference::InferenceRefusal`) in the detail.
+        InferenceRefused = "inference_refused",
         /// Throttle does not admit this client's class (T9, a typed 403).
         ClientNotAdmitted = "client_not_admitted",
         /// The plan's composition was refused (PRD RKT-UC-18).
@@ -130,6 +133,7 @@ pub fn axis_of(reason: ExitReason) -> Axis {
         R::ThrottleUnreachable
         | R::BindingRefused
         | R::PoolRefused
+        | R::InferenceRefused
         | R::ClientNotAdmitted
         | R::CompositionRefused
         | R::PinnedRouteUnavailable
@@ -172,7 +176,7 @@ pub fn exit_code(outcome: &TurnOutcome, reason: Option<ExitReason>) -> i32 {
             R::RunActive | R::SessionLive | R::WriterFenced => EXIT_TEMPFAIL,
             R::Cancelled => EXIT_CANCELLED,
             // Proposed codes, owner rocket-cli (module documentation).
-            R::UnresolvedEffects | R::SessionNameTaken => EXIT_NO_PERMISSION,
+            R::UnresolvedEffects | R::SessionNameTaken | R::InferenceRefused => EXIT_NO_PERMISSION,
             R::OutputSchemaUnmet => EXIT_VALIDATION_FAILED,
         },
     }

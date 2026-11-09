@@ -1,0 +1,463 @@
+//! The run receipt's checked-in export and golden documents.
+//!
+//! `schema/run-receipt/run_receipt.schema.json` is exactly what
+//! `run_receipt::schema::document` renders, and the golden receipts under
+//! `conformance/run-receipt/` are exactly what `run_receipt::assemble` builds
+//! from the fixture records. A missing, differing or stale file fails.
+//! `HV_SCHEMA_BLESS=1` rewrites the export and `HV_CONFORMANCE_BLESS=1` the
+//! goldens; `HV_SCHEMA_OUT=<dir>` and `HV_CONFORMANCE_OUT=<dir>` also write
+//! a copy under `<dir>/run-receipt/` (a buildctl job artifact, since a
+//! managed job cannot write the source tree back).
+//!
+//! The export stays inside the lanes2 schema subset, every golden decodes,
+//! round-trips and validates against the export, and the validator refuses
+//! what the decoder refuses.
+
+mod run_receipt_fixtures;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use hv_contracts::ident::is_token_byte;
+use hv_contracts::run_receipt::{RunReceipt, decode, schema};
+use run_receipt_fixtures::{complete_run, incomplete_run, rejected_run};
+use serde_json::{Value, json};
+
+const SUBDIR: &str = "run-receipt";
+
+fn schema_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("schema")
+        .join(SUBDIR)
+}
+
+fn golden_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("conformance")
+        .join(SUBDIR)
+}
+
+fn golden(receipt: &RunReceipt) -> String {
+    let mut text = serde_json::to_string_pretty(receipt).expect("serialize");
+    text.push('\n');
+    text
+}
+
+/// The golden receipts, by file name.
+fn goldens() -> BTreeMap<String, (RunReceipt, String)> {
+    [
+        ("complete.json", complete_run()),
+        ("incomplete.json", incomplete_run()),
+        ("rejected.json", rejected_run()),
+    ]
+    .into_iter()
+    .map(|(name, records)| {
+        let receipt = records.assemble().expect("the fixture assembles");
+        let text = golden(&receipt);
+        (name.to_owned(), (receipt, text))
+    })
+    .collect()
+}
+
+fn export() -> BTreeMap<String, String> {
+    BTreeMap::from([(
+        schema::FILE_NAME.to_owned(),
+        schema::render(&schema::document()),
+    )])
+}
+
+fn write_all(dir: &Path, files: &BTreeMap<String, String>) {
+    fs::create_dir_all(dir).expect("create the directory");
+    for (name, text) in files {
+        fs::write(dir.join(name), text).expect("write a file");
+    }
+}
+
+/// Bless when asked, copy out when asked, then compare `dir` with `files`.
+fn compare(dir: &Path, files: &BTreeMap<String, String>, bless: &str, out: &str) -> Vec<String> {
+    if std::env::var_os(bless).is_some() {
+        if dir.exists() {
+            for entry in fs::read_dir(dir).expect("read the directory") {
+                let path = entry.expect("entry").path();
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
+                if !files.contains_key(name) {
+                    fs::remove_file(&path).expect("remove a stale file");
+                }
+            }
+        }
+        write_all(dir, files);
+    }
+    if let Some(out) = std::env::var_os(out) {
+        write_all(&Path::new(&out).join(SUBDIR), files);
+    }
+    let mut problems = Vec::new();
+    for (name, text) in files {
+        match fs::read_to_string(dir.join(name)) {
+            Ok(found) if found == *text => {}
+            Ok(_) => problems.push(format!("{name}: differs from its builder")),
+            Err(_) => problems.push(format!("{name}: missing")),
+        }
+    }
+    let entries = fs::read_dir(dir).map(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect::<Vec<_>>()
+    });
+    for name in entries.unwrap_or_default() {
+        if !files.contains_key(&name) {
+            problems.push(format!("{name}: stale extra file"));
+        }
+    }
+    problems
+}
+
+#[test]
+fn checked_in_export_matches_the_generated_schema() {
+    let problems = compare(&schema_dir(), &export(), "HV_SCHEMA_BLESS", "HV_SCHEMA_OUT");
+    assert!(
+        problems.is_empty(),
+        "run receipt schema drift (bless with HV_SCHEMA_BLESS=1):\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn golden_receipts_match_their_builders() {
+    let files: BTreeMap<String, String> = goldens()
+        .into_iter()
+        .map(|(name, (_, text))| (name, text))
+        .collect();
+    let problems = compare(
+        &golden_dir(),
+        &files,
+        "HV_CONFORMANCE_BLESS",
+        "HV_CONFORMANCE_OUT",
+    );
+    assert!(
+        problems.is_empty(),
+        "run receipt golden drift (bless with HV_CONFORMANCE_BLESS=1):\n{}",
+        problems.join("\n")
+    );
+}
+
+/// Every checked-in golden decodes to the receipt its builder gives,
+/// re-encodes to its own bytes and validates against the checked-in export.
+#[test]
+fn golden_receipts_decode_round_trip_and_validate() {
+    let schema = schema::document();
+    for (name, (receipt, text)) in goldens() {
+        let Ok(found) = fs::read_to_string(golden_dir().join(&name)) else {
+            continue; // golden_receipts_match_their_builders reports it
+        };
+        let decoded = decode(found.as_bytes()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(decoded, receipt, "{name}");
+        assert_eq!(golden(&decoded), text, "{name}");
+        let value: Value = serde_json::from_str(&found).expect("JSON");
+        let mut errors = Vec::new();
+        validate(&schema, &value, &name, &mut errors);
+        assert!(errors.is_empty(), "{name}:\n{}", errors.join("\n"));
+    }
+}
+
+// ------------------------------------------------------------ the subset
+
+/// The keywords of the lanes2 subset the `rocket.app/1` export uses.
+const ALLOWED: &[&str] = &[
+    "$schema",
+    "$id",
+    "title",
+    "description",
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "enum",
+    "const",
+    "minLength",
+    "maxLength",
+    "minimum",
+    "maximum",
+    "maxItems",
+    "items",
+    "oneOf",
+    "x-lanes-max-bytes",
+    "x-lanes-alphabet",
+];
+
+/// Every subset rule `schema` breaks, with its path: a keyword outside the
+/// subset, an object that is not strict or has a member that is not
+/// required, a string without an alphabet or a byte bound, an array without
+/// `maxItems`.
+fn subset_violations(schema: &Value, path: &str, out: &mut Vec<String>) {
+    let Some(map) = schema.as_object() else {
+        out.push(format!("{path}: schema is not an object"));
+        return;
+    };
+    for key in map.keys() {
+        if !ALLOWED.contains(&key.as_str()) {
+            out.push(format!("{path}: keyword {key} outside the subset"));
+        }
+    }
+    match map.get("type").and_then(Value::as_str) {
+        Some("object") => {
+            if map.get("additionalProperties") != Some(&Value::Bool(false)) {
+                out.push(format!(
+                    "{path}: object without additionalProperties: false"
+                ));
+            }
+            let required: BTreeSet<&str> = map
+                .get("required")
+                .and_then(Value::as_array)
+                .map(|names| names.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            for (name, sub) in map
+                .get("properties")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+            {
+                if !required.contains(name.as_str()) {
+                    out.push(format!("{path}: member {name} is not required"));
+                }
+                subset_violations(sub, &format!("{path}/{name}"), out);
+            }
+        }
+        Some("string") if !map.contains_key("enum") && !map.contains_key("const") => {
+            if !map.contains_key("x-lanes-alphabet") {
+                out.push(format!("{path}: string without an alphabet"));
+            }
+            if !map.contains_key("maxLength") || !map.contains_key("x-lanes-max-bytes") {
+                out.push(format!("{path}: string without a byte bound"));
+            }
+        }
+        Some("array") => {
+            if !map.contains_key("maxItems") {
+                out.push(format!("{path}: array without maxItems"));
+            }
+            if let Some(items) = map.get("items") {
+                subset_violations(items, &format!("{path}/items"), out);
+            }
+        }
+        _ => {}
+    }
+    for (index, option) in map
+        .get("oneOf")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        subset_violations(option, &format!("{path}/oneOf/{index}"), out);
+    }
+}
+
+#[test]
+fn the_export_stays_inside_the_subset() {
+    let document = schema::document();
+    assert_eq!(document["$schema"], schema::DIALECT);
+    assert_eq!(document["$id"], schema::FILE_NAME);
+    let mut problems = Vec::new();
+    subset_violations(&document, "", &mut problems);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+
+    let planted = json!({
+        "type": "object",
+        "properties": {
+            "loose": { "type": "string" },
+            "list": { "type": "array", "items": { "type": "integer" } },
+            "extra": { "type": "integer", "format": "int64" }
+        },
+        "required": ["list"]
+    });
+    let mut caught = Vec::new();
+    subset_violations(&planted, "", &mut caught);
+    for expected in [
+        "object without additionalProperties",
+        "member loose is not required",
+        "string without an alphabet",
+        "string without a byte bound",
+        "array without maxItems",
+        "keyword format outside the subset",
+    ] {
+        assert!(
+            caught.iter().any(|problem| problem.contains(expected)),
+            "the subset check misses {expected}: {caught:?}"
+        );
+    }
+}
+
+// ------------------------------------------------------------ the validator
+
+/// Validate `instance` against `schema` over the subset's keywords.
+fn validate(schema: &Value, instance: &Value, path: &str, errors: &mut Vec<String>) {
+    if let Some(options) = schema.get("oneOf").and_then(Value::as_array) {
+        let matching = options
+            .iter()
+            .filter(|option| valid(option, instance))
+            .count();
+        if matching != 1 {
+            errors.push(format!("{path}: {matching} oneOf alternatives match"));
+        }
+        return;
+    }
+    if let Some(constant) = schema.get("const")
+        && instance != constant
+    {
+        errors.push(format!("{path}: {instance} is not {constant}"));
+    }
+    if let Some(values) = schema.get("enum").and_then(Value::as_array)
+        && !values.contains(instance)
+    {
+        errors.push(format!("{path}: {instance} is not in the enum"));
+    }
+    let integer = |key: &str| schema.get(key).and_then(as_integer);
+    match schema.get("type").and_then(Value::as_str) {
+        Some("object") => {
+            let Some(map) = instance.as_object() else {
+                errors.push(format!("{path}: not an object"));
+                return;
+            };
+            let properties = schema.get("properties").and_then(Value::as_object);
+            for name in schema
+                .get("required")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if !map.contains_key(name) {
+                    errors.push(format!("{path}: missing member {name}"));
+                }
+            }
+            for (name, value) in map {
+                match properties.and_then(|p| p.get(name)) {
+                    Some(sub) => validate(sub, value, &format!("{path}/{name}"), errors),
+                    None => errors.push(format!("{path}: unknown member {name}")),
+                }
+            }
+        }
+        Some("string") => {
+            let Some(text) = instance.as_str() else {
+                errors.push(format!("{path}: not a string"));
+                return;
+            };
+            let len = i128::try_from(text.len()).unwrap_or(i128::MAX);
+            if integer("minLength").is_some_and(|min| len < min)
+                || integer("maxLength").is_some_and(|max| len > max)
+            {
+                errors.push(format!("{path}: length {len} out of bounds"));
+            }
+            if schema.get("x-lanes-alphabet") == Some(&json!("token"))
+                && !text.bytes().all(is_token_byte)
+            {
+                errors.push(format!("{path}: not a token"));
+            }
+        }
+        Some("integer") => {
+            let Some(value) = as_integer(instance) else {
+                errors.push(format!("{path}: not an integer"));
+                return;
+            };
+            if integer("minimum").is_some_and(|min| value < min)
+                || integer("maximum").is_some_and(|max| value > max)
+            {
+                errors.push(format!("{path}: {value} out of range"));
+            }
+        }
+        Some("boolean") if !instance.is_boolean() => {
+            errors.push(format!("{path}: not a boolean"));
+        }
+        Some("null") if !instance.is_null() => errors.push(format!("{path}: not null")),
+        Some("array") => {
+            let Some(items) = instance.as_array() else {
+                errors.push(format!("{path}: not an array"));
+                return;
+            };
+            if integer("maxItems").is_some_and(|max| i128::try_from(items.len()).unwrap_or(0) > max)
+            {
+                errors.push(format!("{path}: too many items"));
+            }
+            if let Some(item) = schema.get("items") {
+                for (index, value) in items.iter().enumerate() {
+                    validate(item, value, &format!("{path}/{index}"), errors);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn valid(schema: &Value, instance: &Value) -> bool {
+    let mut errors = Vec::new();
+    validate(schema, instance, "", &mut errors);
+    errors.is_empty()
+}
+
+fn as_integer(value: &Value) -> Option<i128> {
+    value
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| value.as_u64().map(i128::from))
+}
+
+/// A named edit of a golden receipt that both the schema and the decoder
+/// must refuse: the golden's file name, the case and the edit.
+type Sabotage = (&'static str, &'static str, fn(&mut Value));
+
+/// The validator refuses what the decoder refuses: an amount on an unknown
+/// line, a missing verdict member, a spelling outside the vocabulary, an
+/// over-long id, an unknown member, and a rejection with an unknown category
+/// or an over-bound text.
+#[test]
+fn the_validator_refuses_what_the_decoder_refuses() {
+    let schema = schema::document();
+    let goldens = goldens();
+    let edits: [Sabotage; 9] = [
+        ("incomplete.json", "an amount on an unknown line", |v| {
+            v["attempts"][1]["lines"][0]["cost"]["micros"] = json!(0);
+        }),
+        ("incomplete.json", "a missing verdict", |v| {
+            v.as_object_mut().expect("object").remove("verdict");
+        }),
+        ("incomplete.json", "a verdict outside the vocabulary", |v| {
+            v["verdict"] = json!("passed");
+        }),
+        ("incomplete.json", "an over-long attempt id", |v| {
+            v["attempts"][0]["attempt"] = json!("a".repeat(129));
+        }),
+        ("incomplete.json", "an unknown member", |v| {
+            v["totals"]["total_micros"] = json!(0);
+        }),
+        (
+            "incomplete.json",
+            "a sent outcome outside the vocabulary",
+            |v| {
+                v["attempts"][2]["lines"][1]["sent"] = json!("lost");
+            },
+        ),
+        ("incomplete.json", "a negative watermark", |v| {
+            v["facts_through"] = json!(-1);
+        }),
+        ("rejected.json", "an unknown rejection category", |v| {
+            v["disposition"]["reason"] = json!("too_slow");
+        }),
+        ("rejected.json", "an over-bound rejection text", |v| {
+            v["disposition"]["text"] = json!("a".repeat(4097));
+        }),
+    ];
+    for (golden, case, edit) in edits {
+        let (receipt, _) = goldens.get(golden).expect("the golden");
+        let base = serde_json::to_value(receipt).expect("serialize");
+        assert!(valid(&schema, &base), "{golden} validates");
+        let mut value = base.clone();
+        edit(&mut value);
+        assert!(!valid(&schema, &value), "the schema accepts {case}");
+        let bytes = serde_json::to_vec(&value).expect("bytes");
+        assert!(decode(&bytes).is_err(), "the decoder accepts {case}");
+    }
+}

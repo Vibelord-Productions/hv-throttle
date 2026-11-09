@@ -7,14 +7,14 @@
 mod contract_values;
 
 use contract_values::{forbidden_keys, keys_of, list, set, variant_name};
-use hv_contracts::ident::{Name, OperationId};
+use hv_contracts::ident::{Content, Id, Name, OperationId};
 use hv_contracts::model::{ModelRef, RequestClass, WireEnum};
 use hv_contracts::ports::inference::{
     AttemptFact, AttemptOwner, Attribution, CacheDecisionReceipt, CacheIntent, CacheIntentError,
-    CacheScope, CacheWriteBucket, CapacityClass, InferenceError, InferenceEvent, InferenceOutcome,
-    InferenceRequest, NativeCounters, PromptMessage, PromptRole, Provenance, RetentionCeiling,
-    ReuseHorizon, ServedRoute, Settlement, SettlementStatus, StabilityClass, Substitution,
-    ToolSpec, Usage,
+    CacheScope, CacheWriteBucket, CapacityClass, CatalogRevision, ControlsReceipt, InferenceError,
+    InferenceEvent, InferenceOutcome, InferenceRequest, NativeCounters, PromptMessage, PromptRole,
+    Provenance, RequestControls, RetentionCeiling, ReuseHorizon, ServedRoute, Settlement,
+    SettlementStatus, StabilityClass, Substitution, ToolSpec, Usage,
 };
 use serde_json::{Value, json};
 
@@ -100,11 +100,11 @@ fn full_request() -> InferenceRequest {
         operation_id: operation(),
         request_class: RequestClass::Main,
         model: model(),
-        messages: vec![PromptMessage {
-            role: PromptRole::User,
-            text: "Run the tests".to_owned(),
-            provenance: Provenance::LaneMessage,
-        }],
+        messages: vec![PromptMessage::from_text(
+            PromptRole::User,
+            Content::new("Run the tests").unwrap(),
+            Provenance::LaneMessage,
+        )],
         tools: vec![ToolSpec {
             name: "shell".to_owned(),
             description: "Run a shell command.".to_owned(),
@@ -126,6 +126,9 @@ fn full_request() -> InferenceRequest {
         substitution: Substitution::Permitted,
         reasoning_scope: Some("rs-1".to_owned()),
         deadline_unix_ms: Some(1_762_610_470_000),
+        controls: RequestControls::default(),
+        catalog_revision: CatalogRevision::default(),
+        session: None,
     }
 }
 
@@ -308,7 +311,7 @@ fn no_realization_field_in_the_request() {
     let outcome = InferenceOutcome {
         served_model: model(),
         usage: Usage::default(),
-        request_id: Some("req_throttle_1".to_owned()),
+        request_id: Some(Id::new("req_throttle_1").unwrap()),
         route: Some(ServedRoute {
             pool: "claude".to_owned(),
             lane: Some("overflow-1".to_owned()),
@@ -336,6 +339,7 @@ fn no_realization_field_in_the_request() {
             as_of_unix_ms: None,
         }),
         turn_key: Some("turn-1".to_owned()),
+        controls: ControlsReceipt::default(),
     };
     let outcome = serde_json::to_value(&outcome).unwrap();
     assert_eq!(

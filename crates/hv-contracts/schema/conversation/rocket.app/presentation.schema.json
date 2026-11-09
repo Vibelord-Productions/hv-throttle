@@ -61,7 +61,8 @@
               "label",
               "branch_summary",
               "omission",
-              "artifact"
+              "artifact",
+              "result"
             ],
             "type": "string"
           },

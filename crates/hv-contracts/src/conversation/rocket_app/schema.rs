@@ -60,6 +60,10 @@ use super::request::{
     ElicitationValue, InputRequest, McpElicitation, OptionRole, ServerRequest,
     ServerRequestPayload, Withdrawal,
 };
+use super::result::{
+    Candidate, EvidenceLine, ResultAnswer, ResultCard, ResultCost, ResultDecision, ResultRequest,
+    VerdictSummary,
+};
 use super::rpc::{ErrorData, ErrorResponse, JsonRpcTag, Notification, Request, Response, RpcError};
 use super::telemetry::{ClassUsage, Coverage, TokenUsage, UsageReport, UsageView};
 use super::thread::{Lineage, Thread, Turn};
@@ -67,12 +71,14 @@ use super::workflow::{
     PlanBody, PlanStage, StageState, WorkflowRunState, WorkflowRunView, WorkflowSource,
     WorkflowStageBody,
 };
+use crate::eval::{Outcome, RejectCategory, RejectReason};
 use crate::ident::{
     BoundedVec, Content, DIGEST_BYTES, Digest, Generation, Id, LIST_MAX, Label, Limit, Name,
     OPERATION_ID_BYTES, Opaque, OperationId, PAGE_MAX_ITEMS, PROMPT_OPTIONS_MAX, Revision,
     ShortText, TABLE_COLUMNS_MAX, Text, Token,
 };
 use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
+use crate::ports::checkout::GitObjectId;
 
 pub use crate::ident::{ALPHABET_PAYLOAD_DIGEST, ALPHABET_TEXT, ALPHABET_TOKEN};
 
@@ -358,6 +364,22 @@ impl WireSchema for OperationId {
     }
 }
 
+/// A git object id ([`GitObjectId`]): 40 lowercase hex digits in a SHA-1
+/// repository, 64 in a SHA-256 one. The lanes2 subset has no hex alphabet,
+/// so the schema calls it a 40- to 64-byte token and the decoder checks the
+/// form.
+impl WireSchema for GitObjectId {
+    fn schema() -> Value {
+        json!({
+            "type": "string",
+            "minLength": 40,
+            "maxLength": 64,
+            "x-lanes-max-bytes": 64,
+            "x-lanes-alphabet": ALPHABET_TOKEN
+        })
+    }
+}
+
 impl<T: WireSchema, const MAX: usize> WireSchema for BoundedVec<T, MAX> {
     fn schema() -> Value {
         json!({ "type": "array", "items": T::schema(), "maxItems": MAX })
@@ -443,6 +465,7 @@ wire_enum_schemas!(
     BackgroundOwnerState,
     DecisionKind,
     OptionRole,
+    ResultDecision,
     PageDirection,
     BranchScope,
     ConsequenceClass,
@@ -561,6 +584,7 @@ impl WireSchema for ItemBody {
                 (ItemKind::BranchSummary.wire(), BranchSummaryBody::schema()),
                 (ItemKind::Omission.wire(), OmissionBody::schema()),
                 (ItemKind::Artifact.wire(), ArtifactBody::schema()),
+                (ItemKind::Result.wire(), ResultCard::schema()),
             ],
         )
     }
@@ -685,6 +709,19 @@ impl WireSchema for ApprovalBody {
             required::<Label>("summary"),
             required::<BoundedVec<crate::model::RiskFlag, LIST_MAX>>("risk_flags"),
             required_nullable::<super::item::ApprovalDecision>("decision"),
+        ])
+    }
+}
+
+impl WireSchema for ResultCard {
+    fn schema() -> Value {
+        object(vec![
+            required::<RequestId>("request"),
+            required::<OperationId>("operation_id"),
+            required::<Revision>("revision"),
+            required::<Generation>("generation"),
+            required::<ResultRequest>("result"),
+            required_nullable::<ResultAnswer>("decision"),
         ])
     }
 }
@@ -967,7 +1004,7 @@ impl WireSchema for TurnOutcome {
 // Server requests and answers.
 
 /// A server request whose payload is restricted to the kinds in `only`
-/// (all five when `only` is empty).
+/// (all six when `only` is empty).
 fn server_request_schema(only: &[&str]) -> Value {
     object(vec![
         required::<RequestId>("request"),
@@ -1020,6 +1057,7 @@ fn server_request_payload_schema(only: &[&str]) -> Value {
         ),
         (MethodName::InputRequest, InputRequest::schema()),
         (MethodName::McpElicitation, McpElicitation::schema()),
+        (MethodName::WorkResult, ResultRequest::schema()),
     ]
     .into_iter()
     .map(|(method, schema)| (method.wire(), schema))
@@ -1092,6 +1130,109 @@ impl WireSchema for McpElicitation {
     }
 }
 
+impl WireSchema for ResultRequest {
+    fn schema() -> Value {
+        object(vec![
+            required::<OperationId>("work_operation_id"),
+            required::<Candidate>("candidate"),
+            required::<VerdictSummary>("verdict"),
+            required::<BoundedVec<EvidenceLine, LIST_MAX>>("evidence"),
+            required::<BoundedVec<Label, LIST_MAX>>("limitations"),
+            required::<ResultCost>("cost"),
+            required_nullable::<ContentRef>("diff"),
+        ])
+    }
+}
+
+impl WireSchema for Candidate {
+    fn schema() -> Value {
+        object(vec![
+            required::<Label>("reference"),
+            required::<GitObjectId>("digest"),
+            required::<GitObjectId>("base"),
+        ])
+    }
+}
+
+impl WireSchema for VerdictSummary {
+    fn schema() -> Value {
+        object(vec![
+            required_nullable::<Outcome>("outcome"),
+            required_nullable::<ShortText>("unverified_reason"),
+            required_nullable::<Digest>("verdict_ref"),
+        ])
+    }
+}
+
+/// Reactor's verdict outcome (`hv_contracts::eval::Outcome`), in its wire
+/// order.
+impl WireSchema for Outcome {
+    fn schema() -> Value {
+        let names: Vec<Value> = Outcome::ALL
+            .iter()
+            .map(|outcome| Value::from(outcome.as_str()))
+            .collect();
+        json!({ "type": "string", "enum": names })
+    }
+}
+
+/// The C-10 reject category (`hv_contracts::eval::RejectCategory`), in its
+/// wire order.
+impl WireSchema for RejectCategory {
+    fn schema() -> Value {
+        let names: Vec<Value> = RejectCategory::ALL
+            .iter()
+            .map(|category| Value::from(category.as_str()))
+            .collect();
+        json!({ "type": "string", "enum": names })
+    }
+}
+
+impl WireSchema for RejectReason {
+    fn schema() -> Value {
+        object(vec![
+            required::<RejectCategory>("category"),
+            required_nullable::<ShortText>("text"),
+        ])
+    }
+}
+
+impl WireSchema for ResultAnswer {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![
+                ("accept", empty()),
+                ("reject", object(vec![required::<RejectReason>("reason")])),
+            ],
+        )
+    }
+}
+
+impl WireSchema for EvidenceLine {
+    fn schema() -> Value {
+        object(vec![
+            required::<Label>("label"),
+            required_nullable::<Digest>("digest"),
+        ])
+    }
+}
+
+impl WireSchema for ResultCost {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![
+                ("known", object(vec![required::<Label>("line")])),
+                ("pending", empty()),
+                ("unknown", empty()),
+            ],
+        )
+    }
+}
+
 impl WireSchema for ElicitationField {
     fn schema() -> Value {
         object(vec![
@@ -1135,6 +1276,7 @@ impl WireSchema for AnswerBody {
                         "values",
                     )]),
                 ),
+                ("result", ResultAnswer::schema()),
             ],
         )
     }
@@ -1238,7 +1380,8 @@ fn params_schema(method: MethodName) -> Option<Value> {
         | MethodName::ApprovalFileChange
         | MethodName::ApprovalPermissions
         | MethodName::InputRequest
-        | MethodName::McpElicitation => server_request(method),
+        | MethodName::McpElicitation
+        | MethodName::WorkResult => server_request(method),
         MethodName::Event => return None,
     })
 }
@@ -1286,7 +1429,8 @@ fn result_schema(method: MethodName) -> Option<Value> {
         | MethodName::ApprovalFileChange
         | MethodName::ApprovalPermissions
         | MethodName::InputRequest
-        | MethodName::McpElicitation => Answer::schema(),
+        | MethodName::McpElicitation
+        | MethodName::WorkResult => Answer::schema(),
         MethodName::Event => return None,
     })
 }

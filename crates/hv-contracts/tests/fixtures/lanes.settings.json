@@ -1,0 +1,1643 @@
+{
+  "schema": "hypervibe.settings-registry/1",
+  "settings": [
+    {
+      "default": [],
+      "edit_merge": {
+        "rule": "set_algebra"
+      },
+      "key": "lanes.presentation.pinned",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "account"
+      ],
+      "summary": "The lanes a principal pins, as lane identities; a set, so order carries no meaning.",
+      "type": {
+        "kind": "record_set",
+        "max_bytes": 1048576,
+        "max_items": 640,
+        "schema": "lanes.lane-identity/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": [],
+      "edit_merge": {
+        "rule": "set_algebra"
+      },
+      "key": "lanes.presentation.hidden",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "account"
+      ],
+      "summary": "The lanes a principal hides, as lane identities; a set, so order carries no meaning.",
+      "type": {
+        "kind": "record_set",
+        "max_bytes": 1048576,
+        "max_items": 640,
+        "schema": "lanes.lane-identity/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": [],
+      "edit_merge": {
+        "rule": "set_algebra"
+      },
+      "key": "lanes.presentation.hidden_boards",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "account"
+      ],
+      "summary": "The boards a principal hides, as workspace ids; a set, so order carries no meaning.",
+      "type": {
+        "kind": "id_set",
+        "max_id_chars": 128,
+        "max_items": 640
+      },
+      "unit": "none"
+    },
+    {
+      "default": [],
+      "edit_merge": {
+        "rule": "join",
+        "tie_break": {
+          "rule": "lexicographic"
+        }
+      },
+      "key": "lanes.presentation.board_order",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "organization",
+        "account",
+        "device"
+      ],
+      "summary": "The principal's board order, as workspace ids; boards it does not list follow in their own order.",
+      "type": {
+        "kind": "id_list",
+        "max_id_chars": 128,
+        "max_items": 640
+      },
+      "unit": "none"
+    },
+    {
+      "default": [],
+      "edit_merge": {
+        "field": "done_revision",
+        "member_key": "lane",
+        "rule": "keyed_max"
+      },
+      "key": "lanes.presentation.viewed_done",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "account"
+      ],
+      "summary": "One viewed-Done mark per lane: the lane's Done revision the principal has seen, never a time.",
+      "type": {
+        "kind": "record_set",
+        "max_bytes": 1048576,
+        "max_items": 640,
+        "schema": "lanes.viewed-done/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": {
+        "theme_id": "auto",
+        "tokens_version": null
+      },
+      "edit_merge": {
+        "rule": "join",
+        "tie_break": {
+          "fields": [
+            "tokens_version",
+            "theme_id"
+          ],
+          "rule": "fields"
+        }
+      },
+      "key": "lanes.presentation.theme",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "organization",
+        "account",
+        "device"
+      ],
+      "summary": "The theme every client renders: an id from the one Hypervibe theme set, or auto to follow the operating system, and the pipeline revision it renders with (null: the client's own).",
+      "type": {
+        "kind": "structured",
+        "max_bytes": 1048576,
+        "schema": "lanes.theme-selection/2"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "edit_merge": {
+        "rule": "join",
+        "tie_break": {
+          "rule": "declaration_order"
+        }
+      },
+      "key": "lanes.presentation.appearance.mode",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "organization",
+        "account",
+        "device"
+      ],
+      "summary": "Light, dark or follow the platform; while unset, the device's own appearance applies.",
+      "type": {
+        "kind": "choice",
+        "values": [
+          "dark",
+          "light",
+          "auto"
+        ]
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "edit_merge": {
+        "rule": "join",
+        "tie_break": {
+          "rule": "declaration_order"
+        }
+      },
+      "key": "lanes.presentation.appearance.colour_tier",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "organization",
+        "account",
+        "device"
+      ],
+      "summary": "The colour tier clients render; while unset, the tier the device detects applies.",
+      "type": {
+        "kind": "choice",
+        "values": [
+          "truecolor",
+          "256",
+          "16",
+          "none"
+        ]
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "edit_merge": {
+        "rule": "join",
+        "tie_break": {
+          "rule": "declaration_order"
+        }
+      },
+      "key": "lanes.presentation.appearance.glyphs",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "organization",
+        "account",
+        "device"
+      ],
+      "summary": "The glyph mode clients render; while unset, the mode the device detects applies.",
+      "type": {
+        "kind": "choice",
+        "values": [
+          "unicode",
+          "ascii",
+          "emoji"
+        ]
+      },
+      "unit": "none"
+    },
+    {
+      "default": false,
+      "edit_merge": {
+        "rule": "join",
+        "tie_break": {
+          "rule": "true_wins"
+        }
+      },
+      "key": "lanes.presentation.fleet_fold",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "account"
+      ],
+      "summary": "Whether the fleet section is folded on every client.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "edit_merge": {
+        "rule": "join",
+        "tie_break": {
+          "fields": [
+            "at_ms"
+          ],
+          "rule": "fields"
+        }
+      },
+      "key": "lanes.presentation.resume",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "account"
+      ],
+      "summary": "The resume reference: the lane and record a principal resumes on any device; unset when there is none.",
+      "type": {
+        "kind": "structured",
+        "max_bytes": 1048576,
+        "schema": "lanes.resume-point/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.site.fleet_admin",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "organization"
+      ],
+      "summary": "The fleet admin's lane address (`@<address>`); while unset, no fleet admin is designated.",
+      "type": {
+        "kind": "text",
+        "max_chars": 128
+      },
+      "unit": "none"
+    },
+    {
+      "default": true,
+      "key": "lanes.site.names_auto",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "organization"
+      ],
+      "summary": "Whether statusd keeps renaming agent sessions to their lane address.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.site.commit_author",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "organization"
+      ],
+      "summary": "The author name and email `lanes cursor-commit` signs with; while unset, the committing container's git identity applies.",
+      "type": {
+        "kind": "structured",
+        "max_bytes": 1024,
+        "schema": "lanes.commit-author/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.board.title",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "workspace"
+      ],
+      "summary": "The board's title; while unset, the catalog title applies.",
+      "type": {
+        "kind": "text",
+        "max_chars": 128
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.board.coordinator",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "workspace"
+      ],
+      "summary": "The lane address that coordinates the board; while unset, the L2d default rule applies.",
+      "type": {
+        "kind": "text",
+        "max_chars": 160
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.board.commit_target",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "workspace"
+      ],
+      "summary": "Where `lanes cursor-commit` lands this board's changes (container, folder, branch, options) or why it skips; while unset, the board is skipped.",
+      "type": {
+        "kind": "structured",
+        "max_bytes": 16384,
+        "schema": "lanes.commit-target/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": [],
+      "edit_merge": {
+        "rule": "set_algebra"
+      },
+      "key": "lanes.board.registered_sessions",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "workspace"
+      ],
+      "summary": "The tmux sessions adopted as lanes of this board outside any repository declaration.",
+      "type": {
+        "kind": "record_set",
+        "max_bytes": 131072,
+        "max_items": 1000,
+        "schema": "lanes.registered-session/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.lane.display_name",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "lane"
+      ],
+      "summary": "The lane's display name; while unset, the name declared in .vscode/terminals.json or at registration applies.",
+      "type": {
+        "kind": "text",
+        "max_chars": 64
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.lane.address",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "lane"
+      ],
+      "summary": "The lane's address alias; while unset, `<board>.<slug>` applies.",
+      "type": {
+        "kind": "text",
+        "max_chars": 160
+      },
+      "unit": "none"
+    },
+    {
+      "default": 120,
+      "key": "lanes.account.notify_quiet_s",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "account"
+      ],
+      "summary": "How long after a desk device was active push notifications stay silent for this person.",
+      "type": {
+        "kind": "integer",
+        "max": 86400,
+        "min": 0
+      },
+      "unit": "seconds"
+    },
+    {
+      "default": true,
+      "key": "lanes.device.notify",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "Whether this device's sidebar announces attention.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": "90",
+      "key": "lanes.device.dim",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The SGR this device's 16-colour dim uses: 90 (bright black) or the escape hatch 2.",
+      "type": {
+        "kind": "choice",
+        "values": [
+          "90",
+          "2"
+        ]
+      },
+      "unit": "none"
+    },
+    {
+      "default": "auto",
+      "key": "lanes.device.editor",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The editor `lane-edit` opens on this device; `auto` takes lane-edit's own list.",
+      "type": {
+        "kind": "choice",
+        "values": [
+          "micro",
+          "hx",
+          "nvim",
+          "vim",
+          "auto"
+        ]
+      },
+      "unit": "none"
+    },
+    {
+      "default": "cursor",
+      "key": "lanes.device.handles",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "Which lane handles the sidebar draws on this device.",
+      "type": {
+        "kind": "choice",
+        "values": [
+          "cursor",
+          "all",
+          "off"
+        ]
+      },
+      "unit": "none"
+    },
+    {
+      "default": true,
+      "key": "lanes.device.paste_uploads",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "Whether a paste on this device offers an upload.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": [],
+      "edit_merge": {
+        "rule": "set_algebra"
+      },
+      "key": "lanes.device.upload_allow",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The directories this device may upload from.",
+      "type": {
+        "kind": "id_set",
+        "max_id_chars": 256,
+        "max_items": 256
+      },
+      "unit": "none"
+    },
+    {
+      "default": "/home/coder/.tmp",
+      "key": "lanes.device.tmp_dir",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The directory new shells in this container use as TMPDIR and CLAUDE_CODE_TMPDIR.",
+      "type": {
+        "kind": "text",
+        "max_chars": 256
+      },
+      "unit": "none"
+    },
+    {
+      "default": false,
+      "key": "lanes.device.tmp_optout",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "device"
+      ],
+      "summary": "Whether env.sh leaves TMPDIR alone in this container.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.device.display_backlog_bytes",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "attach.py:45 admits 2*CHUNK..256 MiB; read CHUNK and the unset default at the port",
+        "status": "pending"
+      },
+      "scopes": [
+        "device"
+      ],
+      "summary": "How much terminal output attach may buffer before it treats the display as stalled; while unset, attach.py's built-in default applies.",
+      "type": {
+        "kind": "integer",
+        "max": 268435456,
+        "min": 1
+      },
+      "unit": "bytes"
+    },
+    {
+      "default": null,
+      "key": "lanes.device.display_stall_s",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "attach.py:46 admits 1.0..600.0 s; read the unset default at the port",
+        "status": "pending"
+      },
+      "scopes": [
+        "device"
+      ],
+      "summary": "How long output may stall before attach records it; while unset, attach.py's built-in default applies.",
+      "type": {
+        "kind": "number",
+        "max": 600,
+        "min": 1
+      },
+      "unit": "seconds"
+    },
+    {
+      "default": null,
+      "key": "lanes.device.display_stall_record",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "attach.py:48 STALL_RECORD_ENV; read its value grammar at the port",
+        "status": "pending"
+      },
+      "scopes": [
+        "device"
+      ],
+      "summary": "Whether a display stall is recorded; while unset, attach.py's built-in behaviour applies.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.device.label",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The device's display label; while unset, the device name applies.",
+      "type": {
+        "kind": "text",
+        "max_chars": 64
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.device.desktop",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "install.sh:105-129 DESKTOP value grammar not read at the pin",
+        "status": "pending"
+      },
+      "scopes": [
+        "device"
+      ],
+      "summary": "Whether the client installs the desktop window integration; while unset, the installer's choice applies.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.device.palette",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "install.sh PALETTE value set not read at the pin; tokens.py --ghostty-* names the palettes",
+        "status": "pending"
+      },
+      "scopes": [
+        "device"
+      ],
+      "summary": "The client terminal palette the window uses; while unset, the installer's choice applies.",
+      "type": {
+        "kind": "text",
+        "max_chars": 64
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.device.coder_launch",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "install.sh CODER_LAUNCH value grammar not read at the pin",
+        "status": "pending"
+      },
+      "scopes": [
+        "device"
+      ],
+      "summary": "Whether the client launches through Coder; while unset, the installer's choice applies.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": 100,
+      "key": "lanes.device.text_size_percent",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The text size of the browser and Apple clients on this device, as a percentage.",
+      "type": {
+        "kind": "integer",
+        "max": 200,
+        "min": 50
+      },
+      "unit": "percent"
+    },
+    {
+      "default": "comfortable",
+      "key": "lanes.device.density",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The row density of the directory on this device.",
+      "type": {
+        "kind": "choice",
+        "values": [
+          "comfortable",
+          "compact"
+        ]
+      },
+      "unit": "none"
+    },
+    {
+      "default": true,
+      "key": "lanes.device.web_mobile_ui",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "Whether the mobile web client shows its touch UI.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.role",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The Lanes 2.0 role this machine's host runs under; while unset, the HOST component is not admitted on it.",
+      "type": {
+        "kind": "choice",
+        "values": [
+          "owner",
+          "aggregator"
+        ]
+      },
+      "unit": "none"
+    },
+    {
+      "default": [],
+      "key": "lanes.host.rs",
+      "merge": "replace",
+      "owner": "lanes",
+      "protected": true,
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The Lanes 2.0 cutover mode per component (off, shadow or on); a component not listed is off.",
+      "type": {
+        "kind": "record_set",
+        "max_bytes": 16384,
+        "max_items": 64,
+        "schema": "lanes.rs-switch/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.rs_mcp_exclude",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "native_bin.py:129 SETTINGS marks it a setting (AR 7.3); read its value grammar at the port",
+        "status": "pending"
+      },
+      "scopes": [
+        "machine"
+      ],
+      "summary": "Which MCP entries the native host leaves alone; while unset, none are excluded.",
+      "type": {
+        "kind": "text",
+        "max_chars": 4096
+      },
+      "unit": "none"
+    },
+    {
+      "default": false,
+      "key": "lanes.host.feature.operations",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "Whether the Lanes 2.0 feature switch LANES_OPERATIONS is on for this machine.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": false,
+      "key": "lanes.host.feature.build_writes",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "Whether the Lanes 2.0 feature switch LANES_BUILD_WRITES is on for this machine.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": false,
+      "key": "lanes.host.feature.planner",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "Whether the Lanes 2.0 feature switch LANES_PLANNER is on for this machine.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": false,
+      "key": "lanes.host.feature.tool_repair",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "Whether the Lanes 2.0 feature switch LANES_TOOL_REPAIR is on for this machine.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": false,
+      "key": "lanes.host.feature.connector_github",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "Whether the Lanes 2.0 feature switch LANES_CONNECTOR_GITHUB is on for this machine.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": false,
+      "key": "lanes.host.feature.connector_linear",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "Whether the Lanes 2.0 feature switch LANES_CONNECTOR_LINEAR is on for this machine.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": false,
+      "key": "lanes.host.feature.projects",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine",
+        "workspace"
+      ],
+      "summary": "Whether the projects feature is on for this machine, or for one workspace's containers.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.topology",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "LANES_TOPOLOGY is a declaration (native_bin.py:133); its grammar is not read at the pin",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The host's declared topology; while unset, the host derives it from the catalog transports.",
+      "type": {
+        "kind": "text",
+        "max_chars": 4096
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.site_hook",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "LANES_SITE_HOOK grammar (command or path) not read at the pin",
+        "status": "pending"
+      },
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The out-of-repo registry hook the aggregator runs; while unset, none runs.",
+      "type": {
+        "kind": "text",
+        "max_chars": 4096
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.statusd_slices",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "LANES_STATUSD_SLICES grammar not read at the pin (statusd.py)",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "Which container slices statusd writes; while unset, every known container.",
+      "type": {
+        "kind": "text",
+        "max_chars": 4096
+      },
+      "unit": "none"
+    },
+    {
+      "default": false,
+      "key": "lanes.host.gc_unregistered",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "Whether the daily `lanes gc` ends idle unregistered sessions in write mode.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": 21600,
+      "key": "lanes.host.gc_idle_s",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "How long a session's last output must lie back before the sweep may end it.",
+      "type": {
+        "kind": "integer",
+        "max": 2592000,
+        "min": 3600
+      },
+      "unit": "seconds"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.peers",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "LANES_PEERS grammar not read at the pin; likely an id_set once measured",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The peer hosts this host federates with; while unset, none.",
+      "type": {
+        "kind": "text",
+        "max_chars": 4096
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.throttle.container",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The container that runs the Throttle daemon; while unset, the registry's Throttle Monitor container applies.",
+      "type": {
+        "kind": "text",
+        "max_chars": 128
+      },
+      "unit": "none"
+    },
+    {
+      "default": "http://127.0.0.1:19181",
+      "key": "lanes.host.throttle.control",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The Throttle control API base URL; `none` disables every daemon request.",
+      "type": {
+        "kind": "text",
+        "max_chars": 512
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.throttle.remote_url",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The remote Throttle URL the host reaches instead of a local daemon; while unset, none.",
+      "type": {
+        "kind": "text",
+        "max_chars": 512
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.throttle.log_dir",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "Where the economy fold reads Throttle's proxy log; while unset, the daemon container's directory applies.",
+      "type": {
+        "kind": "text",
+        "max_chars": 512
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.throttle.projection",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The Throttle projection document the economy reader uses instead of the control API; while unset, reader mode is off.",
+      "type": {
+        "kind": "text",
+        "max_chars": 512
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.fleet_dashboard_url",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The https URL of the fleet dashboard `lanes doctor` names; while unset, none is named.",
+      "type": {
+        "kind": "text",
+        "max_chars": 512
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.push.url",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The ntfy server push notifications go to; while unset, nothing is sent.",
+      "type": {
+        "kind": "text",
+        "max_chars": 512
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.push.topic",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The ntfy topic; while unset, nothing is sent.",
+      "type": {
+        "kind": "text",
+        "max_chars": 64
+      },
+      "unit": "none"
+    },
+    {
+      "default": 120,
+      "key": "lanes.host.push.quiet_s",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The host's quiet window after a desk device was active; a person's own window overrides it.",
+      "type": {
+        "kind": "integer",
+        "max": 86400,
+        "min": 0
+      },
+      "unit": "seconds"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.push.action_url",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The tap-target template over {lane} and {doc}; while unset, notifications carry no action.",
+      "type": {
+        "kind": "text",
+        "max_chars": 512
+      },
+      "unit": "none"
+    },
+    {
+      "default": "latest",
+      "key": "lanes.host.update_channel",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "Which release channel this machine follows.",
+      "type": {
+        "kind": "choice",
+        "values": [
+          "latest",
+          "stable"
+        ]
+      },
+      "unit": "none"
+    },
+    {
+      "default": 8185,
+      "key": "lanes.host.docs.port",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The loopback port lanes-docsd listens on.",
+      "type": {
+        "kind": "integer",
+        "max": 65535,
+        "min": 1
+      },
+      "unit": "none"
+    },
+    {
+      "default": [
+        "beyondwork.ai"
+      ],
+      "edit_merge": {
+        "rule": "set_algebra"
+      },
+      "key": "lanes.host.docs.domains",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The email domains allowed to open docs links.",
+      "type": {
+        "kind": "id_set",
+        "max_id_chars": 253,
+        "max_items": 64
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.docs.age_recipient",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The age public recipient docs are encrypted to; while unset, docs are stored unencrypted.",
+      "type": {
+        "kind": "text",
+        "max_chars": 256
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.enrol.port",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "enrold.py default port not read at the pin",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The loopback port lanes-enrold listens on; while unset, enrold's built-in default applies.",
+      "type": {
+        "kind": "integer",
+        "max": 65535,
+        "min": 1
+      },
+      "unit": "none"
+    },
+    {
+      "default": [
+        "beyondwork.ai"
+      ],
+      "edit_merge": {
+        "rule": "set_algebra"
+      },
+      "key": "lanes.host.enrol.domains",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The email domains that may request enrolment; `*` admits any.",
+      "type": {
+        "kind": "id_set",
+        "max_id_chars": 253,
+        "max_items": 64
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.enrol.request_mode",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "Whether strangers may request enrolment (true) or only invitees enrol (false); while unset, the `lanes enrol mode` pin applies.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": 3,
+      "key": "lanes.host.status_interval_s",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "How often statusd observes the lanes.",
+      "type": {
+        "kind": "number",
+        "max": 60,
+        "min": 0.5
+      },
+      "unit": "seconds"
+    },
+    {
+      "default": 1024,
+      "key": "lanes.host.inbox_lanes_max",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "How many lane inboxes of one container statusd looks at per cycle.",
+      "type": {
+        "kind": "integer",
+        "max": 65536,
+        "min": 1
+      },
+      "unit": "count"
+    },
+    {
+      "default": [
+        "claude",
+        "codex",
+        "codex-code-mode"
+      ],
+      "edit_merge": {
+        "rule": "set_algebra"
+      },
+      "key": "lanes.host.guard.agents",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The process names (comm) the root OOM-score guard protects as agents; the guard tests membership only, so order carries no meaning.",
+      "type": {
+        "kind": "id_set",
+        "max_id_chars": 15,
+        "max_items": 32
+      },
+      "unit": "none"
+    },
+    {
+      "default": 1000,
+      "key": "lanes.host.guard.uid",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The uid of the workspace account whose user slice the root OOM-score guard scans.",
+      "type": {
+        "kind": "integer",
+        "max": 4294967294,
+        "min": 1
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.guard.state_dir",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The Lanes state directory whose containers/*.pid the root OOM-score guard reads to protect container inits; while unset, it protects no container init.",
+      "type": {
+        "kind": "text",
+        "max_chars": 256
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.studio_host",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "contract": "throttle-rc studio-host.toml (apps/throttle-rc/src/studio_host/config.rs)",
+        "status": "external"
+      },
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The Studio Host enrolment configuration (mode, server URL); while unset, the host is not a Studio Host.",
+      "type": {
+        "kind": "structured",
+        "max_bytes": 16384,
+        "schema": "lanes.studio-host-config/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.installation",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "contract": "lanes installer site.conf bootstrap, LANES_SITE_SCHEMA (lanes/site/site.example.conf)",
+        "status": "external"
+      },
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The connection bootstrap record a node applies before its first connection (site, server alias, host, name, user, public flag); while unset, the bundled installer copy applies.",
+      "type": {
+        "kind": "structured",
+        "max_bytes": 16384,
+        "schema": "lanes.installation-bootstrap/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.relay",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "measure the listener origin and ports in crates/lanes-runtime/src/host/config.rs and lanes/site/relay.py at the port",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "The relay listener origin and ports the Lanes host exposes; while unset, the host's built-in loopback defaults apply.",
+      "type": {
+        "kind": "structured",
+        "max_bytes": 4096,
+        "schema": "lanes.relay-endpoint/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": "none",
+      "key": "lanes.workspace.bus",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "workspace",
+        "lane"
+      ],
+      "summary": "Which message bus `lane message` uses from this workspace's lanes.",
+      "type": {
+        "kind": "choice",
+        "values": [
+          "none",
+          "throttle"
+        ]
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.harness.claude.profile",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "lanes.harness-profile/1 is defined with lanes.harness/1 (master-plan R9); no document exists in either tree",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "account",
+        "workspace",
+        "device"
+      ],
+      "summary": "The claude harness profile Lanes projects into the harness's own files (hooks on/off, MCP entries, notify); while unset, the release defaults apply.",
+      "type": {
+        "kind": "structured",
+        "max_bytes": 16384,
+        "schema": "lanes.harness-profile/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.harness.codex.profile",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "lanes.harness-profile/1 is defined with lanes.harness/1 (master-plan R9); no document exists in either tree",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "account",
+        "workspace",
+        "device"
+      ],
+      "summary": "The codex harness profile Lanes projects into the harness's own files (hooks on/off, MCP entries, notify); while unset, the release defaults apply.",
+      "type": {
+        "kind": "structured",
+        "max_bytes": 16384,
+        "schema": "lanes.harness-profile/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.harness.kimi.profile",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "lanes.harness-profile/1 is defined with lanes.harness/1 (master-plan R9); no document exists in either tree",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "account",
+        "workspace",
+        "device"
+      ],
+      "summary": "The kimi harness profile Lanes projects into the harness's own files (hooks on/off, MCP entries, notify); while unset, the release defaults apply.",
+      "type": {
+        "kind": "structured",
+        "max_bytes": 16384,
+        "schema": "lanes.harness-profile/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.harness.grok.profile",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "lanes.harness-profile/1 is defined with lanes.harness/1 (master-plan R9); no document exists in either tree",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "account",
+        "workspace",
+        "device"
+      ],
+      "summary": "The grok harness profile Lanes projects into the harness's own files (hooks on/off, MCP entries, notify); while unset, the release defaults apply.",
+      "type": {
+        "kind": "structured",
+        "max_bytes": 16384,
+        "schema": "lanes.harness-profile/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.harness.muse.profile",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "lanes.harness-profile/1 is defined with lanes.harness/1 (master-plan R9); no document exists in either tree",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "account",
+        "workspace",
+        "device"
+      ],
+      "summary": "The muse harness profile Lanes projects into the harness's own files (hooks on/off, MCP entries, notify); while unset, the release defaults apply.",
+      "type": {
+        "kind": "structured",
+        "max_bytes": 16384,
+        "schema": "lanes.harness-profile/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.harness.zcode.profile",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "lanes.harness-profile/1 is defined with lanes.harness/1 (master-plan R9); no document exists in either tree",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "account",
+        "workspace",
+        "device"
+      ],
+      "summary": "The zcode harness profile Lanes projects into the harness's own files (hooks on/off, MCP entries, notify); while unset, the release defaults apply.",
+      "type": {
+        "kind": "structured",
+        "max_bytes": 16384,
+        "schema": "lanes.harness-profile/1"
+      },
+      "unit": "none"
+    }
+  ]
+}
