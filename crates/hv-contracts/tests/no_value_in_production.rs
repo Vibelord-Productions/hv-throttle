@@ -41,6 +41,11 @@ const EXEMPT: &[(&str, &str)] = &[
          walking their own serialized form (installer gate 3); they predate this scan on \
          hypervibe-e2e",
     ),
+    (
+        "crates/hv-contracts/src/run_receipt/schema.rs",
+        "the run receipt's schema export builds its JSON Schema document \
+         (`hypervibe.run-receipt/1`, BEY-7611); it predates this scan on hypervibe-e2e",
+    ),
 ];
 
 fn root() -> PathBuf {
