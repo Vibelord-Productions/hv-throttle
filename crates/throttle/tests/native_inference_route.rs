@@ -37,10 +37,10 @@ use bytes::Bytes;
 use hv_contracts::ident::{BoundedVec, Content, Id, Name};
 use hv_contracts::model::{Engine, ModelRef, ReasoningForm};
 use hv_contracts::ports::inference::{
-    CatalogDocument, CatalogRevision, Control, CostBasisKind, InferenceError, InferenceEvent,
-    InferenceOutcome, InferenceRefusal, InferenceRequest, OptionScalar, Part, PromptMessage,
-    PromptRole, Provenance, QuotaWindow, ReasoningDisposition, ReasoningOrigin, StripReason,
-    INFERENCE_REQUEST_MAX_BYTES,
+    CapacityCause, CapacityScope, CatalogDocument, CatalogRevision, Control, CostBasisKind,
+    InferenceError, InferenceEvent, InferenceOutcome, InferenceRefusal, InferenceRequest,
+    OptionScalar, Part, PromptMessage, PromptRole, Provenance, QuotaWindow, ReasoningDisposition,
+    ReasoningOrigin, StripReason, INFERENCE_REQUEST_MAX_BYTES,
 };
 use throttle::config::{AccountConfig, Config, ServerConfig};
 use throttle::credential::Credential;
@@ -1368,7 +1368,17 @@ fn capacity_problems(reply: &Reply) -> Vec<String> {
         problems.push("no Retry-After".to_owned());
     }
     match serde_json::from_slice::<InferenceError>(&reply.body) {
-        Ok(InferenceError::Capacity { retry_after_ms, .. }) => {
+        Ok(InferenceError::Capacity {
+            cause,
+            scope,
+            retry_after_ms,
+            ..
+        }) => {
+            // The route knows only that the pool has no capacity now: the
+            // person's local pool (BEY-7522 PR 1b).
+            if (cause, scope) != (CapacityCause::Pool, CapacityScope::Person) {
+                problems.push(format!("cause {cause} scope {scope} is not pool/person"));
+            }
             if retry_after_ms != retry_after.map(|seconds| seconds * 1000) {
                 problems.push(format!(
                     "retry_after_ms {retry_after_ms:?} is not the header's {retry_after:?} s"
