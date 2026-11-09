@@ -1210,6 +1210,82 @@ async fn the_request_frame_bound_is_the_ports_and_is_judged_before_dispatch() {
     assert_eq!(daemon.upstream.len(), calls_before + 1);
 }
 
+/// A tool's descriptor schema reaches the provider as written (BEY-7457); a tool
+/// without one takes any object; schema text that is not a JSON object is
+/// refused `400 native_request_invalid`, naming the tool, before any
+/// upstream byte.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tool_schemas_reach_the_provider_verbatim_and_malformed_ones_never_dispatch() {
+    use hv_contracts::ports::inference::ToolSpec;
+
+    let schema = r##"{"type":"object","properties":{"path":{"type":"string"},"lines":{"type":"array","items":{"$ref":"#/$defs/range"}},"mode":{"enum":["read","write"]}},"required":["path"],"additionalProperties":false,"$defs":{"range":{"type":"object","properties":{"start":{"type":"integer","minimum":1}},"required":["start"]}}}"##;
+    let tool = |name: &str, input_schema: Option<&str>| ToolSpec {
+        name: name.to_owned(),
+        description: format!("The {name} tool."),
+        input_schema: input_schema.map(str::to_owned),
+    };
+    let daemon = start_daemon().await;
+    let calls_before = daemon.upstream.len();
+    let mut served = request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, "read a file")],
+        None,
+    );
+    served.tools = vec![tool("read", Some(schema)), tool("shell", None)];
+    let reply = infer(&daemon.socket, &encode(&served)).await;
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    completed(&decode_events(&reply));
+    assert_eq!(daemon.upstream.len(), calls_before + 1);
+    let sent: serde_json::Value =
+        serde_json::from_slice(&daemon.upstream.get(calls_before).body).unwrap();
+    let declared: serde_json::Value = serde_json::from_str(schema).unwrap();
+    // Tools keep their order; the serve loop's wire profile may alias a
+    // tool's name, never its schema.
+    assert_eq!(sent["tools"][0]["input_schema"], declared);
+    assert_ne!(
+        sent["tools"][0]["input_schema"],
+        serde_json::json!({"type": "object"}),
+        "a declared schema was replaced with the permissive one"
+    );
+    assert_eq!(
+        sent["tools"][1]["input_schema"],
+        serde_json::json!({"type": "object"})
+    );
+
+    // Not JSON, and JSON that is not an object: refused before dispatch.
+    for text_of_schema in ["not json", r#"[{"type":"object"}]"#, "\"object\""] {
+        let calls_before = daemon.upstream.len();
+        let mut refused = served.clone();
+        refused.tools = vec![tool("shell", None), tool("read", Some(text_of_schema))];
+        let reply = infer(&daemon.socket, &encode(&refused)).await;
+        assert_eq!(
+            reply.status,
+            400,
+            "{text_of_schema:?}: {}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        let error: InferenceError = serde_json::from_slice(&reply.body).unwrap();
+        assert!(
+            matches!(&error, InferenceError::NotAdmitted { reason }
+                if reason.starts_with("native_request_invalid")
+                    && reason.contains("tool `read`")
+                    && reason.contains("is not a JSON object")),
+            "{text_of_schema:?}: {error:?}"
+        );
+        assert_eq!(
+            daemon.upstream.len(),
+            calls_before,
+            "{text_of_schema:?}: a malformed tool schema reached the provider"
+        );
+    }
+}
+
 /// The slots a call holds: admission in flight summed over the pool's
 /// accounts, the pool's concurrency permits, its admission tickets, its
 /// queue, and the ingress ledger's request streams.
