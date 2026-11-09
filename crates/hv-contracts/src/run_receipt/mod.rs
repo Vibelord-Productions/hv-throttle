@@ -250,7 +250,7 @@ wire_enum! {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttemptCost {
-    /// The attempt, as Work names it ([`crate::ports::work::AttemptId`]).
+    /// The run attempt, as Work names it ([`crate::ports::work::RunAttemptId`]).
     pub attempt: Id,
     /// The attempt's operation id, stable across retries of one submission.
     pub operation_id: OperationId,
