@@ -1,0 +1,9 @@
+{
+  "key": {"kind": "service", "item": "svc-1"},
+  "revision": 1,
+  "lane": null,
+  "kind": "question",
+  "state": "open",
+  "observed_at_unix_ms": 1762700000000,
+  "routing": null
+}

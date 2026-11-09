@@ -1,0 +1,22 @@
+{
+  "key": {
+    "kind": "host",
+    "lane": {"authority": "lanes", "workspace_id": "hypervibe", "lane_id": "rocket"},
+    "prompt": "p-0001"
+  },
+  "revision": 3,
+  "lane": null,
+  "kind": "permission",
+  "state": "open",
+  "observed_at_unix_ms": 1762700000000,
+  "routing": {
+    "audience": {"subject": {"kind": "person", "id": "christian", "org": "acme"}},
+    "deadline_unix_ms": null,
+    "escalation": [],
+    "escalation_cap_s": null,
+    "fallback": "keep_waiting",
+    "authority": {"engine": "sess-01"},
+    "link": {"route": "/w/hypervibe/rocket"},
+    "mirror": null
+  }
+}

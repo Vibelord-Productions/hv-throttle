@@ -1,0 +1,13 @@
+{
+  "key": {
+    "kind": "host",
+    "lane": {"authority": "lanes", "workspace_id": "hypervibe", "lane_id": "rocket"},
+    "prompt": "p-0001"
+  },
+  "revision": 3,
+  "lane": {"authority": "lanes", "workspace_id": "hypervibe", "lane_id": "rocket"},
+  "kind": "permission",
+  "state": "open",
+  "observed_at_unix_ms": 1762700000000,
+  "routing": null
+}
