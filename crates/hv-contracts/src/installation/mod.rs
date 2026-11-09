@@ -32,7 +32,10 @@
 //!   - local desired state is written only by `hyper setup` (D4).
 //!
 //! Signing format and canonicalization are open (decision D1); the types hold
-//! the fields, not the cryptography. The crate does no I/O.
+//! the fields, not the cryptography. Until D1, an internal release set is
+//! unsigned and says so: every signing field holds [`UNSIGNED`], it carries no
+//! [`Publication`] envelope, and [`ReleaseSet::check_unsigned`] is its check
+//! (`docs/operations/release-packaging.md`). The crate does no I/O.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,6 +48,15 @@ use migration::MigrationResultKind;
 
 /// The marker every open proposal value contains.
 pub const UNRESOLVED: &str = "UNRESOLVED";
+
+/// What every [`ReleaseSigning`] field holds in an unsigned release set. It
+/// records that no signature exists and is never one: a signature-verifying
+/// installer refuses it, and an unsigned set is trusted only through a
+/// manifest digest pinned out of band (`docs/operations/release-packaging.md`).
+pub const UNSIGNED: &str = "none";
+
+/// The prefix of an artifact digest: `sha256:` and 64 lowercase hex digits.
+pub const SHA256_DIGEST_PREFIX: &str = "sha256:";
 
 pub const RELEASE_SET_SCHEMA: &str = "hypervibe.release-set/1";
 pub const TRUST_POLICY_SCHEMA: &str = "hypervibe.trust-policy/1";
@@ -208,6 +220,8 @@ pub struct ReleaseSet {
 
 /// Signed fields that name the signer and validity window. A key reference
 /// cannot trust itself: trust comes from the installation's [`TrustPolicy`].
+/// An unsigned set holds [`UNSIGNED`] in every field
+/// ([`ReleaseSigning::unsigned`]); a partly unsigned table is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseSigning {
@@ -219,6 +233,36 @@ pub struct ReleaseSigning {
     /// Compared with [`TrustPolicy::minimum_security_generation`]; an old
     /// valid signature below the floor is refused.
     pub security_generation: String,
+}
+
+impl ReleaseSigning {
+    /// The signing table of an unsigned release set: every field [`UNSIGNED`].
+    pub fn unsigned() -> Self {
+        ReleaseSigning {
+            signer_key: UNSIGNED.to_owned(),
+            format: UNSIGNED.to_owned(),
+            canonicalization: UNSIGNED.to_owned(),
+            issued_at: UNSIGNED.to_owned(),
+            expires_at: UNSIGNED.to_owned(),
+            security_generation: UNSIGNED.to_owned(),
+        }
+    }
+
+    /// Whether every field holds [`UNSIGNED`].
+    pub fn is_unsigned(&self) -> bool {
+        self.fields().iter().all(|field| *field == UNSIGNED)
+    }
+
+    fn fields(&self) -> [&str; 6] {
+        [
+            &self.signer_key,
+            &self.format,
+            &self.canonicalization,
+            &self.issued_at,
+            &self.expires_at,
+            &self.security_generation,
+        ]
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,6 +343,60 @@ impl ReleaseSet {
             ..self.clone()
         }
     }
+
+    /// The check for an unsigned release set, which v1 installs only through
+    /// a manifest digest pinned out of band (`docs/operations/release-packaging.md`):
+    /// [`check_resolved`](Document::check_resolved), every signing field
+    /// [`UNSIGNED`], and every artifact naming a sha256 digest and a full Git
+    /// commit. Passing it is not trust. A signature-verifying installer still
+    /// refuses every unsigned set.
+    pub fn check_unsigned(&self) -> Result<(), ContractError> {
+        self.check_resolved()?;
+        if !self.signing.is_unsigned() {
+            return Err(invalid(
+                Self::NAME,
+                format!(
+                    "its signing table is not unsigned (every field {UNSIGNED:?}); a signed set is verified against the trust policy instead"
+                ),
+            ));
+        }
+        for artifact in &self.artifacts {
+            if !is_sha256_digest(&artifact.digest) {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "artifact {:?}: digest {:?} is not {SHA256_DIGEST_PREFIX} and 64 lowercase hex digits",
+                        artifact.id, artifact.digest
+                    ),
+                ));
+            }
+            if !is_git_commit(&artifact.source_revision) {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "artifact {:?}: source revision {:?} is not a full Git commit id",
+                        artifact.id, artifact.source_revision
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_lower_hex(text: &str, len: usize) -> bool {
+    text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `sha256:` and 64 lowercase hex digits.
+fn is_sha256_digest(text: &str) -> bool {
+    text.strip_prefix(SHA256_DIGEST_PREFIX)
+        .is_some_and(|hex| is_lower_hex(hex, 64))
+}
+
+/// A full SHA-1 (40) or SHA-256 (64) Git object id in lowercase hex.
+fn is_git_commit(text: &str) -> bool {
+    is_lower_hex(text, 40) || is_lower_hex(text, 64)
 }
 
 impl Document for ReleaseSet {
@@ -315,6 +413,24 @@ impl Document for ReleaseSet {
         }
         if self.deployment_profiles.is_empty() {
             return Err(invalid(Self::NAME, "it names no deployment profile"));
+        }
+        // Unsigned is all or nothing, and an unsigned set holds no signature.
+        let fields = self.signing.fields();
+        if fields.contains(&UNSIGNED) {
+            if !self.signing.is_unsigned() {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "an unsigned release set holds {UNSIGNED:?} in every signing field, not some"
+                    ),
+                ));
+            }
+            if self.publication.is_some() {
+                return Err(invalid(
+                    Self::NAME,
+                    "an unsigned release set carries no publication envelope",
+                ));
+            }
         }
         unique(
             Self::NAME,
