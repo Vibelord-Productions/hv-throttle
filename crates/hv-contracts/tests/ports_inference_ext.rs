@@ -100,10 +100,11 @@ fn full_request() -> InferenceRequest {
         operation_id: operation(),
         request_class: RequestClass::Main,
         model: model(),
-        messages: vec![
-            PromptMessage::from_text(PromptRole::User, Content::new("Run the tests").unwrap())
-                .with_provenance(Provenance::LaneMessage),
-        ],
+        messages: vec![PromptMessage::from_text(
+            PromptRole::User,
+            Content::new("Run the tests").unwrap(),
+            Provenance::LaneMessage,
+        )],
         tools: vec![ToolSpec {
             name: "shell".to_owned(),
             description: "Run a shell command.".to_owned(),
@@ -125,8 +126,6 @@ fn full_request() -> InferenceRequest {
         substitution: Substitution::Permitted,
         reasoning_scope: Some("rs-1".to_owned()),
         deadline_unix_ms: Some(1_762_610_470_000),
-        // The inference port's controls, catalogue revision and custody
-        // session (BEY-7522 PR 1, reconciled with this contract).
         controls: RequestControls::default(),
         catalog_revision: CatalogRevision::default(),
         session: None,
@@ -141,12 +140,6 @@ fn old_messages_still_decode() {
         "model": model(),
         "messages": [{ "role": "user", "text": "hello" }],
         "tools": [],
-        // The inference port's controls, catalogue revision and custody
-        // session are required members (BEY-7522 PR 1, reconciled with this
-        // contract); the members above them still default.
-        "controls": RequestControls::default(),
-        "catalog_revision": 0,
-        "session": null,
     });
     let request: InferenceRequest = serde_json::from_value(request).unwrap();
     assert_eq!(request.attribution, Attribution::default());

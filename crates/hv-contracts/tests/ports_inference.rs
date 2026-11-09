@@ -69,12 +69,13 @@ fn mutate(json: &str, from: &str, to: &str) -> String {
     json.replacen(from, to, 1)
 }
 
-/// The shape `PromptMessage` had before parts, written as its derive wrote
-/// it: `role`, then `text`.
+/// The shape `PromptMessage` had before parts (#93's struct), written as its
+/// derive wrote it: `role`, `text`, then `provenance`.
 #[derive(Serialize)]
 struct BeforeParts<'a> {
     role: &'a PromptRole,
     text: &'a str,
+    provenance: Provenance,
 }
 
 #[test]
@@ -82,14 +83,23 @@ fn the_one_text_shape_before_parts_is_byte_identical() {
     let before = BeforeParts {
         role: &PromptRole::User,
         text: "Make select faster",
+        provenance: Provenance::Human,
     };
     let before = serde_json::to_string(&before).expect("encode");
     assert_eq!(before, fixture("message.user_text.json"));
     let message: PromptMessage = round_trip("message.user_text.json");
     assert_eq!(
         message,
-        PromptMessage::from_text(PromptRole::User, content("Make select faster"))
+        PromptMessage::from_text(
+            PromptRole::User,
+            content("Make select faster"),
+            Provenance::Human
+        )
     );
+    // A message without the member is a person's, as before parts.
+    let without: PromptMessage =
+        serde_json::from_str(r#"{"role":"user","text":"Make select faster"}"#).expect("decode");
+    assert_eq!(without, message);
     assert_eq!(message.parts().len(), 1);
     assert_eq!(
         message.text().map(|text| text.as_str()),
@@ -107,6 +117,7 @@ fn the_one_text_shape_before_parts_is_byte_identical() {
         tool.text().map(|text| text.as_str()),
         Some("14 passed\nexit code 0")
     );
+    assert_eq!(tool.provenance, Provenance::Tool);
 }
 
 #[test]
@@ -119,33 +130,10 @@ fn one_text_part_spelled_as_parts_is_refused() {
         text: content("Make select faster"),
     }])
     .expect("one part");
-    let message = PromptMessage::new(PromptRole::User, parts).expect("a message");
+    let message =
+        PromptMessage::new(PromptRole::User, parts, Provenance::Human).expect("a message");
     let json = serde_json::to_string(&message).expect("encode");
     assert_eq!(json, fixture("message.user_text.json"));
-}
-
-#[test]
-fn provenance_is_spelled_only_when_not_human() {
-    // A person's message is spelled without provenance: an explicit `human`
-    // would be a second encoding of the same message.
-    let error = refused::<PromptMessage>("message.explicit_human_provenance.json");
-    assert!(error.contains("spelled without `provenance`"), "{error}");
-    // Any other provenance follows the text and round-trips byte for byte.
-    let json = r#"{"role":"user","text":"Make select faster","provenance":"lane_message"}"#;
-    let message: PromptMessage = serde_json::from_str(json).expect("decode");
-    assert_eq!(message.provenance, Provenance::LaneMessage);
-    assert_eq!(serde_json::to_string(&message).expect("encode"), json);
-    assert_eq!(
-        message,
-        PromptMessage::from_text(PromptRole::User, content("Make select faster"))
-            .with_provenance(Provenance::LaneMessage)
-    );
-    let duplicate = r#"{"role":"user","provenance":"tool","text":"x","provenance":"tool"}"#;
-    let error = serde_json::from_str::<PromptMessage>(duplicate).expect_err("duplicate");
-    assert!(
-        error.to_string().contains("duplicate field `provenance`"),
-        "{error}"
-    );
 }
 
 #[test]
@@ -163,7 +151,7 @@ fn a_message_without_parts_is_refused() {
     let error = refused::<PromptMessage>("message.empty_text.json");
     assert!(error.contains("bound: empty value"), "{error}");
     assert_eq!(
-        PromptMessage::new(PromptRole::User, BoundedVec::empty()),
+        PromptMessage::new(PromptRole::User, BoundedVec::empty(), Provenance::Human),
         Err(BoundError::Empty)
     );
 }
@@ -174,6 +162,12 @@ fn unknown_and_repeated_members_are_refused() {
     assert!(error.contains("unknown field `name`"), "{error}");
     let error = refused::<PromptMessage>("message.duplicate_text.json");
     assert!(error.contains("duplicate field `text`"), "{error}");
+    let twice = r#"{"role":"user","text":"go","provenance":"human","provenance":"tool"}"#;
+    let error = serde_json::from_str::<PromptMessage>(twice).expect_err("twice");
+    assert!(
+        error.to_string().contains("duplicate field `provenance`"),
+        "{error}"
+    );
     let missing_role = r#"{"text":"Make select faster"}"#;
     let error = serde_json::from_str::<PromptMessage>(missing_role).expect_err("no role");
     assert!(
@@ -301,8 +295,9 @@ fn requests_carry_controls_and_the_catalogue_revision() {
 }
 
 #[test]
-fn an_unset_control_is_null_and_never_left_out() {
-    // Every member is present on the wire, so a request has one encoding.
+fn controls_are_strict_and_absent_request_members_read_unset() {
+    // Inside `controls` every member is present, null when unset, so the
+    // controls have one encoding.
     let json = mutate(
         &fixture("request.unset_controls.json"),
         r#""effort":null,"#,
@@ -313,28 +308,20 @@ fn an_unset_control_is_null_and_never_left_out() {
         error.to_string().contains("missing field `effort`"),
         "{error}"
     );
-    let json = mutate(
-        &fixture("request.unset_controls.json"),
-        r#","session":null"#,
-        "",
-    );
-    let error = serde_json::from_str::<InferenceRequest>(&json).expect_err("missing");
-    assert!(
-        error.to_string().contains("missing field `session`"),
-        "{error}"
-    );
-    let json = mutate(
-        &fixture("request.unset_controls.json"),
+    // The request's own members decode as #93's do: absent reads unset, as
+    // `ports_inference_ext.rs` requires of old messages. No controls,
+    // revision 0, and no custody session, which fails closed for reasoning.
+    let unset: InferenceRequest = round_trip("request.unset_controls.json");
+    for member in [
+        r#","controls":{"effort":null,"thinking_budget":null,"reasoning_summary":null,"verbosity":null,"temperature_milli":null,"top_p_milli":null,"top_k":null,"max_output_tokens":null,"stop":[],"tool_choice":null,"parallel_tool_calls":null,"response_format":null,"service_tier":null,"betas":[],"family_options":[]}"#,
         r#","catalog_revision":0"#,
-        "",
-    );
-    let error = serde_json::from_str::<InferenceRequest>(&json).expect_err("missing");
-    assert!(
-        error
-            .to_string()
-            .contains("missing field `catalog_revision`"),
-        "{error}"
-    );
+        r#","session":null"#,
+    ] {
+        let json = mutate(&fixture("request.unset_controls.json"), member, "");
+        let absent: InferenceRequest = serde_json::from_str(&json).expect("absent reads unset");
+        assert_eq!(absent, unset, "{member}");
+    }
+    assert_eq!(unset.session, None);
 }
 
 #[test]
@@ -565,33 +552,6 @@ fn attachments_are_canonical_base64_checked_against_their_digest() {
 struct FixedCatalog(CatalogDocument);
 
 impl CatalogReadPort for FixedCatalog {
-    fn resolve(&self, requested: &ModelRef) -> Result<CatalogEntry, CatalogError> {
-        self.0
-            .models
-            .iter()
-            .find(|entry| {
-                entry.model.pool == requested.pool && entry.model.model == requested.model
-            })
-            .map(|entry| CatalogEntry {
-                model: entry.model.clone(),
-                efforts: entry
-                    .controls
-                    .effort_levels
-                    .iter()
-                    .map(|level| level.level.to_string())
-                    .collect(),
-                context_window: None,
-                output_reserve: None,
-                capability_epoch: self.capability_epoch(),
-                admitted: true,
-            })
-            .ok_or(CatalogError::NotInCatalog)
-    }
-
-    fn capability_epoch(&self) -> u64 {
-        self.0.revision.0
-    }
-
     fn catalog(&self) -> Result<CatalogDocument, InferenceError> {
         Ok(self.0.clone())
     }
@@ -601,15 +561,19 @@ impl CatalogReadPort for FixedCatalog {
 fn the_catalogue_document_is_read_through_its_port() {
     let document: CatalogDocument = round_trip("catalog.json");
     let controls: ModelControls = round_trip("model_controls.json");
-    assert_eq!(document.models[0].controls, controls);
+    let entry = &document.models[0];
+    assert_eq!(entry.controls, controls);
+    // The entry keeps #93's members; its capability epoch is the document's
+    // revision.
+    assert_eq!(entry.model.model.as_str(), "fable");
+    assert_eq!(entry.aliases.as_slice(), [name("fable-latest")]);
+    assert_eq!(entry.efforts.len(), 5);
+    assert_eq!(entry.context_window, Some(200_000));
+    assert_eq!(entry.output_reserve, Some(32_000));
+    assert!(entry.admitted);
     let port: &dyn CatalogReadPort = &FixedCatalog(document.clone());
     let read = port.catalog().expect("the catalogue");
     assert_eq!(read, document);
-    // The per-model resolution reads the same catalogue at the same revision.
-    assert_eq!(port.capability_epoch(), read.revision.0);
-    let entry = port.resolve(&read.models[0].model).expect("the entry");
-    assert_eq!(entry.capability_epoch, read.revision.0);
-    assert_eq!(entry.efforts, ["low", "medium", "high", "xhigh", "max"]);
     // A request names the revision of the document its controls were
     // validated against.
     let request: InferenceRequest = round_trip("request.controls.json");
@@ -642,6 +606,196 @@ fn model_controls_round_trip() {
     assert_eq!(controls.ranges.temperature_milli, None);
     assert_eq!(controls.family_options[0].kind, OptionKind::Name);
     assert_eq!(controls.source.kind, CatalogSourceKind::ProviderCorpus);
+}
+
+/// A text of three chunks: a character straddles the first chunk boundary,
+/// and two- and four-byte characters fill the rest.
+fn three_chunk_text() -> String {
+    let mut text = "a".repeat(CONTENT_MAX_BYTES - 1);
+    text.push('€');
+    text.push_str(&"é".repeat(100_000));
+    text.push_str(&"😀".repeat(10));
+    text.push_str("\n\tend");
+    text
+}
+
+/// The text parts of `message`.
+fn text_chunks(message: &PromptMessage) -> Vec<&str> {
+    message
+        .parts()
+        .iter()
+        .map(|part| match part {
+            Part::Text { text } => text.as_str(),
+            other => panic!("expected text parts, got {other:?}"),
+        })
+        .collect()
+}
+
+/// Every way `chunks` fails to be the deterministic split of `text`: they
+/// must concatenate to `text` byte for byte, and each must be the longest
+/// prefix of the rest that ends on a character boundary within one content
+/// chunk.
+fn split_problems(text: &str, chunks: &[&str]) -> Vec<String> {
+    let mut problems = Vec::new();
+    if chunks.concat().as_bytes() != text.as_bytes() {
+        problems.push("the parts do not concatenate to the text".to_owned());
+    }
+    let mut rest = text;
+    for (index, chunk) in chunks.iter().enumerate() {
+        let mut end = rest.len().min(CONTENT_MAX_BYTES);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        if chunk.len() != end || !rest.starts_with(chunk) {
+            problems.push(format!(
+                "part {index} is not the longest prefix within one chunk"
+            ));
+            break;
+        }
+        rest = &rest[end..];
+    }
+    problems
+}
+
+#[test]
+fn chunked_parts_concatenate_byte_identically() {
+    let text = three_chunk_text();
+    let message = PromptMessage::from_long_text(PromptRole::User, &text, Provenance::Tool)
+        .expect("a long message");
+    let chunks = text_chunks(&message);
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(
+        chunks[0].len(),
+        CONTENT_MAX_BYTES - 1,
+        "the euro sign moves on"
+    );
+    assert_eq!(split_problems(&text, &chunks), Vec::<String>::new());
+    assert_eq!(chunks.concat().as_bytes(), text.as_bytes());
+    // The split is deterministic.
+    let again = PromptMessage::from_long_text(PromptRole::User, &text, Provenance::Tool)
+        .expect("a long message");
+    assert_eq!(again, message);
+    // Nothing is rewritten or dropped: the text is refused instead.
+    assert!(matches!(
+        PromptMessage::from_long_text(PromptRole::User, "partial\r\nanswer", Provenance::Model),
+        Err(BoundError::Alphabet { .. })
+    ));
+    assert_eq!(
+        PromptMessage::from_long_text(PromptRole::User, "", Provenance::Model),
+        Err(BoundError::Empty)
+    );
+    let at_bound = "a".repeat(PROMPT_PARTS_MAX * CONTENT_MAX_BYTES);
+    let full = PromptMessage::from_long_text(PromptRole::User, &at_bound, Provenance::Tool)
+        .expect("exactly the parts bound");
+    assert_eq!(full.parts().len(), PROMPT_PARTS_MAX);
+    let over = "a".repeat(PROMPT_PARTS_MAX * CONTENT_MAX_BYTES + 1);
+    assert_eq!(
+        PromptMessage::from_long_text(PromptRole::User, &over, Provenance::Tool),
+        Err(BoundError::TooMany {
+            max: PROMPT_PARTS_MAX,
+            len: PROMPT_PARTS_MAX + 1
+        })
+    );
+}
+
+#[test]
+fn a_perturbed_split_is_caught() {
+    let text = three_chunk_text();
+    let message = PromptMessage::from_long_text(PromptRole::User, &text, Provenance::Tool)
+        .expect("a long message");
+    let chunks = text_chunks(&message);
+    // Move the first boundary back by one character: the bytes survive, the
+    // split is no longer the deterministic one.
+    let (cut, _) = chunks[0].char_indices().last().expect("a character");
+    let second = format!("{}{}", &chunks[0][cut..], chunks[1]);
+    let moved = [&chunks[0][..cut], second.as_str(), chunks[2]];
+    assert_eq!(moved.concat(), text);
+    assert_eq!(
+        split_problems(&text, &moved),
+        ["part 0 is not the longest prefix within one chunk"]
+    );
+    // Drop the last byte: the concatenation no longer reproduces the text.
+    let last = &chunks[2][..chunks[2].len() - 1];
+    let lossy = [chunks[0], chunks[1], last];
+    assert!(
+        split_problems(&text, &lossy)
+            .contains(&"the parts do not concatenate to the text".to_owned())
+    );
+}
+
+/// The attachments of the cap recipe fixture, and its role and provenance.
+fn cap_recipe() -> (Vec<Part>, String, String) {
+    let recipe: serde_json::Value = serde_json::from_str(&fixture(
+        "refused/message.parts_over_message_cap.recipe.json",
+    ))
+    .expect("the recipe");
+    let count = recipe["attachments"].as_u64().expect("a count");
+    let bytes = recipe["attachment_bytes"].as_u64().expect("a size");
+    let fill = u8::try_from(recipe["fill_byte"].as_u64().expect("a byte")).expect("a byte");
+    let media_type = name(recipe["media_type"].as_str().expect("a media type"));
+    let data = InlineBytes::new(vec![fill; usize::try_from(bytes).expect("a size")])
+        .expect("within the attachment bound");
+    let part = Part::Attachment(InlineBlob::new(media_type, data));
+    let parts = (0..count).map(|_| part.clone()).collect();
+    let role = recipe["role"].as_str().expect("a role").to_owned();
+    let provenance = recipe["provenance"]
+        .as_str()
+        .expect("a provenance")
+        .to_owned();
+    (parts, role, provenance)
+}
+
+/// The wire message of `parts`.
+fn message_json(parts: &[Part], role: &str, provenance: &str) -> String {
+    let parts: Vec<String> = parts
+        .iter()
+        .map(|part| serde_json::to_string(part).expect("encode"))
+        .collect();
+    format!(
+        r#"{{"role":"{role}","parts":[{}],"provenance":"{provenance}"}}"#,
+        parts.join(",")
+    )
+}
+
+#[test]
+fn a_message_past_the_encoded_cap_is_refused() {
+    let (parts, role, provenance) = cap_recipe();
+    assert_eq!(parts.len(), 5);
+    for part in &parts {
+        assert!(
+            size(part) <= PROMPT_PART_MAX_BYTES,
+            "each part is within its bound"
+        );
+    }
+    let sum: usize = parts.iter().map(size).sum();
+    assert_eq!(sum, 34_953_210);
+    // Decoding keeps a running sum and refuses at the part that passes.
+    let error = serde_json::from_str::<PromptMessage>(&message_json(&parts, &role, &provenance))
+        .expect_err("over the cap");
+    assert!(
+        error
+            .to_string()
+            .contains("bound: 34953210 bytes exceed the 33554432-byte bound"),
+        "{error}"
+    );
+    // Building refuses the same parts.
+    let built = PromptMessage::new(
+        PromptRole::User,
+        BoundedVec::new(parts.clone()).expect("five parts"),
+        Provenance::Human,
+    );
+    assert_eq!(
+        built,
+        Err(BoundError::TooLong {
+            max: PROMPT_MESSAGE_ENCODED_MAX,
+            len: 34_953_210
+        })
+    );
+    // One attachment fewer is legal.
+    let legal = &parts[..4];
+    let message: PromptMessage =
+        serde_json::from_str(&message_json(legal, &role, &provenance)).expect("within the cap");
+    assert_eq!(message.parts().len(), 4);
 }
 
 fn wires<E: WireEnum>() -> Vec<&'static str> {
@@ -935,12 +1089,45 @@ fn largest_attachment() -> Part {
     Part::Attachment(InlineBlob::new(token(0), data))
 }
 
-/// The largest legal message: a tool role and [`PROMPT_PARTS_MAX`]
-/// attachments, the largest part, each at its largest encoding.
-fn largest_message() -> PromptMessage {
+/// The parts of the largest legal message: four worst-case attachments,
+/// seventeen of the largest tool uses, and one text part that brings the sum
+/// of their encodings to exactly [`PROMPT_MESSAGE_ENCODED_MAX`].
+fn largest_message_parts() -> Vec<Part> {
     let attachment = largest_attachment();
-    let parts = full(|_| attachment.clone());
-    PromptMessage::new(tool_role(), parts).expect("a message")
+    let mut parts: Vec<Part> = (0..4)
+        .map(|_| attachment.clone())
+        .chain((0..17).map(|n| Part::ToolUse {
+            call_id: token(n),
+            tool: token(n),
+            arguments: text::<CONTENT_MAX_BYTES>(),
+        }))
+        .collect();
+    let sum: usize = parts.iter().map(size).sum();
+    let filler = PROMPT_MESSAGE_ENCODED_MAX - sum - size(&Part::Text { text: content("x") }) + 1;
+    parts.push(Part::Text {
+        text: content(&"x".repeat(filler)),
+    });
+    parts
+}
+
+/// The largest legal message: a tool role, the longest provenance, and parts
+/// whose encodings sum to exactly [`PROMPT_MESSAGE_ENCODED_MAX`].
+fn largest_message() -> PromptMessage {
+    let parts = BoundedVec::new(largest_message_parts()).expect("22 parts");
+    PromptMessage::new(tool_role(), parts, Provenance::LaneMessage).expect("at the cap")
+}
+
+/// The largest legal catalogue entry.
+fn largest_catalog_model() -> CatalogModel {
+    CatalogModel {
+        model: full_model(),
+        aliases: full(token),
+        efforts: full(token),
+        context_window: Some(u64::MAX),
+        output_reserve: Some(u64::MAX),
+        admitted: false,
+        controls: largest_model_controls(),
+    }
 }
 
 fn tool_role() -> PromptRole {
@@ -1089,31 +1276,30 @@ fn every_new_document_fits_its_bound_at_its_worst() {
     assert_eq!(sizes, [327_700, 1_161, 327_924, 327_851, 6_990_697]);
     decodes_back(&largest_attachment());
 
-    // A message is bounded by its parts. The largest legal message holds the
-    // worst-case encoded attachment in every part.
+    // The largest legal message: its parts sum to exactly the cap, it holds
+    // worst-case encoded attachments, and one more byte is refused.
+    let message_parts = largest_message_parts();
+    let sum: usize = message_parts.iter().map(size).sum();
+    assert_eq!(sum, PROMPT_MESSAGE_ENCODED_MAX);
     let message = largest_message();
-    assert_eq!(size(&message), 447_404_842);
+    decodes_back(&message);
+    assert_eq!(size(&message), 33_554_652);
     assert!(size(&message) <= PROMPT_MESSAGE_MAX_BYTES);
-    assert_eq!(PROMPT_MESSAGE_MAX_BYTES, 447_459_072);
-    // A message with one worst-case attachment among the largest text parts
-    // decodes back, digest checked.
-    let mixed_parts: Vec<Part> = std::iter::once(largest_attachment())
-        .chain((1..PROMPT_PARTS_MAX).map(|n| Part::ToolUse {
-            call_id: token(n),
-            tool: token(n),
-            arguments: text::<CONTENT_MAX_BYTES>(),
-        }))
-        .collect();
-    let mixed = PromptMessage::new(
+    assert_eq!(PROMPT_MESSAGE_ENCODED_MAX, 33_554_432);
+    assert_eq!(PROMPT_MESSAGE_MAX_BYTES, 33_555_520);
+    let mut over = message_parts;
+    over.push(Part::Text { text: content("x") });
+    let over = PromptMessage::new(
         tool_role(),
-        BoundedVec::new(mixed_parts).expect("a full message"),
-    )
-    .expect("a message");
-    decodes_back(&mixed);
-    assert_eq!(size(&mixed), 27_650_143);
+        BoundedVec::new(over).expect("23 parts"),
+        Provenance::LaneMessage,
+    );
+    assert!(matches!(over, Err(BoundError::TooLong { .. })));
 
-    // A request's members other than its conversation fit one conversation
-    // body; the conversation adds at most PROMPT_MESSAGE_MAX_BYTES a message.
+    // A request: its members other than the conversation, with #93's
+    // attribution and cache intent unset (their members are #93's
+    // unbounded strings and lists), fit one conversation body, and with the
+    // largest message the request fits the transport bound.
     let controls = largest_controls();
     decodes_back(&controls);
     assert_eq!(size(&controls), 397_191);
@@ -1125,7 +1311,7 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         tools: Vec::new(),
         attribution: Attribution::default(),
         cache_intent: None,
-        substitution: Substitution::default(),
+        substitution: Substitution::None,
         reasoning_scope: None,
         deadline_unix_ms: None,
         controls,
@@ -1133,17 +1319,18 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         session: Some(token(0)),
     };
     decodes_back(&request);
-    // 397_731 bytes of the port's members plus 201 for the unset attribution,
-    // cache intent, substitution, reasoning scope and deadline members.
     assert_eq!(size(&request), 397_932);
     assert!(size(&request) <= BODY_MAX);
     let with_message = InferenceRequest {
-        messages: vec![mixed.clone()],
+        messages: vec![message],
         ..request.clone()
     };
-    assert_eq!(size(&with_message), size(&request) + size(&mixed));
+    assert_eq!(size(&with_message), size(&request) + 33_554_652);
+    assert!(size(&with_message) <= INFERENCE_REQUEST_MAX_BYTES);
+    assert_eq!(INFERENCE_REQUEST_MAX_BYTES, 34_604_096);
 
-    // An outcome with the largest receipt.
+    // An outcome with the largest receipt, #93's route, cache, attempts,
+    // settlement and turn key unset.
     let outcome = InferenceOutcome {
         served_model: full_model(),
         usage: Usage {
@@ -1162,8 +1349,6 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         controls: largest_receipt(),
     };
     decodes_back(&outcome);
-    // 25_619 bytes plus 74 for the unset route, cache, attempts, settlement
-    // and turn key members.
     assert_eq!(size(&outcome), 25_693);
     assert!(size(&outcome) <= BODY_MAX);
 
@@ -1182,20 +1367,17 @@ fn every_new_document_fits_its_bound_at_its_worst() {
     assert_eq!(size(&capacity), 8_256);
 
     // A catalogue entry, and the catalogue document full of them.
-    let entry = CatalogModel {
-        model: full_model(),
-        controls: largest_model_controls(),
-    };
+    let entry = largest_catalog_model();
     decodes_back(&entry);
     assert_eq!(size(&entry.controls), 21_391);
-    assert_eq!(size(&entry), 21_639);
+    assert_eq!(size(&entry), 26_580);
     assert!(size(&entry) <= BODY_MAX);
     let document = CatalogDocument {
         revision: CatalogRevision(u64::MAX),
         models: full(|_| entry.clone()),
     };
     decodes_back(&document);
-    assert_eq!(size(&document), 10_820_044);
+    assert_eq!(size(&document), 13_290_544);
 }
 
 #[test]

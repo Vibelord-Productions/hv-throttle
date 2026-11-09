@@ -22,12 +22,21 @@ Rocket! conversation body protocol `rocket.app/1`
 cross them: work, inference and the Throttle-facing request and receipt
 types, the model catalog, policy, capabilities and tool descriptors, the
 generic inbox, session identity, the context store, settings reads and
-instruction documents. The inference port carries message parts with inline
-attachments, opaque reasoning by reference, request controls with their
-receipt and typed inference refusals, and its catalogue read port serves the
-catalogue document with each model's controls beside the per-model
-resolution. No port carries provider windows, paid overflow or other
-subscription economics. `contribution` holds the tier table and the
+instruction documents. No port carries provider windows, paid overflow or
+other subscription economics.
+
+The inference port's documents are the ones the Throttle adapter and the
+engine exchange. A message of one text part is spelled `{role, text,
+provenance}` and only that way, so every message has one encoding, and a
+message's parts sum to at most 32 MiB encoded; reasoning crosses by
+reference and stays in Throttle's custody; an attachment crosses inline as
+canonical base64 checked against its digest. `CatalogReadPort` is the one
+catalogue read path: one method returns the catalogue document with each
+model's controls. `tests/ports_inference.rs` round-trips the fixtures under
+`tests/fixtures/ports/inference/`, decodes the refused ones under
+`refused/`, pins every new wire enum's spellings and encodes the largest
+legal message, request, receipt, start error and catalogue document against
+their bounds. The fixtures are hand-written, not generated. `contribution` holds the tier table and the
 contribution types only; manifests, signing, hosts and activation belong to
 other owners. `docs/architecture/rocket-interfaces.md` indexes every Rocket!
 interface, its owner and its state.
@@ -67,20 +76,6 @@ five-axis outcome, typed reason and exit code, and the exit-code table from
 the registered contract values `exec.exit_codes` and `exec.outcome_exits`.
 It opens no stream and spawns nothing; the `rocket` binary is not in this
 crate. `tests/exec.rs` holds the table as data.
-
-## The inference port's documents
-
-`ports::inference` holds the documents the Throttle adapter and the engine
-exchange. A message of one text part is spelled `{role, text}` and only that
-way, so every message has one encoding; reasoning crosses by reference and
-stays in Throttle's custody; an attachment crosses inline as canonical
-base64 checked against its digest. `CatalogReadPort` is the one catalogue
-read path. `tests/ports_inference.rs` round-trips the fixtures under
-`tests/fixtures/ports/inference/`, decodes the refused ones under
-`refused/`, pins every new wire enum's spellings and encodes the largest
-legal message, request controls, receipt, start error and catalogue
-document against their bounds. The fixtures are hand-written, not
-generated.
 
 ## The conformance kit
 

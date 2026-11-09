@@ -256,8 +256,9 @@ macro_rules! caps_rows {
         /// One variant per row of the prefix table, generated with the table from
         /// one list. A new row is a new variant, so every exhaustive `match` over
         /// `CapsRow` ([`effort_ladder`], [`forced_tool_choice_allowed`], and the
-        /// catalogue's `ModelControls` builder when it lands) fails to compile
-        /// until it covers that row.
+        /// catalogue's `ModelControls` builder,
+        /// [`super::controls::row_cells`]) fails to compile until it covers
+        /// that row.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum CapsRow {
             $(
@@ -272,6 +273,16 @@ macro_rules! caps_rows {
         /// (`claude-opus-4-8` vs `claude-opus-4`) — ORDER in the list does not
         /// matter.
         const TABLE: &[(CapsRow, &str, ModelCaps)] = &[$((CapsRow::$row, $prefix, $caps)),+];
+
+        /// The cells of `row`: the [`ModelCaps`] its table row carries,
+        /// generated from the same list, so it cannot disagree with `TABLE`.
+        /// The catalogue's `ModelControls` builder reads a row's cells
+        /// through it.
+        pub const fn row_caps(row: CapsRow) -> ModelCaps {
+            match row {
+                $(CapsRow::$row => $caps,)+
+            }
+        }
     };
 }
 
@@ -1371,6 +1382,13 @@ mod tests {
         // The permissive default is no row.
         for model in ["claude-opus-6", "claude-nova-1", "gpt-9", ""] {
             assert_eq!(caps_row(model), None, "{model}");
+        }
+    }
+
+    #[test]
+    fn row_caps_agree_with_the_table() {
+        for (row, prefix, caps) in TABLE {
+            assert_eq!(row_caps(*row), *caps, "{prefix}");
         }
     }
 
