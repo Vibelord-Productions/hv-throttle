@@ -412,13 +412,14 @@ type Sabotage = (&'static str, &'static str, fn(&mut Value));
 
 /// The validator refuses what the decoder refuses: an amount on an unknown
 /// line, a missing verdict member, a spelling outside the vocabulary, an
-/// over-long id, an unknown member, and a rejection with an unknown category
-/// or an over-bound text.
+/// over-long id, an unknown member, a rejection with an unknown category or
+/// an over-bound text, a disposition tagged by the old `decision`, and a
+/// candidate shorter than a git object id.
 #[test]
 fn the_validator_refuses_what_the_decoder_refuses() {
     let schema = schema::document();
     let goldens = goldens();
-    let edits: [Sabotage; 9] = [
+    let edits: [Sabotage; 11] = [
         ("incomplete.json", "an amount on an unknown line", |v| {
             v["attempts"][1]["lines"][0]["cost"]["micros"] = json!(0);
         }),
@@ -445,10 +446,19 @@ fn the_validator_refuses_what_the_decoder_refuses() {
             v["facts_through"] = json!(-1);
         }),
         ("rejected.json", "an unknown rejection category", |v| {
-            v["disposition"]["reason"] = json!("too_slow");
+            v["disposition"]["reason"]["category"] = json!("too_slow");
         }),
         ("rejected.json", "an over-bound rejection text", |v| {
-            v["disposition"]["text"] = json!("a".repeat(4097));
+            v["disposition"]["reason"]["text"] = json!("a".repeat(4097));
+        }),
+        ("rejected.json", "a disposition tagged by decision", |v| {
+            let kind = v["disposition"]["kind"].take();
+            let object = v["disposition"].as_object_mut().expect("object");
+            object.remove("kind");
+            object.insert("decision".to_owned(), kind);
+        }),
+        ("complete.json", "a short candidate", |v| {
+            v["disposition"]["candidate"] = json!("9f3e5a1b");
         }),
     ];
     for (golden, case, edit) in edits {

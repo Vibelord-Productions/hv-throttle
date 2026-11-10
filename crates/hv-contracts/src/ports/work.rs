@@ -33,9 +33,12 @@
 //! "Lookup before an AttemptId exists" and "Retry means the same request";
 //! hypervibe #135).
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::num::NonZeroU32;
 
-use crate::ident::{Generation, OperationId};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::ident::{BoundError, Generation, Id, OperationId};
 use crate::identity::PrincipalRef;
 use crate::model::wire_enum;
 use crate::ports::capability::DescriptorRef;
@@ -435,9 +438,123 @@ pub struct AttemptId(pub String);
 /// grain from [`AttemptId`], which names one tool call's attempt (E1), so it
 /// has its own type (coordinator ruling, 9 November 2026). The run receipt
 /// (`run_receipt::join::AttemptRecord`) is keyed by it. Opaque to the engine.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct RunAttemptId(pub String);
+///
+/// It is the one run-attempt type (AR-3): the run, as Work names it, and the
+/// attempt's number within the run, from 1. Work stores these two parts.
+/// There is no separate attempt-number type: [`RunAttemptId::number`] is the
+/// number. The text form `<run>#<number>`, such as `run-1#2`, exists only on
+/// the wire and in display: serde writes it, [`RunAttemptId::parse`] reads it
+/// back, and `Display` prints it. Since a run holds no `#`, the text names
+/// exactly one run and number, so one run attempt has exactly one text.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RunAttemptId {
+    run: Id,
+    number: NonZeroU32,
+}
+
+/// The separator between the run and the number in a [`RunAttemptId`]'s
+/// text form.
+const SEPARATOR: char = '#';
+
+/// Why a run and a number, or a text, are not a [`RunAttemptId`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RunAttemptIdError {
+    /// The run holds `#`, the separator of the text form.
+    #[error("run attempt id: the run holds '#', the separator")]
+    RunHoldsSeparator,
+    /// The text has no `#` between a run and a number.
+    #[error("run attempt id: no '#' between the run and the number")]
+    MissingSeparator,
+    /// The number is 0. Run attempts are numbered from 1.
+    #[error("run attempt id: the number is 0; run attempts are numbered from 1")]
+    ZeroNumber,
+    /// The number is not plain decimal: empty, a sign such as `+`, a
+    /// character other than a digit, or a leading zero.
+    #[error("run attempt id: the number is not plain decimal digits without a leading zero")]
+    NotDecimal,
+    /// The number is larger than `u32::MAX`.
+    #[error("run attempt id: the number exceeds {}", u32::MAX)]
+    NumberTooLarge,
+    /// The run is not a valid [`Id`].
+    #[error("run attempt id: the run is not an id: {error}")]
+    Run {
+        /// The bound the run broke.
+        error: BoundError,
+    },
+}
+
+impl RunAttemptId {
+    /// Run attempt `number` of `run`. A run that holds `#` is refused
+    /// ([`RunAttemptIdError::RunHoldsSeparator`]): its text form would not
+    /// read back as the same run and number.
+    pub fn new(run: Id, number: NonZeroU32) -> Result<Self, RunAttemptIdError> {
+        if run.as_str().contains(SEPARATOR) {
+            return Err(RunAttemptIdError::RunHoldsSeparator);
+        }
+        Ok(Self { run, number })
+    }
+
+    /// Read the text form `<run>#<number>`. It splits at the last `#` and
+    /// refuses a text with no `#`, a number of 0, a number that is not plain
+    /// decimal (a sign, another character or a leading zero), a number
+    /// above `u32::MAX`, a run that is not a valid [`Id`] and a run that
+    /// holds `#`.
+    pub fn parse(text: &str) -> Result<Self, RunAttemptIdError> {
+        let (run, number) = text
+            .rsplit_once(SEPARATOR)
+            .ok_or(RunAttemptIdError::MissingSeparator)?;
+        let number = parse_number(number)?;
+        let run = Id::new(run).map_err(|error| RunAttemptIdError::Run { error })?;
+        Self::new(run, number)
+    }
+
+    /// The run, as Work names it.
+    pub fn run(&self) -> &Id {
+        &self.run
+    }
+
+    /// The attempt's number within the run, from 1.
+    pub fn number(&self) -> NonZeroU32 {
+        self.number
+    }
+}
+
+/// A run attempt number in plain decimal: digits only, no sign, no leading
+/// zero, from 1 to `u32::MAX`.
+fn parse_number(text: &str) -> Result<NonZeroU32, RunAttemptIdError> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(RunAttemptIdError::NotDecimal);
+    }
+    if text == "0" {
+        return Err(RunAttemptIdError::ZeroNumber);
+    }
+    if text.starts_with('0') {
+        return Err(RunAttemptIdError::NotDecimal);
+    }
+    let number: u32 = text
+        .parse()
+        .map_err(|_| RunAttemptIdError::NumberTooLarge)?;
+    NonZeroU32::new(number).ok_or(RunAttemptIdError::ZeroNumber)
+}
+
+impl fmt::Display for RunAttemptId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{SEPARATOR}{}", self.run, self.number)
+    }
+}
+
+impl Serialize for RunAttemptId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for RunAttemptId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
 
 /// A control the engine may send to a submitted attempt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
