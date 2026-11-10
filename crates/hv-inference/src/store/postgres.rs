@@ -211,7 +211,9 @@ impl PgStore {
         Ok(applied)
     }
 
-    #[cfg(test)]
+    // Only the PostgreSQL parity module calls this; gate it as that module is
+    // gated so a default-features test build does not warn it unused.
+    #[cfg(all(test, test))]
     pub(super) fn test_client(&self) -> &tokio_postgres::Client {
         &self.client
     }
