@@ -414,8 +414,9 @@ impl PasteBackFlow {
         !code.is_empty()
             && pasted.len() <= 4096
             && code
-                .bytes()
-                .all(|byte| byte.is_ascii_graphic() && byte != b'#')
+                .as_bytes()
+                .iter()
+                .all(|byte| byte.is_ascii_graphic() && *byte != b'#')
             && state == self.state
     }
 
