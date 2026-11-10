@@ -443,9 +443,13 @@ impl OperationClaim {
     pub fn release_refused(self, status: axum::http::StatusCode) {
         let projection_failed = status == axum::http::StatusCode::TOO_MANY_REQUESTS
             && self.durable_record.as_ref().is_some_and(|record| {
-                record.state.update_native_request_projection(
-                    self.key.organization.as_deref(), &record.request_id,
-                ).is_err()
+                record
+                    .state
+                    .update_native_request_projection(
+                        self.key.organization.as_deref(),
+                        &record.request_id,
+                    )
+                    .is_err()
             });
         if projection_failed {
             return;

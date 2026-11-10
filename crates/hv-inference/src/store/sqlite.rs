@@ -437,14 +437,21 @@ impl SqliteStore {
             if !request.is_live_claim() {
                 return Err(StoreError::Refused(Refusal::NotFound));
             }
-            let changed = tx.execute(
-                "UPDATE hv_inference_requests SET outcome = NULL
+            let changed = tx
+                .execute(
+                    "UPDATE hv_inference_requests SET outcome = NULL
                  WHERE request_id = ?1 AND organization_id IS ?2 AND operation_id = ?3
                    AND payload_digest = ?4 AND principal_id = ?5
                    AND outcome = 'admitted' AND route = 'served'",
-                params![request.request_id, request.organization_id, request.operation_id,
-                        request.payload_digest, request.principal_id],
-            ).map_err(map_err)?;
+                    params![
+                        request.request_id,
+                        request.organization_id,
+                        request.operation_id,
+                        request.payload_digest,
+                        request.principal_id
+                    ],
+                )
+                .map_err(map_err)?;
             if changed != 1 {
                 return Err(StoreError::Refused(Refusal::NotFound));
             }
@@ -488,7 +495,10 @@ impl SqliteStore {
     }
 
     #[cfg(test)]
-    pub(super) fn test_blanket_request_upsert(&self, request: &RequestRow) -> Result<(), StoreError> {
+    pub(super) fn test_blanket_request_upsert(
+        &self,
+        request: &RequestRow,
+    ) -> Result<(), StoreError> {
         let columns = request.columns();
         let names: Vec<_> = columns.iter().map(|(name, _)| *name).collect();
         let placeholders: Vec<_> = (1..=names.len()).map(|i| format!("?{i}")).collect();
@@ -496,10 +506,13 @@ impl SqliteStore {
             "INSERT INTO hv_inference_requests ({}) VALUES ({}) ON CONFLICT (request_id)
              DO UPDATE SET route = excluded.route, refusal = excluded.refusal,
              capacity_cause = excluded.capacity_cause, capacity_scope = excluded.capacity_scope",
-            names.join(", "), placeholders.join(", "),
+            names.join(", "),
+            placeholders.join(", "),
         );
         let values: Vec<_> = columns.iter().map(|(_, value)| sql_value(*value)).collect();
-        self.conn.execute(&sql, params_from_iter(values)).map_err(map_err)?;
+        self.conn
+            .execute(&sql, params_from_iter(values))
+            .map_err(map_err)?;
         Ok(())
     }
 
@@ -526,13 +539,22 @@ impl SqliteStore {
     /// A missing request in this organization is refused as `NotFound`.
     pub fn update_request_projection(&mut self, request: &RequestRow) -> Result<(), StoreError> {
         request.validate()?;
-        let changed = self.conn.execute(
-            "UPDATE hv_inference_requests SET route = ?1, refusal = ?2,
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE hv_inference_requests SET route = ?1, refusal = ?2,
              capacity_cause = ?3, capacity_scope = ?4
              WHERE request_id = ?5 AND organization_id IS ?6",
-            params![request.route, request.refusal, request.capacity_cause,
-                    request.capacity_scope, request.request_id, request.organization_id],
-        ).map_err(map_err)?;
+                params![
+                    request.route,
+                    request.refusal,
+                    request.capacity_cause,
+                    request.capacity_scope,
+                    request.request_id,
+                    request.organization_id
+                ],
+            )
+            .map_err(map_err)?;
         if changed != 1 {
             return Err(StoreError::Refused(Refusal::NotFound));
         }

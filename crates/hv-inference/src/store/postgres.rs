@@ -533,9 +533,14 @@ impl PgStore {
     /// Update only an existing request's route, refusal and capacity projection.
     /// Identity, custody outcome and introspection evidence remain unchanged.
     /// A missing request in this organization is refused as `NotFound`.
-    pub async fn update_request_projection(&mut self, request: &RequestRow) -> Result<(), StoreError> {
+    pub async fn update_request_projection(
+        &mut self,
+        request: &RequestRow,
+    ) -> Result<(), StoreError> {
         request.validate()?;
-        let tx = self.scoped_transaction(request.organization_id.as_deref()).await?;
+        let tx = self
+            .scoped_transaction(request.organization_id.as_deref())
+            .await?;
         let changed = tx.execute(
             "UPDATE hv_inference.requests SET route = $1, refusal = $2,
              capacity_cause = $3, capacity_scope = $4

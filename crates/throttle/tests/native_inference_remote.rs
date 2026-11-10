@@ -211,11 +211,16 @@ impl RemoteAdmission for Double {
         if let Ok(root) = std::env::var("HV_CP17_ROOT") {
             let mut store = hv_inference::store::sqlite::SqliteStore::open(
                 &Path::new(&root).join("remote.sqlite"),
-            ).map_err(|error| error.to_string())?;
-            store.update_request_projection(&request).map_err(|error| error.to_string())?;
+            )
+            .map_err(|error| error.to_string())?;
+            store
+                .update_request_projection(&request)
+                .map_err(|error| error.to_string())?;
         }
         let mut records = self.records.lock().unwrap();
-        let (row, _) = records.iter_mut().find(|(row, _)| row.request_id == request.request_id)
+        let (row, _) = records
+            .iter_mut()
+            .find(|(row, _)| row.request_id == request.request_id)
             .ok_or_else(|| "missing admission".to_owned())?;
         row.route = request.route;
         row.refusal = request.refusal;

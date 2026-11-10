@@ -6233,7 +6233,8 @@ impl StateStore {
             {
                 let _disk = self.disk_lock.lock();
                 let mut records = self.native_records()?;
-                let prior = records.request(request.organization_id.as_deref(), &request.request_id)?;
+                let prior =
+                    records.request(request.organization_id.as_deref(), &request.request_id)?;
                 if prior.is_some_and(|row| row.outcome.as_deref() == Some("admitted")) {
                     records.claim_admitted_request(request)?;
                 } else {
