@@ -10,6 +10,9 @@ description = "Hypervibe shared contracts: the wire, schema and descriptor types
 workspace = true
 
 [features]
+# Pure producer qualification harness and in-memory FactFeed reference.
+conformance = []
+
 # The engine-owned rocket.app/1 body protocol (PRD section 5B.22 rule 1,
 # harness model HC-3 item 3, O-HC5 option (c)). Node, control, service,
 # inference and capabilities crates never enable it (the dependency gate in
