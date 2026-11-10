@@ -19,9 +19,22 @@ pub(super) fn sqlite(store: &mut SqliteStore) -> Result<(), StoreError> {
     let mut statement = store.test_connection().prepare(
         "SELECT key_thumbprint, jti, iat FROM hv_inference_spent_jti ORDER BY key_thumbprint, jti"
     ).unwrap();
-    let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)))
-        .unwrap().collect::<Result<Vec<_>, _>>().unwrap();
-    assert_eq!(rows, expected(), "expired row deleted; boundary and future rows kept");
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        expected(),
+        "expired row deleted; boundary and future rows kept"
+    );
     Ok(())
 }
 
@@ -34,14 +47,20 @@ fn expected() -> Vec<(String, String, i64)> {
 }
 
 #[cfg(feature = "pg-tests")]
-pub(super) async fn postgres(store: &mut crate::store::postgres::PgStore) -> Result<(), StoreError> {
+pub(super) async fn postgres(
+    store: &mut crate::store::postgres::PgStore,
+) -> Result<(), StoreError> {
     for &(key, jti, iat, now, fresh) in SPENDS {
         assert_eq!(store.spend_jti(key, jti, iat, now, 300).await?, fresh);
     }
     let rows: Vec<(String, String, i64)> = store.test_client().query(
         "SELECT key_thumbprint, jti, iat FROM hv_inference.spent_jti ORDER BY key_thumbprint, jti", &[]
     ).await.unwrap().iter().map(|row| (row.get(0), row.get(1), row.get(2))).collect();
-    assert_eq!(rows, expected(), "expired row deleted; boundary and future rows kept");
+    assert_eq!(
+        rows,
+        expected(),
+        "expired row deleted; boundary and future rows kept"
+    );
     Ok(())
 }
 
@@ -61,14 +80,20 @@ fn spent_jti_commit_fault_is_deferred_and_rolls_back_the_insert() {
     // Prove the injected fault is at COMMIT, not at INSERT.
     let connection = store.test_connection();
     connection.execute_batch("BEGIN IMMEDIATE").unwrap();
-    connection.execute(
-        "INSERT INTO hv_inference_spent_jti VALUES ('key', 'proof', 1000)", [],
-    ).expect("the insert succeeds before its deferred constraint is checked");
+    connection
+        .execute(
+            "INSERT INTO hv_inference_spent_jti VALUES ('key', 'proof', 1000)",
+            [],
+        )
+        .expect("the insert succeeds before its deferred constraint is checked");
     assert!(connection.execute_batch("COMMIT").is_err());
     connection.execute_batch("ROLLBACK").unwrap();
     assert!(store.spend_jti("key", "proof", 1000, 1000, 300).is_err());
-    let count: i64 = store.test_connection().query_row(
-        "SELECT count(*) FROM hv_inference_spent_jti", [], |row| row.get(0),
-    ).unwrap();
+    let count: i64 = store
+        .test_connection()
+        .query_row("SELECT count(*) FROM hv_inference_spent_jti", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
     assert_eq!(count, 0, "failed commit rolls back the durable spend");
 }

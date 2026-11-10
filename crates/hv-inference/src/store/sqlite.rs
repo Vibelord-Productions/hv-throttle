@@ -116,16 +116,25 @@ impl SqliteStore {
         now: i64,
         window_secs: i64,
     ) -> Result<bool, StoreError> {
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_err)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_err)?;
         // Subtract in Rust to avoid SQL integer overflow. At the lower bound
         // no representable iat has expired, so the strict comparison keeps all.
         let cutoff = now.saturating_sub(window_secs);
-        tx.execute("DELETE FROM hv_inference_spent_jti WHERE iat < ?1", [cutoff]).map_err(map_err)?;
-        let inserted = tx.execute(
-            "INSERT INTO hv_inference_spent_jti (key_thumbprint, jti, iat)
+        tx.execute(
+            "DELETE FROM hv_inference_spent_jti WHERE iat < ?1",
+            [cutoff],
+        )
+        .map_err(map_err)?;
+        let inserted = tx
+            .execute(
+                "INSERT INTO hv_inference_spent_jti (key_thumbprint, jti, iat)
              VALUES (?1, ?2, ?3) ON CONFLICT (key_thumbprint, jti) DO NOTHING",
-            params![key_thumbprint, jti, iat],
-        ).map_err(map_err)?;
+                params![key_thumbprint, jti, iat],
+            )
+            .map_err(map_err)?;
         tx.commit().map_err(map_err)?;
         Ok(inserted == 1)
     }
@@ -134,14 +143,16 @@ impl SqliteStore {
     /// This fault seam is absent from every release feature set.
     #[cfg(feature = "test-support")]
     pub fn fail_spent_jti_commit_for_test(&mut self) -> Result<(), StoreError> {
-        self.conn.execute_batch(
-            "PRAGMA foreign_keys = ON;
+        self.conn
+            .execute_batch(
+                "PRAGMA foreign_keys = ON;
              CREATE TABLE spent_test_parent (id INTEGER PRIMARY KEY);
              CREATE TABLE spent_test_child (id INTEGER REFERENCES spent_test_parent(id)
                  DEFERRABLE INITIALLY DEFERRED);
              CREATE TRIGGER spent_test_fail AFTER INSERT ON hv_inference_spent_jti
-             BEGIN INSERT INTO spent_test_child VALUES (1); END;"
-        ).map_err(map_err)
+             BEGIN INSERT INTO spent_test_child VALUES (1); END;",
+            )
+            .map_err(map_err)
     }
 
     /// Open (creating when absent) the store file at `path` in WAL with
