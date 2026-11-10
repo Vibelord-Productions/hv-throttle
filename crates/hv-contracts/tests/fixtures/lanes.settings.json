@@ -569,15 +569,10 @@
       "unit": "none"
     },
     {
-      "default": null,
+      "default": 1048576,
       "key": "lanes.device.display_backlog_bytes",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "attach.py:45 admits 2*CHUNK..256 MiB; read CHUNK and the unset default at the port",
-        "status": "pending"
-      },
       "scopes": [
         "device"
       ],
@@ -585,20 +580,15 @@
       "type": {
         "kind": "integer",
         "max": 268435456,
-        "min": 1
+        "min": 131072
       },
       "unit": "bytes"
     },
     {
-      "default": null,
+      "default": 5,
       "key": "lanes.device.display_stall_s",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "attach.py:46 admits 1.0..600.0 s; read the unset default at the port",
-        "status": "pending"
-      },
       "scopes": [
         "device"
       ],
@@ -611,15 +601,10 @@
       "unit": "seconds"
     },
     {
-      "default": null,
+      "default": false,
       "key": "lanes.device.display_stall_record",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "attach.py:48 STALL_RECORD_ENV; read its value grammar at the port",
-        "status": "pending"
-      },
       "scopes": [
         "device"
       ],
@@ -646,15 +631,10 @@
       "unit": "none"
     },
     {
-      "default": null,
+      "default": true,
       "key": "lanes.device.desktop",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "install.sh:105-129 DESKTOP value grammar not read at the pin",
-        "status": "pending"
-      },
       "scopes": [
         "device"
       ],
@@ -665,35 +645,24 @@
       "unit": "none"
     },
     {
-      "default": null,
+      "default": false,
       "key": "lanes.device.palette",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "install.sh PALETTE value set not read at the pin; tokens.py --ghostty-* names the palettes",
-        "status": "pending"
-      },
       "scopes": [
         "device"
       ],
-      "summary": "The client terminal palette the window uses; while unset, the installer's choice applies.",
+      "summary": "Whether the client installs the Ghostty palette projection.",
       "type": {
-        "kind": "text",
-        "max_chars": 64
+        "kind": "bool"
       },
       "unit": "none"
     },
     {
-      "default": null,
+      "default": false,
       "key": "lanes.device.coder_launch",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "install.sh CODER_LAUNCH value grammar not read at the pin",
-        "status": "pending"
-      },
       "scopes": [
         "device"
       ],
@@ -797,7 +766,7 @@
       "nullable": true,
       "owner": "lanes",
       "range_status": {
-        "evidence": "native_bin.py:129 SETTINGS marks it a setting (AR 7.3); read its value grammar at the port",
+        "evidence": "qualify when a Lanes value reader for this key lands (lanes-runtime); the reader PR supplies the grammar, default and unset semantics with source evidence (settings-registry-draft D7/Q3)",
         "status": "pending"
       },
       "scopes": [
@@ -923,7 +892,7 @@
       "nullable": true,
       "owner": "lanes",
       "range_status": {
-        "evidence": "LANES_TOPOLOGY is a declaration (native_bin.py:133); its grammar is not read at the pin",
+        "evidence": "qualify when a Lanes value reader for this key lands (lanes-runtime); the reader PR supplies the grammar, default and unset semantics with source evidence (settings-registry-draft D7/Q3)",
         "status": "pending"
       },
       "reload": "restart",
@@ -938,22 +907,20 @@
       "unit": "none"
     },
     {
-      "default": null,
+      "default": "warn",
       "key": "lanes.host.site_hook",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "LANES_SITE_HOOK grammar (command or path) not read at the pin",
-        "status": "pending"
-      },
       "scopes": [
         "machine"
       ],
-      "summary": "The out-of-repo registry hook the aggregator runs; while unset, none runs.",
+      "summary": "Whether doctor warns about or refuses a legacy site hook.",
       "type": {
-        "kind": "text",
-        "max_chars": 4096
+        "kind": "choice",
+        "values": [
+          "warn",
+          "refuse"
+        ]
       },
       "unit": "none"
     },
@@ -964,7 +931,7 @@
       "nullable": true,
       "owner": "lanes",
       "range_status": {
-        "evidence": "LANES_STATUSD_SLICES grammar not read at the pin (statusd.py)",
+        "evidence": "qualify when a Lanes value reader for this key lands (lanes-runtime); the reader PR supplies the grammar, default and unset semantics with source evidence (settings-registry-draft D7/Q3)",
         "status": "pending"
       },
       "reload": "restart",
@@ -1009,23 +976,22 @@
       "unit": "seconds"
     },
     {
-      "default": null,
+      "default": "agents",
       "key": "lanes.host.peers",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "LANES_PEERS grammar not read at the pin; likely an id_set once measured",
-        "status": "pending"
-      },
       "reload": "restart",
       "scopes": [
         "machine"
       ],
       "summary": "The peer hosts this host federates with; while unset, none.",
       "type": {
-        "kind": "text",
-        "max_chars": 4096
+        "kind": "choice",
+        "values": [
+          "0",
+          "agents",
+          "all"
+        ]
       },
       "unit": "none"
     },
@@ -1262,15 +1228,10 @@
       "unit": "none"
     },
     {
-      "default": null,
+      "default": 8184,
       "key": "lanes.host.enrol.port",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "enrold.py default port not read at the pin",
-        "status": "pending"
-      },
       "reload": "restart",
       "scopes": [
         "machine"
@@ -1279,7 +1240,7 @@
       "type": {
         "kind": "integer",
         "max": 65535,
-        "min": 1
+        "min": 0
       },
       "unit": "none"
     },
@@ -1638,6 +1599,47 @@
         "schema": "lanes.harness-profile/1"
       },
       "unit": "none"
+    },
+    {
+      "default": [],
+      "edit_merge": {
+        "field": "saved_revision",
+        "member_key": "name",
+        "rule": "keyed_max"
+      },
+      "key": "lanes.presentation.layouts",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "account",
+        "workspace"
+      ],
+      "summary": "Named saved layouts, as whole values keyed by name. Excess items or bytes are refused, never truncated.",
+      "type": {
+        "kind": "record_set",
+        "max_bytes": 1048576,
+        "max_items": 24,
+        "schema": "lanes.layout/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": 300000,
+      "key": "lanes.decisions.stale_after",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "account",
+        "workspace",
+        "device"
+      ],
+      "summary": "Age after which a decision appears stale. This display threshold grants no escalation or answer authority.",
+      "type": {
+        "kind": "integer",
+        "max": 86400000,
+        "min": 1000
+      },
+      "unit": "milliseconds"
     }
   ]
 }

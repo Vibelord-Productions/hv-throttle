@@ -53,7 +53,7 @@ fn saved_layouts_descriptor_refuses_item_and_byte_overflow() {
         Err(ValueError::OutOfRange(_))
     ));
     assert!(matches!(
-        registry.check_value(key, Scope::Account, &overflow),
+        registry.check(key, Scope::Account, &overflow),
         Err(SettingError::Value {
             error: ValueError::OutOfRange(_),
             ..
