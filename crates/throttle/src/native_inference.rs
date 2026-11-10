@@ -195,6 +195,7 @@ const fn site(
 /// Capacity is 503 on the native route, never 429 ([`capacity_response`]);
 /// the classic edge keeps its 429.
 pub const REFUSALS: &[NativeRefusalRow] = &[
+    site(503, "custody_unavailable", Final),
     site(503, "provider_unreachable", Final),
     site(403, "confirmation_required", Final),
     site(403, "confirmation_expired", Final),

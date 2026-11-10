@@ -1151,6 +1151,7 @@ fn every_new_wire_enum_has_its_frozen_table() {
         wires::<InferenceRefusal>(),
         [
             "no_account_connected",
+            "custody_unavailable",
             "provider_unreachable",
             "confirmation_required",
             "confirmation_expired",
