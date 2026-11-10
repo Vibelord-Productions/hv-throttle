@@ -66,6 +66,21 @@ fn replay_uses_the_shared_inference_type_without_losing_substitute_evidence() {
         serde_json::from_value::<ReplayEntry>(value.clone()).unwrap(),
         entry
     );
+    let message = Message::Notification(Notification::new(Event {
+        cursor: Some(common::cursor(2)),
+        generation: Generation(1),
+        thread: common::thread_id(),
+        payload: EventPayload::ReplayReported {
+            report: ReplayReport {
+                turn: common::turn_id(),
+                request_id: None,
+                entries: BoundedVec::new(vec![entry.clone()]).unwrap(),
+            },
+        },
+    }));
+    let bytes = encode(&message, common::BODY_MAX).unwrap();
+    assert_eq!(decode(&bytes, common::BODY_MAX).unwrap(), message);
+
     let mut planted = value;
     planted["disposition"]["wrapped"] = json!({"artefact":"forged"});
     assert!(serde_json::from_value::<ReplayEntry>(planted).is_err());

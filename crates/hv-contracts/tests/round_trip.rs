@@ -466,7 +466,7 @@ fn decision_fields_are_checked_against_the_options_on_decode() {
 
 #[test]
 fn error_reasons_are_sorted_unique_names() {
-    assert_eq!(ERROR_REASONS.len(), 28);
+    assert_eq!(ERROR_REASONS.len(), 29);
     for reason in ERROR_REASONS {
         assert!(Name::new(reason).is_ok(), "{reason}");
     }
@@ -520,7 +520,7 @@ fn every_added_method_is_a_named_capability() {
             assert_eq!(word, method.wire(), "a method's word is its name: {method}");
         }
     }
-    assert_eq!(added, 29);
+    assert_eq!(added, 26);
     assert_eq!(MethodName::ThreadFork.capability(), Some("thread/fork"));
     assert_eq!(MethodName::AgentSend.capability(), Some("agent/*"));
     assert_eq!(
