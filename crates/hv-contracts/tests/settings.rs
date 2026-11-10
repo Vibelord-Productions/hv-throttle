@@ -870,7 +870,7 @@ fn the_lanes_registry_loads_whole() {
         .filter(|d| d.scopes.iter().any(|s| s.as_str() == "machine"))
         .map(|d| d.key.as_str())
         .collect();
-    assert_eq!(machine.len(), 44, "{machine:?}");
+    assert_eq!(machine.len(), 45, "{machine:?}");
     assert!(
         machine.iter().all(|k| k.starts_with("lanes.host.")),
         "only host keys are machine keys: {machine:?}"
