@@ -96,11 +96,12 @@ pub enum Tier {
     Declarative,
     /// The QuickJS compatibility adapter, and nothing else (PRD RKT-PL-2;
     /// A45 as amended by decision 20 in #501). The adapter runs in a
-    /// sandboxed host process with a fresh runtime for every run, and has no
-    /// ambient capability: everything is denied by default, and its host
-    /// facades reach the system only through `CapabilityPort`, Work and
-    /// Reactor. It hosts tools and hooks. A command is never script-tier: it
-    /// aliases an existing ActionId and defines none (PLG-FR-03), so it stays
+    /// sandboxed host process with a fresh runtime for every run. A script
+    /// has no ambient access: the adapter's host facades over
+    /// `CapabilityPort`, Work and Reactor are the only way it reaches files,
+    /// exec or fetch, and everything else is denied by default. It hosts
+    /// tools and hooks. A command is never script-tier: it aliases an
+    /// existing ActionId and defines none (PLG-FR-03), so it stays
     /// declarative. No Node host exists; a Node worker tier needs a decision
     /// row of its own.
     Script,
