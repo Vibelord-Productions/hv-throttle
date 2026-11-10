@@ -125,7 +125,10 @@ fn validate(conn: &Connection) -> Result<u64, StoreError> {
         .map_err(map_err)?;
     let rows = statement
         .query_map([], |row| {
-            Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                u64::try_from(row.get::<_, i64>(0)?).unwrap_or_default(),
+                row.get::<_, String>(1)?,
+            ))
         })
         .map_err(map_err)?
         .collect::<Result<Vec<_>, _>>()
