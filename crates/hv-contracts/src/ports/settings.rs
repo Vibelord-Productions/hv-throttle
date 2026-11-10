@@ -222,7 +222,8 @@ pub enum SettingsWriteRefusal {
     },
     /// The operation id was already used with other values.
     OperationConflict,
-    /// The write is malformed: no entries, too many, or one key twice.
+    /// The write is malformed: no entries, too many, one key twice, a
+    /// template spelling or a key outside its template's parameter domain.
     InvalidRequest {
         /// Why, for a person.
         reason: String,
