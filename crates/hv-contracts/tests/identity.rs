@@ -230,3 +230,114 @@ mod grant_subject {
         assert_eq!(subject.to_string(), "team:team-7@org-1");
     }
 }
+
+mod team_ref {
+    use hv_contracts::ident::{BoundError, ID_MAX_BYTES};
+    use hv_contracts::identity::{GrantSubject, NotATeam, SubjectKind, TeamRef};
+    use serde_json::json;
+
+    fn team() -> TeamRef {
+        TeamRef::new("team-7", "org-1").expect("a team")
+    }
+
+    #[test]
+    fn the_wire_form_is_the_grant_subjects() {
+        let encoded = serde_json::to_value(team()).expect("encode");
+        assert_eq!(
+            encoded,
+            json!({"kind": "team", "id": "team-7", "org": "org-1"})
+        );
+        assert_eq!(
+            encoded,
+            serde_json::to_value(team().subject()).expect("encode")
+        );
+        let back: TeamRef = serde_json::from_value(encoded).expect("decode");
+        assert_eq!(back, team());
+        assert_eq!(back.id().as_str(), "team-7");
+        assert_eq!(back.org().as_str(), "org-1");
+    }
+
+    #[test]
+    fn a_subject_of_any_other_kind_is_refused() {
+        for kind in SubjectKind::ALL {
+            let subject = GrantSubject::new(kind, "s-1", "org-1").expect("a subject");
+            let encoded = serde_json::to_value(&subject).expect("encode");
+            if kind == SubjectKind::Team {
+                assert!(TeamRef::try_from(subject).is_ok());
+                assert!(serde_json::from_value::<TeamRef>(encoded).is_ok());
+            } else {
+                assert_eq!(TeamRef::try_from(subject), Err(NotATeam(kind)), "{kind}");
+                assert!(
+                    serde_json::from_value::<TeamRef>(encoded).is_err(),
+                    "a {kind} decoded as a team"
+                );
+            }
+        }
+        assert_eq!(
+            NotATeam(SubjectKind::Person).to_string(),
+            "a team reference names kind team, not person"
+        );
+    }
+
+    #[test]
+    fn the_subjects_bounds_and_strictness_hold() {
+        let at_bound = "t".repeat(ID_MAX_BYTES);
+        assert!(TeamRef::new(&at_bound, "org-1").is_ok());
+        assert!(matches!(
+            TeamRef::new(&"t".repeat(ID_MAX_BYTES + 1), "org-1"),
+            Err(BoundError::TooLong { .. })
+        ));
+        assert!(TeamRef::new("team-7", "").is_err());
+        let extra = json!({"kind": "team", "id": "team-7", "org": "org-1", "name": "x"});
+        assert!(serde_json::from_value::<TeamRef>(extra).is_err());
+    }
+
+    #[test]
+    fn it_converts_to_its_subject_and_displays_as_one() {
+        assert_eq!(GrantSubject::from(team()).kind, SubjectKind::Team);
+        assert!(team().subject().is_group());
+        assert_eq!(team().to_string(), "team:team-7@org-1");
+    }
+}
+
+mod membership_role {
+    use std::str::FromStr;
+
+    use hv_contracts::identity::{MembershipRole, UnknownRole};
+
+    #[test]
+    fn the_closed_order_is_member_admin_owner() {
+        let roles = [
+            MembershipRole::Member,
+            MembershipRole::Admin,
+            MembershipRole::Owner,
+        ];
+        let mut sorted = [
+            MembershipRole::Owner,
+            MembershipRole::Member,
+            MembershipRole::Admin,
+        ];
+        sorted.sort();
+        assert_eq!(sorted, roles);
+        for (role, spelling) in roles.into_iter().zip(["member", "admin", "owner"]) {
+            assert_eq!(role.to_string(), spelling);
+            assert_eq!(MembershipRole::parse(spelling), Ok(role));
+            assert_eq!(MembershipRole::from_str(spelling), Ok(role));
+        }
+    }
+
+    #[test]
+    fn an_unknown_spelling_is_a_typed_refusal() {
+        for refused in ["", "Member", "ADMIN", "owner ", "superuser", "admins"] {
+            assert_eq!(
+                MembershipRole::parse(refused),
+                Err(UnknownRole(refused.to_owned())),
+                "{refused:?} parsed"
+            );
+        }
+        assert_eq!(
+            UnknownRole("superuser".to_owned()).to_string(),
+            "\"superuser\" is not an organization role: member, admin or owner"
+        );
+    }
+}

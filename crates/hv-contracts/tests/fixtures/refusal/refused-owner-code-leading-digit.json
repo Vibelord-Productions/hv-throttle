@@ -1,0 +1,10 @@
+{
+  "code": "capacity_wait",
+  "owner_code": "1production_unreserved",
+  "retryable": true,
+  "attempt_id": "rr-attempt/a1",
+  "epoch": 7,
+  "receipt_id": null,
+  "retry_after": null,
+  "detail": "durable requeue"
+}
