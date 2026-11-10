@@ -74,6 +74,12 @@
         "reason": "src does not exist",
         "code": "path_not_found"
       }
+    },
+    {
+      "failed": {
+        "reason": "the file operation failed: I/O error",
+        "code": "io_failed"
+      }
     }
   ]
 }
