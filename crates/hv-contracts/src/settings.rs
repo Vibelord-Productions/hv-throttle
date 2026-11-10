@@ -842,6 +842,8 @@ pub enum Unit {
     None,
     /// A count of items.
     Count,
+    /// Operations retained by an operation index.
+    Operations,
     /// Bytes.
     Bytes,
     /// Milliseconds.

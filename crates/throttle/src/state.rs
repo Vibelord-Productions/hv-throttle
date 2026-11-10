@@ -6183,6 +6183,14 @@ impl StateStore {
         self.inner.lock().outcome_counters[index].clone()
     }
 
+    /// The newest request-log row `pick` maps to `Some`, read in place under
+    /// the log's lock (no copy of the log): the native route's operation
+    /// index reads the durable request record through it (L24 A02).
+    pub fn latest_request_where<T>(&self, pick: impl FnMut(&RequestLog) -> Option<T>) -> Option<T> {
+        let data = self.inner.lock();
+        data.recent_requests.iter().rev().find_map(pick)
+    }
+
     /// Most-recent first snapshot for the monitor / status endpoint.
     pub fn recent_requests_snapshot(&self) -> Vec<RequestLog> {
         let data = self.inner.lock();
