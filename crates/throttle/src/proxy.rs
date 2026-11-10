@@ -21625,12 +21625,9 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // requests racing get one dispatch. The claim ends with the call: settled
     // with the stream's outcome, released when the serve loop answers without
     // a stream, and its effect unknown when the caller hangs up first.
-    let claim = match operations.claim(
-        operation.clone(),
-        &identity.payload_digest,
-        context.request_id(),
-        || native::durable_match(&s.state, &operation),
-    ) {
+    let claim = match native::claim_before_dispatch(&s.state, &operations, &request, &identity, now)
+        .await
+    {
         Ok(claim) => claim,
         Err(decision) => {
             return native::operation_response(&s.state, &request, &identity, decision, now);
@@ -21666,13 +21663,14 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         if let Some(hold) = team_hold {
             hold.settle(true).await;
         }
-        claim.release();
         if status == StatusCode::TOO_MANY_REQUESTS {
+            claim.release_refused();
             return native::capacity_response(
                 response.headers(),
                 "the pool has no capacity for this call now",
             );
         }
+        claim.release();
         return native::failed_response(status, &request, &context);
     }
     let streamed = native::stream_response(
