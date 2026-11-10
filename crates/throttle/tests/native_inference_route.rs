@@ -663,6 +663,7 @@ fn reasoning(block_ref: &str) -> Part {
         scope: None,
         block_ref: Id::new(block_ref).unwrap(),
         bytes: STORED_BLOCK.len() as u64,
+        artefact: None,
     }
 }
 
@@ -671,6 +672,7 @@ fn tool_use() -> Part {
         call_id: Id::new("toolu_01").unwrap(),
         tool: name("shell"),
         arguments: Content::new(r#"{"cmd":"ls"}"#).unwrap(),
+        artefact: None,
     }
 }
 
