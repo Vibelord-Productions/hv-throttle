@@ -164,10 +164,53 @@ fn only_registered_action_ids_are_accepted() {
             CliEnvelope::<Data>::error(command, failure(), identity()),
             Err(CliOutputError::UnknownCommand(_))
         ));
+    }
+}
+
+#[test]
+fn decoding_refuses_argv_and_paths_but_keeps_a_newer_commands_action_id() {
+    for command in [
+        "hyper setup --use personal",
+        "/private/path",
+        "setup",
+        "action.",
+        "action..setup",
+        "action.Setup",
+        "action.setup-",
+        "plugin.setup",
+    ] {
         let mut wire: Value = serde_json::from_slice(OK_DATA).unwrap();
         wire["command"] = json!(command);
-        assert!(serde_json::from_value::<CliEnvelope<Data>>(wire).is_err());
+        assert!(
+            serde_json::from_value::<CliEnvelope<Data>>(wire.clone()).is_err(),
+            "{command}"
+        );
+        let bytes = serde_json::to_vec(&wire).unwrap();
+        assert!(
+            matches!(
+                CliEnvelope::<Data>::from_json(&bytes),
+                Err(CliOutputError::InvalidCommand(_)
+                    | CliOutputError::Bound(_)
+                    | CliOutputError::Json(_))
+            ),
+            "{command}"
+        );
     }
+    // A command a newer registry added is an additive change under version 1.
+    for command in [
+        "action.unknown",
+        "command.team.future-verb",
+        "workflow.later",
+    ] {
+        let mut wire: Value = serde_json::from_slice(OK_DATA).unwrap();
+        wire["command"] = json!(command);
+        let decoded: CliEnvelope<Data> = serde_json::from_value(wire.clone()).expect(command);
+        assert_eq!(decoded.command(), command);
+        assert!(!decoded.is_registered(), "{command}");
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), wire, "{command}");
+    }
+    let registered: CliEnvelope<Data> = serde_json::from_slice(OK_DATA).unwrap();
+    assert!(registered.is_registered());
 }
 
 #[test]

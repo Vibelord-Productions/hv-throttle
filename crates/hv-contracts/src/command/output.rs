@@ -1,6 +1,10 @@
 //! JSON v1 command output (`hyper.cli`, version 1), adapted from the donor's
-//! `src/cli_contract.rs` envelope. Command ids are checked against [`super::COMMANDS`].
-//! They never contain argv, option values, or paths.
+//! `src/cli_contract.rs` envelope. The constructors take only an ActionId
+//! registered in [`super::COMMANDS`], so an envelope never carries argv,
+//! option values or paths. Decoding takes any well-formed ActionId: a newer
+//! binary may report a command this build's registry does not have yet, and
+//! a new command is an additive change. [`CliEnvelope::is_registered`] says
+//! whether this build knows it.
 //!
 //! Under `--json`, stdout carries exactly one envelope. Progress and notes go
 //! to stderr. [`CliEnvelope::write_line`] writes compact JSON and one newline
@@ -16,6 +20,7 @@
 //! The caller supplies a bounded contract for `T` and fills the identity.
 //! This module reads no build environment and changes no parser or exit status.
 
+use std::borrow::Cow;
 use std::io::Write;
 
 use serde::{Deserialize, Deserializer, Serialize, de};
@@ -39,6 +44,9 @@ pub enum CliOutputError {
     /// The command is not a registered ActionId.
     #[error("unknown command ActionId: {0}")]
     UnknownCommand(String),
+    /// A decoded command is not shaped like an ActionId.
+    #[error("not an ActionId: {0}")]
+    InvalidCommand(String),
     /// Success must have no error; failure must have an error.
     #[error("CLI ok and error fields disagree")]
     InconsistentOutcome,
@@ -63,6 +71,24 @@ fn word(value: &str, field: &'static str) -> Result<(), CliOutputError> {
     }
     Name::new(value)?;
     Ok(())
+}
+
+/// Whether `value` has the registry's ActionId shape: `action`, `command` or
+/// `workflow`, then one or more dot-separated lowercase segments whose words
+/// are joined by single hyphens.
+fn action_id_shape(value: &str) -> bool {
+    let mut segments = value.split('.');
+    matches!(segments.next(), Some("action" | "command" | "workflow"))
+        && segments.clone().next().is_some()
+        && segments.all(|segment| {
+            !segment.is_empty()
+                && segment.split('-').all(|word| {
+                    !word.is_empty()
+                        && word
+                            .bytes()
+                            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+                })
+        })
 }
 
 fn decode_kind<'de, D: Deserializer<'de>>(decoder: D) -> Result<String, D::Error> {
@@ -185,7 +211,7 @@ impl CliIdentity {
 pub struct CliEnvelope<T> {
     schema: &'static str,
     version: u32,
-    command: &'static str,
+    command: Cow<'static, str>,
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     data: Option<T>,
@@ -207,7 +233,7 @@ impl<T> CliEnvelope<T> {
         Ok(Self {
             schema: CLI_SCHEMA,
             version: CLI_VERSION,
-            command: command.id,
+            command: Cow::Borrowed(command.id),
             ok: true,
             data,
             error: None,
@@ -250,9 +276,15 @@ impl<T> CliEnvelope<T> {
         self.version
     }
 
-    /// Registered ActionId, never argv or a path.
+    /// The ActionId of the command that ran, never argv or a path.
     pub fn command(&self) -> &str {
-        self.command
+        &self.command
+    }
+
+    /// Whether this build's registry has the command. A decoded envelope from
+    /// a newer binary can name a command this build does not know.
+    pub fn is_registered(&self) -> bool {
+        super::by_id(&self.command).is_some()
     }
 
     /// Whether the command succeeded.
@@ -319,11 +351,23 @@ impl<T> TryFrom<WireEnvelope<T>> for CliEnvelope<T> {
         if wire.ok == wire.error.is_some() {
             return Err(CliOutputError::InconsistentOutcome);
         }
-        let mut envelope = Self::ok(wire.command.as_str(), wire.data, wire.identity)?;
-        envelope.ok = wire.ok;
-        envelope.error = wire.error;
-        envelope.warnings = wire.warnings.into_inner();
-        Ok(envelope)
+        let command = wire.command.into_string();
+        if !action_id_shape(&command) {
+            return Err(CliOutputError::InvalidCommand(command));
+        }
+        Ok(Self {
+            schema: CLI_SCHEMA,
+            version: CLI_VERSION,
+            command: match super::by_id(&command) {
+                Some(registered) => Cow::Borrowed(registered.id),
+                None => Cow::Owned(command),
+            },
+            ok: wire.ok,
+            data: wire.data,
+            error: wire.error,
+            warnings: wire.warnings.into_inner(),
+            identity: wire.identity,
+        })
     }
 }
 
