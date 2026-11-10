@@ -844,6 +844,8 @@ pub enum Unit {
     Count,
     /// Operations retained by an operation index.
     Operations,
+    /// Events retained by a stream.
+    Events,
     /// Bytes.
     Bytes,
     /// Milliseconds.

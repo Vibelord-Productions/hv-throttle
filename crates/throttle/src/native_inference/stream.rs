@@ -52,6 +52,36 @@ pub enum Step {
     },
 }
 
+/// Aggregate limits applied while the native route decodes one provider
+/// stream. The byte limit counts provider bytes accepted by the decoder; the
+/// event limit counts decoded steps retained for emission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamLimits {
+    /// The maximum aggregate provider bytes accepted for this stream.
+    pub retained_bytes_max: usize,
+    /// The maximum decoded steps accepted for this stream.
+    pub events_max: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RetentionBound {
+    Bytes,
+    Events,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RetentionExceeded {
+    pub bound: RetentionBound,
+    pub observed: usize,
+    pub limit: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct LimitedDecode {
+    pub steps: Vec<Step>,
+    pub exceeded: Option<RetentionExceeded>,
+}
+
 #[derive(Clone, Debug)]
 enum Block {
     Text,
@@ -80,6 +110,8 @@ pub struct SseDecoder {
     usage: Usage,
     stop_reason: Option<String>,
     stopped: bool,
+    retained_bytes: usize,
+    events: usize,
 }
 
 /// The longest one-line summary of a tool call.
@@ -98,6 +130,8 @@ impl SseDecoder {
             usage: Usage::default(),
             stop_reason: None,
             stopped: false,
+            retained_bytes: 0,
+            events: 0,
         }
     }
 
@@ -127,6 +161,81 @@ impl SseDecoder {
             // own `type` does not.
         }
         steps
+    }
+
+    /// Decode one chunk while enforcing the aggregate stream limits. A byte
+    /// refusal happens before the chunk is copied into decoder state.
+    pub(crate) fn push_limited(
+        &mut self,
+        chunk: &[u8],
+        limits: StreamLimits,
+    ) -> LimitedDecode {
+        let Some(bytes) = self.retained_bytes.checked_add(chunk.len()) else {
+            return LimitedDecode {
+                steps: Vec::new(),
+                exceeded: Some(RetentionExceeded {
+                    bound: RetentionBound::Bytes,
+                    observed: usize::MAX,
+                    limit: limits.retained_bytes_max,
+                }),
+            };
+        };
+        if bytes > limits.retained_bytes_max {
+            return LimitedDecode {
+                steps: Vec::new(),
+                exceeded: Some(RetentionExceeded {
+                    bound: RetentionBound::Bytes,
+                    observed: bytes,
+                    limit: limits.retained_bytes_max,
+                }),
+            };
+        }
+        self.retained_bytes = bytes;
+        let steps = self.push(chunk);
+        let Some(events) = self.events.checked_add(steps.len()) else {
+            return LimitedDecode {
+                steps,
+                exceeded: Some(RetentionExceeded {
+                    bound: RetentionBound::Events,
+                    observed: usize::MAX,
+                    limit: limits.events_max,
+                }),
+            };
+        };
+        self.events = events;
+        LimitedDecode {
+            steps,
+            exceeded: (events > limits.events_max).then_some(RetentionExceeded {
+                bound: RetentionBound::Events,
+                observed: events,
+                limit: limits.events_max,
+            }),
+        }
+    }
+
+    /// Finish the decoder and enforce the event bound. Provider bytes were
+    /// counted as chunks arrived, so the synthetic terminator adds no bytes.
+    pub(crate) fn finish_limited(&mut self, limits: StreamLimits) -> LimitedDecode {
+        let steps = self.finish();
+        let Some(events) = self.events.checked_add(steps.len()) else {
+            return LimitedDecode {
+                steps,
+                exceeded: Some(RetentionExceeded {
+                    bound: RetentionBound::Events,
+                    observed: usize::MAX,
+                    limit: limits.events_max,
+                }),
+            };
+        };
+        self.events = events;
+        LimitedDecode {
+            steps,
+            exceeded: (events > limits.events_max).then_some(RetentionExceeded {
+                bound: RetentionBound::Events,
+                observed: events,
+                limit: limits.events_max,
+            }),
+        }
     }
 
     /// Decode what remains when the stream ends without a final blank line.

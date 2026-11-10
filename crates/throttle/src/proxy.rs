@@ -21474,6 +21474,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         }
         return native::failed_response(status, &request, &context);
     }
+    let stream_request_id = context.request_id().to_owned();
     native::stream_response(
         response,
         request,
@@ -21481,6 +21482,11 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         custody,
         principal.principal,
         claim,
+        native::StreamLimits {
+            retained_bytes_max: s.config.inference().stream.retained_bytes_max,
+            events_max: s.config.inference().stream.events_max,
+        },
+        stream_request_id,
     )
 }
 

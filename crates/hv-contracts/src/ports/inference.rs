@@ -2006,6 +2006,8 @@ wire_enum! {
         OperationConflict = "operation_conflict",
         /// An identical original is running or its effect remains unknown.
         OperationInCustody = "operation_in_custody",
+        /// The stream exceeded its registered aggregate retention bound.
+        StreamRetentionExceeded = "stream_retention_exceeded",
     }
 }
 
