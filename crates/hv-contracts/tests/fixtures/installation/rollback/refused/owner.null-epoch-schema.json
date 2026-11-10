@@ -1,0 +1,14 @@
+{
+  "owner": "hv-control",
+  "store": "control-sqlite",
+  "reader_schema_range": "1..=88",
+  "reader_tolerates_expand_ahead": false,
+  "writer_schema": "88",
+  "migration": "migration:control-sqlite",
+  "migration_digest": "sha256:00",
+  "preconditions": "evidence:none",
+  "recovery_reader": "artifact:hv-service",
+  "rollback_contract": "evidence:none",
+  "store_class": "authoritative",
+  "owner_epoch_schema": null
+}

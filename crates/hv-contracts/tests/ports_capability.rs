@@ -9,7 +9,7 @@
 mod contract_values;
 
 use contract_values::{keys_of, list, set, values, variant_name};
-use hv_contracts::ident::{CONTENT_MAX_BYTES, Generation, OperationId};
+use hv_contracts::ident::{CONTENT_MAX_BYTES, Generation, ID_MAX_BYTES, Id, OperationId};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::WireEnum;
 use hv_contracts::ports::capability::{
@@ -74,8 +74,8 @@ fn invocation() -> Invocation {
             session: NativeSessionId::parse("rk_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
         },
         generation: Generation(7),
-        thread: "t-1".to_owned(),
-        turn: "turn-1".to_owned(),
+        thread: Id::new("t-1").unwrap(),
+        turn: Id::new("turn-1").unwrap(),
         descriptor: read_tool().reference(),
         call_id: "call-1".to_owned(),
         arguments: r#"{"path":"a"}"#.to_owned(),
@@ -91,6 +91,32 @@ fn invocation() -> Invocation {
         }),
         approval: None,
         inline_output_max_bytes: None,
+    }
+}
+
+/// The same admitted call through Work instead of the capability port.
+fn attempt(invocation: &Invocation) -> AttemptSpec {
+    AttemptSpec {
+        operation_id: invocation.operation_id.clone(),
+        scope: invocation.scope.clone(),
+        generation: invocation.generation,
+        thread: invocation.thread.clone(),
+        turn: invocation.turn.clone(),
+        call_id: invocation.call_id.clone(),
+        tool: invocation.descriptor.name.clone(),
+        command: invocation.arguments.clone(),
+        cwd: invocation.cwd.clone(),
+        descriptor: Some(invocation.descriptor.clone()),
+        payload: None,
+        footprint: invocation.footprint.clone(),
+        arguments_digest: invocation.arguments_digest.clone(),
+        context: invocation.context.clone(),
+        env_refs: Vec::new(),
+        credential_refs: Vec::new(),
+        effect_digest: None,
+        approval: invocation.approval.clone(),
+        policy_revision: None,
+        inline_output_max_bytes: invocation.inline_output_max_bytes,
     }
 }
 
@@ -139,44 +165,116 @@ fn invocation_defaults_its_optional_context() {
     let mut expected = invocation();
     expected.context = None;
     let value = serde_json::to_value(&expected).unwrap();
-    assert_eq!(value["context"], serde_json::Value::Null);
+    assert_eq!(value.get("context"), None);
     assert_eq!(
-        serde_json::from_value::<Invocation>(value.clone()).unwrap(),
+        serde_json::from_value::<Invocation>(value).unwrap(),
         expected
     );
-    let mut missing = value;
-    missing.as_object_mut().unwrap().remove("context").unwrap();
+    let journal = serde_json::to_string(&expected).unwrap();
     assert_eq!(
-        serde_json::from_value::<Invocation>(missing).unwrap(),
+        serde_json::from_str::<Invocation>(&journal).unwrap(),
         expected
     );
 }
 
 #[test]
+fn attempt_defaults_its_optional_context() {
+    let mut expected = attempt(&invocation());
+    expected.context = None;
+    let value = serde_json::to_value(&expected).unwrap();
+    assert_eq!(value.get("context"), None);
+    assert_eq!(
+        serde_json::from_value::<AttemptSpec>(value).unwrap(),
+        expected
+    );
+    let journal = serde_json::to_string(&expected).unwrap();
+    assert_eq!(
+        serde_json::from_str::<AttemptSpec>(&journal).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn both_ports_refuse_explicit_null_context() {
+    let invocation = invocation();
+    let mut work = serde_json::to_value(attempt(&invocation)).unwrap();
+    let mut read = serde_json::to_value(invocation).unwrap();
+    // Sabotage the present context without changing any other member.
+    work["context"] = serde_json::Value::Null;
+    read["context"] = serde_json::Value::Null;
+    for error in [
+        serde_json::from_value::<AttemptSpec>(work).unwrap_err(),
+        serde_json::from_value::<Invocation>(read).unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("invalid type: null"), "{error}");
+    }
+}
+
+#[test]
+fn both_ports_bound_their_thread_and_turn_ids() {
+    let mut invocation = invocation();
+    // Include punctuation admitted by the token alphabet.
+    let token = "thread:turn/._-";
+    let max = token.repeat(ID_MAX_BYTES.div_ceil(token.len()));
+    let max = &max[..ID_MAX_BYTES];
+    invocation.thread = Id::new(max).unwrap();
+    invocation.turn = Id::new(max).unwrap();
+    let attempt = attempt(&invocation);
+    let read = serde_json::to_value(&invocation).unwrap();
+    let work = serde_json::to_value(&attempt).unwrap();
+    assert_eq!(read["thread"], max);
+    assert_eq!(read["turn"], max);
+    assert_eq!(
+        serde_json::from_value::<Invocation>(read.clone()).unwrap(),
+        invocation
+    );
+    assert_eq!(
+        serde_json::from_value::<AttemptSpec>(work.clone()).unwrap(),
+        attempt
+    );
+    // Each sabotage changes just one identity member of a legal document.
+    for member in ["thread", "turn"] {
+        for invalid in ["x".repeat(ID_MAX_BYTES + 1), String::new(), " \t".into()] {
+            let mut read = read.clone();
+            let mut work = work.clone();
+            read[member] = serde_json::Value::String(invalid.clone());
+            work[member] = serde_json::Value::String(invalid.clone());
+            for error in [
+                serde_json::from_value::<Invocation>(read).unwrap_err(),
+                serde_json::from_value::<AttemptSpec>(work).unwrap_err(),
+            ] {
+                let message = error.to_string();
+                assert!(message.contains("bound:"), "{member}: {error}");
+                if invalid.len() > ID_MAX_BYTES {
+                    assert!(
+                        message.contains(&format!("exceed the {ID_MAX_BYTES}-byte bound")),
+                        "{member}: {error}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "conv-rocket-app")]
+#[test]
+fn port_ids_admit_the_protocols_rendered_ids_at_the_bound() {
+    use hv_contracts::conversation::rocket_app::{ThreadId, TurnId};
+
+    let max = "t".repeat(ID_MAX_BYTES);
+    let thread = ThreadId::new(&max).unwrap();
+    let turn = TurnId::new(&max).unwrap();
+    assert_eq!(Id::new(&thread.to_string()).unwrap(), thread.0);
+    assert_eq!(Id::new(&turn.to_string()).unwrap(), turn.0);
+}
+
+#[test]
 fn invocation_context_members_match_attempt_spec() {
     let invocation = invocation();
-    let attempt = AttemptSpec {
-        operation_id: invocation.operation_id.clone(),
-        scope: invocation.scope.clone(),
-        generation: invocation.generation,
-        thread: invocation.thread.clone(),
-        turn: invocation.turn.clone(),
-        call_id: invocation.call_id.clone(),
-        tool: invocation.descriptor.name.clone(),
-        command: invocation.arguments.clone(),
-        cwd: invocation.cwd.clone(),
-        descriptor: Some(invocation.descriptor.clone()),
-        payload: None,
-        footprint: invocation.footprint.clone(),
-        arguments_digest: invocation.arguments_digest.clone(),
-        context: invocation.context.clone(),
-        env_refs: Vec::new(),
-        credential_refs: Vec::new(),
-        effect_digest: None,
-        approval: invocation.approval.clone(),
-        policy_revision: None,
-        inline_output_max_bytes: invocation.inline_output_max_bytes,
-    };
+    let attempt = attempt(&invocation);
+    // A08 parity covers the bounded Rust types as well as their wire text.
+    let _: (&Id, &Id) = (&invocation.thread, &invocation.turn);
+    let _: (&Id, &Id) = (&attempt.thread, &attempt.turn);
     let invocation = serde_json::to_value(&invocation).unwrap();
     let attempt = serde_json::to_value(&attempt).unwrap();
     let members = ["scope", "generation", "thread", "turn", "context"];
