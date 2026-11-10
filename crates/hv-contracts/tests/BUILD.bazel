@@ -170,6 +170,22 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "conversation_decision",
+    package = "crates/hv-contracts",
+    crate_name = "conversation_decision",
+    crate_root = "conversation_decision.rs",
+    srcs = ["conversation_decision.rs"],
+    compile_data = ["//crates/lanes-protocol:src/contracts/mod.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "dependency_gate",
     package = "crates/hv-contracts",
     crate_name = "dependency_gate",
