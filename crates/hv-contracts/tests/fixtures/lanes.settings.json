@@ -984,7 +984,7 @@
       "scopes": [
         "machine"
       ],
-      "summary": "The peer hosts this host federates with; while unset, none.",
+      "summary": "Which lanes the peers service reports: none, agent lanes, or all lanes.",
       "type": {
         "kind": "choice",
         "values": [
