@@ -1150,6 +1150,7 @@ fn every_new_wire_enum_has_its_frozen_table() {
     assert_eq!(
         wires::<InferenceRefusal>(),
         [
+            "no_account_connected",
             "reasoning_route_unavailable",
             "reasoning_block_unavailable",
             "control_unsupported_by_model",
