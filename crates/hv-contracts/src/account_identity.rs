@@ -23,6 +23,44 @@
 
 use sha2::{Digest, Sha256};
 
+use crate::ident::{BoundError, Opaque};
+
+/// The account a provider artefact is bound to, as the inference port names
+/// it (`ArtefactProvenance::account_ref`, L11 wave 1): an opaque,
+/// Throttle-minted keyed digest, stable per account per install (L11 ruling
+/// Q2). Custody holds the mapping to the platform account row. It never
+/// carries an account name, an email, a credential, a key or any material a
+/// reader could join across installs; equal references within one install
+/// mean one account, and nothing else may be read from one. It is not a
+/// [`PhysicalAccountKey`]: those are Throttle's internal identity evidence,
+/// while this is the only account word that crosses the port.
+///
+/// ```
+/// use hv_contracts::account_identity::AccountRef;
+///
+/// let account = AccountRef::new("acct-hmac-3f9a1c0e").unwrap();
+/// assert_eq!(serde_json::to_string(&account).unwrap(), r#""acct-hmac-3f9a1c0e""#);
+/// assert!(AccountRef::new("").is_err());
+/// ```
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(transparent)]
+pub struct AccountRef(Opaque);
+
+impl AccountRef {
+    /// Validate and wrap `value`: a token of at most
+    /// [`crate::ident::OPAQUE_MAX_BYTES`] bytes.
+    pub fn new(value: &str) -> Result<Self, BoundError> {
+        Opaque::new(value).map(Self)
+    }
+
+    /// The reference, as text.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
 /// How strongly a physical-account key asserts identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyRank {
