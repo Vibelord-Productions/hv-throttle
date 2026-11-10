@@ -207,6 +207,7 @@ fn produced_by(body: &ItemBody) -> Option<RequestClass> {
         | ItemBody::Tool(_)
         | ItemBody::FileChange(_)
         | ItemBody::Message(MessageBody {
+            controls: None,
             role: MessageRole::Assistant,
             ..
         }) => Some(RequestClass::Main),
@@ -240,6 +241,7 @@ pub fn item(n: u32, status: ItemStatus, body: ItemBody) -> Item {
 
 pub fn message(role: MessageRole, text: Option<&str>) -> ItemBody {
     ItemBody::Message(MessageBody {
+        controls: None,
         role,
         text: text.map(content),
         truncated: false,
@@ -349,6 +351,12 @@ pub fn approval_item_id(n: u32) -> ItemId {
 /// The approval item body of server request `n` of kind `kind`.
 pub fn approval_of(n: u32, kind: ApprovalKind, decision: Option<ApprovalDecision>) -> ItemBody {
     ItemBody::Approval(ApprovalBody {
+        cwd: None,
+        worktree: None,
+        sandbox: None,
+        policy: None,
+        effect_digest: None,
+        always: None,
         request: request_id(n),
         operation_id: request_op(n),
         revision: Revision(1),
@@ -366,6 +374,7 @@ pub fn approval(decision: Option<ApprovalDecision>) -> ItemBody {
 
 pub fn error_item() -> ItemBody {
     ItemBody::Error(ErrorBody {
+        inference_refusal: None,
         code: name("pool_refused"),
         message: short("codex refused: 5h window full until 16:00 UTC"),
     })
