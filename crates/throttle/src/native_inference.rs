@@ -203,7 +203,11 @@ pub const REFUSALS: &[NativeRefusalRow] = &[
     site(404, "native_route_socket_only", Final),
     site(404, "native_route_unknown_path", Final),
     site(403, "native_peer_not_admitted", Final),
-    site(400, hv_contracts::refusal::codes::LOCAL_SOCKET_CREDENTIAL_PRESENTED, Final),
+    site(
+        400,
+        hv_contracts::refusal::codes::LOCAL_SOCKET_CREDENTIAL_PRESENTED,
+        Final,
+    ),
     site(415, "native_media_type_required", Final),
     site(400, "native_request_invalid", Final),
     site(400, "request_invalid", Final),
