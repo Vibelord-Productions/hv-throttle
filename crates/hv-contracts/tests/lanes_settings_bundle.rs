@@ -64,7 +64,33 @@ fn saved_layouts_descriptor_refuses_item_and_byte_overflow() {
 #[test]
 fn measured_and_stale_ranges_refuse_outside_bounds() {
     let registry = registry();
+    for (key, accepted, refused) in [
+        (
+            "lanes.host.peers",
+            json!(["0", "agents", "all"]),
+            json!("shells"),
+        ),
+        (
+            "lanes.host.site_hook",
+            json!(["warn", "refuse"]),
+            json!("/bin/hook"),
+        ),
+        ("lanes.device.palette", json!([false, true]), json!("dark")),
+    ] {
+        let d = registry.get(key).unwrap();
+        for value in accepted.as_array().unwrap() {
+            assert!(d.check_value(value).is_ok(), "{key}: {value}");
+        }
+        assert!(d.check_value(&refused).is_err(), "{key}: {refused}");
+    }
     for (key, low, high, below, above) in [
+        (
+            "lanes.host.enrol.port",
+            json!(0),
+            json!(65535),
+            json!(-1),
+            json!(65536),
+        ),
         (
             "lanes.device.display_backlog_bytes",
             json!(131072),
