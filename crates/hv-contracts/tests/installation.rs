@@ -5,12 +5,86 @@ use hv_contracts::identity::SigningPurpose;
 use hv_contracts::installation::{
     ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, ContractError, DoctorReport,
     DoctorState, Document, InstallationPolicy, LocalInstallation, NodeBootstrap, Publication,
-    ReleaseSet, ReleaseSigning, SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED,
+    ReadinessResult, ReleaseSet, ReleaseSigning, SetupOutcome, SetupResult, TrustPolicy,
+    UNRESOLVED, UNSIGNED,
 };
 use serde::de::DeserializeOwned;
 
 fn example(name: &str) -> String {
     example_file(&format!("{name}.toml.example"))
+}
+
+const RECEIPT_BEFORE_READINESS: &str =
+    include_str!("fixtures/installation/activation-receipt-before-readiness.json");
+
+#[test]
+fn a_receipt_without_typed_readiness_round_trips_byte_for_byte() {
+    let receipt: ActivationReceipt = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    assert_eq!(receipt.schema, "hypervibe.activation-receipt/1");
+    assert_eq!(receipt.role_steps.len(), 1);
+    assert_eq!(receipt.role_steps[0].readiness_result, None);
+    assert_eq!(
+        serde_json::to_string(&receipt).unwrap(),
+        RECEIPT_BEFORE_READINESS
+    );
+}
+
+#[test]
+fn typed_readiness_round_trips_with_each_wire_word() {
+    for (word, result) in [
+        ("ready", ReadinessResult::Ready),
+        ("failed", ReadinessResult::Failed),
+        ("not_probed", ReadinessResult::NotProbed),
+    ] {
+        let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+        value["role_steps"][0]["readiness_result"] = word.into();
+        let receipt: ActivationReceipt = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(receipt.role_steps[0].readiness_result, Some(result));
+        assert_eq!(serde_json::to_value(&receipt).unwrap(), value);
+        let encoded = serde_json::to_string(&receipt).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ActivationReceipt>(&encoded).unwrap(),
+            receipt
+        );
+    }
+}
+
+#[test]
+fn present_null_and_unknown_readiness_are_refused() {
+    for invalid in [serde_json::Value::Null, serde_json::json!("unknown")] {
+        let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+        value["role_steps"][0]["readiness_result"] = invalid;
+        assert!(serde_json::from_value::<ActivationReceipt>(value).is_err());
+    }
+}
+
+#[test]
+fn failed_roles_reads_only_failed_steps_in_step_order() {
+    let mut receipt: ActivationReceipt = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    let template = receipt.role_steps[0].clone();
+    receipt.role_steps = [
+        ("ready-role", Some(ReadinessResult::Ready)),
+        ("second-role", Some(ReadinessResult::Failed)),
+        ("unprobed-role", Some(ReadinessResult::NotProbed)),
+        ("legacy-role", None),
+        ("first-role", Some(ReadinessResult::Failed)),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(
+        |(index, (role, readiness_result))| hv_contracts::installation::RoleStep {
+            role: role.into(),
+            step_operation_id: format!("step:{index}"),
+            readiness_result,
+            ..template.clone()
+        },
+    )
+    .collect();
+    receipt.check().unwrap();
+    assert_eq!(
+        receipt.failed_roles().collect::<Vec<_>>(),
+        ["second-role", "first-role"]
+    );
 }
 
 fn example_file(file: &str) -> String {
@@ -439,6 +513,32 @@ fn a_bootstrap_selects_one_of_its_own_contexts() {
         "current_context = \"elsewhere\"",
     ));
     assert!(invalid(bootstrap.check()).contains("elsewhere"));
+}
+
+#[test]
+fn absent_required_evidence_never_supports_a_usable_claim() {
+    let resolved = resolve_all(&example("activation-receipt"));
+    let mut receipt: ActivationReceipt = parse(&resolved);
+    receipt.state = "usable".into();
+    receipt.usable_claim().expect("complete evidence");
+    let original = serde_json::to_value(&receipt).unwrap();
+    for path in [
+        "/selected_closure_digest",
+        "/resolved_bindings_digest",
+        "/preflight/publisher_verification",
+        "/preflight/active_peer_compatibility",
+        "/preflight/dependency_readiness",
+        "/preflight/checkpoint",
+        "/preflight/checkpoint_watermark",
+    ] {
+        let mut value = original.clone();
+        *value.pointer_mut(path).unwrap() = hv_contracts::installation::NONE.into();
+        let receipt: ActivationReceipt = serde_json::from_value(value).unwrap();
+        receipt.check_resolved().expect("absence is a fact");
+        assert!(
+            matches!(receipt.usable_claim(), Err(ContractError::Unresolved { paths, .. }) if paths == [path])
+        );
+    }
 }
 
 #[test]
