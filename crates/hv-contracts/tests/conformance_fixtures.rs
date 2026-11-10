@@ -872,10 +872,10 @@ fn runtime_facts() -> Built {
     stream.run(unresolved.clone());
     let store = item(
         63,
-        ItemStatus::Refused,
+        ItemStatus::Failed,
         ItemBody::Error(ErrorBody {
             code: name("store_unavailable"),
-            message: short("Journal unavailable; new effects refused"),
+            message: short("Journal unavailable; no new effects"),
             unresolved: None,
         }),
     );
