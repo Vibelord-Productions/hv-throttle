@@ -111,6 +111,7 @@
         "steering",
         "awaiting_approval",
         "awaiting_input",
+        "paused",
         "completed",
         "interrupted",
         "failed"
