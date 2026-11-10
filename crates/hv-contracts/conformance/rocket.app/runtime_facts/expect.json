@@ -42,7 +42,7 @@
       ],
       "risk_flags": [],
       "status": "interrupted",
-      "status_role": "status-error"
+      "status_role": "warning"
     },
     {
       "actions": [

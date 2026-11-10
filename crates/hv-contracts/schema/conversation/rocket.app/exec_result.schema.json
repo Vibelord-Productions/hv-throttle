@@ -68,6 +68,14 @@
             },
             "refusal": {
               "enum": [
+                "no_account_connected",
+                "custody_not_attached",
+                "provider_unreachable",
+                "confirmation_required",
+                "confirmation_expired",
+                "code_not_accepted",
+                "no_code",
+                "oauth_not_allowed_for_organization",
                 "reasoning_route_unavailable",
                 "reasoning_block_unavailable",
                 "control_unsupported_by_model",
