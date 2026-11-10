@@ -86,7 +86,7 @@ impl Migration {
 }
 
 /// Every pair, in order.
-pub const MIGRATIONS: [Migration; 5] = [
+pub const MIGRATIONS: [Migration; 6] = [
     Migration {
         version: 1,
         slug: "usage_facts_baseline",
