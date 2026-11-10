@@ -26,11 +26,22 @@
 //! RKT-CE-4). None can name a grant, a money figure or an adoption mode (PRD
 //! RKT-PL-2). A command contribution points at an existing ActionId and
 //! cannot define one. A hook result carries a decision, never an effect.
+//!
+//! Compaction hooks (correction X9 of the architecture lock) are a class of
+//! their own: [`HookClass::Compaction`] at [`HookEvent::PreCompaction`] or
+//! [`HookEvent::PostCompaction`], and nowhere else. A compaction hook observes,
+//! or before the summary call steers it with bounded instructions
+//! ([`HookDecision::Steer`]). It never blocks or rewrites, so a package cannot
+//! stop compaction. Its input carries references and counts only, never span
+//! or summary bytes (L17). All steers of one compaction share one budget, the
+//! registered setting [`STEER_BYTES_SETTING`]. No hook runs in compaction until
+//! Rocket! builds the hook point (RKT-CM-3, correction X9), which consumes
+//! these types.
 
 use serde::{Deserialize, Serialize};
 
 use crate::command;
-use crate::ident::{Generation, is_payload_digest};
+use crate::ident::{Generation, ShortText, is_payload_digest};
 use crate::model::{ModelRef, RequestClass};
 use crate::ports::capability::ToolDescriptor;
 
@@ -64,6 +75,18 @@ pub const ROLES: &[&str] = &[
 /// `hooks.block_exit_code`, from the Claude hook JSON contract (PRD
 /// RKT-PL-1, RKT-PL-7).
 pub const HOOK_BLOCK_EXIT_CODE: i32 = 2;
+
+/// The registered setting that bounds the steers of one compaction:
+/// `hooks.compaction.steer_bytes = 1024`, in bytes, owned by the plugins
+/// lane and stored at workspace scope or wider. Its range ends at
+/// [`crate::ident::TEXT_MAX_BYTES`], the bound of the [`ShortText`] a steer
+/// carries, so one ceiling holds. Its descriptor is in
+/// `docs/contracts/extension/settings-registry.json`, the plugins lane's
+/// descriptor document (HVS-FR-15). The budget is a total per compaction:
+/// steers are taken in contribution id order, and one that does not fit in
+/// what remains is dropped whole, never truncated, and the drop is journaled
+/// on the compaction record (correction X9).
+pub const STEER_BYTES_SETTING: &str = "hooks.compaction.steer_bytes";
 
 /// The slash words a package may not alias: the ones the Rocket! closure
 /// (`docs/implementation/closure/rocket.json`) maps to canonical rows,
@@ -248,6 +271,33 @@ pub enum ContributionError {
         /// The exit code.
         exit_code: i32,
     },
+    /// A hook outside the compaction hook bounds (correction X9): a
+    /// compaction event with another class, the compaction class at another
+    /// event, a compaction hook with a matcher, or a blocking post-compaction
+    /// hook.
+    #[error("a {class:?} hook at {event:?} is outside the compaction hook bounds")]
+    CompactionHook {
+        /// The event.
+        event: HookEvent,
+        /// The class.
+        class: HookClass,
+    },
+    /// A hook decision the event does not take: a rewrite or a block at a
+    /// compaction event, or a steer anywhere but before a compaction.
+    #[error("a hook at {event:?} may not return this decision")]
+    HookDecisionRefused {
+        /// The event.
+        event: HookEvent,
+    },
+    /// A steer over its budget. A steer is never empty: its instructions
+    /// are a [`ShortText`].
+    #[error("a steer of {bytes} B is over the {budget} B budget")]
+    BadSteer {
+        /// The steer's size in bytes.
+        bytes: usize,
+        /// The budget in bytes.
+        budget: usize,
+    },
 }
 
 fn is_id_segment(segment: &str) -> bool {
@@ -393,7 +443,8 @@ impl CommandContribution {
     }
 }
 
-/// When a hook runs (PRD section 5B.13).
+/// When a hook runs (PRD section 5B.13). The two compaction events take
+/// only [`HookClass::Compaction`] (correction X9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookEvent {
@@ -405,15 +456,43 @@ pub enum HookEvent {
     Turn,
     /// At a session boundary.
     Session,
-    /// Around compaction.
-    Compaction,
+    /// Before a compaction's summary call, once the pre-compaction branch is
+    /// journaled (PRD RKT-CM-3). A hook may steer the summary. Its input
+    /// carries only references and counts: the pre-compaction branch's head
+    /// record id, item counts by kind, byte totals, the compaction reason
+    /// (`manual`, `auto` or `resume`) and the pinned constraints' ids. It
+    /// never carries span or summary bytes (L17).
+    PreCompaction,
+    /// After the validated summary is swapped in (PRD RKT-CM-3). A hook
+    /// observes only. Its input carries references and counts, as at
+    /// [`HookEvent::PreCompaction`].
+    PostCompaction,
     /// On a notification.
     Notification,
 }
 
-/// A hook's class: the contract value `hooks.classes` (PRD RKT-SF-1).
-/// Security and privacy hooks fail closed; advisory hooks may warn and
-/// continue.
+impl HookEvent {
+    /// Every event.
+    pub const ALL: [HookEvent; 7] = [
+        HookEvent::PreTool,
+        HookEvent::PostTool,
+        HookEvent::Turn,
+        HookEvent::Session,
+        HookEvent::PreCompaction,
+        HookEvent::PostCompaction,
+        HookEvent::Notification,
+    ];
+
+    /// Whether the event is one of the two compaction events.
+    pub fn is_compaction(self) -> bool {
+        matches!(self, HookEvent::PreCompaction | HookEvent::PostCompaction)
+    }
+}
+
+/// A hook's class. Security, privacy and advisory are the contract value
+/// `hooks.classes` (PRD RKT-SF-1): security and privacy hooks fail closed;
+/// advisory hooks may warn and continue. Compaction is the class correction
+/// X9 adds for the two compaction events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookClass {
@@ -423,9 +502,21 @@ pub enum HookClass {
     Privacy,
     /// May warn and continue.
     Advisory,
+    /// Runs at the compaction events and only there. It fails open: an
+    /// error, a timeout or no answer contributes nothing, and compaction goes
+    /// on. It never blocks compaction.
+    Compaction,
 }
 
 impl HookClass {
+    /// Every class.
+    pub const ALL: [HookClass; 4] = [
+        HookClass::Security,
+        HookClass::Privacy,
+        HookClass::Advisory,
+        HookClass::Compaction,
+    ];
+
     /// Whether an error, a timeout or no answer blocks.
     pub fn fails_closed(self) -> bool {
         matches!(self, HookClass::Security | HookClass::Privacy)
@@ -442,13 +533,51 @@ pub struct HookContribution {
     pub event: HookEvent,
     /// Its class.
     pub class: HookClass,
-    /// Which tool calls it matches; `None` matches all.
+    /// Which tool calls it matches; `None` matches all. A compaction hook
+    /// has none.
     pub matcher: Option<String>,
     /// Its time limit in milliseconds; `None` takes the hook owner's
     /// setting.
     pub timeout_ms: Option<u64>,
-    /// Whether the call waits for it.
+    /// Whether the call waits for it. Nothing waits for a post-compaction
+    /// hook.
     pub blocking: bool,
+}
+
+impl HookContribution {
+    /// Whether a hook keeps the compaction hook bounds (correction X9),
+    /// given its event, its class, whether it has a matcher and whether the
+    /// call waits for it. A compaction event takes the compaction class, and
+    /// that class runs at no other event. A compaction hook matches no tool
+    /// call, so it has no matcher, by design: it decides from the compaction
+    /// reason in its input. Nothing waits for a post-compaction hook,
+    /// because the summary is already in place. `hv-extension-sdk` checks a
+    /// manifest's hooks with this function, so the rule is stated once.
+    pub fn compaction_bounds_hold(
+        event: HookEvent,
+        class: HookClass,
+        matcher: bool,
+        blocking: bool,
+    ) -> bool {
+        let compaction = event.is_compaction();
+        compaction == (class == HookClass::Compaction)
+            && !(compaction && matcher)
+            && !(event == HookEvent::PostCompaction && blocking)
+    }
+
+    /// Check the compaction hook bounds
+    /// ([`HookContribution::compaction_bounds_hold`]).
+    pub fn check(&self) -> Result<(), ContributionError> {
+        let matcher = self.matcher.is_some();
+        if Self::compaction_bounds_hold(self.event, self.class, matcher, self.blocking) {
+            Ok(())
+        } else {
+            Err(ContributionError::CompactionHook {
+                event: self.event,
+                class: self.class,
+            })
+        }
+    }
 }
 
 /// What a hook is given.
@@ -474,7 +603,9 @@ pub struct HookInput {
 /// A hook's decision. A rewrite re-enters policy with the rewritten
 /// arguments (decision A11; PRD RKT-SF-1: "re-evaluate effective arguments
 /// after hooks"). An allow is advisory until policy and the host's checks
-/// pass, and competing decisions resolve deny first.
+/// pass, and competing decisions resolve deny first. A steer is a proposal
+/// too: the engine adds it to the summary request only inside the budget,
+/// and journals what it did.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum HookDecision {
@@ -490,6 +621,34 @@ pub enum HookDecision {
         /// Why, for a person.
         reason: String,
     },
+    /// Add these instructions to the compaction's summary request, as
+    /// `/compact [instructions]` does (PRD RKT-CM-3). Only at
+    /// [`HookEvent::PreCompaction`]. They steer what the summary keeps; they
+    /// are never the summary, and the summary is still validated against the
+    /// pinned constraints before it is swapped in. There is no veto: a
+    /// privacy hook expresses itself as a steer, and an unmet constraint
+    /// fails the compaction, not the hook (correction X9).
+    Steer {
+        /// The instructions: non-empty text of at most
+        /// [`crate::ident::TEXT_MAX_BYTES`], the ceiling of
+        /// [`STEER_BYTES_SETTING`]. [`HookResult::check_at`] applies the
+        /// registered budget.
+        instructions: ShortText,
+    },
+}
+
+impl HookDecision {
+    /// Whether a hook at `event` may return this decision. A compaction hook
+    /// goes on or, before the summary call, steers. It never rewrites or
+    /// blocks, so a package cannot stop compaction, and only a
+    /// pre-compaction hook steers.
+    pub fn allowed_at(&self, event: HookEvent) -> bool {
+        match self {
+            HookDecision::Continue => true,
+            HookDecision::Steer { .. } => event == HookEvent::PreCompaction,
+            HookDecision::Rewrite { .. } | HookDecision::Block { .. } => !event.is_compaction(),
+        }
+    }
 }
 
 /// What a hook returned: a decision, never an effect. A block is exactly
@@ -533,6 +692,29 @@ impl HookResult {
     /// The exit code.
     pub fn exit_code(&self) -> i32 {
         self.exit_code
+    }
+
+    /// Check the result against the event it answers and the steer budget
+    /// in bytes. The budget is what remains of [`STEER_BYTES_SETTING`] for
+    /// this compaction once the steers before this one, in contribution id
+    /// order, are taken: a registered setting (decision A33; one-bus section
+    /// 5), never a constant. A refused result contributes nothing: a steer
+    /// that does not fit is dropped whole, never truncated, and the engine
+    /// journals the drop on the compaction record and goes on.
+    pub fn check_at(&self, event: HookEvent, steer_budget: usize) -> Result<(), ContributionError> {
+        if !self.decision.allowed_at(event) {
+            return Err(ContributionError::HookDecisionRefused { event });
+        }
+        if let HookDecision::Steer { instructions } = &self.decision {
+            let bytes = instructions.as_str().len();
+            if bytes > steer_budget {
+                return Err(ContributionError::BadSteer {
+                    bytes,
+                    budget: steer_budget,
+                });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -872,7 +1054,8 @@ pub fn check_contribution(contribution: &Contribution) -> Result<(), Contributio
         | Contribution::StatusLineScript(c) => check_path(&c.path),
         Contribution::Agent(c) => c.definition.check(),
         Contribution::Command(c) => c.check(),
-        Contribution::Hook(_) | Contribution::Tool(_) | Contribution::Engine(_) => Ok(()),
+        Contribution::Hook(c) => c.check(),
+        Contribution::Tool(_) | Contribution::Engine(_) => Ok(()),
         Contribution::Roles(c) | Contribution::Ratings(c) => {
             check_path(&c.path)?;
             if c.narrowing_only {

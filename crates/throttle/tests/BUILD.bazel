@@ -1918,7 +1918,10 @@ hv_integration_test(
     package = "crates/throttle",
     crate_name = "reserved_capacity_proxy_v1",
     crate_root = "reserved_capacity_proxy_v1.rs",
-    srcs = ["reserved_capacity_proxy_v1.rs"],
+    srcs = [
+        "reserved_capacity_proxy_v1.rs",
+        "support/isolated_install_identity.rs",
+    ],
     features = [
         "default",
         "full",

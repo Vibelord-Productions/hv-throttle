@@ -1962,6 +1962,8 @@ fn resolve_router(raw: Option<&RawRouter>) -> RouterConfig {
 #[serde(deny_unknown_fields)]
 struct RawInference {
     #[serde(default)]
+    account: Option<RawInferenceAccount>,
+    #[serde(default)]
     native_route: Option<bool>,
     #[serde(default)]
     socket_path: Option<PathBuf>,
@@ -1986,6 +1988,18 @@ struct RawInference {
     /// `[inference.client]` (team wave PR 7).
     #[serde(default)]
     client: Option<RawInferenceClient>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceAccount {
+    connect: Option<RawInferenceAccountConnect>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceAccountConnect {
+    confirmation_ttl_s: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -2184,6 +2198,15 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
         }
     }
     Ok(InferenceConfig {
+        account_connect_confirmation_ttl_s: ranged(
+            "account.connect.confirmation_ttl_s",
+            raw.account
+                .as_ref()
+                .and_then(|a| a.connect.as_ref())
+                .and_then(|c| c.confirmation_ttl_s),
+            defaults.account_connect_confirmation_ttl_s,
+            account_connect_confirmation_limits().1,
+        )?,
         native_route: raw.native_route.unwrap_or(defaults.native_route),
         socket_path: raw.socket_path.clone(),
         allowed_peer_uids,
@@ -4836,6 +4859,8 @@ pub struct PoolsConfig {
 /// pinned by `native_inference` tests).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InferenceConfig {
+    /// Confirmation lifetime from the account connect settings descriptor.
+    pub account_connect_confirmation_ttl_s: u64,
     /// `inference.native_route = true`: a composition that mounts the native
     /// socket (`hv-inferenced`) serves `hv.inference/1` on it. `false` binds
     /// no socket and the route answers `native_route_disabled`. The classic
@@ -4999,9 +5024,16 @@ impl InferenceConfig {
     }
 }
 
+/// Static account confirmation limits, pinned to the JSON registry by the
+/// native inference descriptor test, like the other inference settings.
+pub const fn account_connect_confirmation_limits() -> (u64, (u64, u64)) {
+    (120, (10, 600))
+}
+
 impl Default for InferenceConfig {
     fn default() -> Self {
         Self {
+            account_connect_confirmation_ttl_s: account_connect_confirmation_limits().0,
             native_route: true,
             socket_path: None,
             allowed_peer_uids: Vec::new(),
@@ -9426,6 +9458,27 @@ mod tests {
         }
         toml::from_str::<RawConfig>("unrelated_root_key = true\n")
             .expect("the existing root compatibility contract remains permissive");
+    }
+
+    #[test]
+    fn native_inference_account_confirmation_uses_registered_bounds() {
+        let (default, (min, max)) = account_connect_confirmation_limits();
+        assert_eq!((default, min, max), (120, 10, 600));
+        for value in [min, max] {
+            let text = format!("[account.connect]\nconfirmation_ttl_s = {value}\n");
+            let raw: RawInference = toml::from_str(&text).unwrap();
+            let resolved = resolve_inference(Some(&raw)).unwrap();
+            assert_eq!(resolved.account_connect_confirmation_ttl_s, value);
+        }
+        for value in [min - 1, max + 1] {
+            let text = format!("[account.connect]\nconfirmation_ttl_s = {value}\n");
+            let raw: RawInference = toml::from_str(&text).unwrap();
+            let error = resolve_inference(Some(&raw)).unwrap_err();
+            assert!(error.to_string().contains("confirmation_ttl_s"));
+        }
+        let raw: RawInference = toml::from_str("[account.connect]\n").unwrap();
+        let resolved = resolve_inference(Some(&raw)).unwrap();
+        assert_eq!(resolved.account_connect_confirmation_ttl_s, default);
     }
 
     /// BEY-7522 wave 1 PR 3: the root `[inference]` table. Absent means every

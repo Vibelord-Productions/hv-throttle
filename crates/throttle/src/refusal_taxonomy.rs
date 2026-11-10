@@ -1438,6 +1438,18 @@ mod tests {
 
     /// Every native-route refusal `(status, code, file)`, exactly once.
     const REGISTERED_NATIVE_INFERENCE_REFUSALS: &[(u16, &str, &str)] = &[
+        (409, "custody_not_attached", "src/native_inference.rs"),
+        (503, "provider_unreachable", "src/native_inference.rs"),
+        (403, "confirmation_required", "src/native_inference.rs"),
+        (403, "confirmation_expired", "src/native_inference.rs"),
+        (409, "no_account_connected", "src/native_inference.rs"),
+        (400, "code_not_accepted", "src/native_inference.rs"),
+        (400, "no_code", "src/native_inference.rs"),
+        (
+            403,
+            "oauth_not_allowed_for_organization",
+            "src/native_inference.rs",
+        ),
         (
             422,
             "reasoning_route_unavailable",
@@ -1783,7 +1795,12 @@ mod tests {
             "{findings:?}"
         );
         let mut changed = union.clone();
-        changed[0].status = 409;
+        let site = changed
+            .iter_mut()
+            .find(|site| site.code == "control_unsupported_by_route")
+            .expect("the control refusal is registered");
+        assert_ne!(site.status, 409, "the sabotage must change the status");
+        site.status = 409;
         let findings = native_registry_diff(&changed, REGISTERED_NATIVE_INFERENCE_REFUSALS);
         assert!(
             findings.iter().any(|f| f.contains("not registered")),

@@ -62,7 +62,11 @@ pub const UNRESOLVED: &str = "UNRESOLVED";
 /// records that no signature exists and is never one: a signature-verifying
 /// installer refuses it, and an unsigned set is trusted only through a
 /// manifest digest pinned out of band (`docs/operations/release-packaging.md`).
-pub const UNSIGNED: &str = "none";
+pub const UNSIGNED: &str = NONE;
+
+/// States an absence and is never a placeholder. [`UNSIGNED`] is the same
+/// word, so every stated absence has one spelling.
+pub const NONE: &str = "none";
 
 /// The prefix of an artifact digest: `sha256:` and 64 lowercase hex digits.
 pub const SHA256_DIGEST_PREFIX: &str = "sha256:";
@@ -91,7 +95,7 @@ pub enum ContractError {
     #[error("{document}: {} unresolved values block it (first at {})", .paths.len(), .paths.first().map_or("", String::as_str))]
     Unresolved {
         document: &'static str,
-        /// JSON-pointer paths of every value holding [`UNRESOLVED`].
+        /// JSON-pointer paths of unresolved values or required evidence stated absent.
         paths: Vec<String>,
     },
     #[error("{document}: {detail}")]
@@ -561,8 +565,10 @@ impl Document for ReleaseSet {
 /// which publisher keys it accepts, the minimum security generation, and where
 /// revocations come from. A release cannot claim to trust itself.
 ///
-/// OD-65 uses an offline root to certify a rotating release key. V1 permits
-/// one level of certification. Roots sign certificates only.
+/// OD-65 uses an offline root to certify release and revocation keys.
+/// V1 permits one level of certification. Roots may also sign revocation lists.
+/// Certificates bind `schema`, `key_id`, `algorithm`, `public_key`,
+/// `certified_by`, `purpose`, and optional `not_after`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrustPolicy {
@@ -583,9 +589,13 @@ pub struct PublisherKey {
     pub key_id: String,
     pub algorithm: String,
     pub public_key: String,
-    /// The key that certified this one, when a root key certifies release keys.
+    /// The root key that certified this key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certified_by: Option<String>,
+    /// A certified key's purpose, signed by its root inside the certificate.
+    /// A root key carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<KeyPurpose>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate: Option<KeyCertificate>,
     /// The last second this key is valid, inclusive. The trust documents'
@@ -594,6 +604,23 @@ pub struct PublisherKey {
     /// signed certificate bytes are the same from every producer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_after: Option<String>,
+}
+
+/// The payload role that a root authorizes for a certified key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeyPurpose {
+    Release,
+    Revocation,
+}
+
+impl KeyPurpose {
+    pub fn wire(&self) -> &'static str {
+        match self {
+            Self::Release => "release",
+            Self::Revocation => "revocation",
+        }
+    }
 }
 
 /// Whether `value` is a trust-document `not_after`: 1 to 12 ASCII digits.
@@ -632,6 +659,8 @@ impl PublisherKey {
     /// Compact JSON with lexicographically sorted fields and no trailing newline.
     /// Strings use serde_json escaping and UTF-8. An absent expiry is omitted.
     /// `not_after` is a string containing Unix seconds, inclusive of that second.
+    /// Fields are `schema`, `key_id`, `algorithm`, `public_key`, `certified_by`,
+    /// `purpose` when present, and optional `not_after`.
     pub fn certificate_payload(&self) -> Option<String> {
         let parent = self.certified_by.as_deref()?;
         let mut fields = BTreeMap::from([
@@ -641,6 +670,9 @@ impl PublisherKey {
             ("public_key", self.public_key.as_str()),
             ("certified_by", parent),
         ]);
+        if let Some(purpose) = &self.purpose {
+            fields.insert("purpose", purpose.wire());
+        }
         if let Some(not_after) = &self.not_after {
             fields.insert("not_after", not_after.as_str());
         }
@@ -692,6 +724,9 @@ impl Document for TrustPolicy {
                 ));
             }
             if let Some(parent) = &key.certified_by {
+                if key.purpose.is_none() {
+                    return Err(invalid(Self::NAME, "a certified key must carry a purpose"));
+                }
                 let values = [
                     key.key_id.as_str(),
                     key.algorithm.as_str(),
@@ -752,6 +787,8 @@ impl Document for TrustPolicy {
                         ),
                     ));
                 }
+            } else if key.purpose.is_some() {
+                return Err(invalid(Self::NAME, "a root key must carry no purpose"));
             } else if key.certificate.is_some() {
                 return Err(invalid(Self::NAME, "a root key must carry no certificate"));
             }
@@ -1088,6 +1125,7 @@ pub struct ActivationReceipt {
     /// See [`ActivationState`]; kept as text so a newer state still parses.
     pub state: String,
     pub preflight: Preflight,
+    /// Per-role evidence and typed readiness, in step order.
     #[serde(default)]
     pub role_steps: Vec<RoleStep>,
     pub outcome: ActivationOutcome,
@@ -1125,7 +1163,23 @@ pub struct Preflight {
     pub handoff_or_drain: String,
 }
 
-/// One role's step. A retry observes and reconciles this same
+crate::model::wire_enum! {
+    /// The readiness result of one role's activation probe.
+    pub enum ReadinessResult {
+        /// The role passed its readiness probe.
+        Ready = "ready",
+        /// The role failed its readiness probe.
+        Failed = "failed",
+        /// The run ended before the role's readiness probe.
+        NotProbed = "not_probed",
+    }
+}
+
+/// One role's step, with readiness evidence and a typed result.
+/// An artifact that declares state with a named owner is refused until the owner's
+/// migration step is composed into activation, so no role step ever carries an
+/// unobserved schema; the PR that first adds artifact `state` must also compose that migration step.
+/// A retry observes and reconciles this same
 /// `step_operation_id` before dispatching another effect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1143,7 +1197,15 @@ pub struct RoleStep {
     pub to_schema: u64,
     /// What the owner's `apply` answered (`hypervibe.migration/1`).
     pub migration_result: MigrationResultKind,
+    /// The probe's evidence text, retained independently of its typed result.
     pub readiness: String,
+    /// Absent on receipts written before this field. A present null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub readiness_result: Option<ReadinessResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1157,6 +1219,14 @@ pub struct ActivationOutcome {
 }
 
 impl ActivationReceipt {
+    /// Roles whose probes failed, in step order. Older untyped steps are omitted.
+    pub fn failed_roles(&self) -> impl Iterator<Item = &str> {
+        self.role_steps
+            .iter()
+            .filter(|step| step.readiness_result == Some(ReadinessResult::Failed))
+            .map(|step| step.role.as_str())
+    }
+
     /// The receipt's state, when it is one this contract knows.
     pub fn activation_state(&self) -> Option<ActivationState> {
         ActivationState::parse(&self.state)
@@ -1167,6 +1237,43 @@ impl ActivationReceipt {
     /// custody and evidence; it is never reported as success.
     pub fn usable_claim(&self) -> Result<(), ContractError> {
         self.check_resolved()?;
+        let paths: Vec<String> = [
+            (
+                "/selected_closure_digest",
+                self.selected_closure_digest.as_str(),
+            ),
+            (
+                "/resolved_bindings_digest",
+                self.resolved_bindings_digest.as_str(),
+            ),
+            (
+                "/preflight/publisher_verification",
+                self.preflight.publisher_verification.as_str(),
+            ),
+            (
+                "/preflight/active_peer_compatibility",
+                self.preflight.active_peer_compatibility.as_str(),
+            ),
+            (
+                "/preflight/dependency_readiness",
+                self.preflight.dependency_readiness.as_str(),
+            ),
+            ("/preflight/checkpoint", self.preflight.checkpoint.as_str()),
+            (
+                "/preflight/checkpoint_watermark",
+                self.preflight.checkpoint_watermark.as_str(),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, value)| *value == NONE)
+        .map(|(path, _)| path.to_owned())
+        .collect();
+        if !paths.is_empty() {
+            return Err(ContractError::Unresolved {
+                document: Self::NAME,
+                paths,
+            });
+        }
         match self.activation_state() {
             Some(ActivationState::Usable) => Ok(()),
             _ => Err(invalid(
