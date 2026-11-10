@@ -3469,16 +3469,11 @@ pub struct ApiOverflowConfig {
     /// dispatch. `daily_budget_usd` and `emergency_ceiling_usd` are the two
     /// keys that actually gate admission today.
     pub normal_target_usd: f64,
-    /// Phase-8 A10/D2: the emergency paid ceiling (USD per pool per budget
-    /// day). `None` = no explicit decision = no additional bound beyond
-    /// `daily_budget_usd`.
-    ///
-    /// **Legacy-actuating since DEF-136.** When set, the effective daily cap is
-    /// `min(daily_budget_usd, emergency_ceiling_usd)`, so the key can only ever
-    /// LOWER authorized spend. `Some(0.0)` is the explicit "paid dispatch
-    /// disabled" decision and refuses the lane outright — the D2 safety net.
-    /// Before this it was validated at load and read by nothing, so an operator
-    /// who set `0` still paid.
+    /// Hard paid ceiling (USD per pool per budget day), checked against settled
+    /// strict liability plus all in-flight strict holds. The daily budget uses
+    /// realistic holds and stays soft. `None` (the default) adds no hard bound;
+    /// a project ceiling can still apply. `Some(0.0)` disables paid dispatch.
+    /// Settlement alerts use the lower configured daily budget or ceiling.
     pub emergency_ceiling_usd: Option<f64>,
     /// Model families that may NEVER spill to the metered lane, matched as a
     /// case-insensitive substring of the routed model (e.g. `fable`).

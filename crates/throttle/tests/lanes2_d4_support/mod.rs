@@ -585,7 +585,11 @@ impl App {
             .post(format!("{}{path}", self.url))
             .json(&body);
         if let Some(token) = token {
-            request = request.header("authorization", format!("Bearer {token}"));
+            request = if path == MESSAGES_PATH {
+                request.header("x-api-key", token)
+            } else {
+                request.header("authorization", format!("Bearer {token}"))
+            };
         }
         if let Some(grant) = grant {
             request = request.header(LANES_BINDING_HEADER, grant);
