@@ -351,3 +351,7 @@ opt-level = 3
 [[test]]
 name = "throughput_latency"
 required-features = ["sqlite", "heavy"]
+
+[[test]]
+name = "doctor_config_checks_characterization"
+required-features = ["sqlite"]
