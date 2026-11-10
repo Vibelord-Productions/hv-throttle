@@ -32,6 +32,12 @@
 //! an attempt id (`docs/architecture/verified-workspace-changes.md`,
 //! "Lookup before an AttemptId exists" and "Retry means the same request";
 //! hypervibe #135).
+//!
+//! [`admission`] holds the Work admission plan a TaskSpec seals and its
+//! reservation, release and refusal receipts (L24 A07 as amended;
+//! `docs/contracts/hypervibe-service/work-admission-plan.md`).
+
+pub mod admission;
 
 use std::fmt;
 use std::num::NonZeroU32;
