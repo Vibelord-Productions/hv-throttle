@@ -1475,12 +1475,31 @@ mod tests {
         (503, "native_catalog_unavailable", "src/native_inference.rs"),
     ];
 
+    fn native_retryability_diff(emitted: &[crate::native_inference::NativeRefusalRow]) -> Vec<String> {
+        use crate::native_inference::NativeRetryability::{EngineOnceInOpenTurn, Final};
+        let mut problems = Vec::new();
+        for site in emitted {
+            let expected = if site.code == "reasoning_block_unavailable" {
+                EngineOnceInOpenTurn
+            } else {
+                Final
+            };
+            if site.retryability != expected {
+                problems.push(format!(
+                    "native refusal {} has retryability {:?}; expected {expected:?}",
+                    site.code, site.retryability
+                ));
+            }
+        }
+        problems
+    }
+
     fn native_registry_diff(
         emitted: &[crate::native_inference::NativeRefusalRow],
         registered: &[(u16, &str, &str)],
     ) -> Vec<String> {
         use std::collections::BTreeSet;
-        let mut problems = Vec::new();
+        let mut problems = native_retryability_diff(emitted);
         let mut codes = BTreeSet::new();
         let mut seen = BTreeSet::new();
         for site in emitted {
@@ -1537,6 +1556,31 @@ mod tests {
         }
     }
 
+    fn assert_native_retryability(emitted: &[crate::native_inference::NativeRefusalRow]) {
+        let problems = native_retryability_diff(emitted);
+        assert!(problems.is_empty(), "{problems:#?}");
+    }
+
+    #[test]
+    fn only_reasoning_block_unavailable_is_retryable_once() {
+        assert_native_retryability(crate::native_inference::REFUSALS);
+    }
+
+    #[test]
+    fn only_reasoning_block_unavailable_is_retryable_once_sabotage_goes_red() {
+        use crate::native_inference::NativeRetryability::EngineOnceInOpenTurn;
+        let mut planted = crate::native_inference::REFUSALS.to_vec();
+        let other = planted
+            .iter_mut()
+            .find(|site| site.code == "control_unsupported_by_route")
+            .expect("the final control refusal is registered");
+        other.retryability = EngineOnceInOpenTurn;
+        let problems = native_registry_diff(&planted, REGISTERED_NATIVE_INFERENCE_REFUSALS);
+        assert_eq!(problems.len(), 1, "{problems:#?}");
+        assert!(problems[0].contains("control_unsupported_by_route"));
+        assert!(std::panic::catch_unwind(|| assert_native_retryability(&planted)).is_err());
+    }
+
     /// Prove the detector: an unregistered row, a 429, a changed status, a
     /// repeated code and a stale row each go red.
     #[test]
@@ -1548,6 +1592,7 @@ mod tests {
             status: 409,
             code: "native_planted",
             file: "src/native_inference.rs",
+            retryability: crate::native_inference::NativeRetryability::Final,
         });
         let findings = native_registry_diff(&planted, REGISTERED_NATIVE_INFERENCE_REFUSALS);
         assert!(
@@ -1559,6 +1604,7 @@ mod tests {
             status: 429,
             code: "native_capacity",
             file: "src/native_inference.rs",
+            retryability: crate::native_inference::NativeRetryability::Final,
         });
         let findings = native_registry_diff(&capacity, REGISTERED_NATIVE_INFERENCE_REFUSALS);
         assert!(

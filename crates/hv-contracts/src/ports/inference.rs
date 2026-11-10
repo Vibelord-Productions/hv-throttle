@@ -1333,9 +1333,9 @@ pub struct RequestControls {
 }
 
 wire_enum! {
-    /// A reasoning effort. The concrete levels are Throttle's effort ladder;
-    /// `hyperthink` asks for the family's maximum, the level an
-    /// [`EffortLevel`] marks `family_max`.
+    /// A reasoning effort. The concrete levels are Throttle's effort ladder.
+    /// A forwarded `hyperthink` is sent as the level [`ModelControls`]
+    /// marks `family_max` at the request's `catalog_revision`.
     pub enum Effort {
         /// Low.
         Low = "low",
@@ -2667,7 +2667,8 @@ pub struct ModelControls {
     /// The reasoning forms the model produces.
     pub reasoning_forms: BoundedVec<ReasoningForm, CATALOG_LEVELS_MAX>,
     /// The effort levels the model takes, lowest first. `hyperthink` is not
-    /// listed: it asks for the level marked `family_max`.
+    /// listed. A forwarded `hyperthink` is sent as the level marked
+    /// `family_max` at the request's `catalog_revision`.
     pub effort_levels: BoundedVec<EffortLevel, CATALOG_LEVELS_MAX>,
     /// The ranges of the numeric controls.
     pub ranges: ControlRanges,
