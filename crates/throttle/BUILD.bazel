@@ -18,6 +18,7 @@ exports_files(
         "src/lane_bus/mod.rs",
         "src/main.rs",
         "src/proxy.rs",
+        "src/refusal_taxonomy.rs",
     ],
 )
 
