@@ -11,6 +11,7 @@ package(default_visibility = ["//visibility:public"])
 # Files other packages' generated targets name by label.
 exports_files(
     [
+        "common/mod.rs",
         "contract_values/amendments.json",
         "contract_values/mod.rs",
         "fixtures/lanes.settings.json",
