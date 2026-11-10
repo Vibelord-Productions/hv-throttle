@@ -163,6 +163,17 @@ pub trait ChildCommandExt {
     /// group) and proves gone separately.
     fn die_with_parent(&mut self) -> &mut Self;
 
+    /// Ask the kernel for `SIGTERM` when the spawning thread dies. This is
+    /// the catchable form of [`Self::die_with_parent`], with the same
+    /// parent-changed race check and direct-child scope. Linux only;
+    /// elsewhere this installs nothing.
+    fn terminate_with_parent(&mut self) -> &mut Self;
+
+    /// Write the child's native-endian `u32` pid at offset zero in an
+    /// already-open file, then sync it, between fork and exec. The owner
+    /// defines the record around those bytes and keeps the file open.
+    fn record_pid_before_exec(&mut self, file: &std::fs::File) -> std::io::Result<&mut Self>;
+
     /// Carry an already-held owner lock into an unattended child. The fixed
     /// pre-exec operation only clears CLOEXEC on a private duplicate; it cannot
     /// edit environment custody or run a caller-provided callback.
@@ -188,35 +199,37 @@ impl ChildCommandExt for std::process::Command {
     }
 
     fn die_with_parent(&mut self) -> &mut Self {
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::process::CommandExt as _;
-            // Read in the parent before fork: the pid whose death the child
-            // watches for.
-            let parent = std::process::id();
-            // SAFETY: the callback runs in the forked child before exec and
-            // calls only `prctl(PR_SET_PDEATHSIG, SIGKILL)` and `getppid`,
-            // both async-signal-safe raw syscalls with integer arguments; it
-            // allocates nothing, takes no lock and touches no Rust runtime
-            // state. `parent` is a plain `u32` copied into the closure. The
-            // `getppid` check closes the race in which the parent died
-            // between fork and `prctl` (the child was already reparented and
-            // would never get the signal): the child then fails its exec.
-            unsafe {
-                self.pre_exec(move || {
-                    let unused: libc::c_ulong = 0;
-                    let signal = libc::SIGKILL as libc::c_ulong;
-                    if libc::prctl(libc::PR_SET_PDEATHSIG, signal, unused, unused, unused) == -1 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    if u32::try_from(libc::getppid()).ok() != Some(parent) {
-                        return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
-                    }
-                    Ok(())
-                });
-            }
-        }
+        install_parent_death_signal(self, libc::SIGKILL);
         self
+    }
+
+    fn terminate_with_parent(&mut self) -> &mut Self {
+        install_parent_death_signal(self, libc::SIGTERM);
+        self
+    }
+
+    fn record_pid_before_exec(&mut self, file: &std::fs::File) -> std::io::Result<&mut Self> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt as _;
+        let record = file.try_clone()?;
+        // SAFETY: the callback uses only getpid, pwrite and fsync, with a
+        // stack buffer and an owned descriptor. It allocates nothing and
+        // takes no lock between fork and exec.
+        unsafe {
+            self.pre_exec(move || {
+                let bytes = (libc::getpid() as u32).to_ne_bytes();
+                if libc::pwrite(record.as_raw_fd(), bytes.as_ptr().cast(), bytes.len(), 0)
+                    != bytes.len() as libc::ssize_t
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::fsync(record.as_raw_fd()) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Ok(self)
     }
 
     fn inherit_liveness_lock(&mut self, file: &std::fs::File) -> std::io::Result<&mut Self> {
@@ -239,9 +252,116 @@ impl ChildCommandExt for std::process::Command {
     }
 }
 
+#[cfg(unix)]
+fn install_parent_death_signal(command: &mut std::process::Command, signal: libc::c_int) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt as _;
+        // Read in the parent before fork: the pid whose death the child
+        // watches for.
+        let parent = std::process::id();
+        // SAFETY: the callback runs in the forked child before exec and
+        // calls only `prctl(PR_SET_PDEATHSIG, signal)` and `getppid`,
+        // both async-signal-safe raw syscalls with integer arguments; it
+        // allocates nothing, takes no lock and touches no Rust runtime
+        // state. `parent` is a plain `u32` copied into the closure. The
+        // `getppid` check closes the race in which the parent died
+        // between fork and `prctl` (the child was already reparented and
+        // would never get the signal): the child then fails its exec.
+        unsafe {
+            command.pre_exec(move || {
+                let unused: libc::c_ulong = 0;
+                let signal = signal as libc::c_ulong;
+                if libc::prctl(libc::PR_SET_PDEATHSIG, signal, unused, unused, unused) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if u32::try_from(libc::getppid()).ok() != Some(parent) {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (command, signal);
+}
+
+/// Observe a child's exit without reaping it. The child handle retains the
+/// process identity, so its owner may fence the process group before the
+/// kernel can reuse the leader's id. The caller then reaps with `Child::wait`.
+/// Platforms without this primitive return `Unsupported`.
+pub fn child_exit_observed(child: &std::process::Child) -> std::io::Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: waitid writes a fully initialized siginfo_t and WNOWAIT
+        // leaves the child unreaped. The handle names this caller's child.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                child.id(),
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if result == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: waitid initialized the siginfo_t above. si_pid is zero
+        // when WNOHANG found no exited child.
+        Ok(unsafe { info.si_pid() } != 0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = child;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "observing a child without reaping it is not available",
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The catchable parent-death form must deliver SIGTERM. SIGKILL would
+    /// fail this assertion even though the child also ended.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_can_receive_sigterm_when_its_spawning_thread_ends() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let spawner = std::thread::spawn(|| {
+            std::process::Command::new("sleep")
+                .arg("300")
+                .terminate_with_parent()
+                .spawn()
+                .expect("sleep spawns")
+        });
+        let mut child = spawner.join().expect("the spawning thread ends");
+        let status = reap_within_hang_guard(&mut child);
+        assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
+    }
+
+    /// Exit observation leaves the child waitable. A reaping observer
+    /// would make this second waitid fail with ECHILD.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn observing_an_exit_keeps_the_child_unreaped_until_wait() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("300")
+            .spawn()
+            .expect("sleep spawns");
+        assert!(!child_exit_observed(&child).expect("running child"));
+        child.kill().expect("kill");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !child_exit_observed(&child).expect("observe") {
+            assert!(std::time::Instant::now() < deadline, "no exit observed");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(child_exit_observed(&child).expect("still unreaped"));
+        assert!(!child.wait().expect("reap").success());
+    }
 
     /// FC-C3: a helper spawned with `die_with_parent` gets SIGKILL from the
     /// kernel when the thread that spawned it ends. Without the policy the

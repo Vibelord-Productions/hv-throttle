@@ -1,0 +1,1 @@
+{"kind":"anthropic.thinking_signature","payload":"art_anth_sig_01","provenance":{"provider":"anthropic-api","api":"anthropic.messages","served_model":{"pool":"claude","model":"fable","effort":"high"},"account_ref":"acct-hk-5f2a9c41","prefix_digest":"sha256:6c2722bfa7fe6727cdf1b6fa2def2d64af4477202e9bb3bd363b02bf5fe54bef","catalog_revision":7,"produced_at_unix_ms":1762560000000}}
