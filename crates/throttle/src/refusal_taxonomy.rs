@@ -751,6 +751,15 @@ mod tests {
             count: 1,
             status: SiteStatus::Typed,
         },
+        // Anthropic code exchange classifies an upstream response as a
+        // typed ConnectRefusal. A provider 429 is unreachable here, never a
+        // rejected code or a locally emitted 429.
+        RegisteredSite {
+            file: "crates/throttle-providers/src/oauth/anthropic.rs",
+            line: "} else if status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS {",
+            count: 1,
+            status: SiteStatus::Typed,
+        },
         // Kimi OAuth upstream-evidence comparison (consumes a provider 429;
         // emits nothing to clients).
         RegisteredSite {
