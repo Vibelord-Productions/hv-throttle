@@ -583,9 +583,11 @@ pub enum AttemptControl {
 /// The failure codes an executor puts in [`AttemptStatus::Failed`]: the
 /// proposed contract value `tools.failure_codes`, a closed list the engine
 /// maps to error items. The first seventeen are SPEC-TOOLS section 4.4
-/// item 10's. The last two are the E1 failure-code decision (Reactor, 8
+/// item 10's. The next two are the E1 failure-code decision (Reactor, 8
 /// November): `preimage_mismatch`, a write or an edit whose journaled read
 /// is stale, and `not_text`, an edit or a patch whose target is not UTF-8.
+/// `io_failed`, a file operation that failed for a reason other than permission,
+/// a missing path or a directory (Reactor, ops-economics-10).
 pub const FAILURE_CODES: &[&str] = &[
     "edit_no_match",
     "edit_ambiguous",
@@ -606,6 +608,7 @@ pub const FAILURE_CODES: &[&str] = &[
     "artifact_unsaved",
     "preimage_mismatch",
     "not_text",
+    "io_failed",
 ];
 
 /// Where an attempt is, as Work reports it.
