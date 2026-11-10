@@ -71,6 +71,8 @@ pub const ALPHABET_TOKEN: &str = "token";
 pub const ALPHABET_TEXT: &str = "text";
 /// The `x-lanes-alphabet` of a [`Digest`] (lanes2 `schema/mod.rs`).
 pub const ALPHABET_PAYLOAD_DIGEST: &str = "payload-digest";
+/// The lowercase snake_case alphabet of an [`OwnerCode`].
+pub const ALPHABET_OWNER_CODE: &str = "owner-code";
 
 const DIGEST_PREFIX: &str = "sha256:";
 
@@ -122,7 +124,7 @@ pub enum BoundError {
     #[error("bound: {alphabet} alphabet refuses {byte_or_char}")]
     Alphabet {
         /// One of [`ALPHABET_TOKEN`], [`ALPHABET_TEXT`],
-        /// [`ALPHABET_PAYLOAD_DIGEST`].
+        /// [`ALPHABET_PAYLOAD_DIGEST`] or [`ALPHABET_OWNER_CODE`].
         alphabet: &'static str,
         /// The offending character, or `a short value`.
         byte_or_char: String,
@@ -165,7 +167,12 @@ impl BoundError {
             return Some(BoundError::NotAnOperationId);
         }
         if let Some((alphabet, byte_or_char)) = rest.split_once(" alphabet refuses ") {
-            let alphabet = [ALPHABET_TOKEN, ALPHABET_TEXT, ALPHABET_PAYLOAD_DIGEST]
+            let alphabet = [
+                ALPHABET_TOKEN,
+                ALPHABET_TEXT,
+                ALPHABET_PAYLOAD_DIGEST,
+                ALPHABET_OWNER_CODE,
+            ]
                 .into_iter()
                 .find(|known| *known == alphabet)?;
             return Some(BoundError::Alphabet {
@@ -224,6 +231,35 @@ fn check_token(value: &str, max: usize) -> Result<(), BoundError> {
             byte_or_char: describe(c),
         }),
         None => Ok(()),
+    }
+}
+
+fn check_owner_code(value: &str) -> Result<(), BoundError> {
+    check_length(value, NAME_MAX_BYTES)?;
+    let bytes = value.as_bytes();
+    let valid = bytes.first().is_some_and(u8::is_ascii_lowercase)
+        && bytes[1..]
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_');
+    if valid {
+        Ok(())
+    } else {
+        let offending = bytes
+            .iter()
+            .enumerate()
+            .find_map(|(index, byte)| {
+                let accepted = if index == 0 {
+                    byte.is_ascii_lowercase()
+                } else {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_'
+                };
+                (!accepted).then(|| char::from(*byte))
+            })
+            .unwrap_or('\0');
+        Err(BoundError::Alphabet {
+            alphabet: ALPHABET_OWNER_CODE,
+            byte_or_char: describe(offending),
+        })
     }
 }
 
@@ -379,6 +415,16 @@ impl<const MAX: usize> WireStr for Token<MAX> {
     }
 }
 
+impl WireStr for OwnerCode {
+    fn expecting(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a lowercase snake_case owner code of at most 64 bytes")
+    }
+
+    fn parse_wire(value: &str) -> Result<Self, BoundError> {
+        Self::new(value)
+    }
+}
+
 impl<const MAX: usize> WireStr for Text<MAX> {
     fn expecting(f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "a text of at most {MAX} bytes")
@@ -416,6 +462,16 @@ impl WireStr for OperationId {
 pub struct Token<const MAX: usize>(String);
 
 string_type!(Token<const MAX: usize>, |value: &str| check_token(value, MAX));
+
+/// A refusing authority's lowercase snake_case word, at most 64 bytes.
+///
+/// This is separate from [`Token`] because owner words have a narrower
+/// alphabet: they start with a lowercase letter and continue with lowercase
+/// letters, digits or underscores.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OwnerCode(String);
+
+string_type!(OwnerCode, check_owner_code);
 
 /// A non-empty string of at most `MAX` bytes with no control character other
 /// than newline and tab: labels, reasons and content (`x-lanes-alphabet:

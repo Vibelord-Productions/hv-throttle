@@ -15,6 +15,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::ident::OwnerCode;
+
 /// The refusal codes of contracts §8, with their HTTP status and retryability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,12 +82,30 @@ impl RefusalCode {
 }
 
 /// The refusal document every worker-side refusal renders (contracts §8):
-/// `code`, `retryable`, `attempt_id`, `epoch`, `receipt_id`, optional
-/// `retry_after`, and safe detail. Never forbidden graph or source details.
+/// `code`, optional `owner_code`, `retryable`, `attempt_id`, `epoch`,
+/// `receipt_id`, optional `retry_after`, and safe detail. Never forbidden graph
+/// or source details. Surfaces branch on `owner_code`, falling back to `code`,
+/// and never on `detail`.
+///
+/// `RefusalDoc` is `#[serde(deny_unknown_fields)]`, so a reader built BEFORE
+/// this field REFUSES a document that carries it.
+/// It is still added without a version change, because no release has shipped
+/// and every reader is in this workspace and updates with it.
+/// After the first public release, an added member follows the versioning
+/// policy instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RefusalDoc {
     pub code: RefusalCode,
+    /// The refusing owner's word beside the §8 class. This document checks
+    /// only the bounded wire shape; a strict consumer checks the registry
+    /// (0.14) for the owner's word and class.
+    #[serde(
+        default,
+        deserialize_with = "crate::ident::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub owner_code: Option<OwnerCode>,
     pub retryable: bool,
     pub attempt_id: Option<String>,
     pub epoch: Option<u64>,
@@ -100,6 +120,7 @@ impl RefusalDoc {
     pub fn new(code: RefusalCode, attempt_id: &str, epoch: u64, detail: impl Into<String>) -> Self {
         Self {
             code,
+            owner_code: None,
             retryable: code.retryable(),
             attempt_id: Some(attempt_id.to_string()),
             epoch: Some(epoch),
