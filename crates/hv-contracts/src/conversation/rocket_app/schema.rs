@@ -36,28 +36,26 @@ use super::item::{
     ItemKind, ItemUsage, LabelBody, McpCallOutcome, MessageBody, OmissionBody, OmissionReason,
     PagePart, PtyBlockBody, ReasoningBody, ReasoningOrigin, TableBody, TableRow, ToolBody,
 };
+use super::item::{RecoveryAction, RetainedObligation, UnresolvedState};
 use super::method::{
     AgentInterruptParams, AgentListParams, AgentListResult, AgentResult, AgentSendParams,
     AgentSendResult, AgentSpawnParams, AgentWaitParams, AgentWaitResult, BranchScope,
     ConnectionCloseParams, ConnectionCloseResult, Event, EventPayload, HooksListResult,
-    InitializeParams, InitializeResult, InputDispositionView,
-    InputStatusParams, ItemPageParams, ItemPageResult,
-    McpStatusResult, MethodName, ModelCapabilitiesParams, ModelListParams, ModelListResult,
-    PageDirection, Params, ResultBody, ReviewScope, ReviewStartParams, SkillsListResult,
-    SubscribeParams, SubscribeResult, ThreadArchiveParams, ThreadForkParams, ThreadForkResult,
-    ThreadListParams, ThreadListResult, ThreadPageFromParams, ThreadReadParams, ThreadReadResult,
-    ThreadResult, ThreadResumeParams, ThreadScopeParams, ThreadStartParams, ThreadSummary,
-    ThreadUpdateParams, TurnInterruptParams, TurnQueueResult, TurnResult, TurnStartParams,
-    TurnSteerParams, UsageReadParams, WorkflowListParams, WorkflowListResult, WorkflowResult,
-    WorkflowResumeParams, WorkflowSaveParams, WorkflowSaveResult, WorkflowStartParams,
-    WorkflowStatusParams,
+    InitializeParams, InitializeResult, InputDispositionView, InputStatusParams, ItemPageParams,
+    ItemPageResult, McpStatusResult, MethodName, ModelCapabilitiesParams, ModelListParams,
+    ModelListResult, PageDirection, Params, ResultBody, ReviewScope, ReviewStartParams,
+    SkillsListResult, SubscribeParams, SubscribeResult, ThreadArchiveParams, ThreadForkParams,
+    ThreadForkResult, ThreadListParams, ThreadListResult, ThreadPageFromParams, ThreadReadParams,
+    ThreadReadResult, ThreadResult, ThreadResumeParams, ThreadScopeParams, ThreadStartParams,
+    ThreadSummary, ThreadUpdateParams, TurnInterruptParams, TurnQueueResult, TurnResult,
+    TurnStartParams, TurnSteerParams, UsageReadParams, WorkflowListParams, WorkflowListResult,
+    WorkflowResult, WorkflowResumeParams, WorkflowSaveParams, WorkflowSaveResult,
+    WorkflowStartParams, WorkflowStatusParams,
 };
 use super::outcome::TurnOutcome;
-use super::replay::{ReplayDisposition, ReplayEntry, ReplayReport};
-use super::item::{RecoveryAction, RetainedObligation, UnresolvedState};
-use super::request::AnswerSurface;
-use crate::ports::inference::{ArtefactKind, ReplaySubstitute};
 use super::presentation::{KindDeclaration, Presentation, presentation};
+use super::replay::{ReplayDisposition, ReplayEntry, ReplayReport};
+use super::request::AnswerSurface;
 use super::request::{
     Answer, AnswerBody, AnswerOutcome, AnswerResult, ApprovalCommand, ApprovalFileChange,
     ApprovalPermissions, DecisionFields, DecisionIdentity, DecisionKind, ElicitationField,
@@ -83,6 +81,7 @@ use crate::ident::{
 };
 use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
 use crate::ports::checkout::GitObjectId;
+use crate::ports::inference::{ArtefactKind, ReplaySubstitute};
 
 pub use crate::ident::{ALPHABET_PAYLOAD_DIGEST, ALPHABET_TEXT, ALPHABET_TOKEN};
 
@@ -1643,7 +1642,13 @@ impl WireSchema for EventPayload {
                         required::<Content>("text"),
                     ]),
                 ),
-                ("item_checkpoint", object(vec![required::<Item>("item"), required_nullable::<u64>("covered_through")])),
+                (
+                    "item_checkpoint",
+                    object(vec![
+                        required::<Item>("item"),
+                        required_nullable::<u64>("covered_through"),
+                    ]),
+                ),
                 ("item_completed", object(vec![required::<Item>("item")])),
                 (
                     "request_opened",
@@ -1680,7 +1685,10 @@ impl WireSchema for EventPayload {
                     "usage_updated",
                     object(vec![required::<UsageReport>("report")]),
                 ),
-                ("replay_reported", object(vec![required::<ReplayReport>("report")])),
+                (
+                    "replay_reported",
+                    object(vec![required::<ReplayReport>("report")]),
+                ),
             ],
         )
     }
@@ -2419,12 +2427,20 @@ impl WireSchema for ItemExpectation {
 
 impl WireSchema for RetainedObligation {
     fn schema() -> Value {
-        object(vec![required::<OperationId>("operation_id"), required_nullable::<Id>("attempt"), required::<Label>("summary")])
+        object(vec![
+            required::<OperationId>("operation_id"),
+            required_nullable::<Id>("attempt"),
+            required::<Label>("summary"),
+        ])
     }
 }
 impl WireSchema for UnresolvedState {
     fn schema() -> Value {
-        object(vec![required::<Name>("owner"), required::<BoundedVec<RetainedObligation, LIST_MAX>>("obligations"), required::<RecoveryAction>("recovery")])
+        object(vec![
+            required::<Name>("owner"),
+            required::<BoundedVec<RetainedObligation, LIST_MAX>>("obligations"),
+            required::<RecoveryAction>("recovery"),
+        ])
     }
 }
 impl WireSchema for ReplaySubstitute {
@@ -2438,9 +2454,18 @@ impl WireSchema for ReplaySubstitute {
 impl WireSchema for ReplayDisposition {
     fn schema() -> Value {
         let mut choices = Vec::new();
-        for word in ["sent", "dropped_unreadable", "dropped_prefix_changed", "dropped_account_bound", "substituted", "refused_open_turn"] {
+        for word in [
+            "sent",
+            "dropped_unreadable",
+            "dropped_prefix_changed",
+            "dropped_account_bound",
+            "substituted",
+            "refused_open_turn",
+        ] {
             let mut fields = vec![required::<Opaque>("artefact")];
-            if word == "substituted" { fields.push(required::<ReplaySubstitute>("with")); }
+            if word == "substituted" {
+                fields.push(required::<ReplaySubstitute>("with"));
+            }
             choices.push(object(vec![required_schema(word, object(fields))]));
         }
         json!({"oneOf": choices})
@@ -2448,11 +2473,18 @@ impl WireSchema for ReplayDisposition {
 }
 impl WireSchema for ReplayEntry {
     fn schema() -> Value {
-        object(vec![required::<ItemId>("item"), required::<ReplayDisposition>("disposition")])
+        object(vec![
+            required::<ItemId>("item"),
+            required::<ReplayDisposition>("disposition"),
+        ])
     }
 }
 impl WireSchema for ReplayReport {
     fn schema() -> Value {
-        object(vec![required::<TurnId>("turn"), required_nullable::<Id>("request_id"), required::<BoundedVec<ReplayEntry, LIST_MAX>>("entries")])
+        object(vec![
+            required::<TurnId>("turn"),
+            required_nullable::<Id>("request_id"),
+            required::<BoundedVec<ReplayEntry, LIST_MAX>>("entries"),
+        ])
     }
 }

@@ -192,7 +192,7 @@ fn transcript() -> Built {
         6,
         ItemStatus::Failed,
         ItemBody::Error(ErrorBody {
-        unresolved: None,
+            unresolved: None,
             code: name("stream_interrupted"),
             message: short("The stream was cut mid-response; the partial item is kept."),
         }),
@@ -423,7 +423,10 @@ fn pty_block() -> Built {
     };
     let mut stream = Stream::new();
     stream.durable(EventPayload::ItemStarted { item: started });
-    stream.durable(EventPayload::ItemCheckpoint { item: background, covered_through: None });
+    stream.durable(EventPayload::ItemCheckpoint {
+        item: background,
+        covered_through: None,
+    });
     stream.durable(EventPayload::ItemCompleted { item: done.clone() });
     let expected = expectation(
         "pty_block",
@@ -511,7 +514,6 @@ fn context_tree() -> Built {
     stream.run(original.clone());
     stream.durable(EventPayload::ItemStarted {
         item: checkpoint.clone(),
-        covered_through: Some(0),
     });
     stream.run(compaction.clone());
     for done in [&edit, &label_item, &branch, &omission] {
@@ -782,21 +784,54 @@ fn result_cards() -> Built {
     (stream.completed(), expected)
 }
 
-
 /// HV-CT-16: the watermark heals a missing chunk on a live or fresh client.
 fn checkpoint_watermark() -> Built {
-    let mut partial = item(60, ItemStatus::Running, message(MessageRole::Assistant, None));
+    let mut partial = item(
+        60,
+        ItemStatus::Running,
+        message(MessageRole::Assistant, None),
+    );
     let mut stream = Stream::new();
-    stream.durable(EventPayload::ItemStarted { item: partial.clone() });
-    stream.live(EventPayload::ItemDelta { item: partial.id.clone(), seq: 0, text: common::content("one ") });
-    stream.live(EventPayload::ItemDelta { item: partial.id.clone(), seq: 2, text: common::content("three ") });
+    stream.durable(EventPayload::ItemStarted {
+        item: partial.clone(),
+    });
+    stream.live(EventPayload::ItemDelta {
+        item: partial.id.clone(),
+        seq: 0,
+        text: common::content("one "),
+    });
+    stream.live(EventPayload::ItemDelta {
+        item: partial.id.clone(),
+        seq: 2,
+        text: common::content("three "),
+    });
     partial.body = message(MessageRole::Assistant, Some("one two three "));
-    stream.durable(EventPayload::ItemCheckpoint { item: partial.clone(), covered_through: Some(2) });
+    stream.durable(EventPayload::ItemCheckpoint {
+        item: partial.clone(),
+        covered_through: Some(2),
+    });
     // A late chunk and a stale checkpoint must neither duplicate nor roll back.
-    stream.live(EventPayload::ItemDelta { item: partial.id.clone(), seq: 1, text: common::content("two ") });
-    stream.live(EventPayload::ItemDelta { item: partial.id.clone(), seq: 3, text: common::content("four") });
-    stream.durable(EventPayload::Resync { reason: name("lagged") });
-    let mut expected = expectation("checkpoint_watermark", &[ConformanceLeg::C2], vec![expect_item(&partial, &["one two three four"], &[], false)], &[], Vec::new(), TurnState::Running);
+    stream.live(EventPayload::ItemDelta {
+        item: partial.id.clone(),
+        seq: 1,
+        text: common::content("two "),
+    });
+    stream.live(EventPayload::ItemDelta {
+        item: partial.id.clone(),
+        seq: 3,
+        text: common::content("four"),
+    });
+    stream.durable(EventPayload::Resync {
+        reason: name("lagged"),
+    });
+    let mut expected = expectation(
+        "checkpoint_watermark",
+        &[ConformanceLeg::C2],
+        vec![expect_item(&partial, &["one two three four"], &[], false)],
+        &[],
+        Vec::new(),
+        TurnState::Running,
+    );
     expected.client_render_cases = BoundedVec::new(vec![name("HV-CT-16")]).expect("tags");
     (stream.events, expected)
 }
@@ -807,41 +842,129 @@ fn checkpoint_watermark() -> Built {
 /// dispatch, fencing, cessation and storage guarantees in their own packages.
 fn runtime_facts() -> Built {
     let mut stream = Stream::new();
-    let interrupted = item(61, ItemStatus::Interrupted, message(MessageRole::Assistant, Some("Interruption reported; execution stop unconfirmed; resources retained")));
+    let interrupted = item(
+        61,
+        ItemStatus::Interrupted,
+        message(
+            MessageRole::Assistant,
+            Some("Interruption reported\nExecution stop unconfirmed\nResources retained"),
+        ),
+    );
     stream.run(interrupted.clone());
-    let unresolved = item(62, ItemStatus::Failed, ItemBody::Error(ErrorBody {
-        code: name("effect_unknown"),
-        message: short("Effect unresolved after storage loss"),
-        unresolved: Some(UnresolvedState {
-            owner: name("work"),
-            obligations: BoundedVec::new(vec![RetainedObligation { operation_id: common::op(62), attempt: Some(common::id("attempt-62")), summary: common::label("Retain the original effect") }]).expect("obligations"),
-            recovery: RecoveryAction::Reconcile,
+    let unresolved = item(
+        62,
+        ItemStatus::Failed,
+        ItemBody::Error(ErrorBody {
+            code: name("effect_unknown"),
+            message: short("Effect unresolved after storage loss"),
+            unresolved: Some(UnresolvedState {
+                owner: name("work"),
+                obligations: BoundedVec::new(vec![RetainedObligation {
+                    operation_id: common::op(62),
+                    attempt: Some(common::id("attempt-62")),
+                    summary: common::label("Retain the original effect"),
+                }])
+                .expect("obligations"),
+                recovery: RecoveryAction::Reconcile,
+            }),
         }),
-    }));
+    );
     stream.run(unresolved.clone());
-    let store = item(63, ItemStatus::Failed, ItemBody::Error(ErrorBody { code: name("store_unavailable"), message: short("Journal unavailable; new effects refused"), unresolved: None }));
+    let store = item(
+        63,
+        ItemStatus::Failed,
+        ItemBody::Error(ErrorBody {
+            code: name("store_unavailable"),
+            message: short("Journal unavailable; new effects refused"),
+            unresolved: None,
+        }),
+    );
     stream.run(store.clone());
     let dispositions = [
-        ReplayDisposition::Sent { artefact: Opaque::new("art-sent").expect("reference") },
-        ReplayDisposition::DroppedUnreadable { artefact: Opaque::new("art-unreadable").expect("reference") },
-        ReplayDisposition::DroppedPrefixChanged { artefact: Opaque::new("art-prefix").expect("reference") },
-        ReplayDisposition::DroppedAccountBound { artefact: Opaque::new("art-account").expect("reference") },
-        ReplayDisposition::Substituted { artefact: Opaque::new("art-substituted").expect("reference"), with: hv_contracts::ports::inference::ReplaySubstitute::Neutral },
-        ReplayDisposition::RefusedOpenTurn { artefact: Opaque::new("art-open").expect("reference") },
+        ReplayDisposition::Sent {
+            artefact: Opaque::new("art-sent").expect("reference"),
+        },
+        ReplayDisposition::DroppedUnreadable {
+            artefact: Opaque::new("art-unreadable").expect("reference"),
+        },
+        ReplayDisposition::DroppedPrefixChanged {
+            artefact: Opaque::new("art-prefix").expect("reference"),
+        },
+        ReplayDisposition::DroppedAccountBound {
+            artefact: Opaque::new("art-account").expect("reference"),
+        },
+        ReplayDisposition::Substituted {
+            artefact: Opaque::new("art-substituted").expect("reference"),
+            with: hv_contracts::ports::inference::ReplaySubstitute::Neutral,
+        },
+        ReplayDisposition::RefusedOpenTurn {
+            artefact: Opaque::new("art-open").expect("reference"),
+        },
     ];
-    stream.durable(EventPayload::ReplayReported { report: ReplayReport {
-        turn: common::turn_id(), request_id: Some(common::id("request-replay")),
-        entries: BoundedVec::new(dispositions.into_iter().map(|disposition| ReplayEntry { item: interrupted.id.clone(), disposition }).collect()).expect("entries"),
-    }});
-    let mut paused = turn_running(); paused.state = TurnState::Paused;
+    stream.durable(EventPayload::ReplayReported {
+        report: ReplayReport {
+            turn: common::turn_id(),
+            request_id: Some(common::id("request-replay")),
+            entries: BoundedVec::new(
+                dispositions
+                    .into_iter()
+                    .map(|disposition| ReplayEntry {
+                        item: interrupted.id.clone(),
+                        disposition,
+                    })
+                    .collect(),
+            )
+            .expect("entries"),
+        },
+    });
+    let mut paused = turn_running();
+    paused.state = TurnState::Paused;
     stream.durable(EventPayload::TurnStarted { turn: paused });
-    stream.durable(EventPayload::Resync { reason: name("lagged") });
-    let mut expected = expectation("runtime_facts", &[ConformanceLeg::C1], vec![
-        expect_item(&interrupted, &["Interruption reported", "resources retained", "dropped_unreadable", "dropped_prefix_changed", "dropped_account_bound", "substituted", "refused_open_turn", "sent"], &[], false),
-        expect_item(&unresolved, &["Effect unresolved", "owner: work", "Retain the original effect", "recovery: reconcile"], &[], false),
-        expect_item(&store, &["Journal unavailable"], &[], false),
-    ], &[], Vec::new(), TurnState::Paused);
-    expected.client_render_cases = BoundedVec::new(["HV-RB-04", "HV-RB-15", "HV-CT-10", "HV-CT-20", "HV-CT-23"].map(name).to_vec()).expect("tags");
+    stream.durable(EventPayload::Resync {
+        reason: name("lagged"),
+    });
+    let mut expected = expectation(
+        "runtime_facts",
+        &[ConformanceLeg::C1],
+        vec![
+            expect_item(
+                &interrupted,
+                &[
+                    "Interruption reported",
+                    "Resources retained",
+                    "dropped_unreadable",
+                    "dropped_prefix_changed",
+                    "dropped_account_bound",
+                    "substituted",
+                    "refused_open_turn",
+                    "sent",
+                ],
+                &[],
+                false,
+            ),
+            expect_item(
+                &unresolved,
+                &[
+                    "Effect unresolved",
+                    "owner: work",
+                    "Retain the original effect",
+                    "recovery: reconcile",
+                ],
+                &[],
+                false,
+            ),
+            expect_item(&store, &["Journal unavailable"], &[], false),
+        ],
+        &[],
+        Vec::new(),
+        TurnState::Paused,
+    );
+    expected.client_render_cases = BoundedVec::new(
+        ["HV-RB-04", "HV-RB-15", "HV-CT-10", "HV-CT-20", "HV-CT-23"]
+            .map(name)
+            .to_vec(),
+    )
+    .expect("tags");
     (stream.events, expected)
 }
 

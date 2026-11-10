@@ -1639,7 +1639,13 @@ pub fn events() -> Vec<Event> {
                 text: content("Implement now "),
             },
         },
-        durable(4, EventPayload::ItemCheckpoint { item: checkpoint, covered_through: Some(0) }),
+        durable(
+            4,
+            EventPayload::ItemCheckpoint {
+                item: checkpoint,
+                covered_through: Some(0),
+            },
+        ),
         durable(5, EventPayload::ItemCompleted { item: done }),
         durable(6, EventPayload::RequestOpened { request }),
         durable(
@@ -1691,10 +1697,22 @@ pub fn events() -> Vec<Event> {
                 run: workflow_run_view(),
             },
         ),
-        durable(14, EventPayload::ReplayReported { report: ReplayReport {
-            turn: turn_id(), request_id: Some(id("replay-request")),
-            entries: BoundedVec::new(vec![ReplayEntry { item: item_id(11), disposition: ReplayDisposition::DroppedUnreadable { artefact: Opaque::new("art-fixture").expect("reference") } }]).expect("entries"),
-        }}),
+        durable(
+            14,
+            EventPayload::ReplayReported {
+                report: ReplayReport {
+                    turn: turn_id(),
+                    request_id: Some(id("replay-request")),
+                    entries: BoundedVec::new(vec![ReplayEntry {
+                        item: item_id(11),
+                        disposition: ReplayDisposition::DroppedUnreadable {
+                            artefact: Opaque::new("art-fixture").expect("reference"),
+                        },
+                    }])
+                    .expect("entries"),
+                },
+            },
+        ),
         Event {
             cursor: None,
             generation: Generation(1),
