@@ -1151,6 +1151,11 @@ fn every_new_wire_enum_has_its_frozen_table() {
         wires::<InferenceRefusal>(),
         [
             "no_account_connected",
+            "code_not_accepted",
+            "no_code",
+            "oauth_not_allowed_for_organization",
+            "unreachable",
+
             "reasoning_route_unavailable",
             "reasoning_block_unavailable",
             "control_unsupported_by_model",

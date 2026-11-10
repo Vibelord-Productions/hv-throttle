@@ -195,6 +195,12 @@ const fn site(
 /// Capacity is 503 on the native route, never 429 ([`capacity_response`]);
 /// the classic edge keeps its 429.
 pub const REFUSALS: &[NativeRefusalRow] = &[
+    site(409, "no_account_connected", Final),
+    site(400, "code_not_accepted", Final),
+    site(400, "no_code", Final),
+    site(403, "oauth_not_allowed_for_organization", Final),
+    site(503, "unreachable", Final),
+
     site(422, "reasoning_route_unavailable", Final),
     site(422, "reasoning_block_unavailable", EngineOnceInOpenTurn),
     site(422, "control_unsupported_by_model", Final),
@@ -2307,5 +2313,29 @@ mod tests {
             reference,
             NativePrincipal::local_person(1001).credential_ref()
         );
+    }
+}
+
+#[cfg(test)]
+mod connect_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn connect_refusals_have_registered_final_statuses() {
+        for (refusal, status) in [
+            (InferenceRefusal::NoAccountConnected, 409),
+            (InferenceRefusal::CodeNotAccepted, 400),
+            (InferenceRefusal::NoCode, 400),
+            (InferenceRefusal::OauthNotAllowedForOrganization, 403),
+            (InferenceRefusal::Unreachable, 503),
+        ] {
+            let row = NativeRefusal::Inference(refusal).site();
+            assert_eq!(row.status, status);
+            assert_eq!(row.retryability, Final);
+            assert!(matches!(
+                refusal_error(NativeRefusal::Inference(refusal), None, None, ""),
+                InferenceError::Refused { .. }
+            ));
+        }
     }
 }

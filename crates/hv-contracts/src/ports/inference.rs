@@ -1988,6 +1988,15 @@ wire_enum! {
         /// No provider account is connected. A person must connect an account;
         /// waiting for capacity cannot resolve this refusal.
         NoAccountConnected = "no_account_connected",
+        /// The account connect attempt was refused: `code_not_accepted`.
+        CodeNotAccepted = "code_not_accepted",
+        /// The account connect attempt was refused: `no_code`.
+        NoCode = "no_code",
+        /// The account connect attempt was refused: `oauth_not_allowed_for_organization`.
+        OauthNotAllowedForOrganization = "oauth_not_allowed_for_organization",
+        /// The account connect attempt was refused: `unreachable`.
+        Unreachable = "unreachable",
+
         /// The call carries reasoning parts or a reasoning control, and the
         /// family has only a translated route that would drop the
         /// reasoning.
