@@ -21477,9 +21477,9 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // requests racing get one dispatch. The claim ends with the call: settled
     // with the stream's outcome, released when the serve loop answers without
     // a stream, and its effect unknown when the caller hangs up first.
-    let claim = match native::claim_before_dispatch(
-        &s.state, &operations, &request, &identity, now,
-    ).await {
+    let claim = match native::claim_before_dispatch(&s.state, &operations, &request, &identity, now)
+        .await
+    {
         Ok(claim) => claim,
         Err(decision) => {
             return native::operation_response(&s.state, &request, &identity, decision, now);

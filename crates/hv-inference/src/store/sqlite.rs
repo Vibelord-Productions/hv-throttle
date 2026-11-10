@@ -113,7 +113,8 @@ impl SqliteStore {
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(path, flags).map_err(map_err)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(map_err)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(map_err)?;
         let mode: String = conn
             .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
             .map_err(map_err)?;
@@ -177,7 +178,8 @@ impl SqliteStore {
                 return Err(MigrationRefusal::Concurrent {
                     expected: migration.version - 1,
                     found,
-                }.into());
+                }
+                .into());
             }
             tx.execute_batch(migration.sqlite).map_err(map_err)?;
             tx.execute(
@@ -983,9 +985,9 @@ fn read_request(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestRow> {
         settings_revision: row.get(17)?,
         capacity_cause: row.get(18)?,
         capacity_scope: row.get(19)?,
-            payload_digest: row.get(20)?,
-            request_class: row.get(21)?,
-            catalog_revision: row.get(22)?,
+        payload_digest: row.get(20)?,
+        request_class: row.get(21)?,
+        catalog_revision: row.get(22)?,
     })
 }
 

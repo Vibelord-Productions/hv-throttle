@@ -271,9 +271,11 @@ impl RemoteAdmission for Double {
         if let Ok(root) = std::env::var("HV_CP17_ROOT") {
             let mut store = hv_inference::store::sqlite::SqliteStore::open(
                 &Path::new(&root).join("remote.sqlite"),
-            ).map_err(|error| error.to_string())?;
+            )
+            .map_err(|error| error.to_string())?;
             store.migrate().map_err(|error| error.to_string())?;
-            store.insert_request(&request, verdict.as_ref(), admission.as_ref())
+            store
+                .insert_request(&request, verdict.as_ref(), admission.as_ref())
                 .map_err(|error| error.to_string())?;
         }
         let mut records = self.records.lock().unwrap();
@@ -430,7 +432,8 @@ async fn start_daemon(forwarder: Forwarder) -> Daemon {
     let state_path = scratch.path().join("state.json");
     #[cfg(feature = "test-support")]
     let state_path = std::env::var("HV_CP17_ROOT")
-        .map(|root| PathBuf::from(root).join("state.json")).unwrap_or(state_path);
+        .map(|root| PathBuf::from(root).join("state.json"))
+        .unwrap_or(state_path);
     let runtime = Arc::new(throttle::proxy::Runtime::new());
     let (app, _) = throttle::proxy::create_proxy_app_with_telemetry_and_tokens(
         config(url),
@@ -987,7 +990,9 @@ async fn the_request_row_commits_before_dispatch_on_the_remote_listener_path() {
 #[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cp17_process_helper() {
-    let Ok(root) = std::env::var("HV_CP17_ROOT") else { return };
+    let Ok(root) = std::env::var("HV_CP17_ROOT") else {
+        return;
+    };
     let root = PathBuf::from(root);
     let mode = std::env::var("HV_CP17_MODE").unwrap();
     let daemon = start_daemon(caddy()).await;
@@ -1004,19 +1009,27 @@ async fn cp17_process_helper() {
         conn.execute_batch("CREATE TRIGGER refuse_claim BEFORE INSERT ON hv_inference_requests BEGIN SELECT RAISE(ABORT, 'proof commit failure'); END;").unwrap();
     }
     let reply = exchange(&daemon.socket, &infer_request(&credentials(LIVE), &call)).await;
-    std::fs::write(root.join("reply"), format!("{}\n{}", reply.status, String::from_utf8_lossy(&reply.body))).unwrap();
+    std::fs::write(
+        root.join("reply"),
+        format!("{}\n{}", reply.status, String::from_utf8_lossy(&reply.body)),
+    )
+    .unwrap();
     if mode == "replay" {
         assert_eq!(reply.status, 409);
         assert!(String::from_utf8_lossy(&reply.body).contains("operation_in_custody"));
         let mut conflict = request(daemon.revision, "another payload");
         conflict.operation_id = call.operation_id;
-        let refused = exchange(&daemon.socket, &infer_request(&credentials(LIVE), &conflict)).await;
+        let refused = exchange(
+            &daemon.socket,
+            &infer_request(&credentials(LIVE), &conflict),
+        )
+        .await;
         assert_eq!(refused.status, 409);
         assert!(String::from_utf8_lossy(&refused.body).contains("operation_conflict"));
     } else if mode == "fail" {
         assert_eq!(reply.status, 503);
         assert!(String::from_utf8_lossy(&reply.body).contains("native_record_unavailable"));
-     } else {
+    } else {
         assert_eq!(reply.status, 200);
     }
 }

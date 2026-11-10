@@ -479,7 +479,8 @@ async fn start_daemon_with_store(
     let state_path = scratch.path().join("state.json");
     #[cfg(feature = "test-support")]
     let state_path = std::env::var("HV_CP17_ROOT")
-        .map(|root| PathBuf::from(root).join("state.json")).unwrap_or(state_path);
+        .map(|root| PathBuf::from(root).join("state.json"))
+        .unwrap_or(state_path);
     let state = StateStore::load(&state_path);
     let upstream = Upstream {
         durable_state: durable.then_some(state_path),
@@ -3243,7 +3244,9 @@ async fn the_request_row_commits_before_dispatch_on_the_local_socket_path() {
 #[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cp17_process_helper() {
-    let Ok(root) = std::env::var("HV_CP17_ROOT") else { return };
+    let Ok(root) = std::env::var("HV_CP17_ROOT") else {
+        return;
+    };
     let root = PathBuf::from(root);
     let mode = std::env::var("HV_CP17_MODE").unwrap();
     let daemon = start_daemon_with_store(|_| {}, Arc::new(NativeOperations::default()), true).await;
@@ -3257,12 +3260,19 @@ async fn cp17_process_helper() {
     };
     if mode == "fail" {
         let call: InferenceRequest = serde_json::from_slice(&frame).unwrap();
-        daemon.state.native_record("local:0", call.operation_id.as_str()).unwrap();
+        daemon
+            .state
+            .native_record("local:0", call.operation_id.as_str())
+            .unwrap();
         let conn = rusqlite::Connection::open(root.join("state.sqlite")).unwrap();
         conn.execute_batch("CREATE TRIGGER refuse_claim BEFORE INSERT ON hv_inference_requests BEGIN SELECT RAISE(ABORT, 'proof commit failure'); END;").unwrap();
     }
     let reply = infer(&daemon.socket, &frame).await;
-    std::fs::write(root.join("reply"), format!("{}\n{}", reply.status, String::from_utf8_lossy(&reply.body))).unwrap();
+    std::fs::write(
+        root.join("reply"),
+        format!("{}\n{}", reply.status, String::from_utf8_lossy(&reply.body)),
+    )
+    .unwrap();
     if mode == "replay" {
         assert_eq!(reply.status, 409);
         let reason = request_refusal_reason(&reply, InferenceRefusal::OperationInCustody);
@@ -3275,7 +3285,7 @@ async fn cp17_process_helper() {
     } else if mode == "fail" {
         assert_eq!(reply.status, 503);
         assert!(String::from_utf8_lossy(&reply.body).contains("native_record_unavailable"));
-     } else {
+    } else {
         assert_eq!(reply.status, 200);
     }
 }
@@ -3288,15 +3298,20 @@ async fn the_fallback_never_reads_the_memory_ring() {
     let frame = encode(&call);
     let principal = NativePrincipal::local_person(1000);
     let identity = throttle::native_inference::NativeIdentity::of(
-        &call, &principal, uuid::Uuid::new_v4().to_string(),
+        &call,
+        &principal,
+        uuid::Uuid::new_v4().to_string(),
         throttle::native_inference::payload_digest(&frame),
     );
-    let mut display = throttle::native_inference::refused_row(
-        &call, &identity, 0, Default::default(), 1,
-    );
+    let mut display =
+        throttle::native_inference::refused_row(&call, &identity, 0, Default::default(), 1);
     identity.stamp(display.lineage.as_mut().unwrap(), true);
     daemon.state.record_request(display);
-    assert_eq!(throttle::native_inference::durable_match(&daemon.state, &identity.operation_key()).unwrap(), None);
+    assert_eq!(
+        throttle::native_inference::durable_match(&daemon.state, &identity.operation_key())
+            .unwrap(),
+        None
+    );
     let reply = infer(&daemon.socket, &frame).await;
     assert_eq!(reply.status, 200);
     assert_eq!(daemon.upstream.len(), 1);

@@ -12,15 +12,24 @@ use std::time::{Duration, Instant};
 
 fn child(path: &str, root: &Path, mode: &str) -> Child {
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args(["--exact", &format!("{path}::cp17_process_helper"), "--nocapture"])
+    command
+        .args([
+            "--exact",
+            &format!("{path}::cp17_process_helper"),
+            "--nocapture",
+        ])
         .env("HV_CP17_ROOT", root)
         .env("HV_CP17_MODE", mode)
-        .stdout(Stdio::null()).stderr(Stdio::inherit());
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
     if mode == "pause" {
         command.env("HV_CP17_PAUSE_AFTER_COMMIT", root.join("committed"));
     }
     if mode == "listener_pause" {
-        command.env("HV_CP17_PAUSE_AFTER_LISTENER_COMMIT", root.join("listener_committed"));
+        command.env(
+            "HV_CP17_PAUSE_AFTER_LISTENER_COMMIT",
+            root.join("listener_committed"),
+        );
     }
     if mode == "sabotage" {
         command.env("HV_CP17_SEAM", "dispatch_before_commit");
@@ -50,15 +59,20 @@ fn committed(root: &Path) -> bool {
 
 fn assert_dispatch_followed_commit(root: &Path) {
     let observations = std::fs::read_to_string(root.join("calls")).unwrap();
-    assert_eq!(observations, "committed\n",
-        "CP17: the complete custody row must be committed before the provider receives the call");
+    assert_eq!(
+        observations, "committed\n",
+        "CP17: the complete custody row must be committed before the provider receives the call"
+    );
 }
 
 fn killed_after_commit(path: &str, root: &Path) {
     let mut process = child(path, root, "pause");
     let deadline = Instant::now() + Duration::from_secs(30);
     while !root.join("committed").exists() {
-        assert!(process.try_wait().unwrap().is_none(), "child exited before commit");
+        assert!(
+            process.try_wait().unwrap().is_none(),
+            "child exited before commit"
+        );
         if Instant::now() >= deadline {
             process.kill().unwrap();
             process.wait().unwrap();
@@ -66,8 +80,14 @@ fn killed_after_commit(path: &str, root: &Path) {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(committed(root), "independent reader sees the complete identity");
-    assert!(!root.join("calls").exists(), "zero model calls before the kill");
+    assert!(
+        committed(root),
+        "independent reader sees the complete identity"
+    );
+    assert!(
+        !root.join("calls").exists(),
+        "zero model calls before the kill"
+    );
     process.kill().unwrap(); // SIGKILL: no destructor, shutdown, or flush.
     process.wait().unwrap();
     assert!(committed(root), "the row survives process loss");
@@ -100,7 +120,10 @@ fn a_fresh_process_answers_a_committed_operation_from_the_durable_record_without
         let root = tempfile::tempdir().unwrap();
         killed_after_commit(path, root.path());
         finish(&mut child(path, root.path(), "replay"));
-        assert!(!root.path().join("calls").exists(), "replay and conflict make no model call");
+        assert!(
+            !root.path().join("calls").exists(),
+            "replay and conflict make no model call"
+        );
     }
 }
 
@@ -132,7 +155,10 @@ fn a_process_lost_between_listener_record_and_daemon_claim_can_retry_without_dup
     let mut process = child("remote", root.path(), "listener_pause");
     let deadline = Instant::now() + Duration::from_secs(30);
     while !root.path().join("listener_committed").exists() {
-        assert!(process.try_wait().unwrap().is_none(), "child exited before listener commit");
+        assert!(
+            process.try_wait().unwrap().is_none(),
+            "child exited before listener commit"
+        );
         if Instant::now() >= deadline {
             process.kill().unwrap();
             process.wait().unwrap();
@@ -141,14 +167,19 @@ fn a_process_lost_between_listener_record_and_daemon_claim_can_retry_without_dup
         std::thread::sleep(Duration::from_millis(20));
     }
     let connection = rusqlite::Connection::open_with_flags(
-        root.path().join("remote.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ).unwrap();
+        root.path().join("remote.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
     let rows: i64 = connection.query_row(
         "SELECT count(*) FROM hv_inference_requests WHERE operation_id IS NOT NULL AND payload_digest IS NOT NULL",
         [], |row| row.get(0),
     ).unwrap();
     assert_eq!(rows, 1, "the listener sink committed");
-    assert!(!committed(root.path()), "the daemon has not acknowledged custody");
+    assert!(
+        !committed(root.path()),
+        "the daemon has not acknowledged custody"
+    );
     assert!(!root.path().join("calls").exists());
     process.kill().unwrap();
     process.wait().unwrap();
@@ -164,10 +195,18 @@ fn sabotage_dispatching_before_the_row_commit_turns_the_test_red() {
     for path in ["local", "remote"] {
         let root = tempfile::tempdir().unwrap();
         finish(&mut child(path, root.path(), "sabotage"));
-        assert!(root.path().join("calls").exists(), "the actual pipeline dispatched");
-        assert!(committed(root.path()), "the sabotage performs its deferred commit after dispatch");
-        assert!(std::panic::catch_unwind(|| assert_dispatch_followed_commit(root.path())).is_err(),
-            "the production detector must fail against the actual reorder");
+        assert!(
+            root.path().join("calls").exists(),
+            "the actual pipeline dispatched"
+        );
+        assert!(
+            committed(root.path()),
+            "the sabotage performs its deferred commit after dispatch"
+        );
+        assert!(
+            std::panic::catch_unwind(|| assert_dispatch_followed_commit(root.path())).is_err(),
+            "the production detector must fail against the actual reorder"
+        );
     }
 }
 
@@ -176,9 +215,15 @@ fn no_release_feature_enables_test_support() {
     let manifest: toml::Value = toml::from_str(include_str!("../Cargo.toml")).unwrap();
     let features = manifest["features"].as_table().unwrap();
     for (name, dependencies) in features {
-        if name == "test-support" { continue; }
+        if name == "test-support" {
+            continue;
+        }
         for dependency in dependencies.as_array().unwrap() {
-            assert_ne!(dependency.as_str(), Some("test-support"), "release feature {name}");
+            assert_ne!(
+                dependency.as_str(),
+                Some("test-support"),
+                "release feature {name}"
+            );
         }
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -188,14 +233,19 @@ fn no_release_feature_enables_test_support() {
             if path.exists() && path != Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml") {
                 let text = std::fs::read_to_string(path).unwrap();
                 let manifest: toml::Value = toml::from_str(&text).unwrap();
-                if let Some(throttle) = manifest.get("dependencies").and_then(|d| d.get("throttle")) {
+                if let Some(throttle) = manifest.get("dependencies").and_then(|d| d.get("throttle"))
+                {
                     if let Some(features) = throttle.get("features").and_then(|f| f.as_array()) {
                         assert!(!features.iter().any(|f| f.as_str() == Some("test-support")));
                     }
                 }
                 if let Some(features) = manifest.get("features").and_then(|f| f.as_table()) {
                     for dependencies in features.values() {
-                        assert!(!dependencies.as_array().unwrap().iter().any(|f| f.as_str() == Some("throttle/test-support")));
+                        assert!(!dependencies
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|f| f.as_str() == Some("throttle/test-support")));
                     }
                 }
             }

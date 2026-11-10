@@ -164,7 +164,10 @@ pub const MIGRATIONS: &[Migration] = &[
 /// The writer schema this build moves a store to: the highest pair.
 pub const WRITER_SCHEMA: u64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
-const _: () = assert!(WRITER_SCHEMA == 11, "0001..0011 set the writer schema to 11");
+const _: () = assert!(
+    WRITER_SCHEMA == 11,
+    "0001..0011 set the writer schema to 11"
+);
 
 /// One journal row as an adapter read it.
 #[derive(Clone, Debug, PartialEq, Eq)]

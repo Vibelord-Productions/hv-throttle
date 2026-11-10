@@ -670,12 +670,18 @@ struct Gate {
 
 impl Gate {
     /// Write the record off the runtime's workers, and wait for it.
-    async fn record(&self, pending: &Pending, stamp: &RemoteStamp, route: &RemoteRoute) -> Result<(), String> {
+    async fn record(
+        &self,
+        pending: &Pending,
+        stamp: &RemoteStamp,
+        route: &RemoteRoute,
+    ) -> Result<(), String> {
         let (row, verdict) = pending.complete(stamp, route);
         let refusal = pending.admission(stamp, route);
         let admission = self.admission.clone();
         tokio::task::spawn_blocking(move || admission.record(row, verdict, refusal))
-            .await.map_err(|error| error.to_string())?
+            .await
+            .map_err(|error| error.to_string())?
     }
 
     /// Refuse with one of the native route's rows, recorded.
@@ -838,17 +844,26 @@ async fn remote_gate(State(gate): State<Gate>, request: Request, next: Next) -> 
             pending.attribution = serde_json::to_string(&claims.attribution).ok();
         }
         pending.payload_digest = Some(super::payload_digest(&bytes));
-        if let Ok(decoded) = serde_json::from_slice::<hv_contracts::ports::inference::InferenceRequest>(&bytes) {
-            pending.request_class = Some(hv_contracts::model::WireEnum::wire(decoded.request_class).to_owned());
+        if let Ok(decoded) =
+            serde_json::from_slice::<hv_contracts::ports::inference::InferenceRequest>(&bytes)
+        {
+            pending.request_class =
+                Some(hv_contracts::model::WireEnum::wire(decoded.request_class).to_owned());
             pending.catalog_revision = Some(decoded.catalog_revision.0.to_string());
         }
         Body::from(bytes)
     } else {
         body
     };
-    if gate.record(&pending, &stamp, &RemoteRoute::Served).await.is_err() {
+    if gate
+        .record(&pending, &stamp, &RemoteRoute::Served)
+        .await
+        .is_err()
+    {
         return refusal_response(
-            NativeRefusal::RecordUnavailable, None, None,
+            NativeRefusal::RecordUnavailable,
+            None,
+            None,
             "the remote request record is unavailable; no dispatch occurred",
         );
     }
@@ -1220,7 +1235,7 @@ mod tests {
             operation_id: Some("01890a5d-ac96-774b-bcce-b302099a8057".to_owned()),
             attribution: Some("{}".to_owned()),
             lane: None,
-        ..Default::default()
+            ..Default::default()
         };
         let stamp = RemoteStamp {
             principal_id: Some("oidc-ana".to_owned()),

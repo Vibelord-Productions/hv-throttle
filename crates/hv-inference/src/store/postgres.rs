@@ -161,7 +161,8 @@ impl PgStore {
                 return Err(MigrationRefusal::Concurrent {
                     expected: migration.version - 1,
                     found,
-                }.into());
+                }
+                .into());
             }
             tx.batch_execute(migration.postgres)
                 .await

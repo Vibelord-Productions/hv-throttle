@@ -204,7 +204,11 @@ pub const REFUSALS: &[NativeRefusalRow] = &[
     site(404, "native_route_socket_only", Final),
     site(404, "native_route_unknown_path", Final),
     site(403, "native_peer_not_admitted", Final),
-    site(400, hv_contracts::refusal::codes::LOCAL_SOCKET_CREDENTIAL_PRESENTED, Final),
+    site(
+        400,
+        hv_contracts::refusal::codes::LOCAL_SOCKET_CREDENTIAL_PRESENTED,
+        Final,
+    ),
     site(415, "native_media_type_required", Final),
     site(400, "native_request_invalid", Final),
     site(400, "request_invalid", Final),
@@ -757,10 +761,12 @@ pub fn durable_match(
 ) -> Result<Option<operations::DurableMatch>, String> {
     state
         .native_record(&key.principal, &key.operation_id)
-        .map(|row| row.map(|row| operations::DurableMatch {
-            request_id: row.request_id,
-            payload_digest: row.payload_digest.unwrap_or_default(),
-        }))
+        .map(|row| {
+            row.map(|row| operations::DurableMatch {
+                request_id: row.request_id,
+                payload_digest: row.payload_digest.unwrap_or_default(),
+            })
+        })
         .map_err(|error| error.to_string())
 }
 
@@ -776,7 +782,9 @@ pub async fn claim_before_dispatch(
 ) -> Result<operations::OperationClaim, operations::Decision> {
     let key = identity.operation_key();
     let claim = operations.claim(
-        key.clone(), &identity.payload_digest, &identity.request_id,
+        key.clone(),
+        &identity.payload_digest,
+        &identity.request_id,
         || durable_match(state, &key),
     )?;
     let mut display = refused_row(request, identity, 0, ControlsReceipt::default(), now_ms);
@@ -801,7 +809,8 @@ pub async fn claim_before_dispatch(
         return Ok(claim.defer_commit(state.clone(), row, display));
     }
     let state = state.clone();
-    let committed = tokio::task::spawn_blocking(move || state.commit_native_record(&row, display)).await;
+    let committed =
+        tokio::task::spawn_blocking(move || state.commit_native_record(&row, display)).await;
     if !matches!(committed, Ok(Ok(()))) {
         // A failed acknowledgement can follow a successful commit. Keep the
         // claim uncertain, so even that window cannot produce a second call.

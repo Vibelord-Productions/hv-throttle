@@ -321,7 +321,9 @@ struct DeferredClaimCommit {
 #[cfg(feature = "test-support")]
 impl std::fmt::Debug for DeferredClaimCommit {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("DeferredClaimCommit").finish_non_exhaustive()
+        formatter
+            .debug_struct("DeferredClaimCommit")
+            .finish_non_exhaustive()
     }
 }
 
@@ -333,14 +335,20 @@ impl OperationClaim {
         row: hv_inference::store::request::RequestRow,
         display: crate::state::RequestLog,
     ) -> Self {
-        self.deferred_commit = Some(DeferredClaimCommit { state, row, display });
+        self.deferred_commit = Some(DeferredClaimCommit {
+            state,
+            row,
+            display,
+        });
         self
     }
 
     #[cfg(feature = "test-support")]
     fn commit_after_dispatch(&mut self) {
         if let Some(commit) = self.deferred_commit.take() {
-            commit.state.commit_native_record(&commit.row, commit.display)
+            commit
+                .state
+                .commit_native_record(&commit.row, commit.display)
                 .expect("sabotage must perform the deferred commit");
         }
     }
