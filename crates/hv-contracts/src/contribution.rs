@@ -40,7 +40,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::command;
-use crate::ident::{Generation, is_payload_digest};
+use crate::ident::{Generation, ShortText, is_payload_digest};
 use crate::model::{ModelRef, RequestClass};
 use crate::ports::capability::ToolDescriptor;
 
@@ -77,7 +77,9 @@ pub const HOOK_BLOCK_EXIT_CODE: i32 = 2;
 
 /// The registered setting that bounds the steers of one compaction:
 /// `hooks.compaction.steer_bytes = 1024`, in bytes, owned by the plugins
-/// lane and stored at workspace scope or wider. Its descriptor is in
+/// lane and stored at workspace scope or wider. Its range ends at
+/// [`crate::ident::TEXT_MAX_BYTES`], the bound of the [`ShortText`] a steer
+/// carries, so one ceiling holds. Its descriptor is in
 /// `docs/contracts/extension/settings-registry.json`, the plugins lane's
 /// descriptor document (HVS-FR-15). The budget is a total per compaction:
 /// steers are taken in contribution id order, and one that does not fit in
@@ -273,8 +275,9 @@ pub enum ContributionError {
         /// The event.
         event: HookEvent,
     },
-    /// A steer that is empty or over its budget.
-    #[error("a steer of {bytes} B is empty or over the {budget} B budget")]
+    /// A steer over its budget. A steer is never empty: its instructions
+    /// are a [`ShortText`].
+    #[error("a steer of {bytes} B is over the {budget} B budget")]
     BadSteer {
         /// The steer's size in bytes.
         bytes: usize,
@@ -612,8 +615,11 @@ pub enum HookDecision {
     /// privacy hook expresses itself as a steer, and an unmet constraint
     /// fails the compaction, not the hook (correction X9).
     Steer {
-        /// The instructions, within the steer budget.
-        instructions: String,
+        /// The instructions: non-empty text of at most
+        /// [`crate::ident::TEXT_MAX_BYTES`], the ceiling of
+        /// [`STEER_BYTES_SETTING`]. [`HookResult::check_at`] applies the
+        /// registered budget.
+        instructions: ShortText,
     },
 }
 
@@ -686,8 +692,8 @@ impl HookResult {
             return Err(ContributionError::HookDecisionRefused { event });
         }
         if let HookDecision::Steer { instructions } = &self.decision {
-            let bytes = instructions.len();
-            if bytes == 0 || bytes > steer_budget {
+            let bytes = instructions.as_str().len();
+            if bytes > steer_budget {
                 return Err(ContributionError::BadSteer {
                     bytes,
                     budget: steer_budget,
