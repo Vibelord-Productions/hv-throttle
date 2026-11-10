@@ -87,6 +87,7 @@ hv_integration_test(
     crate_name = "build_contracts",
     crate_root = "build_contracts.rs",
     srcs = ["build_contracts.rs"],
+    compile_data = ["fixtures/build/job-state-amendments.json"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
@@ -452,6 +453,13 @@ hv_integration_test(
     crate_name = "ports_execution",
     crate_root = "ports_execution.rs",
     srcs = ["ports_execution.rs"],
+    compile_data = [
+        "fixtures/ports/execution/fact.cancellation_requested.json",
+        "fixtures/ports/execution/fact.execution_stopped.json",
+        "fixtures/ports/execution/fact.interruption_reported.json",
+        "fixtures/ports/execution/fact.resources_released.json",
+        "fixtures/ports/execution/refused/fact.unknown_kind.json",
+    ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
