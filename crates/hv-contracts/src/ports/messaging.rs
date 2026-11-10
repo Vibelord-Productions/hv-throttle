@@ -108,7 +108,8 @@ impl From<LaneAddress> for String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InboxDelivery {
-    /// The W15 message id: the idempotency key.
+    /// The W15 message id: the idempotency key, with the digest of the
+    /// sender, the purpose and the text (lock item L18).
     pub message_id: String,
     /// The sending lane.
     pub from: LaneAddress,
@@ -154,7 +155,20 @@ pub enum InboxRefusal {
     /// engine did not take it (PRD section 5B.20, "Journal cannot commit").
     /// The message stays with the sender's delivery chain.
     StoreUnavailable,
+    /// The message id was accepted before with other content (lock item
+    /// L18): a delivery dedupes by its message id and the digest of its
+    /// sender, purpose and text, and the same id with another digest is
+    /// refused, changing nothing. `operation_conflict` is the one word for
+    /// an id reused with another payload (the #316 ruling).
+    OperationConflict,
 }
+
+/// The FC-E7 purpose word of a delivery that asks for its own turn: while
+/// a turn runs on the target thread, the engine queues it as a follow-up
+/// turn instead of steering the running one (SPEC-TURN section 3.2,
+/// PRD RKT-LN-3). Every other purpose word steers. The purpose words are
+/// Lanes'; this is the one the engine reads.
+pub const TASK_PURPOSE: &str = "task";
 
 /// A delivery's life inside the engine: the contract value
 /// `inbox.disposition` (PRD RKT-RT-2, RKT-RT-14), spelled exactly as listed.

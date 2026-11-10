@@ -9,6 +9,7 @@ use contract_values::{list, set, variant_name};
 use hv_contracts::ident::Generation;
 use hv_contracts::ports::messaging::{
     InboxCancelReason, InboxDelivery, InboxDisposition, InboxOutcome, InboxRefusal, LaneAddress,
+    TASK_PURPOSE,
 };
 
 #[test]
@@ -108,6 +109,16 @@ fn the_inbox_result_is_tagged_by_outcome() {
         unavailable,
         serde_json::json!({ "outcome": "refused", "reason": "store_unavailable" })
     );
+    // The same message id with other content (lock item L18).
+    let conflict = serde_json::to_value(InboxOutcome::Refused {
+        reason: InboxRefusal::OperationConflict,
+    })
+    .unwrap();
+    assert_eq!(
+        conflict,
+        serde_json::json!({ "outcome": "refused", "reason": "operation_conflict" })
+    );
+    assert_eq!(TASK_PURPOSE, "task");
     let delivery = InboxDelivery {
         message_id: "m-1".to_owned(),
         from: LaneAddress::parse("hypervibe.coordinator").unwrap(),
