@@ -651,16 +651,16 @@ impl Document for TrustPolicy {
             .map(|k| (k.key_id.as_str(), k))
             .collect();
         for key in &self.publishers {
-            if let Some(not_after) = &key.not_after {
-                if !is_unix_seconds_text(not_after) {
-                    return Err(invalid(
-                        Self::NAME,
-                        format!(
-                            "key {:?} not_after must be Unix seconds as 1 to 12 ASCII digits",
-                            key.key_id
-                        ),
-                    ));
-                }
+            if let Some(not_after) = &key.not_after
+                && !is_unix_seconds_text(not_after)
+            {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "key {:?} not_after must be Unix seconds as 1 to 12 ASCII digits",
+                        key.key_id
+                    ),
+                ));
             }
             if let Some(parent) = &key.certified_by {
                 let values = [
