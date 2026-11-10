@@ -165,6 +165,7 @@ pub fn render(request: &InferenceRequest, plan: &Plan) -> Result<Rendered, Rende
                     call_id,
                     tool,
                     arguments,
+                    ..
                 } => blocks.push(encode(&json!({
                     "type": "tool_use",
                     "id": call_id.as_str(),
@@ -519,11 +520,13 @@ mod tests {
                     scope: None,
                     block_ref: Id::new("rb_held").unwrap(),
                     bytes: 64,
+                    artefact: None,
                 },
                 Part::ToolUse {
                     call_id: Id::new("toolu_1").unwrap(),
                     tool: Name::new("shell").unwrap(),
                     arguments: Content::new(r#"{"cmd":"ls"}"#).unwrap(),
+                    artefact: None,
                 },
             ])
             .unwrap(),
