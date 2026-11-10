@@ -1721,10 +1721,18 @@ mod tests {
         assert!(descriptor("inference.remote.server").default.is_null());
         assert_eq!(defaults.remote_server, None);
         match &descriptor("inference.remote.server").value_type {
-            hv_contracts::settings::ValueType::Text { max_chars } => assert_eq!(
-                usize::try_from(*max_chars).unwrap(),
-                crate::config::InferenceConfig::REMOTE_SERVER_MAX_CHARS
-            ),
+            hv_contracts::settings::ValueType::Text {
+                max_chars,
+                min_chars,
+                format,
+            } => {
+                assert_eq!(
+                    usize::try_from(*max_chars).unwrap(),
+                    crate::config::InferenceConfig::REMOTE_SERVER_MAX_CHARS
+                );
+                assert_eq!(*min_chars, None);
+                assert_eq!(*format, None);
+            }
             other => panic!("inference.remote.server is {other:?}"),
         }
         // The doctor row reads the same table.
