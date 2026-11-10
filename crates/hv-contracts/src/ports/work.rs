@@ -75,10 +75,12 @@ pub struct AttemptSpec {
     /// The engine generation that submitted it (PRD section 5B.4). It is
     /// not part of the scope.
     pub generation: Generation,
-    /// The `rocket.app/1` thread id, as text.
-    pub thread: String,
-    /// The `rocket.app/1` turn id, as text.
-    pub turn: String,
+    /// The `rocket.app/1` thread id, with the same bound and alphabet as
+    /// the protocol's `ThreadId`: [`Id`].
+    pub thread: Id,
+    /// The `rocket.app/1` turn id, with the same bound and alphabet as
+    /// the protocol's `TurnId`: [`Id`].
+    pub turn: Id,
     /// The model's call id for the tool call.
     pub call_id: String,
     /// The tool that runs the command.
@@ -107,8 +109,13 @@ pub struct AttemptSpec {
     pub arguments_digest: Option<String>,
     /// The execution context the effect declared. With the payload and the
     /// footprint it makes the resolved effect recomputable
-    /// ([`AttemptSpec::resolved_effect`]).
-    #[serde(default)]
+    /// ([`AttemptSpec::resolved_effect`]). Absence means `None`; an
+    /// explicit `null` is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
     pub context: Option<ExecutionContext>,
     /// The secrets the call's process receives in its environment, as
     /// typed references, never values. The executor obtains a lease for
