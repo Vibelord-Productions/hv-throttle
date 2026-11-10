@@ -2553,7 +2553,13 @@ wire_enum! {
 }
 
 /// The result of pulling a started model call. This is not a wire type.
+///
+/// `Event` carries the `InferenceEvent` by value on purpose: a step is transient,
+/// consumed by the engine's pull loop the moment it is returned and never stored,
+/// and the former `Option<InferenceEvent>` moved the same bytes. Boxing would only
+/// add an allocation per event and box patterns to every consumer.
 #[must_use]
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StreamStep {
     /// One complete decoded event.
