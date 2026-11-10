@@ -147,3 +147,50 @@ fn measured_and_stale_ranges_refuse_outside_bounds() {
         );
     }
 }
+
+#[test]
+fn join_and_layout_bounds_refuse_invalid_values() {
+    let registry = registry();
+    let candidates = registry.get("lanes.builds.join.max_candidates").unwrap();
+    assert_eq!(
+        serde_json::to_value(candidates.unit).unwrap(),
+        json!("candidates")
+    );
+    assert_eq!(candidates.default, json!(4));
+    for (key, low, high) in [
+        ("lanes.builds.join.max_candidates", 1, 4),
+        ("lanes.layout.tile.min.conversation.cols", 1, 65535),
+        ("lanes.layout.tile.min.conversation.rows", 1, 65535),
+        ("lanes.layout.tile.min.terminal.cols", 1, 65535),
+        ("lanes.layout.tile.min.terminal.rows", 1, 65535),
+        ("lanes.layout.ops_dock.rows", 5, 65535),
+    ] {
+        let d = registry.get(key).unwrap();
+        for value in [json!(low), json!(high)] {
+            assert!(d.check_value(&value).is_ok(), "{key}: {value}");
+        }
+        for value in [json!(low - 1), json!(high + 1), json!(1.5), json!("4")] {
+            assert!(d.check_value(&value).is_err(), "{key}: {value}");
+        }
+    }
+    for key in [
+        "lanes.builds.join.receipt_read_budget",
+        "lanes.host.index_backlog_max",
+        "lanes.host.index_publish_timeout_s",
+        "lanes.host.index_retry_s",
+    ] {
+        let d = registry.get(key).unwrap();
+        assert!(d.default.is_null(), "{key}");
+        assert!(d.nullable, "{key}");
+        assert_eq!(
+            serde_json::to_value(&d.range_status).unwrap()["status"],
+            "pending",
+            "{key}"
+        );
+    }
+    let guard = registry.get("lanes.layout.reserve_last_column").unwrap();
+    for value in [json!(true), json!(false)] {
+        assert!(guard.check_value(&value).is_ok());
+    }
+    assert!(guard.check_value(&json!(1)).is_err());
+}
