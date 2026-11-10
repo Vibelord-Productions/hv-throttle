@@ -868,6 +868,8 @@ fn runtime_facts() -> Built {
                 .expect("obligations"),
                 recovery: RecoveryAction::Reconcile,
             }),
+            inference_refusal: None,
+            effect_change: None,
         }),
     );
     stream.run(unresolved.clone());
@@ -878,6 +880,8 @@ fn runtime_facts() -> Built {
             code: name("store_unavailable"),
             message: short("Journal unavailable; no new effects"),
             unresolved: None,
+            inference_refusal: None,
+            effect_change: None,
         }),
     );
     stream.run(store.clone());
