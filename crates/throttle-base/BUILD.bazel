@@ -8,8 +8,12 @@ load("//bazel:rust.bzl", "hv_binary", "hv_build_script", "hv_doc_test", "hv_libr
 
 package(default_visibility = ["//visibility:public"])
 
-# The package's tracked files: the run-time inputs of its tests and of
-# //:repo_files. Files git ignores are never inputs.
+# Files other packages' generated targets name by label.
+exports_files(
+    ["Cargo.toml"],
+)
+
+# The package's files read by its tests. Files git ignores are never inputs.
 filegroup(
     name = "package_files",
     srcs = glob(

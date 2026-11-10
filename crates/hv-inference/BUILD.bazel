@@ -8,8 +8,31 @@ load("//bazel:rust.bzl", "hv_binary", "hv_build_script", "hv_doc_test", "hv_libr
 
 package(default_visibility = ["//visibility:public"])
 
-# The package's tracked files: the run-time inputs of its tests and of
-# //:repo_files. Files git ignores are never inputs.
+# Files other packages' generated targets name by label.
+exports_files(
+    [
+        "Cargo.toml",
+        "src/admission/identity.rs",
+        "src/admission/limiter.rs",
+        "src/admission/mod.rs",
+        "src/catalog/anthropic_caps.rs",
+        "src/catalog/controls.rs",
+        "src/catalog/mod.rs",
+        "src/lib.rs",
+        "src/store/catalogue.rs",
+        "src/store/fact.rs",
+        "src/store/migrations.rs",
+        "src/store/mod.rs",
+        "src/store/parity.rs",
+        "src/store/postgres.rs",
+        "src/store/registration.rs",
+        "src/store/rollup.rs",
+        "src/store/sqlite.rs",
+        "src/store/vocab.rs",
+    ],
+)
+
+# The package's files read by its tests. Files git ignores are never inputs.
 filegroup(
     name = "package_files",
     srcs = glob(
@@ -141,7 +164,7 @@ hv_unit_test(
         "migrations/sqlite/0003_request_class_daily.sql",
         "migrations/sqlite/0004_fact_seq.sql",
     ],
-    data = ["//:repo_files"],
+    data = [":package_files"],
 )
 
 hv_unit_test(
@@ -164,5 +187,5 @@ hv_unit_test(
         "migrations/sqlite/0003_request_class_daily.sql",
         "migrations/sqlite/0004_fact_seq.sql",
     ],
-    data = ["//:repo_files"],
+    data = [":package_files"],
 )

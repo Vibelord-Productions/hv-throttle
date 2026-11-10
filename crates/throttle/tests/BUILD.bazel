@@ -95,8 +95,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle_heavy",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_heavy_build_script",
     tags = ["manual"],
@@ -125,8 +125,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle_heavy",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_heavy_build_script",
     tags = ["manual"],
@@ -155,8 +155,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_rc",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_rc_build_script",
     tags = ["manual"],
@@ -186,8 +186,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -213,8 +213,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -240,8 +240,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -271,8 +271,8 @@ hv_integration_test(
         "throttle": "//bazel/variants/throttle:throttle",
     },
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -298,8 +298,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -325,8 +325,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -355,7 +355,10 @@ hv_integration_test(
     bins = {
         "throttle": "//bazel/variants/throttle_sqlite:throttle",
     },
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
     size = "large",
@@ -385,8 +388,8 @@ hv_integration_test(
         "throttle": "//bazel/variants/throttle_sqlite:throttle",
     },
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
@@ -416,7 +419,10 @@ hv_integration_test(
     bins = {
         "throttle": "//bazel/variants/throttle_sqlite:throttle",
     },
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
     size = "large",
@@ -443,8 +449,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle_sqlite",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
@@ -471,7 +477,10 @@ hv_integration_test(
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_sqlite",
     ],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
     size = "large",
@@ -500,7 +509,10 @@ hv_integration_test(
     bins = {
         "throttle": "//bazel/variants/throttle_sqlite:throttle",
     },
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
     size = "large",
@@ -526,8 +538,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -558,8 +570,8 @@ hv_integration_test(
         "throttle": "//bazel/variants/throttle_heavy:throttle",
     },
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_heavy_build_script",
     tags = ["manual"],
@@ -593,8 +605,8 @@ hv_integration_test(
         "throttle": "//bazel/variants/throttle:throttle",
     },
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -629,8 +641,8 @@ hv_integration_test(
         "throttle": "//bazel/variants/throttle_heavy:throttle",
     },
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_heavy_build_script",
     tags = ["manual"],
@@ -661,8 +673,8 @@ hv_integration_test(
         "throttle": "//bazel/variants/throttle_sqlite:throttle",
     },
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
@@ -693,8 +705,8 @@ hv_integration_test(
         "throttle": "//bazel/variants/throttle_sqlite:throttle",
     },
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
@@ -720,7 +732,10 @@ hv_integration_test(
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
     ],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
 )
@@ -749,7 +764,10 @@ hv_integration_test(
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
     ],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
 )
@@ -774,8 +792,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -810,8 +828,8 @@ hv_integration_test(
         "throttle": "//bazel/variants/throttle_heavy:throttle",
     },
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_heavy_build_script",
     tags = ["manual"],
@@ -838,8 +856,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -865,8 +883,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -892,8 +910,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -921,8 +939,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle_heavy",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_heavy_build_script",
     tags = ["manual"],
@@ -955,7 +973,10 @@ hv_integration_test(
     bins = {
         "throttle": "//bazel/variants/throttle:throttle",
     },
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
 )
@@ -982,8 +1003,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle_heavy",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_heavy_build_script",
     tags = ["manual"],
@@ -1011,8 +1032,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle_sqlite",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
@@ -1040,8 +1061,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle_sqlite",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
@@ -1069,8 +1090,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle_sqlite",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
@@ -1097,7 +1118,10 @@ hv_integration_test(
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_sqlite",
     ],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
     size = "large",
@@ -1123,7 +1147,10 @@ hv_integration_test(
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_sqlite",
     ],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
     size = "large",
@@ -1152,8 +1179,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -1179,8 +1206,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -1205,7 +1232,10 @@ hv_integration_test(
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
     ],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
 )
@@ -1233,8 +1263,8 @@ hv_integration_test(
         "throttle": "//bazel/variants/throttle:throttle",
     },
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -1261,8 +1291,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle_sqlite",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
@@ -1292,8 +1322,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -1318,7 +1348,10 @@ hv_integration_test(
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
     ],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
 )
@@ -1344,8 +1377,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle_sqlite",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
@@ -1372,8 +1405,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -1404,8 +1437,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -1434,8 +1467,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -1464,8 +1497,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -1494,8 +1527,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -1524,8 +1557,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -1551,7 +1584,10 @@ hv_integration_test(
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_sqlite",
     ],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
     size = "large",
@@ -1577,7 +1613,10 @@ hv_integration_test(
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_sqlite",
     ],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
     size = "large",
@@ -1607,7 +1646,10 @@ hv_integration_test(
     bins = {
         "throttle": "//bazel/variants/throttle_heavy:throttle",
     },
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_heavy_build_script",
     tags = ["manual"],
     size = "large",
@@ -1637,8 +1679,8 @@ hv_integration_test(
         "throttle": "//bazel/variants/throttle_sqlite:throttle",
     },
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
@@ -1670,8 +1712,8 @@ hv_integration_test(
         "throttle": "//bazel/variants/throttle_sqlite:throttle",
     },
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
@@ -1707,8 +1749,8 @@ hv_integration_test(
         "throttle": "//bazel/variants/throttle_heavy:throttle",
     },
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_heavy_build_script",
     tags = ["manual"],
@@ -1736,8 +1778,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle_sqlite",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
@@ -1764,8 +1806,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -1792,8 +1834,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle_sqlite",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
@@ -1821,8 +1863,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle_sqlite",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
@@ -1848,7 +1890,10 @@ hv_integration_test(
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
     ],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
 )
@@ -1877,8 +1922,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -1904,8 +1949,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -1935,7 +1980,10 @@ hv_integration_test(
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_heavy",
     ],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_heavy_build_script",
     tags = ["manual"],
     size = "large",
@@ -1962,8 +2010,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle_sqlite",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
@@ -1990,7 +2038,10 @@ hv_integration_test(
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle_sqlite",
     ],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
     tags = ["manual"],
     size = "large",
@@ -2016,8 +2067,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -2050,8 +2101,8 @@ hv_integration_test(
         "throttle": "//bazel/variants/throttle:throttle",
     },
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
@@ -2086,8 +2137,8 @@ hv_integration_test(
         "throttle": "//bazel/variants/throttle_heavy:throttle",
     },
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_heavy_build_script",
     tags = ["manual"],
@@ -2113,7 +2164,10 @@ hv_integration_test(
         "//crates/throttle-providers:throttle-providers",
         "//crates/throttle:throttle_lib_throttle",
     ],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
 )
@@ -2138,8 +2192,8 @@ hv_integration_test(
         "//crates/throttle:throttle_lib_throttle",
     ],
     data = [
-        ":all_files",
         "//crates/throttle:package_files",
+        ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",

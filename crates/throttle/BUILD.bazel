@@ -11,15 +11,17 @@ package(default_visibility = ["//visibility:public"])
 # Files other packages' generated targets name by label.
 exports_files(
     [
+        "Cargo.toml",
         "src/cli.rs",
         "src/edge_runtime.rs",
+        "src/execution_grant.rs",
+        "src/lane_bus/mod.rs",
         "src/main.rs",
         "src/proxy.rs",
     ],
 )
 
-# The package's tracked files: the run-time inputs of its tests and of
-# //:repo_files. Files git ignores are never inputs.
+# The package's files read by its tests. Files git ignores are never inputs.
 filegroup(
     name = "package_files",
     srcs = glob(
@@ -1013,8 +1015,8 @@ hv_unit_test(
         "swarm",
     ],
     data = [
-        ":package_files",
         "//crates/throttle/tests:all_files",
+        ":package_files",
     ],
     bin_name = "throttle",
     cargo_toolchain = True,
@@ -1123,7 +1125,31 @@ hv_unit_test(
         "src/context/wordlist.txt",
         "src/model_catalog/metadata.json",
     ],
-    data = ["//:repo_files"],
+    data = [
+        "//:Cargo.lock",
+        "//:MODULE.bazel",
+        "//:docs/contracts/throttle/settings-registry.json",
+        "//:repo_files",
+        "//crates/hv-inference:src/admission/identity.rs",
+        "//crates/hv-inference:src/admission/limiter.rs",
+        "//crates/hv-inference:src/admission/mod.rs",
+        "//crates/hv-inference:src/catalog/anthropic_caps.rs",
+        "//crates/hv-inference:src/catalog/controls.rs",
+        "//crates/hv-inference:src/catalog/mod.rs",
+        "//crates/hv-inference:src/lib.rs",
+        "//crates/hv-inference:src/store/catalogue.rs",
+        "//crates/hv-inference:src/store/fact.rs",
+        "//crates/hv-inference:src/store/migrations.rs",
+        "//crates/hv-inference:src/store/mod.rs",
+        "//crates/hv-inference:src/store/parity.rs",
+        "//crates/hv-inference:src/store/postgres.rs",
+        "//crates/hv-inference:src/store/registration.rs",
+        "//crates/hv-inference:src/store/rollup.rs",
+        "//crates/hv-inference:src/store/sqlite.rs",
+        "//crates/hv-inference:src/store/vocab.rs",
+        "//crates/throttle/tests:all_files",
+        ":package_files",
+    ],
     cargo_toolchain = True,
     env = {
         "THROTTLE_SQLCIPHER_OPENSSL_ROUTE": "bazel",

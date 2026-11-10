@@ -39,8 +39,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
@@ -57,8 +57,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
@@ -72,8 +72,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
@@ -89,7 +89,10 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -104,7 +107,10 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -116,7 +122,38 @@ hv_integration_test(
     srcs = ["dependency_gate.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//:Cargo.toml",
+        "//apps/hv-agent:Cargo.toml",
+        "//apps/hv-inferenced:Cargo.toml",
+        "//apps/hv-service:Cargo.toml",
+        "//apps/hv:Cargo.toml",
+        "//apps/throttle-rc:Cargo.toml",
+        "//crates/hv-client:Cargo.toml",
+        "//crates/hv-contracts:Cargo.toml",
+        "//crates/hv-contracts:package_files",
+        "//crates/hv-control:Cargo.toml",
+        "//crates/hv-engine:Cargo.toml",
+        "//crates/hv-inference:Cargo.toml",
+        "//crates/hv-node-runtime:Cargo.toml",
+        "//crates/hv-policy:Cargo.toml",
+        "//crates/hv-sys:Cargo.toml",
+        "//crates/hv-terminal:Cargo.toml",
+        "//crates/lanes-client:Cargo.toml",
+        "//crates/lanes-core:Cargo.toml",
+        "//crates/lanes-hook:Cargo.toml",
+        "//crates/lanes-protocol:Cargo.toml",
+        "//crates/lanes-runtime:Cargo.toml",
+        "//crates/lanes-terminal:Cargo.toml",
+        "//crates/throttle-base:Cargo.toml",
+        "//crates/throttle-contracts:Cargo.toml",
+        "//crates/throttle-observatory:Cargo.toml",
+        "//crates/throttle-platform:Cargo.toml",
+        "//crates/throttle-providers:Cargo.toml",
+        "//crates/throttle-workspace:Cargo.toml",
+        "//crates/throttle:Cargo.toml",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -129,8 +166,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
@@ -147,7 +184,10 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -160,8 +200,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
@@ -174,7 +214,23 @@ hv_integration_test(
     srcs = ["installation.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//:docs/operations/examples/account-profile.toml.example",
+        "//:docs/operations/examples/activation-receipt.toml.example",
+        "//:docs/operations/examples/bootstrap.toml.example",
+        "//:docs/operations/examples/device-presentation.toml.example",
+        "//:docs/operations/examples/execution-profile.toml.example",
+        "//:docs/operations/examples/goal.toml.example",
+        "//:docs/operations/examples/installation-policy.toml.example",
+        "//:docs/operations/examples/node-bootstrap.toml.example",
+        "//:docs/operations/examples/release-set-internal.json.example",
+        "//:docs/operations/examples/release-set.toml.example",
+        "//:docs/operations/examples/service-bootstrap-personal.json.example",
+        "//:docs/operations/examples/service-bootstrap.json.example",
+        "//:docs/operations/examples/workspace.toml.example",
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -186,7 +242,10 @@ hv_integration_test(
     srcs = ["installation_version.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -199,8 +258,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
@@ -213,7 +272,32 @@ hv_integration_test(
     srcs = ["no_value_in_production.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        "//crates/hv-engine:src/commands.rs",
+        "//crates/hv-engine:src/config.rs",
+        "//crates/hv-engine:src/context_log.rs",
+        "//crates/hv-engine:src/controls.rs",
+        "//crates/hv-engine:src/cursor.rs",
+        "//crates/hv-engine:src/effect_journal.rs",
+        "//crates/hv-engine:src/engine.rs",
+        "//crates/hv-engine:src/exec.rs",
+        "//crates/hv-engine:src/history.rs",
+        "//crates/hv-engine:src/host.rs",
+        "//crates/hv-engine:src/ids.rs",
+        "//crates/hv-engine:src/inbox.rs",
+        "//crates/hv-engine:src/lib.rs",
+        "//crates/hv-engine:src/log.rs",
+        "//crates/hv-engine:src/operation.rs",
+        "//crates/hv-engine:src/projection.rs",
+        "//crates/hv-engine:src/ready.rs",
+        "//crates/hv-engine:src/session.rs",
+        "//crates/hv-engine:src/session_registry.rs",
+        "//crates/hv-engine:src/store.rs",
+        "//crates/hv-engine:src/store_port.rs",
+        "//crates/hv-engine:src/turn.rs",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -228,7 +312,10 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -243,7 +330,10 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -256,8 +346,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
@@ -271,8 +361,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
@@ -288,7 +378,10 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -303,7 +396,10 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -316,7 +412,10 @@ hv_integration_test(
     compile_data = ["//crates/hv-contracts:src/ports/inference.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -331,7 +430,10 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -346,7 +448,10 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -361,7 +466,10 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -373,7 +481,10 @@ hv_integration_test(
     srcs = ["ports_settings.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -388,7 +499,10 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -404,8 +518,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
@@ -422,8 +536,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
@@ -440,8 +554,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
@@ -457,7 +571,11 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//:tokens/glyphs.json",
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -472,7 +590,10 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -484,7 +605,10 @@ hv_integration_test(
     srcs = ["schema_drift.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -499,7 +623,10 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -515,7 +642,14 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = ["//:repo_files"],
+    data = [
+        "//:docs/contracts/lanes2/settings.md",
+        "//crates/hv-contracts:package_files",
+        "//crates/hv-control:src/profile/record.rs",
+        "//crates/lanes-protocol:src/contracts/presentation.rs",
+        "//crates/lanes-protocol:src/limits.rs",
+        ":all_files",
+    ],
     size = "medium",
 )
 
@@ -531,8 +665,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
@@ -546,8 +680,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
@@ -564,8 +698,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
@@ -582,8 +716,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
@@ -600,8 +734,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )
@@ -615,8 +749,8 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
-        ":all_files",
         "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )

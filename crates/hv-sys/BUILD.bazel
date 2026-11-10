@@ -10,11 +10,13 @@ package(default_visibility = ["//visibility:public"])
 
 # Files other packages' generated targets name by label.
 exports_files(
-    ["src/clock.rs"],
+    [
+        "Cargo.toml",
+        "src/clock.rs",
+    ],
 )
 
-# The package's tracked files: the run-time inputs of its tests and of
-# //:repo_files. Files git ignores are never inputs.
+# The package's files read by its tests. Files git ignores are never inputs.
 filegroup(
     name = "package_files",
     srcs = glob(

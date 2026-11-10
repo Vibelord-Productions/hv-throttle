@@ -11,13 +11,56 @@ package(default_visibility = ["//visibility:public"])
 # Files other packages' generated targets name by label.
 exports_files(
     [
+        "Cargo.toml",
+        "conformance/rocket.app/agents_workflow/events.jsonl",
+        "conformance/rocket.app/agents_workflow/expect.json",
+        "conformance/rocket.app/approvals_race/events.jsonl",
+        "conformance/rocket.app/approvals_race/expect.json",
+        "conformance/rocket.app/artifacts_usage/events.jsonl",
+        "conformance/rocket.app/artifacts_usage/expect.json",
+        "conformance/rocket.app/context_tree/events.jsonl",
+        "conformance/rocket.app/context_tree/expect.json",
+        "conformance/rocket.app/ownership/events.jsonl",
+        "conformance/rocket.app/ownership/expect.json",
+        "conformance/rocket.app/pty_block/events.jsonl",
+        "conformance/rocket.app/pty_block/expect.json",
+        "conformance/rocket.app/reasoning_forms/events.jsonl",
+        "conformance/rocket.app/reasoning_forms/expect.json",
+        "conformance/rocket.app/result_cards/events.jsonl",
+        "conformance/rocket.app/result_cards/expect.json",
+        "conformance/rocket.app/streaming_resume/events.jsonl",
+        "conformance/rocket.app/streaming_resume/expect.json",
+        "conformance/rocket.app/transcript/events.jsonl",
+        "conformance/rocket.app/transcript/expect.json",
+        "src/contribution.rs",
         "src/money.rs",
+        "src/ports/capability.rs",
+        "src/ports/checkout.rs",
+        "src/ports/context.rs",
+        "src/ports/execution.rs",
+        "src/ports/hooks.rs",
+        "src/ports/identity.rs",
         "src/ports/inference.rs",
+        "src/ports/instructions.rs",
+        "src/ports/messaging.rs",
+        "src/ports/mod.rs",
+        "src/ports/policy.rs",
+        "src/ports/settings.rs",
+        "src/ports/store.rs",
+        "src/ports/work.rs",
+        "src/tools/descriptors.rs",
+        "src/tools/effect.rs",
+        "src/tools/footprint.rs",
+        "src/tools/mod.rs",
+        "src/tools/native.rs",
+        "src/tools/reader.rs",
+        "src/tools/result.rs",
+        "src/tools/schema.rs",
+        "src/tools/secret.rs",
     ],
 )
 
-# The package's tracked files: the run-time inputs of its tests and of
-# //:repo_files. Files git ignores are never inputs.
+# The package's files read by its tests. Files git ignores are never inputs.
 filegroup(
     name = "package_files",
     srcs = glob(
@@ -76,8 +119,8 @@ hv_unit_test(
     crate = "//crates/hv-contracts:hv-contracts",
     features = ["conv-rocket-app"],
     data = [
-        ":package_files",
         "//crates/hv-contracts/tests:all_files",
+        ":package_files",
     ],
 )
 
