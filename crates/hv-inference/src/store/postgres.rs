@@ -24,6 +24,7 @@ use tokio_postgres::Client;
 use super::catalogue::{key_columns, Catalogue, ColumnShape, TableShape};
 use super::fact::{validate_uuids, FactDimensions, FactRow, Value};
 use super::migrations::{self, Dialect, JournalRow, WRITER_SCHEMA};
+use super::request::{AdmissionRow, IntrospectionVerdictRow, RequestRow};
 use super::rollup::{
     day_bounds_us, limit_for, GrainCounts, RequestClassDailyRow, RequestClassRead, ROW_PIN,
 };
@@ -472,6 +473,174 @@ impl PgStore {
         })
     }
 
+    /// Record one request, and its introspection verdict when it asked the
+    /// socket, in one transaction scoped to the record's organization (an
+    /// empty `app.current_org` for a record with none): both land, or
+    /// neither (0005).
+    pub async fn insert_request(
+        &mut self,
+        request: &RequestRow,
+        verdict: Option<&IntrospectionVerdictRow>,
+        admission: Option<&AdmissionRow>,
+    ) -> Result<(), StoreError> {
+        request.validate()?;
+        if let Some(verdict) = verdict {
+            verdict.validate(request)?;
+        }
+        if let Some(admission) = admission {
+            admission.validate(request)?;
+        }
+        let tx = self
+            .scoped_transaction(request.organization_id.as_deref())
+            .await?;
+        insert_row(&tx, "hv_inference.requests", &request.columns()).await?;
+        if let Some(verdict) = verdict {
+            insert_row(
+                &tx,
+                "hv_inference.introspection_verdicts",
+                &verdict.columns(),
+            )
+            .await?;
+        }
+        if let Some(admission) = admission {
+            insert_row(&tx, "hv_inference.admissions", &admission.columns()).await?;
+        }
+        tx.commit().await.map_err(map_err)?;
+        Ok(())
+    }
+
+    /// One request's admission row, when the per-person cap decided it.
+    pub async fn admission(
+        &mut self,
+        organization_id: &str,
+        request_id: &str,
+    ) -> Result<Option<AdmissionRow>, StoreError> {
+        require_uuid("request", request_id)?;
+        let tx = self.scoped_transaction(Some(organization_id)).await?;
+        let row = tx
+            .query_opt(
+                "SELECT request_id::text, organization_id::text, principal_id,
+                        in_flight_before, cap, cap_source, verdict, cause, scope, detail,
+                        retry_after_ms
+                   FROM hv_inference.admissions
+                  WHERE request_id = $1::text::uuid",
+                &[&request_id],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(row.map(|row| AdmissionRow {
+            request_id: row.get(0),
+            organization_id: row.get(1),
+            principal_id: row.get(2),
+            in_flight_before: row.get(3),
+            cap: row.get(4),
+            cap_source: row.get(5),
+            verdict: row.get(6),
+            cause: row.get(7),
+            scope: row.get(8),
+            detail: row.get(9),
+            retry_after_ms: row.get(10),
+        }))
+    }
+
+    /// One request record of `organization_id` (`None`: a record refused
+    /// before any organization was known), read under that organization's
+    /// row-level security.
+    pub async fn request(
+        &mut self,
+        organization_id: Option<&str>,
+        request_id: &str,
+    ) -> Result<Option<RequestRow>, StoreError> {
+        require_uuid("request", request_id)?;
+        let tx = self.scoped_transaction(organization_id).await?;
+        let row = tx
+            .query_opt(
+                "SELECT request_id::text, operation_id::text,
+                        (extract(epoch FROM received_at) * 1000000)::bigint,
+                        ingress, route, refusal, principal_kind, principal_id,
+                        organization_id::text, machine_id, session_method, key_thumbprint,
+                        actor_kind, actor_id, role, lane, attribution, settings_revision,
+                        capacity_cause, capacity_scope
+                   FROM hv_inference.requests
+                  WHERE request_id = $1::text::uuid",
+                &[&request_id],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(row.map(|row| RequestRow {
+            request_id: row.get(0),
+            operation_id: row.get(1),
+            received_at_us: row.get(2),
+            ingress: row.get(3),
+            route: row.get(4),
+            refusal: row.get(5),
+            principal_kind: row.get(6),
+            principal_id: row.get(7),
+            organization_id: row.get(8),
+            machine_id: row.get(9),
+            session_method: row.get(10),
+            key_thumbprint: row.get(11),
+            actor_kind: row.get(12),
+            actor_id: row.get(13),
+            role: row.get(14),
+            lane: row.get(15),
+            attribution: row.get(16),
+            settings_revision: row.get(17),
+            capacity_cause: row.get(18),
+            capacity_scope: row.get(19),
+        }))
+    }
+
+    /// The request ids one operation of `organization_id` was recorded
+    /// under, oldest first: one per attempt.
+    pub async fn request_ids_for_operation(
+        &mut self,
+        organization_id: Option<&str>,
+        operation_id: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        require_uuid("operation", operation_id)?;
+        let tx = self.scoped_transaction(organization_id).await?;
+        let rows = tx
+            .query(
+                "SELECT request_id::text FROM hv_inference.requests
+                  WHERE operation_id = $1::text::uuid
+                  ORDER BY received_at, request_id",
+                &[&operation_id],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(rows.iter().map(|row| row.get(0)).collect())
+    }
+
+    /// One request's introspection verdict, when it asked the socket.
+    pub async fn introspection_verdict(
+        &mut self,
+        organization_id: Option<&str>,
+        request_id: &str,
+    ) -> Result<Option<IntrospectionVerdictRow>, StoreError> {
+        require_uuid("request", request_id)?;
+        let tx = self.scoped_transaction(organization_id).await?;
+        let row = tx
+            .query_opt(
+                "SELECT request_id::text, organization_id::text, verdict, answered_ms
+                   FROM hv_inference.introspection_verdicts
+                  WHERE request_id = $1::text::uuid",
+                &[&request_id],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(row.map(|row| IntrospectionVerdictRow {
+            request_id: row.get(0),
+            organization_id: row.get(1),
+            verdict: row.get(2),
+            answered_ms: row.get(3),
+        }))
+    }
+
     /// The store's introspected catalogue: each `hv_inference` table's columns
     /// (`information_schema.columns`), primary key and unique constraints
     /// (`table_constraints` + `key_column_usage`), indexes that back no
@@ -596,6 +765,18 @@ impl PgStore {
         Ok(catalogue)
     }
 
+    /// A transaction under `organization_id`'s row-level security, or under
+    /// none (an empty `app.current_org`) for a record with no organization.
+    async fn scoped_transaction(
+        &mut self,
+        organization_id: Option<&str>,
+    ) -> Result<tokio_postgres::Transaction<'_>, StoreError> {
+        if let Some(organization_id) = organization_id {
+            require_uuid("organization", organization_id)?;
+        }
+        self.org_transaction(organization_id.unwrap_or("")).await
+    }
+
     async fn org_transaction(
         &mut self,
         organization_id: &str,
@@ -640,6 +821,33 @@ async fn read_journal<C: tokio_postgres::GenericClient>(
             sha256: row.get(2),
         })
         .collect())
+}
+
+/// Insert one row of `columns` into `table`, inside the caller's transaction.
+async fn insert_row(
+    tx: &tokio_postgres::Transaction<'_>,
+    table: &str,
+    columns: &[(&'static str, Value<'_>)],
+) -> Result<(), StoreError> {
+    let names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
+    let placeholders: Vec<String> = columns
+        .iter()
+        .enumerate()
+        .map(|(index, (_, value))| placeholder(index + 1, value))
+        .collect();
+    let sql = format!(
+        "INSERT INTO {table} ({}) VALUES ({})",
+        names.join(", "),
+        placeholders.join(", ")
+    );
+    let owned: Vec<Box<dyn ToSql + Sync + Send + '_>> =
+        columns.iter().map(|(_, value)| boxed(*value)).collect();
+    let params: Vec<&(dyn ToSql + Sync)> = owned
+        .iter()
+        .map(|value| &**value as &(dyn ToSql + Sync))
+        .collect();
+    tx.execute(sql.as_str(), &params).await.map_err(map_err)?;
+    Ok(())
 }
 
 /// The placeholder for parameter `index`, cast so the bound Rust type is
