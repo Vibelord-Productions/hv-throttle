@@ -525,7 +525,14 @@ pub struct JobReceipt {
     /// The exit status; `null` while the job runs.
     #[serde(default, skip_serializing_if = "Field::is_absent")]
     pub exit_code: Field<i64>,
-    /// Every other key, preserved unchanged.
+    /// Every other key, preserved semantically unchanged.
+    ///
+    /// No decision may branch on a key in extra. Promote a key needed by a
+    /// decision to a typed field first. Extra never enters the engine
+    /// journal, rocket.app/1 or a GraphLake fact as an input; it may at most
+    /// be carried as evidence. Unchanged means semantically equal:
+    /// re-encoding sorts nested members and normalizes number text. A
+    /// digest or attestation must use the worker's original bytes.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
