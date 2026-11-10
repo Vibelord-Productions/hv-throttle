@@ -837,7 +837,8 @@ pub struct CandidateVerdict {
     /// no verdict or an inconclusive one.
     pub unverified_reason: Option<ShortText>,
     /// The receiver's disposition of the candidate. `None` reads "awaiting
-    /// acceptance"; a decision timeout leaves it `None`.
+    /// acceptance"; a decision timeout leaves it `None` and the verdict
+    /// unchanged. It never records an inconclusive verdict.
     pub disposition: Option<Disposition>,
     /// The commission this one revises, for a rework.
     pub revision_of: Option<CommissionId>,
@@ -921,8 +922,10 @@ impl CandidateVerdict {
 /// rules of [`WorkPort::record_disposition`] after its scope check, in
 /// their order. `current` is the commission's current candidate (`None`
 /// before the first one), `receiver` the receiver the commission names and
-/// `principal` the caller's [`WorkScope::principal`]. A Work owner may call
-/// it, so its rules cannot drift from the port's.
+/// `principal` the caller's [`WorkScope::principal`]. `decision_expired` is
+/// the owner's observation that the decision request expired; this pure
+/// function reads no clock. A Work owner may call it, so its rules cannot
+/// drift from the port's.
 ///
 /// 1. `not_receiver`: `disposition.receiver()` is not `receiver` exactly
 ///    (kind, id and organization), or `principal` is not `receiver`'s id.
@@ -931,8 +934,15 @@ impl CandidateVerdict {
 /// 3. `candidate_mismatch`: it names another candidate than the current
 ///    one, an older one included; before the first candidate, every
 ///    disposition.
-/// 4. `already_decided`: another disposition already stands.
-/// 5. `not_passed`: an `Accepted` without a `pass` on the current
+/// 4. `decision_expired`: the decision request expired. RKT-LN-12 refuses
+///    stale answers, so expiry is checked before `already_decided` and
+///    acceptance eligibility, after scope, receiver and candidate checks
+///    have bound the answer to this decision. The identical repeat above
+///    only reads a committed answer; it makes no new decision. Under
+///    RCT-FR-68 expiry leaves the disposition `None` when undecided and
+///    never changes the verdict or records an inconclusive one.
+/// 5. `already_decided`: another disposition already stands.
+/// 6. `not_passed`: an `Accepted` without a `pass` on the current
 ///    candidate ([`CandidateVerdict::admits_acceptance`]): a `pass` bound to
 ///    another candidate, as a record that breaks the field rules would
 ///    hold, is not one. A rejection is allowed whatever the verdict.
@@ -941,6 +951,7 @@ pub fn admit_disposition(
     receiver: &PrincipalRef,
     principal: &str,
     disposition: &Disposition,
+    decision_expired: bool,
 ) -> Result<DispositionAdmission, DispositionRefusal> {
     if disposition.receiver() != receiver || principal != receiver.id.as_str() {
         return Err(DispositionRefusal::NotReceiver);
@@ -953,6 +964,9 @@ pub fn admit_disposition(
     }
     if *disposition.candidate() != current.candidate {
         return Err(DispositionRefusal::CandidateMismatch);
+    }
+    if decision_expired {
+        return Err(DispositionRefusal::DecisionExpired);
     }
     if current.disposition.is_some() {
         return Err(DispositionRefusal::AlreadyDecided);
@@ -977,6 +991,10 @@ wire_enum! {
         NotReceiver = "not_receiver",
         /// An `Accepted` disposition without a `pass` on that candidate.
         NotPassed = "not_passed",
+        /// The decision request expired: a new disposition is stale
+        /// (RKT-LN-12). Expiry records no disposition and changes no
+        /// verdict (RCT-FR-68).
+        DecisionExpired = "decision_expired",
         /// Another disposition already stands.
         AlreadyDecided = "already_decided",
     }
@@ -1044,6 +1062,10 @@ pub trait WorkPort {
     ///   the current one; an older candidate, after a newer one was
     ///   proposed, included. Before the first candidate, every disposition
     ///   is refused so.
+    /// * `decision_expired`: the decision request expired, so a new answer
+    ///   is stale (RKT-LN-12), after the scope and candidate checks and
+    ///   before `already_decided`. An identical repeat above reads the
+    ///   original record without making a new decision.
     /// * `already_decided`: a different disposition already stands.
     /// * `not_passed`: applies to `Accepted` only, without a `pass` on
     ///   that candidate. A rejection is allowed whatever the verdict.
@@ -1052,6 +1074,8 @@ pub trait WorkPort {
     /// broken in this order ([`admit_disposition`]) and records
     /// nothing. A timeout records nothing: a receiver who does not decide
     /// leaves the disposition `None`, and nothing decides in their place.
+    /// The verdict stays unchanged, never set to inconclusive by a decision
+    /// timeout (RCT-FR-68).
     /// A rejection that asks for a revision leads to a new commission id
     /// ([`CommissionId`]).
     fn record_disposition(

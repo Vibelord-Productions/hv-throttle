@@ -48,16 +48,20 @@ answers a commission's current candidate, the latest proposed, as a
 verdict or an inconclusive one, the `eval::Disposition` that stands and the
 commission it revises. `WorkPort::record_disposition` records the receiver's
 `eval::Disposition` or refuses it with `WorkError::Disposition` and one of
-four words (`DispositionRefusal`): `not_receiver`, `candidate_mismatch`,
-`already_decided` and `not_passed` (an acceptance without a `pass` on that
-candidate, a `pass` bound to another candidate included; a rejection is
+five words (`DispositionRefusal`): `not_receiver`, `candidate_mismatch`,
+`decision_expired`, `already_decided` and `not_passed` (an acceptance without
+a `pass` on that candidate, a `pass` bound to another candidate included; a rejection is
 allowed whatever the verdict). An identical repeat answers the
-original record, a timeout records nothing, another scope's commission is
-`NotFound` from both methods, and a rework is a new `CommissionId`.
-`admit_disposition` holds the rules in their order, so a Work owner cannot
-drift from them. `tests/ports_work_ext.rs` proves each refusal and the
-repeat on a reference ledger and shows each probe going red on a ledger
-that drops its rule.
+original record, a decision timeout leaves the disposition `None` and the
+verdict unchanged, another scope's commission is `NotFound` from both
+methods, and a rework is a new `CommissionId`.
+`admit_disposition` takes the owner's observation that the decision request
+expired and holds the rules in their order, so a Work owner cannot drift
+from them. A new answer after expiry is `decision_expired`, after the scope
+and candidate checks and before `already_decided` (RKT-LN-12). A decision
+timeout never records an inconclusive verdict (RCT-FR-68).
+`tests/ports_work_ext.rs` proves each refusal and the repeat on a reference
+ledger and shows each probe going red on a ledger that drops its rule.
 
 An elicitation form with a `secret` field
 (`McpElicitationRequest::asks_for_secret`) is never shown: the engine
