@@ -80,6 +80,7 @@
 //! The crate does no I/O and starts no process. Its root denies
 //! `clippy::disallowed_methods`, as every production crate root does.
 #![deny(clippy::disallowed_methods)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
 #![forbid(unsafe_code)]
 
 pub mod account_identity;
