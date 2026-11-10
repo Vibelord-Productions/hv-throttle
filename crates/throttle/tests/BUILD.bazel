@@ -80,6 +80,7 @@ filegroup(
             "**/.DS_Store/**",
             "**/.holders/**",
             "**/.oracle/**",
+            "**/__pycache__/**",
             "**/node_modules/**",
         ],
     ),
@@ -2245,7 +2246,10 @@ hv_integration_test(
     package = "crates/throttle",
     crate_name = "wire_dispatch_characterization",
     crate_root = "wire_dispatch_characterization.rs",
-    srcs = ["wire_dispatch_characterization.rs"],
+    srcs = [
+        "support/isolated_install_identity.rs",
+        "wire_dispatch_characterization.rs",
+    ],
     features = [
         "default",
         "full",
