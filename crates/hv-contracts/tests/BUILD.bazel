@@ -14,6 +14,7 @@ exports_files(
         "contract_values/amendments.json",
         "contract_values/mod.rs",
         "fixtures/lanes.settings.json",
+        "fixtures/ports/inference/catalog.capabilities.json",
         "fixtures/rocket-contract-values.json",
         "fixtures/settings-registry.contract.json",
     ],
