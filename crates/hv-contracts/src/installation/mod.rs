@@ -29,12 +29,15 @@
 //!     outside the replaced generation;
 //!   - no upgrade of unrequested roles (A18);
 //!   - disconnection never creates authority (A02);
-//!   - local desired state is written only by `hyper setup` (D4).
+//!   - local desired state is written only by `hyper setup` (D4);
+//!   - artifact state declarations use the installed path vocabulary (L24 A01);
+//!     gate 3 checks them against the set's state owners.
 //!
-//! Signing format and canonicalization are open (decision D1); the types hold
-//! the fields, not the cryptography. Until D1, an internal release set is
-//! unsigned and says so: every signing field holds [`UNSIGNED`], it carries no
-//! [`Publication`] envelope, and [`ReleaseSet::check_unsigned`] is its check
+//! OD-65 selects Minisign signatures and root-certified release keys. The types
+//! hold certificate payloads and signatures; the runtime verifies cryptography.
+//! An internal release set can remain unsigned. Every signing field then holds
+//! [`UNSIGNED`], and it carries no [`Publication`] envelope.
+//! [`ReleaseSet::check_unsigned`] checks that route
 //! (`docs/operations/release-packaging.md`). The crate does no I/O.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -349,6 +352,20 @@ pub enum ArtifactState {
     Stateless,
 }
 
+crate::model::wire_enum! {
+    /// How rollback treats a store. Unknown wire values are refused.
+    #[derive(Default)]
+    pub enum StoreClass {
+        /// Ask the owner's compatibility contract and fence its writer.
+        #[default]
+        Authoritative = "authoritative",
+        /// Discard the projection. The owner rebuilds it within its bound.
+        Derived = "derived",
+        /// Discard the store. The owner records the loss on next use.
+        Disposable = "disposable",
+    }
+}
+
 /// A store and the migration that moves it to this release. Only the owning
 /// role mutates its store; the installer never writes owner SQL.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,6 +387,17 @@ pub struct StateOwner {
     pub preconditions: String,
     pub recovery_reader: String,
     pub rollback_contract: String,
+    /// Absent declarations keep the authoritative compatibility and fencing rules.
+    #[serde(default)]
+    pub store_class: StoreClass,
+    /// The migration introducing the owner's epoch record. Additive to /1.
+    /// Absence means unknown. A present null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub owner_epoch_schema: Option<u64>,
 }
 
 impl ReleaseSet {
@@ -521,7 +549,8 @@ impl Document for ReleaseSet {
             .iter()
             .map(|s| format!("{}/{}", s.owner, s.store))
             .collect();
-        unique(Self::NAME, "state owner", stores.iter().map(String::as_str))
+        unique(Self::NAME, "state owner", stores.iter().map(String::as_str))?;
+        Ok(())
     }
 }
 
@@ -531,8 +560,8 @@ impl Document for ReleaseSet {
 /// which publisher keys it accepts, the minimum security generation, and where
 /// revocations come from. A release cannot claim to trust itself.
 ///
-/// The key format and certification chain are decision D1; this type holds
-/// the fields the checks need.
+/// OD-65 uses an offline root to certify a rotating release key. V1 permits
+/// one level of certification. Roots sign certificates only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrustPolicy {
@@ -557,7 +586,65 @@ pub struct PublisherKey {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certified_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<KeyCertificate>,
+    /// The last second this key is valid, inclusive. The trust documents'
+    /// one exception to the RFC 3339 time convention: Unix seconds as a
+    /// decimal string of 1 to 12 ASCII digits (`^[0-9]{1,12}$`), so the
+    /// signed certificate bytes are the same from every producer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_after: Option<String>,
+}
+
+/// Whether `value` is a trust-document `not_after`: 1 to 12 ASCII digits.
+pub fn is_unix_seconds_text(value: &str) -> bool {
+    (1..=12).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether `value` may appear in a certificate payload: printable ASCII
+/// only, so every producer (Node's `JSON.stringify`, serde_json) renders the
+/// same bytes.
+pub fn is_certificate_text(value: &str) -> bool {
+    value.bytes().all(|b| (0x20..=0x7e).contains(&b))
+}
+
+/// The schema of a root-signed publisher certificate.
+pub const KEY_CERTIFICATE_SCHEMA: &str = "hypervibe.key-certificate/1";
+/// Maximum UTF-8 bytes in either certificate field.
+pub const KEY_CERTIFICATE_MAX_BYTES: usize = crate::ident::TEXT_MAX_BYTES;
+
+/// A Minisign detached signature over the exact canonical JSON payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyCertificate {
+    #[serde(deserialize_with = "certificate_text")]
+    pub payload: String,
+    #[serde(deserialize_with = "certificate_text")]
+    pub signature: String,
+}
+
+fn certificate_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = crate::ident::ShortText::deserialize(d)?;
+    Ok(text.as_str().to_owned())
+}
+
+impl PublisherKey {
+    /// Compact JSON with lexicographically sorted fields and no trailing newline.
+    /// Strings use serde_json escaping and UTF-8. An absent expiry is omitted.
+    /// `not_after` is a string containing Unix seconds, inclusive of that second.
+    pub fn certificate_payload(&self) -> Option<String> {
+        let parent = self.certified_by.as_deref()?;
+        let mut fields = BTreeMap::from([
+            ("schema", KEY_CERTIFICATE_SCHEMA),
+            ("key_id", self.key_id.as_str()),
+            ("algorithm", self.algorithm.as_str()),
+            ("public_key", self.public_key.as_str()),
+            ("certified_by", parent),
+        ]);
+        if let Some(not_after) = &self.not_after {
+            fields.insert("not_after", not_after.as_str());
+        }
+        Some(serde_json::to_string(&fields).expect("string fields serialize"))
+    }
 }
 
 /// Where the signed revocation list comes from and how old it may be at
@@ -586,16 +673,46 @@ impl Document for TrustPolicy {
             "publisher key",
             self.publishers.iter().map(|k| k.key_id.as_str()),
         )?;
-        let known: BTreeSet<&str> = self.publishers.iter().map(|k| k.key_id.as_str()).collect();
+        let known: BTreeMap<&str, &PublisherKey> = self
+            .publishers
+            .iter()
+            .map(|k| (k.key_id.as_str(), k))
+            .collect();
         for key in &self.publishers {
+            if let Some(not_after) = &key.not_after
+                && !is_unix_seconds_text(not_after)
+            {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "key {:?} not_after must be Unix seconds as 1 to 12 ASCII digits",
+                        key.key_id
+                    ),
+                ));
+            }
             if let Some(parent) = &key.certified_by {
+                let values = [
+                    key.key_id.as_str(),
+                    key.algorithm.as_str(),
+                    key.public_key.as_str(),
+                    parent.as_str(),
+                ];
+                if !values.iter().all(|v| is_certificate_text(v)) {
+                    return Err(invalid(
+                        Self::NAME,
+                        format!(
+                            "certified key {:?} has a certificate value outside printable ASCII",
+                            key.key_id
+                        ),
+                    ));
+                }
                 if parent == &key.key_id {
                     return Err(invalid(
                         Self::NAME,
                         format!("key {:?} certifies itself", key.key_id),
                     ));
                 }
-                if !known.contains(parent.as_str()) {
+                if !known.contains_key(parent.as_str()) {
                     return Err(invalid(
                         Self::NAME,
                         format!(
@@ -604,6 +721,38 @@ impl Document for TrustPolicy {
                         ),
                     ));
                 }
+                if known[parent.as_str()].certified_by.is_some() {
+                    return Err(invalid(
+                        Self::NAME,
+                        "a certifying key must be a root; v1 permits one level of certification",
+                    ));
+                }
+                let certificate = key.certificate.as_ref().ok_or_else(|| {
+                    invalid(
+                        Self::NAME,
+                        format!("certified key {:?} has no certificate", key.key_id),
+                    )
+                })?;
+                if certificate.payload.len() > KEY_CERTIFICATE_MAX_BYTES
+                    || certificate.signature.is_empty()
+                    || certificate.signature.len() > KEY_CERTIFICATE_MAX_BYTES
+                {
+                    return Err(invalid(
+                        Self::NAME,
+                        "certificate fields must be nonempty and within the byte limit",
+                    ));
+                }
+                if Some(&certificate.payload) != key.certificate_payload().as_ref() {
+                    return Err(invalid(
+                        Self::NAME,
+                        format!(
+                            "certificate payload for {:?} must equal the key entry's canonical JSON",
+                            key.key_id
+                        ),
+                    ));
+                }
+            } else if key.certificate.is_some() {
+                return Err(invalid(Self::NAME, "a root key must carry no certificate"));
             }
         }
         if self.revocation.max_age_seconds == 0 {

@@ -164,10 +164,11 @@ fn tier_table_is_closed() {
         K::SelectorPreference,
     ];
     let process = [K::Tool, K::Engine, K::Panel];
+    let script = [K::Tool, K::Hook];
     for kind in ContributionKind::ALL {
         assert_eq!(Tier::Declarative.allows(kind), declarative.contains(&kind));
         assert_eq!(Tier::Process.allows(kind), process.contains(&kind));
-        assert!(!Tier::Script.allows(kind), "{kind:?}");
+        assert_eq!(Tier::Script.allows(kind), script.contains(&kind));
         assert!(!Tier::Wasm.allows(kind), "{kind:?}");
     }
     // Every kind is allowed by some tier.
@@ -227,44 +228,56 @@ fn at_tier(mut contribution: Contribution, tier: Tier) -> Contribution {
 }
 
 #[test]
-fn script_and_wasm_tiers_allow_nothing() {
-    // A45: no kind runs at the deferred tiers until their decision rows
-    // exist, including the four the script tier once carried.
-    for tier in [Tier::Script, Tier::Wasm] {
-        for kind in ContributionKind::ALL {
-            assert!(!tier.allows(kind), "{tier:?} allows {kind:?}");
-        }
-        for contribution in every_contribution() {
-            let kind = contribution.kind();
-            assert_eq!(
-                check_contribution(&at_tier(contribution, tier)),
-                Err(ContributionError::TierForbids { tier, kind }),
-                "{tier:?} {kind:?}"
-            );
+fn script_tier_allows_only_the_adapter_kinds() {
+    // A45 as amended by decision 20: the script tier is the QuickJS
+    // compatibility adapter, which hosts tools and hooks. A command stays a
+    // declarative alias of an existing ActionId (PLG-FR-03). The WASM tier
+    // still allows nothing.
+    use ContributionKind as K;
+    let adapter = [K::Tool, K::Hook];
+    for kind in ContributionKind::ALL {
+        assert_eq!(
+            Tier::Script.allows(kind),
+            adapter.contains(&kind),
+            "{kind:?}"
+        );
+        assert!(!Tier::Wasm.allows(kind), "Wasm allows {kind:?}");
+    }
+    assert!(!Tier::Script.allows(K::Command));
+    for contribution in every_contribution() {
+        let kind = contribution.kind();
+        for tier in [Tier::Script, Tier::Wasm] {
+            let checked = check_contribution(&at_tier(contribution.clone(), tier));
+            if tier == Tier::Script && adapter.contains(&kind) {
+                assert_eq!(checked, Ok(()), "{tier:?} {kind:?}");
+            } else {
+                let refused = ContributionError::TierForbids { tier, kind };
+                assert_eq!(checked, Err(refused), "{tier:?} {kind:?}");
+            }
         }
     }
-    // Every kind keeps a tier, and only the declarative and process tiers
-    // allow anything.
+    // Every kind keeps a declarative or process tier, so no kind depends on
+    // the adapter, and no kind runs at the WASM tier.
     for kind in ContributionKind::ALL {
         let tiers: Vec<Tier> = Tier::ALL
             .into_iter()
             .filter(|tier| tier.allows(kind))
             .collect();
-        assert!(!tiers.is_empty(), "{kind:?} has no tier");
         assert!(
             tiers
                 .iter()
-                .all(|t| matches!(t, Tier::Declarative | Tier::Process)),
+                .any(|t| matches!(t, Tier::Declarative | Tier::Process)),
             "{kind:?}: {tiers:?}"
         );
+        assert!(!tiers.contains(&Tier::Wasm), "{kind:?}: {tiers:?}");
     }
 }
 
 #[test]
 fn selector_preference_is_declarative() {
     // A45: a selector preference is data, a reorder or narrowing inside the
-    // effective policy, so it keeps a tier now that the script tier allows
-    // nothing.
+    // effective policy, so it is declarative and never script: the script
+    // tier hosts only tools and hooks.
     use ContributionKind as K;
     assert!(Tier::Declarative.allows(K::SelectorPreference));
     for tier in [Tier::Script, Tier::Process, Tier::Wasm] {
