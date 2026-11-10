@@ -464,16 +464,49 @@ fn decision_fields_are_checked_against_the_options_on_decode() {
     );
 }
 
+/// Lowercase ASCII words of letters and digits, joined by single
+/// underscores, starting with a letter.
+fn is_snake_case(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_lowercase())
+        && text.split('_').all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
+/// Process rule 13: no count. Other PRs add reasons, so each reason is
+/// checked on its own and the list against itself.
 #[test]
 fn error_reasons_are_sorted_unique_names() {
-    assert_eq!(ERROR_REASONS.len(), 28);
-    for reason in ERROR_REASONS {
-        assert!(Name::new(reason).is_ok(), "{reason}");
-    }
+    assert!(!ERROR_REASONS.is_empty(), "ERROR_REASONS is empty");
     assert!(
         ERROR_REASONS.windows(2).all(|pair| pair[0] < pair[1]),
         "ERROR_REASONS is not sorted and unique"
     );
+    for reason in ERROR_REASONS {
+        assert!(is_snake_case(reason), "{reason} is not snake_case");
+        let name = Name::new(reason).unwrap_or_else(|error| panic!("{reason}: {error}"));
+        // The reason survives the wire: an error response carrying it
+        // encodes and decodes back to itself.
+        let message = Message::Error(ErrorResponse::new(
+            Some(1),
+            RpcError {
+                code: ROCKET_ERROR,
+                message: common::short("refused"),
+                data: Some(ErrorData {
+                    reason: name,
+                    generation: None,
+                    revision: None,
+                    operation_id: None,
+                }),
+            },
+        ));
+        let bytes = encode(&message, BODY_MAX).unwrap_or_else(|error| panic!("{reason}: {error}"));
+        let back = decode(&bytes, BODY_MAX).unwrap_or_else(|error| panic!("{reason}: {error}"));
+        assert_eq!(back, message, "{reason}");
+    }
 }
 
 #[test]
