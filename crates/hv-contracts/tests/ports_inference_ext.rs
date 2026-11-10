@@ -108,6 +108,7 @@ fn full_request() -> InferenceRequest {
         tools: vec![ToolSpec {
             name: "shell".to_owned(),
             description: "Run a shell command.".to_owned(),
+            input_schema: Some(r#"{"type":"object","properties":{}}"#.to_owned()),
         }],
         attribution: Attribution {
             session: Some("rk_01JC3X9V8Q7M5N4P2R1T0W6YZA".to_owned()),
@@ -139,9 +140,10 @@ fn old_messages_still_decode() {
         "request_class": "main",
         "model": model(),
         "messages": [{ "role": "user", "text": "hello" }],
-        "tools": [],
+        "tools": [{ "name": "shell", "description": "Run a shell command." }],
     });
     let request: InferenceRequest = serde_json::from_value(request).unwrap();
+    assert_eq!(request.tools[0].input_schema, None);
     assert_eq!(request.attribution, Attribution::default());
     assert_eq!(request.cache_intent, None);
     assert_eq!(request.substitution, Substitution::None);
@@ -332,6 +334,7 @@ fn no_realization_field_in_the_request() {
             duration_ms: Some(2),
             counters: counters(),
             settled_micros: Some(120),
+            cost_basis: None,
         }],
         settlement: Some(Settlement {
             micros: Some(120),

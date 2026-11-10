@@ -1,8 +1,9 @@
 //! The inference port's wire documents (BEY-7522, wave 1 PR 1): the
 //! one-text shortcut and its refusals, message parts with inline
 //! attachments, request controls with the catalogue revision and the custody
-//! session, the controls receipt, the start errors with typed refusals, and
-//! the catalogue document, each as a round-trip fixture under
+//! session, the controls receipt, the start errors with typed refusals and
+//! the capacity refusal's cause and scope (wave 1 PR 1b), and the catalogue
+//! document, each as a round-trip fixture under
 //! `tests/fixtures/ports/inference/`; the frozen tables of the new wire
 //! enums; and the largest legal document of each new shape against its
 //! bound.
@@ -470,14 +471,96 @@ fn no_capacity_is_its_own_error() {
     assert_eq!(
         error,
         InferenceError::Capacity {
+            cause: CapacityCause::Pool,
+            scope: CapacityScope::Person,
             retry_after_ms: Some(60_000),
             detail: ShortText::new("5h window full until 16:00 UTC").expect("text"),
         }
     );
     assert_eq!(
         error.to_string(),
-        "pool refused: 5h window full until 16:00 UTC"
+        "pool refused (person): 5h window full until 16:00 UTC"
     );
+}
+
+#[test]
+fn a_capacity_refusal_names_its_cause_and_scope() {
+    // The team budget stop is an admission refusal (coordinator ruling,
+    // 9 November 2026): cause `budget`, scope `team`, and no retry time
+    // unless the next UTC boundary is known.
+    let budget: InferenceError = round_trip("error.capacity_budget.json");
+    assert_eq!(
+        budget,
+        InferenceError::Capacity {
+            cause: CapacityCause::Budget,
+            scope: CapacityScope::Team,
+            retry_after_ms: None,
+            detail: ShortText::new("team daily budget reached").expect("text"),
+        }
+    );
+    assert_eq!(
+        budget.to_string(),
+        "budget refused (team): team daily budget reached"
+    );
+    // The per-person cap: cause `concurrency`, scope `person`, with the time
+    // until a permit in flight returns.
+    let cap: InferenceError = round_trip("error.capacity_concurrency.json");
+    assert!(
+        matches!(
+            cap,
+            InferenceError::Capacity {
+                cause: CapacityCause::Concurrency,
+                scope: CapacityScope::Person,
+                retry_after_ms: Some(1_500),
+                ..
+            }
+        ),
+        "{cap:?}"
+    );
+    // Every cause with every scope encodes its members in order and decodes
+    // back to the same bytes.
+    for cause in CapacityCause::ALL {
+        for scope in CapacityScope::ALL {
+            let error = InferenceError::Capacity {
+                cause: *cause,
+                scope: *scope,
+                retry_after_ms: Some(1),
+                detail: ShortText::new("x").expect("text"),
+            };
+            let json = serde_json::to_string(&error).expect("encode");
+            assert_eq!(
+                json,
+                format!(
+                    r#"{{"capacity":{{"cause":"{cause}","scope":"{scope}","retry_after_ms":1,"detail":"x"}}}}"#
+                )
+            );
+            let back: InferenceError = serde_json::from_str(&json).expect("decode");
+            assert_eq!(back, error);
+            assert_eq!(serde_json::to_string(&back).expect("encode"), json);
+        }
+    }
+}
+
+#[test]
+fn a_capacity_refusal_without_a_known_cause_and_scope_is_refused() {
+    let error = refused::<InferenceError>("error.capacity_unknown_cause.json");
+    assert!(
+        error.contains("unknown variant `credit`, expected one of `pool`, `concurrency`, `budget`"),
+        "{error}"
+    );
+    let error = refused::<InferenceError>("error.capacity_unknown_scope.json");
+    assert!(
+        error.contains("unknown variant `organization`, expected one of `team`, `person`"),
+        "{error}"
+    );
+    // Both members are required: an absent scope is refused, never read as
+    // a default, and the shape before the members no longer decodes.
+    let error = refused::<InferenceError>("error.capacity_missing_scope.json");
+    assert!(error.contains("missing field `scope`"), "{error}");
+    let error = refused::<InferenceError>("error.capacity_without_cause.json");
+    assert!(error.contains("missing field `cause`"), "{error}");
+    let error = refused::<InferenceError>("error.capacity_unknown_member.json");
+    assert!(error.contains("unknown field `pool`"), "{error}");
 }
 
 #[test]
@@ -868,6 +951,8 @@ fn every_new_wire_enum_has_its_frozen_table() {
             "catalogue_unknown",
         ]
     );
+    // Five rows: a spent budget is a capacity cause below, never a sixth
+    // row (coordinator ruling, 9 November 2026).
     agrees::<InferenceRefusal>();
     assert_eq!(
         wires::<InferenceRefusal>(),
@@ -879,6 +964,10 @@ fn every_new_wire_enum_has_its_frozen_table() {
             "family_options_invalid",
         ]
     );
+    agrees::<CapacityCause>();
+    assert_eq!(wires::<CapacityCause>(), ["pool", "concurrency", "budget"]);
+    agrees::<CapacityScope>();
+    assert_eq!(wires::<CapacityScope>(), ["team", "person"]);
     agrees::<OptionKind>();
     assert_eq!(wires::<OptionKind>(), ["bool", "integer", "milli", "name"]);
     agrees::<CatalogSourceKind>();
@@ -1359,12 +1448,15 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         part_index: Some(u32::MAX),
     };
     decodes_back(&refused);
+    // The longest cause and scope words.
     let capacity = InferenceError::Capacity {
+        cause: CapacityCause::Concurrency,
+        scope: CapacityScope::Person,
         retry_after_ms: Some(u64::MAX),
         detail: text::<TEXT_MAX_BYTES>(),
     };
     decodes_back(&capacity);
-    assert_eq!(size(&capacity), 8_256);
+    assert_eq!(size(&capacity), 8_295);
 
     // A catalogue entry, and the catalogue document full of them.
     let entry = largest_catalog_model();
@@ -1378,4 +1470,88 @@ fn every_new_document_fits_its_bound_at_its_worst() {
     };
     decodes_back(&document);
     assert_eq!(size(&document), 13_290_544);
+}
+
+#[test]
+fn the_event_line_bound_is_the_one_bus_codec_line_cap() {
+    // One MiB, newline included; the request frame is the larger bound.
+    assert_eq!(INFERENCE_EVENT_LINE_MAX_BYTES, 1_048_576);
+    const { assert!(INFERENCE_EVENT_LINE_MAX_BYTES < INFERENCE_REQUEST_MAX_BYTES) };
+}
+
+#[test]
+fn an_attempt_reports_its_cost_basis_and_unknown_is_never_zero() {
+    agrees::<CostBasisKind>();
+    assert_eq!(
+        wires::<CostBasisKind>(),
+        ["subscription", "paid", "unknown"]
+    );
+    agrees::<QuotaWindow>();
+    assert_eq!(wires::<QuotaWindow>(), ["five_hour", "seven_day"]);
+    let basis = AttemptCostBasis {
+        basis: CostBasisKind::Subscription,
+        allocated_fee: None,
+        quota_movement: QuotaMovements::new(vec![
+            QuotaMovement::new(QuotaWindow::FiveHour, 120_000, 121_500).unwrap(),
+        ])
+        .unwrap(),
+    };
+    let json = serde_json::to_value(&basis).unwrap();
+    // Not computed reads as unknown: null, never 0.
+    assert_eq!(json["allocated_fee"], serde_json::Value::Null);
+    assert_eq!(json["quota_movement"][0]["window"], "five_hour");
+    assert_eq!(json["quota_movement"][0]["after_ppm"], 121_500);
+    assert_eq!(
+        serde_json::from_value::<AttemptCostBasis>(json).unwrap(),
+        basis
+    );
+    // An unset allocation is present as null, never left out.
+    let missing = r#"{"basis":"subscription","quota_movement":[]}"#;
+    let error = serde_json::from_str::<AttemptCostBasis>(missing).expect_err("missing");
+    assert!(
+        error.to_string().contains("missing field `allocated_fee`"),
+        "{error}"
+    );
+    // More windows than the bound are refused while decoding.
+    let window = r#"{"window":"five_hour","before_ppm":0,"after_ppm":1}"#;
+    let five = format!(
+        r#"{{"basis":"subscription","allocated_fee":null,"quota_movement":[{}]}}"#,
+        [window; QUOTA_WINDOWS_MAX + 1].join(",")
+    );
+    assert!(serde_json::from_str::<AttemptCostBasis>(&five).is_err());
+    // A reading is at most the whole window, on construction and on decode;
+    // the whole window itself is a reading.
+    assert_eq!(QUOTA_PPM_MAX, 1_000_000);
+    assert!(QuotaMovement::new(QuotaWindow::SevenDay, 0, QUOTA_PPM_MAX).is_ok());
+    assert_eq!(
+        QuotaMovement::new(QuotaWindow::SevenDay, QUOTA_PPM_MAX + 1, 0),
+        Err(BoundError::OutOfRange {
+            min: 0,
+            max: 1_000_000,
+            value: 1_000_001
+        })
+    );
+    let accepted: AttemptCostBasis = round_trip("cost_basis.subscription.json");
+    assert_eq!(accepted.quota_movement.len(), 2);
+    let over = refused::<AttemptCostBasis>("cost_basis.ppm_over_window.json");
+    assert!(over.contains("1000001 is outside 0..=1000000"), "{over}");
+    // At most one movement per window, on construction and on decode.
+    let five = QuotaMovement::new(QuotaWindow::FiveHour, 100_000, 110_000).unwrap();
+    let seven = QuotaMovement::new(QuotaWindow::SevenDay, 10_000, 10_500).unwrap();
+    assert!(QuotaMovements::new(vec![five, seven]).is_ok());
+    assert_eq!(
+        QuotaMovements::new(vec![five, seven, five]),
+        Err(QuotaMovementsError::RepeatedWindow(QuotaWindow::FiveHour))
+    );
+    let repeated = refused::<AttemptCostBasis>("cost_basis.repeated_window.json");
+    assert!(
+        repeated.contains("window five_hour is reported twice"),
+        "{repeated}"
+    );
+    // An attempt without a basis decodes, and reads as unknown.
+    let attempt: AttemptFact = serde_json::from_str(
+        r#"{"attempt":1,"served_model":null,"capacity_class":null,"terminal_reason":null,"started_unix_ms":null,"duration_ms":null,"settled_micros":null}"#,
+    )
+    .unwrap();
+    assert_eq!(attempt.cost_basis, None);
 }
