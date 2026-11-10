@@ -21389,6 +21389,53 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         capability_epoch,
         identity.clone(),
     ));
+    // Team wave PR 6: a team principal's call passes its team's daily budget
+    // here, before any upstream byte; a local person has no team. No gate
+    // mounted for a team principal refuses, fail closed.
+    let mut team_hold = None;
+    if let Some(organization) = principal.organization.as_deref() {
+        let Some(native::team_budget::TeamBudgetMount(gate)) =
+            connection.services.team_budget.clone()
+        else {
+            return native::team_budget::refusal_response(
+                &hv_inference::team_budget::BudgetRefusal::unavailable(
+                    organization,
+                    now,
+                    native::team_budget::GATE_UNMOUNTED_DETAIL,
+                ),
+            );
+        };
+        let reserve =
+            native_team_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+        let lists_model: native::team_budget::ModelListing = {
+            let cached = cached.clone();
+            Arc::new(move |model: &str| native::team_budget::catalog_lists(&cached, model))
+        };
+        let admitted = gate
+            .admit_request(
+                organization,
+                reserve,
+                lists_model,
+                hv_inference::team_budget::AdmissionContext {
+                    request_id: identity.request_id.clone(),
+                    operation_id: identity.operation_id.clone(),
+                    principal_id: principal.principal_id.clone(),
+                    catalog_revision: Some(request.catalog_revision.0.to_string()),
+                },
+            )
+            .await;
+        match admitted {
+            Ok(hold) => {
+                team_hold = Some(native::team_budget::TeamHold::new(
+                    gate,
+                    hold,
+                    context.clone(),
+                    native::team_budget::SettledCall::of(&request),
+                ));
+            }
+            Err(refusal) => return native::team_budget::refusal_response(&refusal),
+        }
+    }
     let mut builder = axum::http::Request::builder()
         .method("POST")
         .uri("/v1/messages")
@@ -21445,12 +21492,19 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // one `interrupted` row (the guard); the serve loop's own guards release
     // its admission and concurrency slots as its future drops.
     let head = native::HeadGuard::arm(s.state.clone(), &request, context.clone(), now);
+    if let Some(hold) = team_hold.as_mut() {
+        hold.dispatching();
+    }
     let response = match run_pipeline(s.clone(), inner, AnthropicDialect::CLAUDE).await {
         Ok(response) => response,
         Err(error) => error.into_response(),
     };
     head.disarm();
     let status = response.status();
+    // The serve loop's own typed capacity refusal (or the provider's 429),
+    // carried as the port's `Capacity` start error with its Retry-After:
+    // Capacity is 503 on the native route, never 429; the classic edge keeps
+    // its 429.
     if !status.is_success() {
         // Answered without a stream: nothing was generated. The call's
         // terminal row carries its identity, and its operation is released.
@@ -21461,11 +21515,10 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             now,
             now_ms(),
         ));
+        if let Some(hold) = team_hold {
+            hold.settle(true).await;
+        }
         claim.release();
-        // The serve loop's own typed capacity refusal (or the provider's
-        // 429), carried as the port's `Capacity` start error with its
-        // Retry-After: Capacity is 503 on the native route, never 429; the
-        // classic edge keeps its 429.
         if status == StatusCode::TOO_MANY_REQUESTS {
             return native::capacity_response(
                 response.headers(),
@@ -21474,14 +21527,35 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         }
         return native::failed_response(status, &request, &context);
     }
-    native::stream_response(
+    let streamed = native::stream_response(
         response,
         request,
         context,
         custody,
         principal.principal,
         claim,
-    )
+    );
+    match team_hold {
+        Some(hold) => native::team_budget::settle_when_body_ends(streamed, hold),
+        None => streamed,
+    }
+}
+
+/// The team budget's reservation for a native-route call (team wave PR 6):
+/// the overflow lane's own conservative hold for the rendered body, in
+/// micro-dollars, so the team's cap holds whatever lane serves the call. An
+/// unpriced model, or a cache TTL the overflow lane refuses, holds 0: the
+/// overflow lane never serves it, so it cannot spend the budget.
+fn native_team_reservation_micros(s: &AppState, model: &str, body: &[u8]) -> u64 {
+    let fast = serde_json::from_slice::<serde_json::Value>(body)
+        .map(|value| body_speed_is_fast(&value))
+        .unwrap_or(false);
+    let Some(cache_ttl) = overflow_cache_ttl(model, fast, body) else {
+        return 0;
+    };
+    overflow_reservation_usd_for_body(model, fast, cache_ttl, body, &s.config.api_overflow)
+        .and_then(|usd| hv_contracts::money::usd_to_micros(usd).ok())
+        .map_or(0, |micros| micros.0)
 }
 
 /// A refused native-route request's durable row (BEY-7522 wave 1 PR 3):

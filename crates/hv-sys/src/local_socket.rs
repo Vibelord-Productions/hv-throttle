@@ -23,8 +23,10 @@
 //! between them, and a second binder is refused with
 //! [`std::io::ErrorKind::AddrInUse`] for as long as the first one's listener
 //! lives. The lock file is left in place when the lock is released (removing
-//! it would reopen the race); the kernel drops the lock with the descriptor,
-//! a crashed holder's included. Under the lock it binds the socket under a
+//! it would reopen the race). Dropping the owner explicitly unlocks before
+//! closing, so a descriptor inherited between fork and exec cannot extend
+//! the owner's lock. The kernel also releases a crashed holder's lock once
+//! every duplicate descriptor closes. Under the lock it binds the socket under a
 //! temporary name in that directory, sets it to `0600`, and renames it over
 //! the final path, so the final path never names a socket with a wider mode
 //! and a client never sees a half-made one. A stale socket at the path (one
@@ -89,10 +91,20 @@ impl LocalListener {
 }
 
 /// The exclusive `flock(2)` on a socket path's sibling lock file. Dropping
-/// it closes the descriptor, which releases the lock.
+/// it explicitly unlocks before closing the descriptor, so an inherited
+/// duplicate cannot extend the owner's lock lifetime.
 #[derive(Debug)]
 pub struct PathLock {
     _file: std::fs::File,
+}
+
+impl Drop for PathLock {
+    fn drop(&mut self) {
+        // SAFETY: the file still owns this live descriptor. flock touches no
+        // memory; LOCK_UN releases the shared open file description's lock,
+        // including any duplicate inherited by a concurrent fork.
+        let _ = unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_UN) };
+    }
 }
 
 /// Bind a listening stream socket at `path` (see the module documentation
@@ -411,8 +423,10 @@ mod tests {
     #[test]
     fn two_concurrent_binds_make_one_listener_and_one_addr_in_use() {
         let dir = scratch("race");
-        let path = dir.join("s.sock");
-        for _ in 0..16 {
+        for iteration in 0..16 {
+            // A fork in a sibling test can temporarily inherit descriptors
+            // before exec; no iteration shares a socket path with the last.
+            let path = dir.join(format!("s-{iteration}.sock"));
             let start = std::sync::Arc::new(std::sync::Barrier::new(2));
             let binders: Vec<_> = (0..2)
                 .map(|_| {
@@ -442,10 +456,30 @@ mod tests {
         }
         // While a listener lives, its lock refuses a later binder even
         // before the stale check would; once dropped, the path binds again.
+        let path = dir.join("held.sock");
         let held = bind(&path).unwrap();
         assert_eq!(bind(&path).unwrap_err().kind(), io::ErrorKind::AddrInUse);
         drop(held);
         drop(bind(&path).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_duplicate_descriptor_cannot_extend_the_dropped_owners_lock() {
+        let dir = scratch("duplicate-lock");
+        let path = dir.join("s.sock");
+        let owner = bind(&path).unwrap();
+        // dup and fork share the same open file description and flock. Keep
+        // that description alive without scheduling a child or waiting on exec.
+        let inherited = owner.lock._file.try_clone().unwrap();
+        assert_eq!(bind(&path).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        drop(owner);
+        let next = bind(&path).expect("a duplicate cannot retain the dropped owner's lock");
+        assert!(UnixStream::connect(&path).is_ok());
+        // Closing the old duplicate must not release the new owner's lock.
+        drop(inherited);
+        assert_eq!(bind(&path).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        drop(next);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
