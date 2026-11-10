@@ -101,6 +101,12 @@
         "reason": "src/main.rs is not UTF-8 text",
         "code": "not_text"
       }
+    },
+    {
+      "failed": {
+        "reason": "the file operation failed: I/O error",
+        "code": "io_failed"
+      }
     }
   ]
 }
