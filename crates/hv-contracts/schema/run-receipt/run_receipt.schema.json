@@ -363,22 +363,12 @@
                             "error_cause": {
                               "oneOf": [
                                 {
-                                  "enum": [
-                                    "image_unavailable",
-                                    "source_restore_failed",
-                                    "container_create_failed",
-                                    "gpu_unavailable",
-                                    "prepare_timeout",
-                                    "exec_timeout",
-                                    "test_failure",
-                                    "oom",
-                                    "credential_helper_failed",
-                                    "build_failure",
-                                    "infra_download",
-                                    "placement_unacknowledged",
-                                    "worker_internal"
-                                  ],
-                                  "type": "string"
+                                  "description": "receipt-error-cause-v1. Known words: dead_start, gpu_unavailable, image_unavailable, source_restore_failed, container_create_failed, timeout, prepare_timeout, exec_timeout, exit, oom, test_failure, build_failure, infra_download, credential_helper_failed, lost, infra, placement_unacknowledged, worker_internal. A reader keeps any other word and falls back to error_class.",
+                                  "maxLength": 64,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "x-lanes-alphabet": "token",
+                                  "x-lanes-max-bytes": 64
                                 },
                                 {
                                   "type": "null"
@@ -514,12 +504,24 @@
                             "state": {
                               "enum": [
                                 "pending",
+                                "reconciling",
+                                "queued",
+                                "staging",
+                                "ready",
+                                "dispatching",
+                                "starting",
+                                "preparing",
+                                "running",
+                                "cancelling",
+                                "draining",
                                 "passed",
                                 "failed",
-                                "timeout",
                                 "cancelled",
+                                "timeout",
                                 "lost",
-                                "rejected"
+                                "rejected",
+                                "inspected",
+                                "integrity-error"
                               ],
                               "type": "string"
                             }
@@ -1209,22 +1211,12 @@
                       "error_cause": {
                         "oneOf": [
                           {
-                            "enum": [
-                              "image_unavailable",
-                              "source_restore_failed",
-                              "container_create_failed",
-                              "gpu_unavailable",
-                              "prepare_timeout",
-                              "exec_timeout",
-                              "test_failure",
-                              "oom",
-                              "credential_helper_failed",
-                              "build_failure",
-                              "infra_download",
-                              "placement_unacknowledged",
-                              "worker_internal"
-                            ],
-                            "type": "string"
+                            "description": "receipt-error-cause-v1. Known words: dead_start, gpu_unavailable, image_unavailable, source_restore_failed, container_create_failed, timeout, prepare_timeout, exec_timeout, exit, oom, test_failure, build_failure, infra_download, credential_helper_failed, lost, infra, placement_unacknowledged, worker_internal. A reader keeps any other word and falls back to error_class.",
+                            "maxLength": 64,
+                            "minLength": 1,
+                            "type": "string",
+                            "x-lanes-alphabet": "token",
+                            "x-lanes-max-bytes": 64
                           },
                           {
                             "type": "null"
@@ -1360,12 +1352,24 @@
                       "state": {
                         "enum": [
                           "pending",
+                          "reconciling",
+                          "queued",
+                          "staging",
+                          "ready",
+                          "dispatching",
+                          "starting",
+                          "preparing",
+                          "running",
+                          "cancelling",
+                          "draining",
                           "passed",
                           "failed",
-                          "timeout",
                           "cancelled",
+                          "timeout",
                           "lost",
-                          "rejected"
+                          "rejected",
+                          "inspected",
+                          "integrity-error"
                         ],
                         "type": "string"
                       }

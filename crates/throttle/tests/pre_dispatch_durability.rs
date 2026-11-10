@@ -87,7 +87,7 @@ use throttle::lane_bus::delivery::{
 };
 use throttle::lane_bus::inbox::EngineInbox;
 use throttle::lane_bus::lookup::{
-    OperationId, OperationOutcome, OperationRequest, OperationScope, PayloadDigest,
+    OperationId, OperationIdExt, OperationOutcome, OperationRequest, OperationScope, PayloadDigest,
 };
 use throttle::lane_bus::{
     LaneBusCaller, LaneMessageStore, LaneTrace, MessageId, MessageMeta, MessageState, QueueRequest,
