@@ -7,11 +7,11 @@ mod local;
 mod remote;
 
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 fn child(path: &str, root: &Path, mode: &str) -> Child {
-    let mut command = Command::new(std::env::current_exe().unwrap());
+    let mut command = throttle_base::ordinary_child_command(std::env::current_exe().unwrap());
     command
         .args([
             "--exact",
