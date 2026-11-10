@@ -793,9 +793,10 @@ pub enum WorkError {
     /// ([`WorkPort::record_disposition`]). Nothing was recorded.
     #[error("disposition refused: {0}")]
     Disposition(DispositionRefusal),
-    /// Work refused a run attempt's record for the commission's state, for
-    /// the typed reason ([`WorkPort::record_inference`],
-    /// [`WorkPort::begin_run_attempt`]). Nothing was recorded.
+    /// Work refused admission or a run attempt's record for the commission's
+    /// state, for the typed reason ([`WorkPort::admit`],
+    /// [`WorkPort::record_inference`], [`WorkPort::begin_run_attempt`]).
+    /// No commission or run attempt was admitted by this request.
     #[error("commission refused: {0}")]
     Commission(CommissionRefusal),
 }
