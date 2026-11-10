@@ -2295,8 +2295,8 @@ fn a_tool_call_is_final_and_a_delta_is_provisional() {
     else {
         panic!("a tool call");
     };
-    assert_eq!(call_id, "toolu_01");
-    assert_eq!(arguments, r#"{"command":"cargo test"}"#);
+    assert_eq!(call_id.as_str(), "toolu_01");
+    assert_eq!(arguments.as_str(), r#"{"command":"cargo test"}"#);
     // The delta carries no final arguments, and the final event no delta.
     let json = mutate(
         &fixture("event.tool_call_delta.json"),
