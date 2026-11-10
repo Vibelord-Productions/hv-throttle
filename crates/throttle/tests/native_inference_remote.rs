@@ -80,6 +80,8 @@ const HOLD_BEFORE_HEAD: &str = "hold the call before the head";
 #[derive(Clone, Default)]
 struct Upstream {
     bodies: Arc<Mutex<Vec<Vec<u8>>>>,
+    admission: Option<Arc<Double>>,
+    rows_at_dispatch: Arc<Mutex<Vec<Vec<RequestRow>>>>,
 }
 
 impl Upstream {
@@ -88,6 +90,11 @@ impl Upstream {
     }
 
     async fn handle(&self, request: Request) -> Response {
+        if let Some(admission) = &self.admission {
+            self.rows_at_dispatch.lock().unwrap().push(
+                admission.records().into_iter().map(|(row, _)| row).collect(),
+            );
+        }
         let body = axum::body::to_bytes(request.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -359,7 +366,11 @@ async fn start_daemon(forwarder: Forwarder) -> Daemon {
         scratch.path().join("data"),
     );
     let tokens = ManagedLocalClientTokens::establish_for(&PRODUCTION_IDENTITY, &paths).unwrap();
-    let upstream = Upstream::default();
+    let double = Arc::new(Double::default());
+    let upstream = Upstream {
+        admission: Some(double.clone()),
+        ..Upstream::default()
+    };
     let url = start_upstream(upstream.clone()).await;
     let runtime = Arc::new(throttle::proxy::Runtime::new());
     let (app, _) = throttle::proxy::create_proxy_app_with_telemetry_and_tokens(
@@ -378,7 +389,6 @@ async fn start_daemon(forwarder: Forwarder) -> Daemon {
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let shutdown = CancellationToken::new();
-    let double = Arc::new(Double::default());
     // Only an admitted forwarder can read the catalogue revision first.
     let admitted = forwarder.0.is_ok();
     tokio::spawn(throttle::native_inference::remote::serve(
@@ -884,4 +894,28 @@ async fn a_forwarder_that_is_not_admitted_is_refused_before_any_byte() {
     );
     assert!(daemon.double.records().is_empty());
     assert_eq!(daemon.double.calls.load(Ordering::SeqCst), 0);
+}
+
+// CP17: calling the writer is a necessary condition for committing its row.
+// This first detector observes that condition at provider arrival. A passing
+// result still requires a committed-store witness and crash recovery proof.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_request_row_commits_before_dispatch_on_the_remote_listener_path() {
+    let daemon = start_daemon(caddy()).await;
+    let reply = exchange(
+        &daemon.socket,
+        &infer_request(&credentials(LIVE), &request(daemon.revision, "list files")),
+    )
+    .await;
+    assert_eq!(reply.status, 200);
+    let request_id = completed_request_id(&reply);
+    assert_eq!(daemon.upstream.len(), 1, "the real pipeline dispatched");
+    let observations = daemon.upstream.rows_at_dispatch.lock().unwrap();
+    assert_eq!(observations.len(), 1);
+    let row = observations[0]
+        .iter()
+        .find(|row| row.request_id == request_id)
+        .expect("CP17: the remote request writer must run before the provider receives the call");
+    assert_eq!(row.operation_id.as_deref(), Some(OPERATION));
+    assert_eq!(row.ingress, "remote");
 }

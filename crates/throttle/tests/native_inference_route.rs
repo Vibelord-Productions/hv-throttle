@@ -175,6 +175,8 @@ struct Captured {
 struct Upstream {
     captured: Arc<Mutex<Vec<Captured>>>,
     served: Arc<AtomicUsize>,
+    durable_state: Option<PathBuf>,
+    rows_at_dispatch: Arc<Mutex<Vec<Vec<throttle::state::RequestLog>>>>,
 }
 
 impl Upstream {
@@ -187,6 +189,12 @@ impl Upstream {
     }
 
     async fn handle(&self, request: Request) -> Response {
+        if let Some(path) = &self.durable_state {
+            self.rows_at_dispatch
+                .lock()
+                .unwrap()
+                .push(committed_request_rows(path));
+        }
         let beta = request
             .headers()
             .get("anthropic-beta")
@@ -445,6 +453,14 @@ async fn start_daemon_full(
     tweak: impl FnOnce(&mut Config),
     operations: Arc<NativeOperations>,
 ) -> Daemon {
+    start_daemon_with_store(tweak, operations, false).await
+}
+
+async fn start_daemon_with_store(
+    tweak: impl FnOnce(&mut Config),
+    operations: Arc<NativeOperations>,
+    durable: bool,
+) -> Daemon {
     let scratch = tempfile::tempdir().unwrap();
     let paths = RuntimePaths::from_roots(
         &PRODUCTION_IDENTITY,
@@ -452,9 +468,17 @@ async fn start_daemon_full(
         scratch.path().join("data"),
     );
     let tokens = ManagedLocalClientTokens::establish_for(&PRODUCTION_IDENTITY, &paths).unwrap();
-    let upstream = Upstream::default();
+    let state_path = scratch.path().join("state.json");
+    let state = if durable {
+        StateStore::load(&state_path)
+    } else {
+        StateStore::new_empty()
+    };
+    let upstream = Upstream {
+        durable_state: durable.then_some(state_path),
+        ..Upstream::default()
+    };
     let url = start_upstream(upstream.clone()).await;
-    let state = StateStore::new_empty();
     let sink = Arc::new(RecordingSink::default());
     let shared: throttle::usage_fact::SharedUsageFactSink = sink.clone();
     let runtime = Arc::new(throttle::proxy::Runtime::new());
@@ -3158,4 +3182,51 @@ async fn with_the_memory_entry_gone_the_durable_record_refuses_the_repeat_with_n
     // The read made no external effect and no model call.
     assert_eq!(daemon.upstream.len(), calls, "zero upstream calls");
     assert_eq!(daemon.sink.count(), facts, "zero usage facts");
+}
+
+// CP17: the provider reads the committed database through an independent,
+// read-only connection at arrival, before it sends any response. A later
+// terminal write or background flush cannot repair this observation.
+fn committed_request_rows(path: &Path) -> Vec<throttle::state::RequestLog> {
+    use rusqlite::OptionalExtension as _;
+    let connection = rusqlite::Connection::open_with_flags(
+        path.with_extension("sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let encoded: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT value FROM kv WHERE key = 'recent_requests'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap();
+    encoded.map_or_else(Vec::new, |bytes| serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_request_row_commits_before_dispatch_on_the_local_socket_path() {
+    let daemon =
+        start_daemon_with_store(|_| {}, Arc::new(NativeOperations::default()), true).await;
+    let call = attributed(&daemon, "list files");
+    let frame = encode(&call);
+    let reply = infer(&daemon.socket, &frame).await;
+    assert_eq!(reply.status, 200);
+    let request_id = completed(&decode_events(&reply)).request_id.unwrap();
+    assert_eq!(daemon.upstream.len(), 1, "the real pipeline dispatched");
+    let observations = daemon.upstream.rows_at_dispatch.lock().unwrap();
+    assert_eq!(observations.len(), 1);
+    let row = observations[0]
+        .iter()
+        .find(|row| {
+            row.lineage
+                .as_ref()
+                .is_some_and(|lineage| lineage.request_id == request_id.as_str())
+        })
+        .expect("CP17: the local request row must be committed before the provider receives the call");
+    assert_eq!(
+        identity_problems(row, &call, &frame, true),
+        Vec::<String>::new()
+    );
 }
