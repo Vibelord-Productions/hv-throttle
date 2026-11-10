@@ -58,9 +58,10 @@ pub const UNRESOLVED: &str = "UNRESOLVED";
 /// records that no signature exists and is never one: a signature-verifying
 /// installer refuses it, and an unsigned set is trusted only through a
 /// manifest digest pinned out of band (`docs/operations/release-packaging.md`).
-pub const UNSIGNED: &str = "none";
+pub const UNSIGNED: &str = NONE;
 
-/// States an absence and is never a placeholder.
+/// States an absence and is never a placeholder. [`UNSIGNED`] is the same
+/// word, so every stated absence has one spelling.
 pub const NONE: &str = "none";
 
 /// The prefix of an artifact digest: `sha256:` and 64 lowercase hex digits.
