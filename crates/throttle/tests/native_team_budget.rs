@@ -158,7 +158,7 @@ struct Admit {
 impl NativeAdmission for Admit {
     fn admit(&self, _peer: std::os::fd::RawFd) -> Result<NativePrincipal, String> {
         Ok(if self.team {
-            NativePrincipal::team_person(format!("person:oidc-ana@{ORG}"), 1000, ORG.to_owned())
+            NativePrincipal::team_person("oidc-ana".to_owned(), 1000, ORG.to_owned())
         } else {
             NativePrincipal::local_person(1000)
         })

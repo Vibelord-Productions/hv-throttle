@@ -375,6 +375,9 @@ pub fn serves_native_route(provider: &Provider) -> bool {
 pub struct NativePrincipal {
     /// The principal: `local:<uid>` for the Just-me person.
     pub principal: String,
+    /// The authenticated principal id, without the custody key's kind or
+    /// organization: the live introspection answer's `PrincipalRef.id`.
+    pub principal_id: String,
     /// The peer's user id.
     pub uid: u32,
     /// The team the principal speaks for, as a canonical organization uuid:
@@ -390,17 +393,19 @@ impl NativePrincipal {
     pub fn local_person(uid: u32) -> Self {
         Self {
             principal: format!("local:{uid}"),
+            principal_id: format!("local:{uid}"),
             uid,
             organization: None,
         }
     }
 
-    /// A team member admitted on a team server: `principal` speaks for
+    /// A team member admitted on a team server: `principal_id` speaks for
     /// `organization`, whose daily budget the call passes before any
     /// upstream byte.
-    pub fn team_person(principal: String, uid: u32, organization: String) -> Self {
+    pub fn team_person(principal_id: String, uid: u32, organization: String) -> Self {
         Self {
-            principal,
+            principal: format!("person:{principal_id}@{organization}"),
+            principal_id,
             uid,
             organization: Some(organization),
         }
@@ -417,7 +422,9 @@ impl NativePrincipal {
     ) -> Self {
         Self {
             principal: principal.to_string(),
+            principal_id: principal.id.as_str().to_owned(),
             uid: forwarder_uid,
+            organization: Some(principal.org.as_str().to_owned()),
         }
     }
 

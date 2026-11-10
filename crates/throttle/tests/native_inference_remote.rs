@@ -35,6 +35,7 @@ use hv_contracts::ports::inference::{
 };
 use hv_inference::admission::identity::LeaseActorIdentity;
 use hv_inference::store::request::{AdmissionRow, IntrospectionVerdictRow, RequestRow};
+use hv_inference::team_budget::{BudgetRefusal, BudgetRow, Cost, Hold};
 use throttle::config::{AccountConfig, Config, ServerConfig};
 use throttle::credential::Credential;
 use throttle::model_catalog::{Modality, ModelCapabilities, ModelDeclaration, ModelLimits};
@@ -43,6 +44,9 @@ use throttle::native_inference::remote::{
     RemoteStamp,
 };
 use throttle::native_inference::socket::NativeAdmission;
+use throttle::native_inference::team_budget::{
+    GateFuture, ModelListing, SettledCall, TeamBudgetGate, TeamBudgetMount,
+};
 use throttle::native_inference::{NativePrincipal, NativeServices, MEDIA_TYPE};
 use throttle::oauth::OAuthCredential;
 use throttle::provider::Provider;
@@ -247,6 +251,33 @@ impl RemoteAdmission for Double {
     }
 }
 
+impl TeamBudgetGate for Double {
+    fn admit(
+        &self,
+        organization_id: &str,
+        reserve_micros: u64,
+        _lists_model: ModelListing,
+    ) -> GateFuture<'_, Result<Hold, BudgetRefusal>> {
+        let hold = Hold {
+            organization_id: organization_id.to_owned(),
+            pool: "overflow".to_owned(),
+            kind: "daily".to_owned(),
+            utc_day: "1970-01-01".to_owned(),
+            reserved_micros: reserve_micros,
+            settings_revision: 7,
+        };
+        Box::pin(async { Ok(hold) })
+    }
+
+    fn settle(&self, _hold: Hold, _cost: Cost, _call: SettledCall) -> GateFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    fn state(&self) -> GateFuture<'_, Vec<BudgetRow>> {
+        Box::pin(async { Vec::new() })
+    }
+}
+
 struct Forwarder(Result<NativePrincipal, String>);
 
 impl NativeAdmission for Forwarder {
@@ -384,7 +415,10 @@ async fn start_daemon(forwarder: Forwarder) -> Daemon {
         app,
         Arc::new(forwarder),
         double.clone(),
-        Arc::new(NativeServices::default()),
+        Arc::new(NativeServices {
+            team_budget: Some(TeamBudgetMount(double.clone())),
+            ..NativeServices::default()
+        }),
         shutdown.clone(),
     ));
     let mut daemon = Daemon {
@@ -409,7 +443,9 @@ async fn start_daemon(forwarder: Forwarder) -> Daemon {
 fn caddy() -> Forwarder {
     Forwarder(Ok(NativePrincipal {
         principal: format!("forwarder:{FORWARDER_UID}"),
+        principal_id: format!("forwarder:{FORWARDER_UID}"),
         uid: FORWARDER_UID,
+        organization: None,
     }))
 }
 

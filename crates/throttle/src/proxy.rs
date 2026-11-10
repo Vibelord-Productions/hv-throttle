@@ -21366,7 +21366,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         .collect();
     let context = Arc::new(
         native::NativeRouteContext::new(native::base_receipt(&plan), before, capability_epoch)
-            .with_request_id(Some(request_id)),
+            .with_request_id(Some(request_id.clone())),
     );
     // Team wave PR 6: a team principal's call passes its team's daily budget
     // here, before any upstream byte; a local person has no team. No gate
@@ -21397,7 +21397,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
                 lists_model,
                 hv_inference::team_budget::AdmissionContext {
                     request_id: request_id.clone(),
-                    principal_id: principal.principal.clone(),
+                    principal_id: principal.principal_id.clone(),
                 },
             )
             .await;
