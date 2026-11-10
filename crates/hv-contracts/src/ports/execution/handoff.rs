@@ -12,7 +12,17 @@
 //! A different executor never adopts an old ledger's work. Sequence exhaustion
 //! requires reconciliation; sequences and fence counters must never wrap.
 //!
-//! These documents name no transport, route, or new protocol. Transport and
+//! The claim route answers with [`ClaimResponse`] on success or [`ClaimRefusal`]
+//! on refusal. The transport carries one or the other; this contract defines no
+//! HTTP status mapping. The binding of a WorkerHost to its executor ledger is
+//! fixed at enrollment and recorded by the server at redemption, with one
+//! executor ledger per WorkerHost. The node never chooses that binding.
+//! A request naming another executor is refused with `foreign_executor`.
+//! The node's first `owner_epoch` comes from the enrollment redemption result;
+//! the C4 enrollment contract carries it beside the WorkerHost id. Afterwards,
+//! a `stale_fence` refusal supplies the current one.
+//!
+//! These documents define no transport or new protocol. Transport and
 //! authentication belong to a later stream. The local hop retains the existing
 //! service interface. Neither an executor id nor a principal reference grants
 //! admission. Credential values belong to Throttle; these documents carry only
@@ -87,7 +97,10 @@ impl<'de> Deserialize<'de> for ClaimWait {
 pub struct ExecutionFence {
     /// The existing Work store owner epoch.
     pub owner_epoch: OwnerEpoch,
-    /// The ledger that alone may receive this attempt again.
+    /// The ledger that alone may receive this attempt again. The binding of a
+    /// WorkerHost to this ledger is fixed at enrollment, recorded by the server
+    /// at redemption, and never chosen by the node; another executor is refused
+    /// with `foreign_executor`.
     pub executor_id: ExecutorId,
     /// Work's monotonic dispatch generation, separate from the engine generation.
     pub dispatch_generation: Generation,
@@ -97,7 +110,9 @@ pub struct ExecutionFence {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClaimRequest {
-    /// The authenticated node's bound executor ledger.
+    /// The authenticated node's bound executor ledger. The WorkerHost binding
+    /// is fixed at enrollment and recorded by the server at redemption; the
+    /// node never chooses it, and another executor is refused `foreign_executor`.
     pub executor_id: ExecutorId,
     /// The current owner fence, issued by the server, never chosen by the node.
     pub owner_epoch: OwnerEpoch,
@@ -220,6 +235,87 @@ wire_enum! {
         Refused = "refused",
         /// The executor could not be reached.
         Unavailable = "unavailable",
+    }
+}
+
+wire_enum! {
+    /// Stable claim refusal codes returned before a claim batch is delivered.
+    pub enum ClaimRefusalCode {
+        /// The request's owner epoch or dispatch generation is no longer current,
+        /// for example after a takeover.
+        StaleFence = "stale_fence",
+        /// The request names an executor other than the one bound to its
+        /// authenticated WorkerHost.
+        ForeignExecutor = "foreign_executor",
+    }
+}
+
+/// A refusal from the claim route. A `stale_fence` refusal includes the current
+/// owner epoch. The node re-syncs to that epoch, reconciles with an absent-cursor
+/// claim, and continues; it never re-runs an effect. A `foreign_executor`
+/// refusal never includes `current_owner_epoch`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ClaimRefusalWire")]
+pub struct ClaimRefusal {
+    /// The closed reason for refusing this claim.
+    pub code: ClaimRefusalCode,
+    /// The current epoch supplied for a stale fence, and absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_owner_epoch: Option<u64>,
+}
+
+impl ClaimRefusal {
+    /// Construct a claim refusal with the code-specific epoch rule applied.
+    pub fn new(
+        code: ClaimRefusalCode,
+        current_owner_epoch: Option<u64>,
+    ) -> Result<Self, ClaimRefusalError> {
+        let refusal = Self {
+            code,
+            current_owner_epoch,
+        };
+        refusal.check()?;
+        Ok(refusal)
+    }
+
+    /// Check the code-specific current epoch rule.
+    pub fn check(&self) -> Result<(), ClaimRefusalError> {
+        match (self.code, self.current_owner_epoch) {
+            (ClaimRefusalCode::StaleFence, None) => {
+                Err(ClaimRefusalError::StaleFenceNeedsCurrentOwnerEpoch)
+            }
+            (ClaimRefusalCode::ForeignExecutor, Some(_)) => {
+                Err(ClaimRefusalError::ForeignExecutorForbidsCurrentOwnerEpoch)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Invalid combinations of a claim refusal code and current owner epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ClaimRefusalError {
+    /// A stale fence must tell the node which epoch is current.
+    #[error("stale_fence refusal requires current_owner_epoch")]
+    StaleFenceNeedsCurrentOwnerEpoch,
+    /// A foreign executor refusal cannot disclose an epoch.
+    #[error("foreign_executor refusal forbids current_owner_epoch")]
+    ForeignExecutorForbidsCurrentOwnerEpoch,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClaimRefusalWire {
+    code: ClaimRefusalCode,
+    #[serde(default, deserialize_with = "crate::ident::present")]
+    current_owner_epoch: Option<u64>,
+}
+
+impl TryFrom<ClaimRefusalWire> for ClaimRefusal {
+    type Error = ClaimRefusalError;
+
+    fn try_from(wire: ClaimRefusalWire) -> Result<Self, Self::Error> {
+        Self::new(wire.code, wire.current_owner_epoch)
     }
 }
 

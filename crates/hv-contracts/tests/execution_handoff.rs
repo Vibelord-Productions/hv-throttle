@@ -5,9 +5,9 @@ use hv_contracts::ident::{
 };
 use hv_contracts::ports::execution::ExecutorId;
 use hv_contracts::ports::execution::handoff::{
-    CLAIM_ITEMS_MAX, ClaimItem, ClaimRequest, ClaimResponse, ClaimWait, ControlResult,
-    ExecutionFence, LIST_MAX, PAYLOAD_MAX_BYTES, Report, ReportAck, ReportClass, ReportObservation,
-    ReportRefusal, STRING_MAX_BYTES, WAIT_MAX_MS, classify,
+    CLAIM_ITEMS_MAX, ClaimItem, ClaimRefusal, ClaimRefusalCode, ClaimRequest, ClaimResponse,
+    ClaimWait, ControlResult, ExecutionFence, LIST_MAX, PAYLOAD_MAX_BYTES, Report, ReportAck,
+    ReportClass, ReportObservation, ReportRefusal, STRING_MAX_BYTES, WAIT_MAX_MS, classify,
 };
 use hv_contracts::ports::store::OwnerEpoch;
 use hv_contracts::ports::work::{AttemptId, AttemptSpec, AttemptStatus};
@@ -21,6 +21,9 @@ const REPORTS: &str = include_str!("fixtures/execution_handoff/reports.json");
 const ACKS: &str = include_str!("fixtures/execution_handoff/acks.json");
 const SPEC: &str = include_str!("fixtures/execution_handoff/spec.json");
 const REFUSALS: &str = include_str!("fixtures/execution_handoff/refusals.json");
+const CLAIM_REFUSALS: &str = include_str!("fixtures/execution_handoff/claim_refusals.json");
+const CLAIM_REFUSAL_REFUSALS: &str =
+    include_str!("fixtures/execution_handoff/claim_refusal_refusals.json");
 
 fn round_trip<T: DeserializeOwned + Serialize>(fixture: &str) {
     let value: T = serde_json::from_str(fixture).expect("positive fixture decodes");
@@ -34,6 +37,40 @@ fn every_message_fixture_round_trips_byte_for_byte() {
     round_trip::<Vec<Report>>(REPORTS);
     round_trip::<Vec<ReportAck>>(ACKS);
     round_trip::<AttemptSpec>(SPEC);
+    round_trip::<Vec<ClaimRefusal>>(CLAIM_REFUSALS);
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClaimRefusalFixture {
+    name: String,
+    document: Value,
+}
+
+#[test]
+fn claim_refusal_fixtures_reject_invalid_code_epoch_pairs() {
+    let fixtures: Vec<ClaimRefusalFixture> = serde_json::from_str(CLAIM_REFUSAL_REFUSALS).unwrap();
+    assert_eq!(fixtures.len(), 5);
+    for fixture in fixtures {
+        serde_json::from_value::<ClaimRefusal>(fixture.document).expect_err(&fixture.name);
+    }
+}
+
+#[test]
+fn claim_refusal_codes_have_their_closed_wire_words() {
+    for (code, word) in [
+        (ClaimRefusalCode::StaleFence, "stale_fence"),
+        (ClaimRefusalCode::ForeignExecutor, "foreign_executor"),
+    ] {
+        assert_eq!(serde_json::to_value(code).unwrap(), word);
+        assert_eq!(
+            serde_json::from_value::<ClaimRefusalCode>(json!(word)).unwrap(),
+            code
+        );
+    }
+    assert!(serde_json::from_str::<ClaimRefusalCode>("\"future\"").is_err());
+    assert!(ClaimRefusal::new(ClaimRefusalCode::StaleFence, None).is_err());
+    assert!(ClaimRefusal::new(ClaimRefusalCode::ForeignExecutor, Some(8)).is_err());
 }
 
 #[test]
@@ -375,7 +412,16 @@ fn check_names(value: &Value) {
 
 #[test]
 fn every_serialized_fixture_contains_only_credential_references() {
-    for fixture in [REQUESTS, RESPONSES, REPORTS, ACKS, SPEC, REFUSALS] {
+    for fixture in [
+        REQUESTS,
+        RESPONSES,
+        REPORTS,
+        ACKS,
+        SPEC,
+        REFUSALS,
+        CLAIM_REFUSALS,
+        CLAIM_REFUSAL_REFUSALS,
+    ] {
         let value: Value = serde_json::from_str(fixture).unwrap();
         let serialized = serde_json::to_string(&value).unwrap();
         check_names(&serde_json::from_str(&serialized).unwrap());
