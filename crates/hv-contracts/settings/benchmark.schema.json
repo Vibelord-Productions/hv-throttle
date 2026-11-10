@@ -3,40 +3,173 @@
   "$id": "rocket.benchmark/1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "status", "source", "acceptance_targets", "bench_job"],
+  "required": [
+    "schema",
+    "status",
+    "source",
+    "acceptance_targets",
+    "bench_job"
+  ],
   "properties": {
-    "schema": {"const": "rocket.benchmark/1"},
-    "status": {"type": "string", "minLength": 1},
-    "source": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+    "schema": {
+      "const": "rocket.benchmark/1"
+    },
+    "status": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "acceptance_targets": {
       "type": "array",
       "minItems": 1,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "target", "requirement", "kind", "release"],
+        "required": [
+          "id",
+          "target",
+          "requirement",
+          "kind",
+          "release"
+        ],
         "properties": {
-          "id": {"type": "string", "pattern": "^(bench|accept|metrics|throttle)\\.[a-z0-9_]+$"},
-          "target": {"type": "string", "minLength": 1},
-          "requirement": {"type": "string", "minLength": 1},
-          "kind": {"enum": ["benchmark", "acceptance", "metrics"]},
-          "release": {"enum": ["v1", "wave2", "wave3"]}
-        }
+          "id": {
+            "type": "string",
+            "pattern": "^(bench|accept|metrics|throttle)\\.[a-z0-9_]+(?:\\.[a-z0-9_]+)*$"
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
+          "requirement": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "enum": [
+              "benchmark",
+              "acceptance",
+              "metrics"
+            ]
+          },
+          "release": {
+            "enum": [
+              "v1",
+              "wave2",
+              "wave3"
+            ]
+          },
+          "budget": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "unit",
+                  "maximum"
+                ],
+                "properties": {
+                  "unit": {
+                    "enum": [
+                      "milliseconds",
+                      "bytes"
+                    ]
+                  },
+                  "maximum": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "benchmark"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "budget"
+              ]
+            }
+          }
+        ]
       }
     },
     "bench_job": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "profile", "command", "artifact", "receipt_schema", "reported_only", "failure_rules", "required_sample_fields"],
+      "required": [
+        "id",
+        "profile",
+        "command",
+        "artifact",
+        "receipt_schema",
+        "reported_only",
+        "failure_rules",
+        "required_sample_fields",
+        "input_environment"
+      ],
       "properties": {
-        "id": {"const": "rocket-bench"},
-        "profile": {"const": "rust-node"},
-        "command": {"const": ["node", "build/rocket-bench.mjs", "--run"]},
-        "artifact": {"const": "rocket-bench-receipt.json"},
-        "receipt_schema": {"const": "rocket.benchmark-receipt/1"},
-        "reported_only": {"const": true},
-        "failure_rules": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
-        "required_sample_fields": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+        "id": {
+          "const": "rocket-bench"
+        },
+        "profile": {
+          "const": "rust-node"
+        },
+        "command": {
+          "const": [
+            "node",
+            "build/rocket-bench.mjs",
+            "--run"
+          ]
+        },
+        "artifact": {
+          "const": "rocket-bench-receipt.json"
+        },
+        "receipt_schema": {
+          "const": "rocket.benchmark-receipt/1"
+        },
+        "reported_only": {
+          "const": true
+        },
+        "failure_rules": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required_sample_fields": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "input_environment": {
+          "const": "ROCKET_BENCH_INPUT"
+        }
       }
     }
   }

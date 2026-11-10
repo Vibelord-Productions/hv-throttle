@@ -3,7 +3,8 @@
   "status": "planned; targets are measured and reported, and do not gate the v1 witness",
   "source": [
     "docs/prd/rocket.md RKT-QA-3 and RKT-PF-1 through RKT-PF-10",
-    "settings registry acceptance_targets from the authorized Rocket! fixture"
+    "settings registry acceptance_targets from the authorized Rocket! fixture",
+    "Rocket! context handoff section 7 Measurement: quality and recall remain unqualified"
   ],
   "acceptance_targets": [
     {
@@ -11,70 +12,101 @@
       "target": "<= 80 ms to first interactive frame",
       "requirement": "RKT-PF-1",
       "kind": "benchmark",
-      "release": "v1"
+      "release": "v1",
+      "budget": {
+        "unit": "milliseconds",
+        "maximum": 80
+      }
     },
     {
       "id": "bench.keystroke_paint_p99",
       "target": "<= 8 ms at 120 columns, 100k-line transcript",
       "requirement": "RKT-PF-2",
       "kind": "benchmark",
-      "release": "v1"
+      "release": "v1",
+      "budget": {
+        "unit": "milliseconds",
+        "maximum": 8
+      }
     },
     {
       "id": "bench.stream_frames",
       "target": "up to tui.frame_rate_max_hz, at most one frame of lag, zero idle writes",
       "requirement": "RKT-PF-3",
       "kind": "benchmark",
-      "release": "v1"
+      "release": "v1",
+      "budget": null
     },
     {
       "id": "bench.ttft_overhead",
       "target": "<= 5 ms over a raw request",
       "requirement": "RKT-PF-4",
       "kind": "benchmark",
-      "release": "v1"
+      "release": "v1",
+      "budget": {
+        "unit": "milliseconds",
+        "maximum": 5
+      }
     },
     {
       "id": "bench.resident_memory",
       "target": "<= 80 MB, 100k-line transcript and 16 live agents",
       "requirement": "RKT-PF-5",
       "kind": "benchmark",
-      "release": "v1"
+      "release": "v1",
+      "budget": {
+        "unit": "bytes",
+        "maximum": 80000000
+      }
     },
     {
       "id": "bench.resume",
       "target": "<= 150 ms for 10k items",
       "requirement": "RKT-PF-6",
       "kind": "benchmark",
-      "release": "v1"
+      "release": "v1",
+      "budget": {
+        "unit": "milliseconds",
+        "maximum": 150
+      }
     },
     {
       "id": "bench.selector_decision",
       "target": "p99 <= 2 ms over at most 32 candidate tuples, warm, named reference machine",
       "requirement": "RKT-PF-7",
       "kind": "benchmark",
-      "release": "wave2"
+      "release": "wave2",
+      "budget": {
+        "unit": "milliseconds",
+        "maximum": 2
+      }
     },
     {
       "id": "bench.evidence_snapshot",
       "target": "<= 8 MiB per engine",
       "requirement": "RKT-PF-7",
       "kind": "benchmark",
-      "release": "wave2"
+      "release": "wave2",
+      "budget": {
+        "unit": "bytes",
+        "maximum": 8388608
+      }
     },
     {
       "id": "bench.pipeline_stage",
       "target": "set at M2 from measurement",
       "requirement": "RKT-PF-8",
       "kind": "benchmark",
-      "release": "v1"
+      "release": "v1",
+      "budget": null
     },
     {
       "id": "bench.long_transcript",
       "target": "flat scroll and stream frame times from 100 to 10,000 items; one final frame after a resize burst",
       "requirement": "RKT-PF-9",
       "kind": "benchmark",
-      "release": "v1"
+      "release": "v1",
+      "budget": null
     },
     {
       "id": "accept.no_jank",
@@ -144,7 +176,11 @@
       "target": "100k-file repository within the keystroke budget",
       "requirement": "RKT-UX-15",
       "kind": "benchmark",
-      "release": "wave2"
+      "release": "wave2",
+      "budget": {
+        "unit": "milliseconds",
+        "maximum": 8
+      }
     },
     {
       "id": "metrics.side_call_share",
@@ -166,12 +202,32 @@
       "requirement": "plan T3",
       "kind": "acceptance",
       "release": "v1"
+    },
+    {
+      "id": "bench.compaction.task_completion",
+      "target": "Fixed tasks, repeated trials, declared cache regimes, correctness, latency, and all-attempt cost; token reduction alone proves no quality",
+      "requirement": "RKT-QA-3; context handoff section 7 Measurement",
+      "kind": "benchmark",
+      "release": "wave3",
+      "budget": null
+    },
+    {
+      "id": "bench.recall.precision",
+      "target": "Recall usefulness measured separately from deterministic orchestration on fixed tasks",
+      "requirement": "RKT-QA-3; context handoff section 7 Measurement",
+      "kind": "benchmark",
+      "release": "wave3",
+      "budget": null
     }
   ],
   "bench_job": {
     "id": "rocket-bench",
     "profile": "rust-node",
-    "command": ["node", "build/rocket-bench.mjs", "--run"],
+    "command": [
+      "node",
+      "build/rocket-bench.mjs",
+      "--run"
+    ],
     "artifact": "rocket-bench-receipt.json",
     "receipt_schema": "rocket.benchmark-receipt/1",
     "reported_only": true,
@@ -187,10 +243,11 @@
       "value",
       "unit",
       "transport_owner",
-      "first_usable_output",
+      "first_usable_output_ms",
       "queue_depth",
       "reset",
       "cancel"
-    ]
+    ],
+    "input_environment": "ROCKET_BENCH_INPUT"
   }
 }
