@@ -484,7 +484,7 @@ mod tests {
     #[test]
     fn the_kernel_refuses_a_pidfd_whose_child_was_reaped() {
         use std::os::fd::AsFd as _;
-        let mut child = std::process::Command::new("/bin/sh")
+        let mut child = crate::command::child_command("/bin/sh")
             .args(["-c", "exit 0"])
             .spawn()
             .expect("spawn a child");
