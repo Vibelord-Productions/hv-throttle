@@ -5,13 +5,13 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use hv_contracts::ident::{Generation, OperationId};
+use hv_contracts::ident::{Generation, Id, OperationId};
 use hv_contracts::model::WireEnum;
 use hv_contracts::ports::execution::{ExecutionFact, ExecutionFactKind};
 use hv_contracts::ports::identity::NativeSessionId;
 use hv_contracts::ports::work::{
     AttemptControl, AttemptId, AttemptSpec, AttemptStatus, DispatchError, ExecutionError,
-    ExecutionPort, Observation, Taken, WorkScope,
+    ExecutionPort, ExecutorId, Observation, Taken, WorkScope,
 };
 use hv_contracts::tools::effect::IsolationMechanism;
 
@@ -90,8 +90,8 @@ fn spec(command: &str) -> AttemptSpec {
             session: NativeSessionId::parse("rk_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("session"),
         },
         generation: Generation(1),
-        thread: "t-1".into(),
-        turn: "u-1".into(),
+        thread: Id::new("t-1").unwrap(),
+        turn: Id::new("u-1").unwrap(),
         call_id: "c-1".into(),
         tool: "shell".into(),
         command: command.into(),
@@ -257,4 +257,39 @@ fn an_existing_executor_reports_no_facts_by_default() {
         executor.observe(&attempt),
         Ok(Observation::Status(AttemptStatus::Unknown))
     );
+}
+
+/// A ledger id as the node executor writes it: 32 hex characters.
+const LEDGER: &str = "6f1c2a9e4b7d40e8a3c5f0d2b9e81c47";
+
+#[test]
+fn executor_ids_are_short_tokens() {
+    assert_eq!(
+        ExecutorId::new(LEDGER).expect("a ledger id").as_str(),
+        LEDGER
+    );
+    assert!(ExecutorId::new(&"f".repeat(64)).is_ok());
+    for refused in [String::new(), "f".repeat(65), "node 1".to_owned()] {
+        assert!(ExecutorId::new(&refused).is_err(), "{refused:?} accepted");
+    }
+}
+
+#[test]
+fn the_executor_id_is_one_type_at_both_paths() {
+    let id: hv_contracts::ports::execution::ExecutorId = ExecutorId::new(LEDGER).expect("an id");
+    assert_eq!(id, ExecutorId::new(LEDGER).expect("an id"));
+}
+
+#[test]
+fn the_executor_id_keeps_works_persisted_string_form() {
+    let id = ExecutorId::new(LEDGER).expect("an id");
+    let encoded = format!("\"{LEDGER}\"");
+    assert_eq!(serde_json::to_string(&id).expect("encoded"), encoded);
+    assert_eq!(
+        serde_json::from_str::<ExecutorId>(&encoded).expect("decoded"),
+        id
+    );
+    for refused in ["\"\"", "\"node 1\"", "{\"id\":\"ledger\"}"] {
+        assert!(serde_json::from_str::<ExecutorId>(refused).is_err());
+    }
 }
