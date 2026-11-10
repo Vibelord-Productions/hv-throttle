@@ -80,6 +80,12 @@
         "reason": "notes.txt changed after it was read",
         "code": "preimage_mismatch"
       }
+    },
+    {
+      "failed": {
+        "reason": "the file operation failed: I/O error",
+        "code": "io_failed"
+      }
     }
   ]
 }
