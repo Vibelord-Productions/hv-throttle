@@ -161,7 +161,11 @@ pub struct NativeRefusalRow {
     pub retryability: NativeRetryability,
 }
 
-const fn site(status: u16, code: &'static str, retryability: NativeRetryability) -> NativeRefusalRow {
+const fn site(
+    status: u16,
+    code: &'static str,
+    retryability: NativeRetryability,
+) -> NativeRefusalRow {
     NativeRefusalRow {
         status,
         code,

@@ -1475,7 +1475,9 @@ mod tests {
         (503, "native_catalog_unavailable", "src/native_inference.rs"),
     ];
 
-    fn native_retryability_diff(emitted: &[crate::native_inference::NativeRefusalRow]) -> Vec<String> {
+    fn native_retryability_diff(
+        emitted: &[crate::native_inference::NativeRefusalRow],
+    ) -> Vec<String> {
         use crate::native_inference::NativeRetryability::{EngineOnceInOpenTurn, Final};
         let mut problems = Vec::new();
         for site in emitted {
