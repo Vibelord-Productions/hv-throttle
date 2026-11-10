@@ -776,7 +776,9 @@ where
 /// present `null` is refused, so the member has exactly one encoding. A
 /// document written before the member decodes unchanged and re-encodes byte
 /// for byte (the wave-1 contract's additive members on `hv.inference/1`).
-pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+/// Public so a crate that carries a contract type as an additive member
+/// (hv-control's TaskSpec and its admission plan) decodes it the same way.
+pub fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,

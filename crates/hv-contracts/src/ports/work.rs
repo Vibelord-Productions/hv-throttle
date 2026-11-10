@@ -53,6 +53,12 @@
 //! whose record failed. A commission Work holds but has not admitted, and
 //! one that is finished, are refused with a typed [`CommissionRefusal`]
 //! (the E1b follow-up the coordinator ruled).
+//!
+//! [`admission`] holds the Work admission plan a TaskSpec seals and its
+//! reservation, release and refusal receipts (L24 A07 as amended;
+//! `docs/contracts/hypervibe-service/work-admission-plan.md`).
+
+pub mod admission;
 
 use std::fmt;
 use std::num::NonZeroU32;
