@@ -34,6 +34,8 @@ pub struct CommandDescriptor {
     pub label: &'static str,
     pub summary: &'static str,
     pub family: &'static str,
+    /// Presenting product, for example `Rocket!` or `Reactor`.
+    pub product: &'static str,
     /// Registry effect class, for example `Inspect` or `Managed execution`.
     pub effect: &'static str,
     /// Owning authority, for example `hv-control.work` or `local-user`.
@@ -56,10 +58,11 @@ pub enum Arg {
         required: bool,
         text: bool,
     },
-    /// `--flag value`: the pattern fixes the value.
+    /// `--flag value` or `[--flag value]`: the pattern fixes the value.
     Fixed {
         flag: &'static str,
         value: &'static str,
+        required: bool,
     },
     /// `--flag` or `[--flag]`.
     Flag { flag: &'static str, required: bool },
@@ -87,7 +90,18 @@ impl Arg {
         }
     }
     pub const fn fixed(flag: &'static str, value: &'static str) -> Self {
-        Arg::Fixed { flag, value }
+        Arg::Fixed {
+            flag,
+            value,
+            required: true,
+        }
+    }
+    pub const fn optional_fixed(flag: &'static str, value: &'static str) -> Self {
+        Arg::Fixed {
+            flag,
+            value,
+            required: false,
+        }
     }
     pub const fn flag(flag: &'static str, required: bool) -> Self {
         Arg::Flag { flag, required }
@@ -185,6 +199,7 @@ mod tests {
         let build = by_id("action.build").expect("action.build");
         assert_eq!(build.path, &["build", "recipe"]);
         assert_eq!(build.owner, "hv-control.work");
+        assert_eq!(build.product, "Reactor");
         assert_eq!(
             build.args,
             &[
