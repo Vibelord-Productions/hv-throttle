@@ -262,7 +262,7 @@ async fn wire_dispatch_identity_detector_child() {
     isolated_install_identity::detector_child(
         isolated_install_identity::DETECTOR_APPS,
         || {
-            create_app_with_state(config(), StateStore::new_empty(), None)?;
+            let _started = create_app_with_state(config(), StateStore::new_empty(), None)?;
             // The detector invokes this closure only after it verifies the
             // redirected paths. Descendants inherit those paths and meet the
             // same held lock. Skip both guard entries to prevent recursion.
