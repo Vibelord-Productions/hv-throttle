@@ -71,7 +71,11 @@ fn profile_settings_refuse_both_synchronous_names() {
 
 #[test]
 fn below_profile_replaces_out_of_grammar_values_with_unknown() {
-    let refusal = below_profile(StoreSetting::JournalMode, "wal", "an invalid observed value");
+    let refusal = below_profile(
+        StoreSetting::JournalMode,
+        "wal",
+        "an invalid observed value",
+    );
     assert_eq!(
         serde_json::to_value(&refusal).unwrap(),
         json!({"below_profile": {
