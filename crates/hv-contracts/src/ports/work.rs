@@ -38,6 +38,9 @@
 //! `docs/contracts/hypervibe-service/work-admission-plan.md`).
 
 pub mod admission;
+mod commission;
+
+pub use commission::{AcceptanceContract, CommissionId, CommissionState, CommissionView, TaskSpec};
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -754,7 +757,7 @@ pub enum WorkError {
     #[error("work unavailable")]
     Unavailable,
     /// Work knows no such attempt, or no such operation in the caller's
-    /// scope.
+    /// scope, or no commission in that scope.
     #[error("attempt not found")]
     NotFound,
     /// The operation id is held in this scope with another payload. Nothing
@@ -791,6 +794,15 @@ pub trait WorkPort {
     /// not happen: an owner that cannot say answers
     /// [`Lookup::Indeterminate`].
     fn lookup(&mut self, scope: &WorkScope, operation: &OperationId) -> Result<Lookup, WorkError>;
+
+    /// Read the sealed commission in the authenticated session scope.
+    /// Unknown commissions and commissions outside that scope both return
+    /// [`WorkError::NotFound`], never `Ok(None)`. Reading changes no record.
+    fn commission(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+    ) -> Result<Option<CommissionView>, WorkError>;
 
     /// Send a control to a submitted attempt.
     fn control(&mut self, attempt: &AttemptId, control: AttemptControl) -> Result<(), WorkError>;

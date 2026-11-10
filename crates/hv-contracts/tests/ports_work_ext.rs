@@ -28,8 +28,8 @@ use hv_contracts::model::WireEnum;
 use hv_contracts::ports::identity::NativeSessionId;
 use hv_contracts::ports::work::{
     ApprovalDecisionWord, ApprovalRef, AttemptControl, AttemptId, AttemptPayload, AttemptReceipt,
-    AttemptSpec, AttemptStatus, FAILURE_CODES, Lookup, PayloadRefusal, WorkError, WorkPort,
-    WorkScope,
+    AttemptSpec, AttemptStatus, CommissionId, CommissionView, FAILURE_CODES, Lookup,
+    PayloadRefusal, WorkError, WorkPort, WorkScope,
 };
 use hv_contracts::tools::effect::{ExecutionContext, IsolationMechanism};
 use hv_contracts::tools::footprint::RequestFootprint;
@@ -635,6 +635,7 @@ fn an_elicitation_answer_is_a_control_and_never_shows_its_values() {
 /// operation by its scope and id and keeps the digests it verified.
 #[derive(Default)]
 struct Ledger {
+    commissions: BTreeMap<(WorkScope, CommissionId), CommissionView>,
     operations: BTreeMap<(WorkScope, OperationId), (AttemptReceipt, AttemptId)>,
     ran: Vec<AttemptSpec>,
 }
@@ -689,6 +690,18 @@ impl WorkPort for Ledger {
             attempt: attempt.clone(),
             receipt: receipt.clone(),
         })
+    }
+
+    fn commission(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+    ) -> Result<Option<CommissionView>, WorkError> {
+        self.commissions
+            .get(&(scope.clone(), commission.clone()))
+            .cloned()
+            .map(Some)
+            .ok_or(WorkError::NotFound)
     }
 
     fn control(&mut self, _: &AttemptId, _: AttemptControl) -> Result<(), WorkError> {
@@ -836,4 +849,81 @@ fn lookup_outcomes_and_the_receipt_round_trip() {
         json!("conflicting")
     );
     assert_eq!(WorkError::Conflicting.to_string(), "conflicting operation");
+}
+
+#[test]
+fn commission_view_preserves_sealed_values_and_refuses_unknown_wire_members() {
+    use hv_contracts::ports::work::{CommissionState, TaskSpec};
+
+    let spec: TaskSpec = serde_json::from_str(include_str!(
+        "fixtures/ports/work/commission/with_plan.json"
+    ))
+    .unwrap();
+    let view = CommissionView {
+        acceptance: spec.acceptance.clone(),
+        spec,
+        state: CommissionState::Admitted,
+    };
+    let value = serde_json::to_value(&view).unwrap();
+    assert_eq!(value["state"], "admitted");
+    assert_eq!(
+        serde_json::from_value::<CommissionView>(value.clone()).unwrap(),
+        view
+    );
+    for state in [CommissionState::Blocked, CommissionState::Closed] {
+        let text = serde_json::to_string(&state).unwrap();
+        assert_eq!(
+            serde_json::from_str::<CommissionState>(&text).unwrap(),
+            state
+        );
+    }
+    for path in [
+        vec![],
+        vec!["spec"],
+        vec!["acceptance"],
+        vec!["spec", "acceptance"],
+    ] {
+        let mut invalid = value.clone();
+        let mut target = &mut invalid;
+        for key in path {
+            target = &mut target[key];
+        }
+        target["unknown"] = json!(true);
+        assert!(serde_json::from_value::<CommissionView>(invalid).is_err());
+    }
+    let mut invalid = value.clone();
+    invalid["state"] = json!("reserving");
+    assert!(serde_json::from_value::<CommissionView>(invalid).is_err());
+    let mut invalid = value;
+    invalid["spec"]["plan"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<CommissionView>(invalid).is_err());
+
+    let scope = fixture_spec("write").scope;
+    let id = CommissionId("commission-fixture".to_owned());
+    let mut work = Ledger::default();
+    work.commissions
+        .insert((scope.clone(), id.clone()), view.clone());
+    let before = work.commissions.clone();
+    for _ in 0..2 {
+        assert_eq!(work.commission(&scope, &id), Ok(Some(view.clone())));
+    }
+    assert_eq!(
+        work.commission(&scope, &CommissionId("unknown".to_owned())),
+        Err(WorkError::NotFound)
+    );
+    for foreign in [
+        WorkScope {
+            principal: "foreign".to_owned(),
+            ..scope.clone()
+        },
+        WorkScope {
+            session: session("rk_01ARZ3NDEKTSV4RRFFQ69G5FAW"),
+            ..scope.clone()
+        },
+    ] {
+        assert_eq!(work.commission(&foreign, &id), Err(WorkError::NotFound));
+    }
+    assert_eq!(work.commissions, before);
+    assert!(work.operations.is_empty());
+    assert!(work.ran.is_empty());
 }
