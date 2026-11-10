@@ -1640,6 +1640,203 @@
         "min": 1000
       },
       "unit": "milliseconds"
+    },
+    {
+      "default": 4,
+      "key": "lanes.builds.join.max_candidates",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "workspace"
+      ],
+      "summary": "The most candidate lanes shown when a build receipt has no launch identity; candidates never select a lane.",
+      "type": {
+        "kind": "integer",
+        "max": 4,
+        "min": 1
+      },
+      "unit": "candidates"
+    },
+    {
+      "default": null,
+      "key": "lanes.builds.join.receipt_read_budget",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "qualify when the bounded receipt importer supplies its grammar, range, default and unset semantics with source evidence (LNS-FR-42 refutation, T7); neither the refutation nor c03 supplies a value reader",
+        "status": "pending"
+      },
+      "scopes": [
+        "workspace"
+      ],
+      "summary": "The most launch receipts the host reads during one builds-panel read.",
+      "type": {
+        "kind": "integer",
+        "max": 16,
+        "min": 0
+      },
+      "unit": "count"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.index_retry_s",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "qualify when the decisions-index publisher supplies measured defaults and ranges with source evidence (owner-decisions plan G3); the draft values are proposals only",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "How long the host's decisions-index publisher waits before it offers a row again after the index was unavailable or did not answer.",
+      "type": {
+        "kind": "number",
+        "max": 3600,
+        "min": 0.1
+      },
+      "unit": "seconds"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.index_publish_timeout_s",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "qualify when the decisions-index publisher supplies measured defaults and ranges with source evidence (owner-decisions plan G3); the draft values are proposals only",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "How long the host's decisions-index publisher waits for the index to answer one row before it counts the row unanswered and retries it.",
+      "type": {
+        "kind": "number",
+        "max": 600,
+        "min": 0.1
+      },
+      "unit": "seconds"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.index_backlog_max",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "qualify when the decisions-index publisher supplies measured defaults and ranges with source evidence (owner-decisions plan G3); the draft values are proposals only",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "How many decisions-index rows the host keeps waiting for the index; a row beyond it is counted unpublished, never blocking custody.",
+      "type": {
+        "kind": "integer",
+        "max": 65536,
+        "min": 1
+      },
+      "unit": "count"
+    },
+    {
+      "default": 40,
+      "key": "lanes.layout.tile.min.conversation.cols",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The fewest columns a conversation tile (a Rocket! conversation or an agent's terminal) needs; a split that cannot give both sides their minimum is drawn as tabs.",
+      "type": {
+        "kind": "integer",
+        "max": 65535,
+        "min": 1
+      },
+      "unit": "columns"
+    },
+    {
+      "default": 12,
+      "key": "lanes.layout.tile.min.conversation.rows",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The fewest rows a conversation tile (a Rocket! conversation or an agent's terminal) needs; a split that cannot give both sides their minimum is drawn as tabs.",
+      "type": {
+        "kind": "integer",
+        "max": 65535,
+        "min": 1
+      },
+      "unit": "lines"
+    },
+    {
+      "default": 24,
+      "key": "lanes.layout.tile.min.terminal.cols",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The fewest columns every other tile (a shell, a tool or a document) needs; a split that cannot give both sides their minimum is drawn as tabs.",
+      "type": {
+        "kind": "integer",
+        "max": 65535,
+        "min": 1
+      },
+      "unit": "columns"
+    },
+    {
+      "default": 8,
+      "key": "lanes.layout.tile.min.terminal.rows",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The fewest rows every other tile (a shell, a tool or a document) needs; a split that cannot give both sides their minimum is drawn as tabs.",
+      "type": {
+        "kind": "integer",
+        "max": 65535,
+        "min": 1
+      },
+      "unit": "lines"
+    },
+    {
+      "default": 12,
+      "key": "lanes.layout.ops_dock.rows",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The rows the Operations dock asks for below the workspace; the terminal view gives it at most half the body and opens it only when it fits.",
+      "type": {
+        "kind": "integer",
+        "max": 65535,
+        "min": 5
+      },
+      "unit": "lines"
+    },
+    {
+      "default": true,
+      "key": "lanes.layout.reserve_last_column",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "Whether a terminal leaves its last column unwritten (the autowrap guard), so the layout is drawn one column narrower than the terminal.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
     }
   ]
 }
