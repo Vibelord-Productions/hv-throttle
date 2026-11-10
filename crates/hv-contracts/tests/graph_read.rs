@@ -1008,17 +1008,17 @@ fn explain_cost_uses_the_run_receipt_money_types() {
 }
 
 #[test]
-fn every_status_reason_has_a_retry_class() {
+fn every_status_reason_maps_to_its_section_8_refusal_class() {
     let expected = [
-        ("unauthorized", "refused", "permanent"),
-        ("malformed", "refused", "fix_request"),
-        ("stale_continuation", "refused", "restart"),
-        ("product_revision", "refused", "fix_request"),
-        ("bounds", "refused", "fix_request"),
-        ("no_qualifying_seal", "unavailable", "retry"),
-        ("engine_unavailable", "unavailable", "retry"),
-        ("deadline_reached", "unavailable", "retry"),
-        ("bytes_reached", "unavailable", "permanent"),
+        ("unauthorized", "refused", "authority_forbidden"),
+        ("malformed", "refused", "profile_unqualified"),
+        ("stale_continuation", "refused", "revision_conflict"),
+        ("product_revision", "refused", "profile_unqualified"),
+        ("bounds", "refused", "profile_unqualified"),
+        ("no_qualifying_seal", "unavailable", "authority_unavailable"),
+        ("engine_unavailable", "unavailable", "authority_unavailable"),
+        ("deadline_reached", "unavailable", "capacity_wait"),
+        ("bytes_reached", "unavailable", "profile_unqualified"),
     ];
     let actual: Vec<(&str, &str, &str)> = ReadStatusReason::ALL
         .iter()
@@ -1026,18 +1026,19 @@ fn every_status_reason_has_a_retry_class() {
             (
                 reason.wire(),
                 reason.status().wire(),
-                reason.retry_class().wire(),
+                reason.class().as_str(),
             )
         })
         .collect();
     assert_eq!(actual, expected);
-    assert_eq!(
-        ReadRetryClass::ALL
-            .iter()
-            .map(|class| class.wire())
-            .collect::<Vec<_>>(),
-        ["restart", "retry", "fix_request", "permanent"]
-    );
+    // Only an unavailable result is retryable without new authority.
+    for reason in ReadStatusReason::ALL {
+        assert_eq!(
+            reason.class().retryable(),
+            reason.status() == ReadStatus::Unavailable && *reason != ReadStatusReason::BytesReached,
+            "{reason}"
+        );
+    }
 }
 
 #[test]

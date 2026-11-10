@@ -753,10 +753,11 @@ wire_enum! {
         /// figure is known. Inference lines. Never shown or summed as
         /// settled.
         Conservative = "conservative",
-        /// The amount a money hold reserves: a pending liability, not a
-        /// cost. No run-receipt line carries it (the receipt refuses it);
-        /// the graph's `money.hold.*` facts and ExplainCost's pending
-        /// liability do.
+        /// The amount a live money hold reserves: a pending liability, not
+        /// a cost. It is only for the graph's reservation lines (a
+        /// `money.hold.placed` fact's reservation, ExplainCost's pending
+        /// liability). A run receipt refuses it on every line, with
+        /// [`ReceiptError::ReservationCost`].
         Held = "held",
     }
 }
@@ -858,31 +859,7 @@ impl CostTotals {
     /// to no sum. A sum that leaves the microdollar range is
     /// [`ReceiptError::Overflow`], never saturated.
     pub fn of<'a>(lines: impl IntoIterator<Item = &'a CostLine>) -> Result<Self, ReceiptError> {
-        let mut totals = CostTotals {
-            settled_micros: None,
-            settled_lines: 0,
-            estimated_micros: None,
-            estimated_lines: 0,
-            unknown_lines: 0,
-            complete: true,
-        };
-        for line in lines {
-            match *line.cost() {
-                LineCost::Settled { micros } => {
-                    totals.settled_micros = Some(add(totals.settled_micros, micros)?);
-                    totals.settled_lines = count(totals.settled_lines)?;
-                }
-                LineCost::Estimated { micros, .. } => {
-                    totals.estimated_micros = Some(add(totals.estimated_micros, micros)?);
-                    totals.estimated_lines = count(totals.estimated_lines)?;
-                }
-                LineCost::Unknown { .. } => {
-                    totals.unknown_lines = count(totals.unknown_lines)?;
-                    totals.complete = false;
-                }
-            }
-        }
-        Ok(totals)
+        Self::of_costs(lines.into_iter().map(CostLine::cost))
     }
 
     /// The totals of bare line costs, by the same rule as
@@ -1053,6 +1030,15 @@ pub enum ReceiptError {
     /// A total leaves the microdollar range.
     #[error("run receipt: a cost total exceeds the microdollar range")]
     Overflow,
+    /// A line's cost is a hold's reservation ([`EstimateBasis::Held`]),
+    /// which no receipt line carries.
+    #[error(
+        "run receipt: a line's cost is estimated on the {basis} basis, a hold's reservation, which no receipt line carries"
+    )]
+    ReservationCost {
+        /// The basis refused.
+        basis: EstimateBasis,
+    },
     /// A decoded document breaks a rule of the receipt.
     #[error("run receipt: {detail}")]
     Invalid {
@@ -1415,13 +1401,19 @@ fn check_lines<'a>(
 
 /// Whether a line's basis or reason belongs to its kind.
 fn check_kind(cost: &LineCost, inference: bool) -> Result<(), ReceiptError> {
+    if let LineCost::Estimated {
+        basis: basis @ EstimateBasis::Held,
+        ..
+    } = cost
+    {
+        return Err(ReceiptError::ReservationCost { basis: *basis });
+    }
     let fits = match cost {
         LineCost::Settled { .. } => true,
         LineCost::Estimated { basis, .. } => match basis {
             EstimateBasis::ListPrice | EstimateBasis::Conservative => inference,
             EstimateBasis::ResourceRate => !inference,
-            // A hold's reservation is a pending liability, never a receipt
-            // line's cost.
+            // Refused above, with its typed error.
             EstimateBasis::Held => false,
         },
         LineCost::Unknown { reason } => {

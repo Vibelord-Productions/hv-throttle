@@ -27,8 +27,10 @@
 //! | --- | --- |
 //! | known, observed | `settled { micros }` |
 //! | known, conservative | `estimated { micros, basis: conservative }` |
-//! | known, held (a hold's reservation) | `estimated { micros, basis: held }` |
+//! | Throttle's **Held** outcome, which books the reserved micros | a `HoldSettlement` with `settled = estimated { micros: <reserved>, basis: conservative }` and `finality: provisional`; a later actual corrects it as a new revision of `money.hold.settled` |
+//! | held: a live hold's reservation (`money.hold.placed`) | `estimated { micros, basis: held }`: never a settlement and never a receipt line |
 //! | pending | `unknown { reason: pending_settlement }` (no amount) |
+//! | **Unresolved** | `unknown { reason: pending_settlement }` with no amount, until a later `money.hold.settled` or `money.hold.released { reason: swept }` closes it |
 //! | unknown | `unknown { reason }` (no amount) |
 //!
 //! A total keeps the settled sum and the estimated sum apart and counts the

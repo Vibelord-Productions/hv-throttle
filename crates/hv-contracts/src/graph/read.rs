@@ -63,6 +63,7 @@ use crate::ident::{
 };
 use crate::model::wire_enum;
 use crate::ports::store::{OutboxCursor, StoreIdentity};
+use crate::refusal::RefusalCode;
 use crate::tools::result::ArtifactRef;
 
 /// The setting key of [`ReadBounds::deadline_ms`].
@@ -330,57 +331,55 @@ wire_enum! {
 wire_enum! {
     /// Why a result is refused or unavailable.
     pub enum ReadStatusReason {
-        /// Refused: the caller is not authorized.
+        /// Refused: the caller is not authorized. §8
+        /// `authority_forbidden`; do not resend without new authority.
         Unauthorized = "unauthorized",
-        /// Refused: the request does not decode or check.
+        /// Refused: the request does not decode or check. §8
+        /// `profile_unqualified`; fix the request.
         Malformed = "malformed",
-        /// Refused: the continuation's binding no longer holds.
+        /// Refused: the continuation's binding no longer holds. §8
+        /// `revision_conflict`; restart at a new cut, without the
+        /// continuation.
         StaleContinuation = "stale_continuation",
-        /// Refused: the product revision is not served.
+        /// Refused: the product revision is not served. §8
+        /// `profile_unqualified`; fix the request.
         ProductRevision = "product_revision",
-        /// Refused: the bounds are refused.
+        /// Refused: the bounds are refused. §8 `profile_unqualified`; fix
+        /// the request.
         Bounds = "bounds",
-        /// Unavailable: no seal covers what the request needs.
+        /// Unavailable: no seal covers what the request needs. §8
+        /// `authority_unavailable`; retry later.
         NoQualifyingSeal = "no_qualifying_seal",
-        /// Unavailable: the engine cannot be reached.
+        /// Unavailable: the engine cannot be reached. §8
+        /// `authority_unavailable`; retry later.
         EngineUnavailable = "engine_unavailable",
-        /// Unavailable: the deadline was reached before any row.
+        /// Unavailable: the deadline was reached before any row. §8
+        /// `capacity_wait`; retry later.
         DeadlineReached = "deadline_reached",
-        /// Unavailable: the byte bound was reached before any row.
+        /// Unavailable: the byte bound was reached before any row. §8
+        /// `profile_unqualified`: a v1 caller cannot change the bounds, so
+        /// the same request fails the same way.
         BytesReached = "bytes_reached",
     }
 }
 
-wire_enum! {
-    /// What a caller may do after a refused or unavailable result.
-    pub enum ReadRetryClass {
-        /// Start again at a new cut, without the continuation.
-        Restart = "restart",
-        /// Send the same request again later.
-        Retry = "retry",
-        /// Change the request before sending it again.
-        FixRequest = "fix_request",
-        /// Do not send it again: the same request gets the same answer.
-        Permanent = "permanent",
-    }
-}
-
 impl ReadStatusReason {
-    /// What a caller may do about this reason.
-    pub fn retry_class(self) -> ReadRetryClass {
+    /// The contracts §8 refusal class of this reason
+    /// ([`RefusalCode`], whose [`RefusalCode::retryable`] says whether the
+    /// same request may be sent again). The mapping is integration's
+    /// (registry §8); each word's docs give the finer hint.
+    pub fn class(self) -> RefusalCode {
         match self {
-            ReadStatusReason::Unauthorized => ReadRetryClass::Permanent,
+            ReadStatusReason::Unauthorized => RefusalCode::AuthorityForbidden,
             ReadStatusReason::Malformed
             | ReadStatusReason::ProductRevision
-            | ReadStatusReason::Bounds => ReadRetryClass::FixRequest,
-            ReadStatusReason::StaleContinuation => ReadRetryClass::Restart,
-            ReadStatusReason::NoQualifyingSeal
-            | ReadStatusReason::EngineUnavailable
-            | ReadStatusReason::DeadlineReached => ReadRetryClass::Retry,
-            // The byte bound was reached before one row fitted, and a v1
-            // caller cannot change the bounds: the same request fails the
-            // same way.
-            ReadStatusReason::BytesReached => ReadRetryClass::Permanent,
+            | ReadStatusReason::Bounds
+            | ReadStatusReason::BytesReached => RefusalCode::ProfileUnqualified,
+            ReadStatusReason::StaleContinuation => RefusalCode::RevisionConflict,
+            ReadStatusReason::NoQualifyingSeal | ReadStatusReason::EngineUnavailable => {
+                RefusalCode::AuthorityUnavailable
+            }
+            ReadStatusReason::DeadlineReached => RefusalCode::CapacityWait,
         }
     }
 
