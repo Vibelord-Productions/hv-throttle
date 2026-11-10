@@ -203,7 +203,6 @@ pub const REFUSALS: &[NativeRefusalRow] = &[
     site(400, "code_not_accepted", Final),
     site(400, "no_code", Final),
     site(403, "oauth_not_allowed_for_organization", Final),
-    site(503, "unreachable", Final),
     site(422, "reasoning_route_unavailable", Final),
     site(422, "reasoning_block_unavailable", EngineOnceInOpenTurn),
     site(422, "control_unsupported_by_model", Final),
@@ -2342,7 +2341,6 @@ mod connect_refusal_tests {
             (InferenceRefusal::CodeNotAccepted, 400),
             (InferenceRefusal::NoCode, 400),
             (InferenceRefusal::OauthNotAllowedForOrganization, 403),
-            (InferenceRefusal::Unreachable, 503),
         ] {
             let row = NativeRefusal::Inference(refusal).site();
             assert_eq!(row.status, status);

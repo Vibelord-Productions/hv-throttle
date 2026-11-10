@@ -2003,8 +2003,6 @@ wire_enum! {
         NoCode = "no_code",
         /// The account connect attempt was refused: `oauth_not_allowed_for_organization`.
         OauthNotAllowedForOrganization = "oauth_not_allowed_for_organization",
-        /// The account connect attempt was refused: `unreachable`.
-        Unreachable = "unreachable",
 
         /// The call carries reasoning parts or a reasoning control, and the
         /// family has only a translated route that would drop the

@@ -1450,7 +1450,6 @@ mod tests {
             "oauth_not_allowed_for_organization",
             "src/native_inference.rs",
         ),
-        (503, "unreachable", "src/native_inference.rs"),
         (
             422,
             "reasoning_route_unavailable",
