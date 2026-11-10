@@ -857,6 +857,7 @@ pub fn outcome(
         settlement,
         turn_key: request.attribution.turn_key.clone(),
         controls: receipt,
+        replay: Vec::new(),
     }
 }
 
