@@ -1583,6 +1583,9 @@ pub struct BudgetSettlement {
     /// request may reserve immediately before a budget-day rollover and settle
     /// immediately after it.
     pub account_day_spend_usd: f64,
+    /// Actual charge above the soft daily budget's remaining settled allowance.
+    /// Absent for holds, non-overflow settlements, and charges within the budget.
+    pub soft_budget_overshoot_micros: Option<u64>,
     pub input_tokens: u64,
     pub cache_read_tokens: u64,
     /// Cache-write tokens of both TTL classes (the provider aggregate). The
@@ -1704,6 +1707,27 @@ fn apply_budget_settlement(
             )
         };
 
+    // Compute under the settlement lock, before adding this charge. Other
+    // in-flight holds do not spend the soft budget; their strict sum still
+    // binds admission against the ceiling. Use the reservation's own day.
+    let soft_budget_overshoot_micros = reservation.strict.as_ref().and_then(|limits| {
+        if held {
+            return None;
+        }
+        let budget = crate::pricing::usd_to_micros(limits.daily_budget_usd)
+            .ok()?
+            .0;
+        let spent = data
+            .per_account_daily
+            .get(&reservation.account)
+            .map_or(0.0, |days| account_cost_for_day(days, &reservation.day));
+        let spent = crate::pricing::usd_to_micros(spent).ok()?.0;
+        let amount = crate::pricing::usd_to_micros(cost_usd).ok()?.0;
+        amount
+            .checked_sub(budget.saturating_sub(spent))
+            .filter(|over| *over > 0)
+    });
+
     if spend != crate::pricing::TokenSpend::default() || cost_usd > 0.0 {
         let per = data
             .per_account_daily
@@ -1762,6 +1786,7 @@ fn apply_budget_settlement(
         day: reservation.day,
         cost_usd,
         account_day_spend_usd,
+        soft_budget_overshoot_micros,
         input_tokens: spend.input,
         cache_read_tokens: spend.cache_read,
         cache_creation_tokens: spend.cache_creation_total(),
@@ -11659,6 +11684,88 @@ mod tests {
             assert_eq!(committed(&store), 500_000);
             assert!(!result.held);
             assert!(reserve(&store, 0.125, 1.0).is_none());
+        }
+
+        fn evidence(
+            id: &str,
+            settlement: &BudgetSettlement,
+        ) -> crate::usage_fact::SettlementEvidence {
+            crate::usage_fact::SettlementEvidence::from_settlement(
+                id,
+                crate::usage_fact::SettlementKey::refusal("cp16-request", 1),
+                settlement,
+                crate::usage_fact::SettlementSite::GuardSettle,
+                1_793_000_000_000,
+            )
+        }
+
+        #[test]
+        fn the_daily_budget_stays_soft_and_an_overshoot_is_recorded() {
+            let store = StateStore::new_empty();
+            let first = reserve(&store, 0.375, 1.0).expect("first realistic hold fits");
+            let second = reserve(&store, 0.375, 1.0).expect("burst realistic hold fits");
+            assert_eq!(store.reserved_today_usd("cp16-api"), 0.25);
+            assert_eq!(3.0 * 0.125, 0.375, "a third realistic hold would fit");
+            assert!(
+                reserve(&store, 0.375, 1.0).is_none(),
+                "the strict sum binds"
+            );
+
+            for (id, overshoot, total) in
+                [(&first, 125_000, 500_000), (&second, 500_000, 1_000_000)]
+            {
+                let settled = store
+                    .complete_budget_reservation(id, Some(actual(100_000)))
+                    .unwrap();
+                assert_eq!(settled.cost_usd, 0.5);
+                assert!(!settled.held);
+                assert_eq!(settled.soft_budget_overshoot_micros, Some(overshoot));
+                let fact = evidence(id, &settled);
+                assert_eq!(fact.reservation_id, *id);
+                assert_eq!(fact.fact_event_id, "cp16-request/a1");
+                assert_eq!(fact.amount_micros, Some(500_000));
+                assert_eq!(fact.soft_budget_overshoot_micros, Some(overshoot));
+                let wire = serde_json::to_value(fact).unwrap();
+                assert_eq!(wire["soft_budget_overshoot_micros"], overshoot);
+                assert_eq!(committed(&store), total);
+                assert!(committed(&store) <= 1_000_000);
+                assert!(store
+                    .complete_budget_reservation(id, Some(actual(100_000)))
+                    .is_none());
+            }
+            assert_eq!(store.account_spend_today_usd("cp16-api"), 1.0);
+            assert_eq!(store.reserved_today_usd("cp16-api"), 0.0);
+        }
+
+        #[test]
+        fn no_overshoot_member_when_settlement_stays_within_the_budget() {
+            for output in [0, 25_000, 50_000] {
+                let store = StateStore::new_empty();
+                let id = reserve(&store, 0.25, 0.5).unwrap();
+                let settled = store
+                    .complete_budget_reservation(&id, Some(actual(output)))
+                    .unwrap();
+                assert_eq!(settled.soft_budget_overshoot_micros, None);
+                let wire = serde_json::to_value(evidence(&id, &settled)).unwrap();
+                assert!(wire.get("soft_budget_overshoot_micros").is_none());
+                assert_eq!(wire["amount_micros"], output * 5);
+            }
+        }
+
+        #[test]
+        fn an_unknown_charge_never_reports_an_actual_soft_budget_overshoot() {
+            let store = StateStore::new_empty();
+            let first = reserve(&store, 0.25, 1.0).unwrap();
+            let second = reserve(&store, 0.25, 1.0).unwrap();
+            store
+                .complete_budget_reservation(&first, Some(actual(100_000)))
+                .unwrap();
+            let settled = store.complete_budget_reservation(&second, None).unwrap();
+            assert!(settled.held);
+            assert_eq!(settled.soft_budget_overshoot_micros, None);
+            let wire = serde_json::to_value(evidence(&second, &settled)).unwrap();
+            assert!(wire.get("soft_budget_overshoot_micros").is_none());
+            assert_eq!(committed(&store), 1_000_000);
         }
 
         #[test]

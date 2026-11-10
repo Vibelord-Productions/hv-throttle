@@ -908,6 +908,7 @@ pub struct AttemptIdentity {
 /// hold too and cannot tell the two apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub enum SettlementBasis {
     /// An exact, provider-complete actual.
     Observed,
@@ -967,6 +968,7 @@ impl SettlementBasis {
 /// basis CHECK; the platform lane mirrors both from here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub enum SettlementSite {
     /// `BudgetGuard::settle`.
     GuardSettle,
@@ -1101,6 +1103,7 @@ impl SettlementKey {
 /// | `account` | string | the budget key the reservation debited (the overflow account, or `@classifier/<account>`) |
 /// | `budget_day` | string | the reservation's own budget day, never re-read at settlement |
 /// | `amount_micros` | integer, or absent | `pricing::usd_to_micros` of the booked amount; ABSENT when unconvertible, never `0` |
+/// | `soft_budget_overshoot_micros` | integer, or absent | positive actual charge above the daily budget remaining at settlement; absent otherwise; additive and default-safe |
 /// | `currency` | string | `"USD"` |
 /// | `basis` | string | `observed`, `conservative` or `held` ([`SettlementBasis`]) |
 /// | `token_vector` | array of 4 | `[input, cache_read, cache_creation, output]`, each an integer or `null`; `null` for a class the provider did not report (unreported, invalid, or absent from its schema), never `0`; all four `null` when the settlement booked the hold |
@@ -1123,6 +1126,7 @@ impl SettlementKey {
 /// (`state::complete_matching_budget_reservations`) carry no attempt identity
 /// and emit no record, by design (D6 amendment).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub struct SettlementEvidence {
     /// The `StateStore` reservation uuid — the dedup key.
     pub reservation_id: String,
@@ -1141,6 +1145,10 @@ pub struct SettlementEvidence {
     /// when `pricing::usd_to_micros` refused it — never `0`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub amount_micros: Option<u64>,
+    /// Actual settlement above the soft daily budget's remaining amount.
+    /// Absent unless the settlement exceeds that amount; never a zero marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft_budget_overshoot_micros: Option<u64>,
     /// Always `"USD"`: the edge prices in US dollars only.
     pub currency: &'static str,
     /// How the settlement was booked.
@@ -1203,6 +1211,7 @@ impl SettlementEvidence {
             amount_micros: crate::pricing::usd_to_micros(settlement.cost_usd)
                 .ok()
                 .map(|micros| micros.0),
+            soft_budget_overshoot_micros: settlement.soft_budget_overshoot_micros,
             currency: Self::CURRENCY,
             basis: SettlementBasis::of(settlement.held, settlement.conservative),
             token_vector,
@@ -1834,12 +1843,35 @@ mod tests {
         assert_eq!(fact.segment_id, None);
     }
 
+    #[test]
+    fn old_settlement_evidence_without_the_overshoot_member_round_trips() {
+        // Frozen predecessor wire body. Decoding must default the additive
+        // member, and encoding must preserve every predecessor value.
+        const OLD: &str = r#"{
+            "reservation_id": "res-old", "request_id": "req-old", "attempt": 1,
+            "fact_event_id": "req-old/a1", "account": "claude/api-overflow",
+            "budget_day": "2026-10-08", "amount_micros": 2500000,
+            "currency": "USD", "basis": "held", "token_vector": [null,null,null,null],
+            "pricing_version": "pre-cp16", "site": "guard_drop",
+            "settled_ms": 1791000000000, "edge_version": "0.6.58"
+        }"#;
+        let decoded: SettlementEvidence = serde_json::from_str(OLD).unwrap();
+        assert_eq!(decoded.soft_budget_overshoot_micros, None);
+        let encoded = serde_json::to_value(decoded).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::from_str::<serde_json::Value>(OLD).unwrap()
+        );
+        assert!(encoded.get("soft_budget_overshoot_micros").is_none());
+    }
+
     fn settlement(cost_usd: f64, held: bool, conservative: bool) -> crate::state::BudgetSettlement {
         crate::state::BudgetSettlement {
             account: "claude/api-overflow".into(),
             day: "2026-10-08".into(),
             cost_usd,
             account_day_spend_usd: cost_usd,
+            soft_budget_overshoot_micros: None,
             input_tokens: if held { 0 } else { 12 },
             cache_read_tokens: if held { 0 } else { 34 },
             cache_creation_tokens: if held { 0 } else { 56 },
