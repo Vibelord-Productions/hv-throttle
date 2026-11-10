@@ -34,6 +34,8 @@ pub const ROCKET_ERROR: i64 = -32000;
 /// and echoes that id in [`ErrorData::operation_id`]; `operation_not_found`
 /// refuses an operation id another scope holds and carries nothing of it
 /// (BEY-7551; hypervibe #135, "Retry means the same request").
+/// `queue_full` refuses a `turn/queue` when the thread already holds the
+/// most follow-ups the setting `engine.queue_max_per_thread` allows.
 pub const ERROR_REASONS: &[&str] = &[
     "agent_not_found",
     "body_too_large",
@@ -52,6 +54,7 @@ pub const ERROR_REASONS: &[&str] = &[
     "page_out_of_range",
     "page_part_missing",
     "policy_refused",
+    "queue_full",
     "read_only",
     "request_closed",
     "revision_conflict",
