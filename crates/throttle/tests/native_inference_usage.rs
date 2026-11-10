@@ -172,16 +172,28 @@ fn record(
     }
 }
 
-fn fact(
+struct FactSpec<'a> {
     n: u32,
-    operation: &str,
+    operation: &'a str,
     hours: i64,
-    basis: &str,
+    basis: &'a str,
     input: i64,
     output: i64,
     list: Option<i64>,
-    turn: &str,
-) -> FactRow {
+    turn: &'a str,
+}
+
+fn fact(spec: FactSpec<'_>) -> FactRow {
+    let FactSpec {
+        n,
+        operation,
+        hours,
+        basis,
+        input,
+        output,
+        list,
+        turn,
+    } = spec;
     let mut fact = FactRow::new(
         &request_id(100 + n),
         W0 + hours * HOUR,
@@ -224,19 +236,46 @@ fn seed(store: &mut SqliteStore) {
     }
     store
         .insert_facts(&[
-            fact(1, O1, 2, "subscription", 1_000, 200, Some(5_000), "turn-1"),
-            fact(
-                2,
-                O1,
-                2,
-                "overflow_list_price",
-                2_000,
-                300,
-                Some(234_567),
-                "turn-2",
-            ),
-            fact(3, O2, 3, "overflow_list_price", 100, 10, None, "turn-3"),
-            fact(6, O3, 4, "subscription", 500, 50, None, "turn-6"),
+            fact(FactSpec {
+                n: 1,
+                operation: O1,
+                hours: 2,
+                basis: "subscription",
+                input: 1_000,
+                output: 200,
+                list: Some(5_000),
+                turn: "turn-1",
+            }),
+            fact(FactSpec {
+                n: 2,
+                operation: O1,
+                hours: 2,
+                basis: "overflow_list_price",
+                input: 2_000,
+                output: 300,
+                list: Some(234_567),
+                turn: "turn-2",
+            }),
+            fact(FactSpec {
+                n: 3,
+                operation: O2,
+                hours: 3,
+                basis: "overflow_list_price",
+                input: 100,
+                output: 10,
+                list: None,
+                turn: "turn-3",
+            }),
+            fact(FactSpec {
+                n: 6,
+                operation: O3,
+                hours: 4,
+                basis: "subscription",
+                input: 500,
+                output: 50,
+                list: None,
+                turn: "turn-6",
+            }),
         ])
         .unwrap();
     for (hours, ppm) in [(-1, 100_000), (5, 300_000)] {

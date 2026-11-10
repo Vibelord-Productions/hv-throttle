@@ -333,6 +333,71 @@ mod sqlite_reader {
     }
 }
 
+/// Serve one usage read that reached the remote listener's gate (PR 5's
+/// [`remote`](super::remote) mount): one bearer and one DPoP proof, the
+/// route's media type, the composition root's admission with no permit,
+/// then [`answer`]. A usage read is never a request record: a refusal here
+/// is answered without one, and a served read writes its own audit row.
+pub async fn serve_remote(
+    admission: Arc<dyn super::remote::RemoteAdmission>,
+    request: axum::extract::Request,
+    received_ms: u64,
+    forwarder_uid: u32,
+) -> Response {
+    use super::remote::{
+        presented_bearer, presented_proof, remote_refusal_response, RemoteCall, RemoteRefusal,
+        RemoteRefused,
+    };
+    let (Some(bearer), Some(proof)) = (
+        presented_bearer(request.headers()),
+        presented_proof(request.headers()),
+    ) else {
+        return remote_refusal_response(&RemoteRefused::new(
+            RemoteRefusal::MalformedCredential,
+            "one Authorization: Bearer session id and one DPoP proof are required",
+        ));
+    };
+    if !super::accepts_v1(request.headers()) {
+        return super::refusal_response(
+            super::NativeRefusal::MediaTypeRequired,
+            None,
+            None,
+            "accept application/vnd.hypervibe.inference.v1+json",
+        );
+    }
+    // Nothing of the request is held across the admission's await.
+    let query = request.uri().query().map(str::to_owned);
+    let method = request.method().as_str().to_owned();
+    let path = request.uri().path().to_owned();
+    drop(request);
+    let call = RemoteCall {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        method,
+        path,
+        bearer,
+        proof,
+        now_secs: i64::try_from(received_ms / 1000).unwrap_or(i64::MAX),
+        takes_permit: false,
+        forwarder_uid,
+    };
+    let admitted = match admission.admit(call).await {
+        Ok(admitted) => admitted,
+        Err(refused) => return remote_refusal_response(&refused),
+    };
+    // No permit was asked for; drop anything the admission held anyway.
+    drop(admitted.hold);
+    let stamp = &admitted.stamp;
+    let stamped = stamped_reader(
+        stamp.principal_id.as_deref(),
+        stamp.organization_id.as_deref(),
+        stamp.role.as_deref(),
+    );
+    let now_us = i64::try_from(received_ms)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(1000);
+    answer(admission.team_usage(), stamped, query.as_deref(), now_us).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,69 +485,4 @@ mod tests {
         };
         assert!(!doctor_verdict(&bad, true).0);
     }
-}
-
-/// Serve one usage read that reached the remote listener's gate (PR 5's
-/// [`remote`](super::remote) mount): one bearer and one DPoP proof, the
-/// route's media type, the composition root's admission with no permit,
-/// then [`answer`]. A usage read is never a request record: a refusal here
-/// is answered without one, and a served read writes its own audit row.
-pub async fn serve_remote(
-    admission: Arc<dyn super::remote::RemoteAdmission>,
-    request: axum::extract::Request,
-    received_ms: u64,
-    forwarder_uid: u32,
-) -> Response {
-    use super::remote::{
-        presented_bearer, presented_proof, remote_refusal_response, RemoteCall, RemoteRefusal,
-        RemoteRefused,
-    };
-    let (Some(bearer), Some(proof)) = (
-        presented_bearer(request.headers()),
-        presented_proof(request.headers()),
-    ) else {
-        return remote_refusal_response(&RemoteRefused::new(
-            RemoteRefusal::MalformedCredential,
-            "one Authorization: Bearer session id and one DPoP proof are required",
-        ));
-    };
-    if !super::accepts_v1(request.headers()) {
-        return super::refusal_response(
-            super::NativeRefusal::MediaTypeRequired,
-            None,
-            None,
-            "accept application/vnd.hypervibe.inference.v1+json",
-        );
-    }
-    // Nothing of the request is held across the admission's await.
-    let query = request.uri().query().map(str::to_owned);
-    let method = request.method().as_str().to_owned();
-    let path = request.uri().path().to_owned();
-    drop(request);
-    let call = RemoteCall {
-        request_id: uuid::Uuid::new_v4().to_string(),
-        method,
-        path,
-        bearer,
-        proof,
-        now_secs: i64::try_from(received_ms / 1000).unwrap_or(i64::MAX),
-        takes_permit: false,
-        forwarder_uid,
-    };
-    let admitted = match admission.admit(call).await {
-        Ok(admitted) => admitted,
-        Err(refused) => return remote_refusal_response(&refused),
-    };
-    // No permit was asked for; drop anything the admission held anyway.
-    drop(admitted.hold);
-    let stamp = &admitted.stamp;
-    let stamped = stamped_reader(
-        stamp.principal_id.as_deref(),
-        stamp.organization_id.as_deref(),
-        stamp.role.as_deref(),
-    );
-    let now_us = i64::try_from(received_ms)
-        .unwrap_or(i64::MAX)
-        .saturating_mul(1000);
-    answer(admission.team_usage(), stamped, query.as_deref(), now_us).await
 }

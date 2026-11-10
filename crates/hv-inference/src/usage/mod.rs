@@ -4,7 +4,7 @@
 //! The route is read-only. It is authorised by the introspected session's
 //! organization and role ([`scope`]), bounded by the registered window
 //! ([`query`]), and answers the usage document ([`document`]) that
-//! [`assemble`] builds from one snapshot of hv-inference's store and the
+//! [`assemble`](fn@assemble) builds from one snapshot of hv-inference's store and the
 //! economics ledger's fee period ([`allocation`]). The two cost bases are two
 //! members that nothing adds together, and an unknown figure is absent or
 //! `null`, never zero.

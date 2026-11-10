@@ -237,6 +237,17 @@ pub(crate) fn ppm(value: Option<i64>) -> Option<u32> {
         .filter(|value| *value <= 1_000_000)
 }
 
+/// The owner's settlement vocabulary as the usage document states it.
+pub(crate) fn settlement(value: Option<&str>) -> Option<crate::usage::document::Settlement> {
+    use crate::usage::document::Settlement;
+    match value {
+        Some("known") => Some(Settlement::Settled),
+        Some("pending") => Some(Settlement::Pending),
+        Some("unknown") => Some(Settlement::Unknown),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,16 +277,5 @@ mod tests {
         assert_eq!(count(Some(-1)), None);
         assert_eq!(ppm(Some(1_000_001)), None);
         assert_eq!(route("served"), Some(RequestRoute::Served));
-    }
-}
-
-/// The owner's settlement vocabulary as the usage document states it.
-pub(crate) fn settlement(value: Option<&str>) -> Option<crate::usage::document::Settlement> {
-    use crate::usage::document::Settlement;
-    match value {
-        Some("known") => Some(Settlement::Settled),
-        Some("pending") => Some(Settlement::Pending),
-        Some("unknown") => Some(Settlement::Unknown),
-        _ => None,
     }
 }
