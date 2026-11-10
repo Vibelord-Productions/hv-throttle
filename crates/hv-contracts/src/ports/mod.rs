@@ -14,7 +14,8 @@
 //!   `hv-contracts`; hypervibe #135);
 //! * [`execution`] is the one executor port under Work (the one-bus design):
 //!   Work dispatches, controls and observes an attempt; the executor records
-//!   it durably before any effect and is idempotent by attempt id. Its types
+//!   it durably before any effect and is idempotent by attempt id, per
+//!   executor ledger, which an [`execution::ExecutorId`] names. Its types
 //!   are re-exported from [`work`];
 //! * [`inference`] starts one model call through Throttle and reads its
 //!   events, and reads the qualified model catalog through its one catalogue
@@ -40,7 +41,9 @@
 //! * [`context`] appends the engine's durable records to the context store
 //!   and reads them back for recovery (PRD section 5B.6, RKT-RT-7);
 //! * [`settings`] reads resolved setting values over the descriptor model of
-//!   decision R10; it has no write method;
+//!   decision R10 through a read port with no write method, and writes one
+//!   stored layer through the one settings write port (ruling Q6 of the
+//!   architecture lock), which never carries a device-local layer;
 //! * [`instructions`] reads instruction documents and forwards a
 //!   compare-and-set save to the one base-revision-checked writer;
 //! * [`checkout`] reads and changes one repository file through the
