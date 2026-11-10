@@ -293,6 +293,7 @@ hv_integration_test(
         "graph_fixtures/mod.rs",
         "graph_read.rs",
     ],
+    compile_data = ["//:docs/contracts/graphlake/settings-registry.json"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [

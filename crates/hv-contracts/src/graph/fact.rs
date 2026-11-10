@@ -64,7 +64,7 @@ use crate::model::{RequestClass, wire_enum};
 use crate::money::MicroDollars;
 use crate::ports::checkout::GitObjectId;
 use crate::ports::identity::NativeSessionId;
-use crate::ports::inference::{CatalogRevision, Usage};
+use crate::ports::inference::{CatalogRevision, ReplayDispositionWord, Usage};
 use crate::ports::store::{FACT_MAX_BYTES_DEFAULT, OutboxCursor, OutboxFact, StoreIdentity};
 use crate::ports::work::{AttemptId, RunAttemptId};
 use crate::run_receipt::{AttemptState, JobPurpose, JobState};
@@ -114,8 +114,10 @@ impl Subject {
 pub enum Sequence {
     /// The owner's committed revision of a mutable record.
     Revision(Revision),
-    /// The owner's occurrence number of an observation (for a turn, the
-    /// engine's turn sequence; for a usage fact, its `fact_seq`).
+    /// The owner's occurrence number of an observation: for a turn, the
+    /// engine's turn sequence; for a usage fact, the hv-inference store's
+    /// `FactRow.id`, which is also its subject id; for a delivery attempt,
+    /// its ordinal within the request. An occurrence is not a feed cursor.
     Occurrence(u64),
 }
 
@@ -233,8 +235,9 @@ pub struct AccessDomain {
 /// Where a fact was read: the store, its incarnation and owner epoch (the
 /// page's [`StoreIdentity`]) and the fact's opaque [`OutboxCursor`].
 /// Coverage is stated as "every fact up to this cursor of this store
-/// incarnation". Compare cursors for equality only; their order is the
-/// owner's, never a number's.
+/// incarnation". The cursor is a total order per store, and opaque: compare
+/// cursors for equality only; their order is the owner's, never a
+/// number's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactSource {
@@ -244,18 +247,36 @@ pub struct FactSource {
     pub cursor: OutboxCursor,
 }
 
+wire_enum! {
+    /// How a known amount is known. A conservative or held amount is never
+    /// collapsed into an observed (settled) one, and no total adds them
+    /// together.
+    pub enum AmountBasis {
+        /// Observed: the provider's or the ledger's settled figure.
+        Observed = "observed",
+        /// Conservative: an upper estimate made before the figure is known.
+        Conservative = "conservative",
+        /// Held: the amount a hold reserves.
+        Held = "held",
+    }
+}
+
 /// A cost basis: known, pending or unknown. An unknown or pending cost has
 /// no amount, and nothing reads it as zero. A known amount of zero is a
-/// measured zero. The wire form is `{"basis": "known", "amount": n}`,
-/// `{"basis": "pending"}` or `{"basis": "unknown"}`; a pending or unknown
-/// basis with an `amount`, or a known one without, is refused on decode.
+/// measured zero. The wire form is
+/// `{"state": "known", "amount": n, "basis": "observed"}`,
+/// `{"state": "pending"}` or `{"state": "unknown"}`; a pending or unknown
+/// cost with an `amount` or a `basis`, or a known one without both, is
+/// refused on decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "basis", rename_all = "snake_case")]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub enum CostBasis {
     /// The owner states the amount.
     Known {
         /// The amount.
         amount: MicroDollars,
+        /// How it is known.
+        basis: AmountBasis,
     },
     /// The authoritative source says the amount has not arrived yet.
     Pending,
@@ -266,21 +287,23 @@ pub enum CostBasis {
 /// The wire word of a [`CostBasis`].
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum CostBasisWord {
+enum CostState {
     Known,
     Pending,
     Unknown,
 }
 
 /// The wire form of a [`CostBasis`], checked into one on decode: serde's
-/// tagged unit variants ignore extra members, so an `amount` beside
-/// `pending` or `unknown` is refused here instead.
+/// tagged unit variants ignore extra members, so an `amount` or a `basis`
+/// beside `pending` or `unknown` is refused here instead.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CostBasisWire {
-    basis: CostBasisWord,
+    state: CostState,
     #[serde(default)]
     amount: Option<MicroDollars>,
+    #[serde(default)]
+    basis: Option<AmountBasis>,
 }
 
 impl<'de> Deserialize<'de> for CostBasis {
@@ -294,12 +317,12 @@ impl TryFrom<CostBasisWire> for CostBasis {
     type Error = &'static str;
 
     fn try_from(wire: CostBasisWire) -> Result<Self, &'static str> {
-        match (wire.basis, wire.amount) {
-            (CostBasisWord::Known, Some(amount)) => Ok(CostBasis::Known { amount }),
-            (CostBasisWord::Pending, None) => Ok(CostBasis::Pending),
-            (CostBasisWord::Unknown, None) => Ok(CostBasis::Unknown),
-            (CostBasisWord::Known, None) => Err("a known cost basis needs an amount"),
-            (_, Some(_)) => Err("only a known cost basis has an amount"),
+        match (wire.state, wire.amount, wire.basis) {
+            (CostState::Known, Some(amount), Some(basis)) => Ok(CostBasis::Known { amount, basis }),
+            (CostState::Pending, None, None) => Ok(CostBasis::Pending),
+            (CostState::Unknown, None, None) => Ok(CostBasis::Unknown),
+            (CostState::Known, _, _) => Err("a known cost needs an amount and a basis"),
+            _ => Err("only a known cost has an amount and a basis"),
         }
     }
 }
@@ -456,12 +479,13 @@ pub struct InferenceCallPayload {
     pub route: Option<Name>,
 }
 
-/// One delivery attempt of a model call.
+/// One delivery attempt of a model call. Its subject id is
+/// `<request_id>/a<ordinal>` and its occurrence is the ordinal: one counter
+/// per request, from 1, covering header-stage and upstream attempts alike
+/// ([`inference_attempt_id`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InferenceAttemptPayload {
-    /// The attempt's number within the call, from 1.
-    pub number: u32,
     /// The provider that served it.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub provider: Option<Name>,
@@ -470,16 +494,33 @@ pub struct InferenceAttemptPayload {
     pub cost: CostBasis,
 }
 
-/// A usage fact.
+/// A usage fact. Its subject id and occurrence are the hv-inference store's
+/// `FactRow.id`. hv-inference's per-organization `fact_seq` is neither: it
+/// is not a store-wide order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InferenceUsagePayload {
-    /// Throttle's `fact_seq`.
-    pub fact_seq: u64,
     /// The tokens; a `null` count is unknown, never zero.
     pub tokens: Usage,
     /// The usage's cost basis.
     pub cost: CostBasis,
+    /// The tariff (pricing) revision the cost was computed under, when
+    /// known.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub tariff_revision: Option<Name>,
+}
+
+/// The most cache-write buckets one cache fact carries.
+pub const CACHE_WRITES_MAX: usize = 4;
+
+/// The tokens a call wrote to the prompt cache for one lifetime.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CacheWrite {
+    /// The entry's lifetime, in seconds (300 or 3600 today).
+    pub lifetime_s: u32,
+    /// The tokens written.
+    pub tokens: u64,
 }
 
 /// A prompt-cache observation.
@@ -488,31 +529,100 @@ pub struct InferenceUsagePayload {
 pub struct InferenceCachePayload {
     /// What the cache did.
     pub outcome: CacheOutcome,
-    /// The tokens it served, when reported.
+    /// The tokens read from the cache; `null` when unknown.
     #[serde(deserialize_with = "crate::ident::nullable")]
-    pub cached_tokens: Option<u64>,
+    pub read_tokens: Option<u64>,
+    /// The tokens written, one entry per lifetime bucket; empty when
+    /// unknown.
+    pub write: BoundedVec<CacheWrite, CACHE_WRITES_MAX>,
 }
 
-/// A money hold.
+/// A refused request: where on the native route it was refused, and why.
+/// Both words are the route's own. hv-contracts has no type for the route's
+/// refusal stages (socket, admission, body, dispatch) or reasons yet, so
+/// they travel as bounded words until throttle-runtime publishes the closed
+/// sets; this contract adds no vocabulary of its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestRefusedPayload {
+    /// The refusal stage, as the native route names it.
+    pub stage: Name,
+    /// The refusal reason, as the native route names it.
+    pub reason: Name,
+}
+
+/// The store prefixes of a hold's subject id: a legacy reservation, or a
+/// reserved-capacity dispatch. A hold's id names its store.
+pub const HOLD_SUBJECT_PREFIXES: [&str; 2] = ["reservation:", "dispatch:"];
+
+wire_enum! {
+    /// Whether a settlement is final.
+    pub enum Finality {
+        /// Provisional: a correction may follow, as a new revision of the
+        /// settled fact for the same hold.
+        Provisional = "provisional",
+        /// Final.
+        Final = "final",
+    }
+}
+
+wire_enum! {
+    /// Why a hold was released.
+    pub enum ReleaseReason {
+        /// Released by its owner.
+        Released = "released",
+        /// Its lifetime ran out.
+        Expired = "expired",
+        /// The legacy sweep released it.
+        Swept = "swept",
+    }
+}
+
+/// A hold's settlement.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HoldSettlement {
+    /// The amount settled.
+    pub settled: MicroDollars,
+    /// How the settled amount is known.
+    pub basis: AmountBasis,
+    /// Provisional or final.
+    pub finality: Finality,
+    /// The tariff (pricing) revision the amount was computed under, when
+    /// known.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub tariff_revision: Option<Name>,
+}
+
+/// A money hold at one state. The subject id is store-prefixed
+/// ([`HOLD_SUBJECT_PREFIXES`]), and the revision is the hold's state
+/// ordinal: placed is 1, and each settlement, correction or release takes
+/// the next ordinal. `money.hold.placed` carries neither `settlement` nor
+/// `release`; `money.hold.settled` carries `settlement` (a correction is a
+/// new revision of it for the same hold); `money.hold.released` carries
+/// `release`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MoneyHoldPayload {
     /// The amount held.
     pub held: MicroDollars,
-    /// The amount settled; `null` until the hold settles.
+    /// How the held amount is known.
+    pub basis: AmountBasis,
+    /// The settlement; `null` unless the fact is a settlement.
     #[serde(deserialize_with = "crate::ident::nullable")]
-    pub settled: Option<MicroDollars>,
+    pub settlement: Option<HoldSettlement>,
+    /// Why the hold was released; `null` unless the fact is a release.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub release: Option<ReleaseReason>,
 }
 
-/// An opaque reasoning reference. The bytes stay in Throttle's custody.
+/// A reasoning reference's disposition. The bytes and the custody reference
+/// stay in Throttle's custody; the fact carries no custody handle.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReasoningPayload {
-    /// The block reference.
-    pub block_ref: Id,
-    /// Rocket!'s ReplayDisposition word, as Rocket! spells it. Its closed
-    /// set registers when Rocket! publishes it in hv-contracts.
-    pub disposition: Name,
+    /// What Throttle did with the artifact, as a word.
+    pub disposition: ReplayDispositionWord,
     /// The model that produced the block.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub served_model: Option<Name>,
@@ -550,7 +660,8 @@ pub struct ProfileSelectionPayload {
     pub profile_revision: Option<Revision>,
 }
 
-/// A replay report's extents.
+/// A replay report's extents. Provisional: Rocket! may still change these
+/// members before the name freezes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplayReportPayload {
@@ -585,11 +696,11 @@ pub struct BuildJobPayload {
     pub source_revision: Option<GitObjectId>,
 }
 
-/// A build artefact.
+/// A build artifact.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ArtefactPayload {
-    /// The artefact's digest.
+pub struct ArtifactPayload {
+    /// The artifact's digest.
     pub digest: Digest,
     /// Its size in bytes.
     pub bytes: u64,
@@ -735,12 +846,14 @@ pub enum FactPayload {
     Attention(AttentionPayload),
     /// A Reactor job.
     BuildJob(BuildJobPayload),
-    /// A build artefact.
-    Artefact(ArtefactPayload),
+    /// A build artifact.
+    Artifact(ArtifactPayload),
     /// An evaluation run.
     EvalRun(EvalRunPayload),
     /// A resource generation.
     ResourceGeneration(ResourceGenerationPayload),
+    /// A refused request.
+    RequestRefused(RequestRefusedPayload),
     /// A provider partition publication.
     Publication(PublicationPayload),
     /// A completeness seal record.
@@ -777,9 +890,10 @@ impl FactPayload {
             FactPayload::ReplayReport(_) => PayloadShape::ReplayReport,
             FactPayload::Attention(_) => PayloadShape::Attention,
             FactPayload::BuildJob(_) => PayloadShape::BuildJob,
-            FactPayload::Artefact(_) => PayloadShape::Artefact,
+            FactPayload::Artifact(_) => PayloadShape::Artifact,
             FactPayload::EvalRun(_) => PayloadShape::EvalRun,
             FactPayload::ResourceGeneration(_) => PayloadShape::ResourceGeneration,
+            FactPayload::RequestRefused(_) => PayloadShape::RequestRefused,
             FactPayload::Publication(_) => PayloadShape::Publication,
             FactPayload::SealRecord(_) => PayloadShape::SealRecord,
             FactPayload::Rebuild(_) => PayloadShape::Rebuild,
@@ -851,6 +965,12 @@ pub(crate) fn sha256_digest(bytes: &[u8]) -> Digest {
         Ok(digest) => digest,
         Err(error) => unreachable!("a SHA-256 in lowercase hex is a payload digest: {error}"),
     }
+}
+
+/// The subject id of delivery attempt `ordinal` of request `request_id`:
+/// `<request_id>/a<ordinal>`.
+pub fn inference_attempt_id(request_id: &str, ordinal: u64) -> String {
+    format!("{request_id}/a{ordinal}")
 }
 
 /// Why a fact was refused before validation.
@@ -1003,12 +1123,48 @@ impl GraphFact {
         Ok(())
     }
 
+    /// Whether the payload's state fits the kind: a money hold's settlement
+    /// and release members follow its transition ([`MoneyHoldPayload`]).
+    fn payload_fits_kind(&self) -> bool {
+        let FactPayload::MoneyHold(hold) = &self.payload else {
+            return true;
+        };
+        match self.kind {
+            FactKind::MoneyHoldPlaced => hold.settlement.is_none() && hold.release.is_none(),
+            FactKind::MoneyHoldSettled => hold.settlement.is_some() && hold.release.is_none(),
+            FactKind::MoneyHoldReleased => hold.release.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Whether the subject id has the form its kind defines: a store-prefixed
+    /// hold id, or `<request_id>/a<ordinal>` for a delivery attempt.
+    fn subject_id_fits_kind(&self) -> bool {
+        let id = self.subject.id.as_str();
+        match self.kind {
+            FactKind::MoneyHoldPlaced
+            | FactKind::MoneyHoldSettled
+            | FactKind::MoneyHoldReleased => HOLD_SUBJECT_PREFIXES
+                .iter()
+                .any(|prefix| id.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty())),
+            FactKind::InferenceAttemptRecorded => {
+                let (Some(request), Sequence::Occurrence(ordinal)) =
+                    (self.ids.pending(RequiredId::Request), self.sequence)
+                else {
+                    return false;
+                };
+                ordinal >= 1 && id == inference_attempt_id(request.as_str(), ordinal)
+            }
+            _ => true,
+        }
+    }
+
     /// Judge the fact against its kind's row of
     /// [`crate::graph::vocab::FACT_KINDS`]. The checks run in this order,
     /// and the first that fails gives the reason: the subject's authority
     /// and family, the sequence rule, the payload shape, the refs' edge
     /// kinds and targets, the required identities (all missing ones are
-    /// listed), and the required ref edges.
+    /// listed), the subject id's form, and the required ref edges.
     pub fn validate(&self) -> Validation {
         let row = self.kind.row();
         if self.subject.family != row.family || self.subject.authority != row.authority() {
@@ -1017,7 +1173,7 @@ impl GraphFact {
         if self.sequence.rule() != row.sequence {
             return Validation::quarantine(QuarantineReason::SequenceMismatch);
         }
-        if self.payload.shape() != row.payload {
+        if self.payload.shape() != row.payload || !self.payload_fits_kind() {
             return Validation::quarantine(QuarantineReason::PayloadMismatch);
         }
         for reference in &self.refs {
@@ -1045,6 +1201,9 @@ impl GraphFact {
                 missing,
                 reason: QuarantineReason::MissingRequiredId,
             };
+        }
+        if !self.subject_id_fits_kind() {
+            return Validation::quarantine(QuarantineReason::SubjectMismatch);
         }
         let ref_missing = row.edges.iter().any(|rule| {
             rule.required

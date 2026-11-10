@@ -12,6 +12,8 @@ use hv_contracts::graph::fact::*;
 use hv_contracts::graph::vocab::*;
 use hv_contracts::ident::{BoundError, BoundedVec, OperationId, Revision};
 use hv_contracts::model::WireEnum;
+use hv_contracts::money::MicroDollars;
+use hv_contracts::ports::inference::{ReplayDisposition, ReplayDispositionWord};
 use hv_contracts::ports::store::{OUTBOX_CURSOR_MAX_BYTES, OutboxCursor};
 use hv_contracts::ports::work::AttemptId;
 use serde_json::{Value, json};
@@ -400,22 +402,23 @@ fn decoding_refuses_out_of_bound_and_unknown_values() {
     // Money is an exact integer, never a float, and an unknown cost has no
     // amount.
     let mut value = good.clone();
-    value["payload"]["cost"] = json!({"basis": "known", "amount": 1.5});
+    value["payload"]["cost"] = json!({"state": "known", "amount": 1.5, "basis": "observed"});
     assert!(from_value(value).is_err());
     let mut value = good.clone();
-    value["payload"]["cost"] = json!({"basis": "unknown", "amount": 0});
+    value["payload"]["cost"] = json!({"state": "unknown", "amount": 0});
     assert!(from_value(value).is_err());
     let mut value = good.clone();
-    value["payload"]["cost"] = json!({"basis": "pending", "amount": 5});
+    value["payload"]["cost"] = json!({"state": "pending", "basis": "held"});
     assert!(from_value(value).is_err());
     let mut value = good.clone();
-    value["payload"]["cost"] = json!({"basis": "known"});
+    value["payload"]["cost"] = json!({"state": "known", "amount": 5});
     assert!(from_value(value).is_err());
     let mut value = good.clone();
-    value["payload"]["cost"] = json!({"basis": "known", "amount": 0, "currency": "usd"});
+    value["payload"]["cost"] =
+        json!({"state": "known", "amount": 0, "basis": "observed", "currency": "usd"});
     assert!(from_value(value).is_err());
     let mut value = good.clone();
-    value["payload"]["cost"] = json!({"basis": "pending"});
+    value["payload"]["cost"] = json!({"state": "pending"});
     assert!(from_value(value).is_ok());
 
     // Lists stop at their bound.
@@ -558,4 +561,291 @@ fn an_observed_fact_bounds_its_cursor() {
     let mut value = good;
     value["source"]["store"]["owner_epoch"] = json!("one");
     assert!(serde_json::from_value::<ObservedFact>(value).is_err());
+}
+
+// ------------------------------------------------------------ inference and money
+
+fn with_payload(kind: FactKind, payload: FactPayload) -> GraphFact {
+    let mut fact = fact(kind);
+    fact.payload = payload;
+    fact
+}
+
+fn hold(fact: &GraphFact) -> MoneyHoldPayload {
+    match &fact.payload {
+        FactPayload::MoneyHold(hold) => hold.clone(),
+        other => panic!("not a hold: {other:?}"),
+    }
+}
+
+#[test]
+fn a_cost_basis_keeps_observed_conservative_and_held_apart() {
+    for (basis, word) in [
+        (AmountBasis::Observed, "observed"),
+        (AmountBasis::Conservative, "conservative"),
+        (AmountBasis::Held, "held"),
+    ] {
+        let cost = CostBasis::Known {
+            amount: MicroDollars(7),
+            basis,
+        };
+        let value = serde_json::to_value(cost).unwrap();
+        assert_eq!(value, json!({"state": "known", "amount": 7, "basis": word}));
+        assert_eq!(serde_json::from_value::<CostBasis>(value).unwrap(), cost);
+    }
+    assert_eq!(
+        serde_json::to_value(CostBasis::Pending).unwrap(),
+        json!({"state": "pending"})
+    );
+    assert_eq!(
+        serde_json::to_value(CostBasis::Unknown).unwrap(),
+        json!({"state": "unknown"})
+    );
+    assert!(
+        serde_json::from_value::<CostBasis>(json!({"state": "known", "basis": "held"})).is_err()
+    );
+    assert!(
+        serde_json::from_value::<CostBasis>(
+            json!({"state": "settled", "amount": 1, "basis": "observed"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_hold_is_store_prefixed_and_follows_its_lifecycle() {
+    for kind in [
+        FactKind::MoneyHoldPlaced,
+        FactKind::MoneyHoldSettled,
+        FactKind::MoneyHoldReleased,
+    ] {
+        assert_eq!(fact(kind).validate(), Validation::Valid, "{kind}");
+        // Only the hold itself is required: the legacy sweep has no request,
+        // attempt or operation.
+        let mut swept = fact(kind);
+        swept.ids = FactIds::default();
+        swept.refs = BoundedVec::empty();
+        assert_eq!(swept.validate(), Validation::Valid, "{kind} with no ids");
+        for bad in ["subj-0001", "reservation:", "ledger:42"] {
+            let mut wrong = fact(kind);
+            wrong.subject = Subject::new(RecordFamily::MoneyHold, bad).unwrap();
+            let wrong = rekeyed(wrong);
+            assert_eq!(
+                wrong.validate(),
+                quarantined(vec![], QuarantineReason::SubjectMismatch),
+                "{kind} {bad}"
+            );
+        }
+        let mut dispatch = fact(kind);
+        dispatch.subject = Subject::new(RecordFamily::MoneyHold, "dispatch:d-9").unwrap();
+        assert_eq!(rekeyed(dispatch).validate(), Validation::Valid, "{kind}");
+    }
+    // A placed hold carries no settlement and no release; a settled one its
+    // settlement; a released one its reason.
+    let settled = hold(&fact(FactKind::MoneyHoldSettled));
+    let released = hold(&fact(FactKind::MoneyHoldReleased));
+    for (kind, payload) in [
+        (FactKind::MoneyHoldPlaced, settled.clone()),
+        (FactKind::MoneyHoldPlaced, released.clone()),
+        (
+            FactKind::MoneyHoldSettled,
+            hold(&fact(FactKind::MoneyHoldPlaced)),
+        ),
+        (
+            FactKind::MoneyHoldReleased,
+            hold(&fact(FactKind::MoneyHoldPlaced)),
+        ),
+    ] {
+        let wrong = with_payload(kind, FactPayload::MoneyHold(payload));
+        assert_eq!(
+            wrong.validate(),
+            quarantined(vec![], QuarantineReason::PayloadMismatch),
+            "{kind}"
+        );
+    }
+    // A correction is a new revision of the settled fact for the same hold.
+    let first = fact(FactKind::MoneyHoldSettled);
+    let mut correction = first.clone();
+    correction.sequence = Sequence::Revision(Revision(4));
+    let mut corrected = hold(&first);
+    let settlement = corrected.settlement.as_mut().unwrap();
+    settlement.settled = MicroDollars(4_150);
+    settlement.finality = Finality::Final;
+    correction.payload = FactPayload::MoneyHold(corrected);
+    let correction = rekeyed(correction);
+    assert_eq!(correction.validate(), Validation::Valid);
+    assert_eq!(correction.subject, first.subject);
+    assert_ne!(correction.fact_id, first.fact_id);
+    // The words are closed.
+    assert_eq!(
+        Finality::ALL.iter().map(|w| w.wire()).collect::<Vec<_>>(),
+        ["provisional", "final"]
+    );
+    assert_eq!(
+        ReleaseReason::ALL
+            .iter()
+            .map(|w| w.wire())
+            .collect::<Vec<_>>(),
+        ["released", "expired", "swept"]
+    );
+    let value = serde_json::to_value(&settled).unwrap();
+    assert_eq!(value["settlement"]["finality"], "provisional");
+    assert_eq!(value["settlement"]["tariff_revision"], "tariff-2026-11");
+    assert_eq!(value["basis"], "held");
+    assert_eq!(serde_json::to_value(&released).unwrap()["release"], "swept");
+}
+
+#[test]
+fn an_attempt_is_its_request_and_ordinal() {
+    let good = fact(FactKind::InferenceAttemptRecorded);
+    assert_eq!(good.subject.id.as_str(), "request-1/a7");
+    assert_eq!(good.sequence, Sequence::Occurrence(7));
+    assert_eq!(good.validate(), Validation::Valid);
+    for (id, ordinal) in [
+        ("request-1/a8", 7),
+        ("request-2/a7", 7),
+        ("request-1/7", 7),
+        ("request-1/a0", 0),
+    ] {
+        let mut wrong = good.clone();
+        wrong.subject = Subject::new(RecordFamily::InferenceAttempt, id).unwrap();
+        wrong.sequence = Sequence::Occurrence(ordinal);
+        let wrong = rekeyed(wrong);
+        assert_eq!(
+            wrong.validate(),
+            quarantined(vec![], QuarantineReason::SubjectMismatch),
+            "{id}"
+        );
+    }
+    assert_eq!(inference_attempt_id("req-9", 2), "req-9/a2");
+}
+
+#[test]
+fn usage_and_cache_facts_carry_no_fact_seq_and_typed_buckets() {
+    let usage = to_value(&fact(FactKind::InferenceUsageRecorded));
+    assert!(usage["payload"].get("fact_seq").is_none());
+    assert_eq!(usage["payload"]["tariff_revision"], "tariff-2026-11");
+    let mut with_seq = usage.clone();
+    with_seq["payload"]["fact_seq"] = json!(42);
+    assert!(from_value(with_seq).is_err(), "fact_seq is refused");
+
+    let cache = to_value(&fact(FactKind::InferenceCacheRecorded));
+    assert_eq!(cache["payload"]["read_tokens"], 8);
+    assert_eq!(
+        cache["payload"]["write"],
+        json!([{"lifetime_s": 300, "tokens": 12}, {"lifetime_s": 3600, "tokens": 4}])
+    );
+    assert!(cache["payload"].get("cached_tokens").is_none());
+    // Unknown is null or empty.
+    let mut unknown = cache.clone();
+    unknown["payload"]["read_tokens"] = json!(null);
+    unknown["payload"]["write"] = json!([]);
+    assert!(from_value(unknown).is_ok());
+    let mut collapsed = cache.clone();
+    collapsed["payload"]["cached_tokens"] = json!(8);
+    assert!(from_value(collapsed).is_err());
+    let mut too_many = cache;
+    too_many["payload"]["write"] = Value::Array(vec![
+        json!({"lifetime_s": 300, "tokens": 1});
+        CACHE_WRITES_MAX + 1
+    ]);
+    assert!(from_value(too_many).is_err());
+}
+
+#[test]
+fn a_refused_request_needs_its_request_not_its_operation() {
+    let refused = fact(FactKind::InferenceRequestRefused);
+    assert_eq!(refused.validate(), Validation::Valid);
+    let mut no_operation = refused.clone();
+    no_operation.ids = without(no_operation.ids, RequiredId::OperationId);
+    assert_eq!(no_operation.validate(), Validation::Valid);
+    let mut no_request = refused.clone();
+    no_request.ids = without(no_request.ids, RequiredId::Request);
+    assert_eq!(
+        no_request.validate(),
+        quarantined(
+            vec![RequiredId::Request],
+            QuarantineReason::MissingRequiredId
+        )
+    );
+    let value = to_value(&refused);
+    assert_eq!(
+        value["payload"],
+        json!({"shape": "request_refused", "stage": "admission", "reason": "pool_refused"})
+    );
+    // A call keeps its operation required.
+    let mut call = fact(FactKind::InferenceCallRecorded);
+    call.ids = without(call.ids, RequiredId::OperationId);
+    assert_eq!(
+        call.validate(),
+        quarantined(
+            vec![RequiredId::OperationId],
+            QuarantineReason::MissingRequiredId
+        )
+    );
+}
+
+#[test]
+fn a_reasoning_fact_carries_the_replay_word_and_no_custody_handle() {
+    let artefact = hv_contracts::ident::Opaque::new("art_02").unwrap();
+    let words: Vec<(ReplayDisposition, &str)> = vec![
+        (
+            ReplayDisposition::Sent {
+                artefact: artefact.clone(),
+            },
+            "sent",
+        ),
+        (
+            ReplayDisposition::DroppedUnreadable {
+                artefact: artefact.clone(),
+            },
+            "dropped_unreadable",
+        ),
+        (
+            ReplayDisposition::DroppedPrefixChanged {
+                artefact: artefact.clone(),
+            },
+            "dropped_prefix_changed",
+        ),
+        (
+            ReplayDisposition::DroppedAccountBound {
+                artefact: artefact.clone(),
+            },
+            "dropped_account_bound",
+        ),
+        (
+            ReplayDisposition::RefusedOpenTurn {
+                artefact: artefact.clone(),
+            },
+            "refused_open_turn",
+        ),
+    ];
+    for (disposition, wire) in &words {
+        assert_eq!(ReplayDispositionWord::from(disposition).wire(), *wire);
+    }
+    assert_eq!(
+        ReplayDispositionWord::ALL
+            .iter()
+            .map(|word| word.wire())
+            .collect::<Vec<_>>(),
+        [
+            "sent",
+            "dropped_unreadable",
+            "dropped_prefix_changed",
+            "dropped_account_bound",
+            "substituted",
+            "refused_open_turn",
+        ]
+    );
+    let value = to_value(&fact(FactKind::RocketReasoningReferenced));
+    assert_eq!(
+        value["payload"],
+        json!({"shape": "reasoning", "disposition": "sent", "served_model": "fable"})
+    );
+    let mut handle = value.clone();
+    handle["payload"]["block_ref"] = json!("blk-1");
+    assert!(from_value(handle).is_err(), "no custody handle");
+    let mut free_word = value;
+    free_word["payload"]["disposition"] = json!("carried");
+    assert!(from_value(free_word).is_err(), "a closed word");
 }

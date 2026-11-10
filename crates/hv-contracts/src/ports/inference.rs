@@ -1865,6 +1865,42 @@ impl ReplayDisposition {
     }
 }
 
+wire_enum! {
+    /// The word of a [`ReplayDisposition`] without its custody reference:
+    /// one unit variant per disposition. A record that must not carry a
+    /// custody handle (the graph's `rocket.reasoning.referenced` fact)
+    /// carries this word. Its `From<&ReplayDisposition>` matches every
+    /// disposition, so a new disposition does not compile until it has a
+    /// word here.
+    pub enum ReplayDispositionWord {
+        /// [`ReplayDisposition::Sent`].
+        Sent = "sent",
+        /// [`ReplayDisposition::DroppedUnreadable`].
+        DroppedUnreadable = "dropped_unreadable",
+        /// [`ReplayDisposition::DroppedPrefixChanged`].
+        DroppedPrefixChanged = "dropped_prefix_changed",
+        /// [`ReplayDisposition::DroppedAccountBound`].
+        DroppedAccountBound = "dropped_account_bound",
+        /// [`ReplayDisposition::Substituted`].
+        Substituted = "substituted",
+        /// [`ReplayDisposition::RefusedOpenTurn`].
+        RefusedOpenTurn = "refused_open_turn",
+    }
+}
+
+impl From<&ReplayDisposition> for ReplayDispositionWord {
+    fn from(disposition: &ReplayDisposition) -> Self {
+        match disposition {
+            ReplayDisposition::Sent { .. } => Self::Sent,
+            ReplayDisposition::DroppedUnreadable { .. } => Self::DroppedUnreadable,
+            ReplayDisposition::DroppedPrefixChanged { .. } => Self::DroppedPrefixChanged,
+            ReplayDisposition::DroppedAccountBound { .. } => Self::DroppedAccountBound,
+            ReplayDisposition::Substituted { .. } => Self::Substituted,
+            ReplayDisposition::RefusedOpenTurn { .. } => Self::RefusedOpenTurn,
+        }
+    }
+}
+
 /// What Throttle sent in place of an artefact
 /// ([`ReplayDisposition::Substituted`]): a closed set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

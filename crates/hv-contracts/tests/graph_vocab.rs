@@ -284,6 +284,7 @@ fn each_owner_has_its_agreed_kinds() {
             "inference.attempt.recorded",
             "inference.usage.recorded",
             "inference.cache.recorded",
+            "inference.request.refused",
             "money.hold.placed",
             "money.hold.settled",
             "money.hold.released",
@@ -325,7 +326,7 @@ fn each_owner_has_its_agreed_kinds() {
         [
             "build.job.admitted",
             "build.job.ended",
-            "build.artefact.produced",
+            "build.artifact.produced",
             "eval.run.recorded",
             "eval.verdict.recorded",
             "resource.generation.observed",
@@ -398,5 +399,86 @@ fn every_kind_has_a_class_and_maintenance_never_triggers() {
     ] {
         assert_eq!(kind.class(), FactClass::Domain, "{kind}");
         assert!(triggers_projection(kind), "{kind}");
+    }
+}
+
+/// `src/graph/<file>`'s module docs, one line, whitespace collapsed.
+fn module_docs(file: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/graph")
+        .join(file);
+    let text = std::fs::read_to_string(path).expect("the module source");
+    let docs: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("//!"))
+        .collect();
+    docs.join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn the_trigger_rule_docs_follow_the_service_ruling() {
+    let docs = module_docs("vocab.rs");
+    for rule in [
+        "A projection run never commissions Work.",
+        "A rebuild or a backfill is commissioned only by a person or by a Work schedule (a standing commission, A56).",
+        "A gap backfill is a schedule, or one idempotent request per gap id.",
+        "`purpose: graph_maintenance`",
+        "Work emits `work.graph_maintenance.admitted` and `.ended` in place of `work.commission.*`.",
+        "jobs and model calls) stay [`FactClass::Domain`].",
+    ] {
+        assert!(docs.contains(rule), "vocab.rs docs lack: {rule}");
+    }
+    assert!(
+        !docs.contains("the Work that schedules graph maintenance"),
+        "a projection does not produce graph-maintenance Work"
+    );
+    // The subtree of a graph-maintenance commission stays domain evidence.
+    for kind in [
+        FactKind::WorkRunAttemptStarted,
+        FactKind::WorkAttemptSubmitted,
+        FactKind::WorkJobAdmitted,
+        FactKind::WorkInferenceRecorded,
+    ] {
+        assert_eq!(kind.class(), FactClass::Domain, "{kind}");
+    }
+}
+
+#[test]
+fn throttle_coverage_is_not_claimed_and_its_cursor_is_a_commit_order() {
+    let feed = module_docs("feed.rs");
+    for rule in [
+        "a producer's cursor must be a total order per store",
+        "hv-inference's per-organization `fact_seq` therefore is not its cursor; it will use its commit order (`ingest_xid8`).",
+        "hv-inference has no outbox and no incarnation, so nothing here claims Throttle coverage until it has both.",
+    ] {
+        assert!(feed.contains(rule), "feed.rs docs lack: {rule}");
+    }
+    // A refusal needs its request; its operation is optional.
+    let row = FactKind::InferenceRequestRefused.row();
+    assert_eq!(row.required, [RequiredId::Request]);
+    assert_eq!(row.class, FactClass::Domain);
+    assert!(
+        row.edges
+            .iter()
+            .all(|rule| rule.edge != EdgeKind::ForOperation || !rule.required)
+    );
+    // A call keeps its operation required.
+    assert!(
+        FactKind::InferenceCallRecorded
+            .row()
+            .required
+            .contains(&RequiredId::OperationId)
+    );
+    // A hold's only required identity is itself.
+    for kind in [
+        FactKind::MoneyHoldPlaced,
+        FactKind::MoneyHoldSettled,
+        FactKind::MoneyHoldReleased,
+    ] {
+        assert!(kind.row().required.is_empty(), "{kind}");
+        assert!(kind.row().edges.iter().all(|rule| !rule.required), "{kind}");
     }
 }

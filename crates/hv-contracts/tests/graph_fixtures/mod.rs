@@ -19,7 +19,7 @@ use hv_contracts::model::WireEnum;
 use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::checkout::GitObjectId;
 use hv_contracts::ports::identity::NativeSessionId;
-use hv_contracts::ports::inference::{CatalogRevision, Usage};
+use hv_contracts::ports::inference::{CatalogRevision, ReplayDispositionWord, Usage};
 use hv_contracts::ports::store::{
     Generation as StoreGeneration, OutboxCursor, OutboxFact, OwnerEpoch,
     Revision as CommitRevision, StoreId, StoreIdentity,
@@ -185,12 +185,10 @@ pub fn payload(shape: PayloadShape) -> FactPayload {
             route: Some(name("direct")),
         }),
         PayloadShape::InferenceAttempt => FactPayload::InferenceAttempt(InferenceAttemptPayload {
-            number: 1,
             provider: Some(name("anthropic")),
             cost: CostBasis::Pending,
         }),
         PayloadShape::InferenceUsage => FactPayload::InferenceUsage(InferenceUsagePayload {
-            fact_seq: 42,
             tokens: Usage {
                 input_tokens: Some(10),
                 output_tokens: Some(5),
@@ -198,19 +196,37 @@ pub fn payload(shape: PayloadShape) -> FactPayload {
             },
             cost: CostBasis::Known {
                 amount: MicroDollars(1_200),
+                basis: AmountBasis::Observed,
             },
+            tariff_revision: Some(name("tariff-2026-11")),
         }),
         PayloadShape::InferenceCache => FactPayload::InferenceCache(InferenceCachePayload {
             outcome: CacheOutcome::Hit,
-            cached_tokens: Some(8),
+            read_tokens: Some(8),
+            write: BoundedVec::new(vec![
+                CacheWrite {
+                    lifetime_s: 300,
+                    tokens: 12,
+                },
+                CacheWrite {
+                    lifetime_s: 3_600,
+                    tokens: 4,
+                },
+            ])
+            .expect("fixture cache writes"),
+        }),
+        PayloadShape::RequestRefused => FactPayload::RequestRefused(RequestRefusedPayload {
+            stage: name("admission"),
+            reason: name("pool_refused"),
         }),
         PayloadShape::MoneyHold => FactPayload::MoneyHold(MoneyHoldPayload {
             held: MicroDollars(5_000),
-            settled: None,
+            basis: AmountBasis::Held,
+            settlement: None,
+            release: None,
         }),
         PayloadShape::Reasoning => FactPayload::Reasoning(ReasoningPayload {
-            block_ref: id("blk-1"),
-            disposition: name("carried"),
+            disposition: ReplayDispositionWord::Sent,
             served_model: Some(name("fable")),
         }),
         PayloadShape::ContextSnapshot => FactPayload::ContextSnapshot(ContextSnapshotPayload {
@@ -238,7 +254,7 @@ pub fn payload(shape: PayloadShape) -> FactPayload {
             exit_code: Some(0),
             source_revision: Some(git('d')),
         }),
-        PayloadShape::Artefact => FactPayload::Artefact(ArtefactPayload {
+        PayloadShape::Artifact => FactPayload::Artifact(ArtifactPayload {
             digest: digest('f'),
             bytes: 1_024,
         }),
@@ -273,6 +289,40 @@ pub fn payload(shape: PayloadShape) -> FactPayload {
     }
 }
 
+/// The sample subject id of a fact of `kind`: store-prefixed for a money
+/// hold, `<request>/a<ordinal>` for a delivery attempt, `subj-0001`
+/// otherwise.
+pub fn subject_id(kind: FactKind) -> String {
+    match kind {
+        FactKind::MoneyHoldPlaced | FactKind::MoneyHoldSettled | FactKind::MoneyHoldReleased => {
+            "reservation:subj-0001".to_owned()
+        }
+        FactKind::InferenceAttemptRecorded => inference_attempt_id("request-1", 7),
+        _ => "subj-0001".to_owned(),
+    }
+}
+
+/// The sample payload of `kind`: its shape's sample, with a money hold's
+/// settlement or release for its transition.
+pub fn payload_for(kind: FactKind) -> FactPayload {
+    let mut payload = payload(kind.row().payload);
+    if let FactPayload::MoneyHold(hold) = &mut payload {
+        match kind {
+            FactKind::MoneyHoldSettled => {
+                hold.settlement = Some(HoldSettlement {
+                    settled: MicroDollars(4_200),
+                    basis: AmountBasis::Observed,
+                    finality: Finality::Provisional,
+                    tariff_revision: Some(name("tariff-2026-11")),
+                });
+            }
+            FactKind::MoneyHoldReleased => hold.release = Some(ReleaseReason::Swept),
+            _ => {}
+        }
+    }
+    payload
+}
+
 /// The sample sequence of `rule`.
 pub fn sequence(rule: SequenceRule) -> Sequence {
     match rule {
@@ -285,8 +335,8 @@ pub fn sequence(rule: SequenceRule) -> Sequence {
 /// per ref edge, every identity, and its own `fact_id`.
 pub fn fact(kind: FactKind) -> GraphFact {
     let row = kind.row();
-    let subject = Subject::new(row.family, "subj-0001").expect("fixture subject");
     let sequence = sequence(row.sequence);
+    let subject = Subject::new(row.family, &subject_id(kind)).expect("fixture subject");
     let refs = row
         .edges
         .iter()
@@ -307,7 +357,7 @@ pub fn fact(kind: FactKind) -> GraphFact {
         ids: all_ids(),
         source_at_unix_ms: T0,
         domain: domain(),
-        payload: payload(row.payload),
+        payload: payload_for(kind),
     }
 }
 

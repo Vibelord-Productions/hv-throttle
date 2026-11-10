@@ -6,29 +6,36 @@
 //! | --- | --- | --- |
 //! | `graph.explain_work` | [`ExplainWorkParams`]: a commission and, optionally, its revision | [`ExplainWorkRow`]: the commission, its run attempts, tool attempts, jobs, candidates, verdicts and dispositions at the cut |
 //! | `graph.explain_cost` | [`ExplainCostParams`]: a commission, run attempt or operation | [`ExplainCostRow`]: one line per physical attempt with cash, allocation and pending liability kept apart, then the totals |
-//! | `graph.context_refs` | [`ContextRefsParams`]: a commission, a session, or both | [`ContextRefRow`]: ranked references to snapshots, injections, reasoning blocks, candidates, verdicts and artefacts |
+//! | `graph.context_refs` | [`ContextRefsParams`]: a commission, a session, or a session and one of its turns | [`ContextRefRow`]: ranked references to snapshots, injections, reasoning blocks, candidates, verdicts and artifacts |
 //!
 //! Every row carries an [`EvidencePointer`] (the subject, its revision or
 //! occurrence and the fact id) and metadata, never content: a caller fetches
 //! exact evidence from its owner. "No path found" is unknown unless the
 //! coverage proves the relevant population complete.
 //!
+//! Each product has one spelling, its ActionId: [`ProductParameters`] is
+//! tagged by it in `product`, for example
+//! `{"product": "graph.explain_work", "commission": …, "revision": null}`.
+//!
 //! ExplainCost keeps cash, allocation and pending liability as three
 //! separate [`CostBasis`] values on every line and three separate
-//! [`CostTotal`]s. A total sums the known lines only and counts the pending
-//! and unknown ones; it is `null`, never zero, when no line is known, and it
-//! is complete only when no line is pending or unknown.
+//! [`CostTotal`]s. A total sums the known lines of each
+//! [`AmountBasis`] apart (observed, conservative and held are never added
+//! together) and counts the pending and unknown ones; a sum is `null`,
+//! never zero, when no line of its basis is known, and a total is complete
+//! only when no line is pending or unknown.
 
 use serde::{Deserialize, Serialize};
 
 use crate::eval::Outcome;
-use crate::graph::fact::{CostBasis, DispositionDecision, Sequence, Subject};
-use crate::graph::read::{DerivedReadResult, ReadError};
+use crate::graph::fact::{AmountBasis, CostBasis, DispositionDecision, Sequence, Subject};
+use crate::graph::read::DerivedReadResult;
 use crate::ident::{Digest, Id, OperationId, Revision};
 use crate::model::wire_enum;
 use crate::money::MicroDollars;
 use crate::ports::checkout::GitObjectId;
 use crate::ports::identity::NativeSessionId;
+use crate::ports::work::RunAttemptId;
 use crate::run_receipt::{AttemptState, JobPurpose, JobState};
 
 /// The revision of every v1 product.
@@ -72,7 +79,7 @@ pub enum CostScope {
     /// One run attempt.
     RunAttempt {
         /// The run attempt.
-        run_attempt: Id,
+        run_attempt: RunAttemptId,
     },
     /// One logical operation.
     Operation {
@@ -89,32 +96,53 @@ pub struct ExplainCostParams {
     pub scope: CostScope,
 }
 
-/// `graph.context_refs`'s parameters: at least one anchor.
+/// What `graph.context_refs` anchors on. The wire form is
+/// `{"by": "commission", "commission": …}`, `{"by": "session", "session": …}`
+/// or `{"by": "session_and_turn", "session": …, "turn": …}`: a turn never
+/// travels without its session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ContextAnchor {
+    /// The references of a commission.
+    Commission {
+        /// The commission.
+        commission: Id,
+    },
+    /// The references of a session.
+    Session {
+        /// The session.
+        session: NativeSessionId,
+    },
+    /// The references of one turn of a session.
+    SessionAndTurn {
+        /// The session.
+        session: NativeSessionId,
+        /// The turn (TurnId; AR-3 home pending).
+        turn: Id,
+    },
+}
+
+/// `graph.context_refs`'s parameters.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextRefsParams {
-    /// The commission the references are for.
-    #[serde(deserialize_with = "crate::ident::nullable")]
-    pub commission: Option<Id>,
-    /// The session the references are for.
-    #[serde(deserialize_with = "crate::ident::nullable")]
-    pub session: Option<NativeSessionId>,
-    /// The turn of that session, when the caller asks for one turn.
-    #[serde(deserialize_with = "crate::ident::nullable")]
-    pub turn: Option<Id>,
+    /// The anchor.
+    pub anchor: ContextAnchor,
 }
 
-/// A product's typed parameters. The wire form names the product's short
-/// name: `{"explain_work": {…}}`, `{"explain_cost": {…}}` or
-/// `{"context_refs": {…}}`.
+/// A product's typed parameters, tagged by the product's ActionId in
+/// `product`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "product")]
 pub enum ProductParameters {
     /// `graph.explain_work`.
+    #[serde(rename = "graph.explain_work")]
     ExplainWork(ExplainWorkParams),
     /// `graph.explain_cost`.
+    #[serde(rename = "graph.explain_cost")]
     ExplainCost(ExplainCostParams),
     /// `graph.context_refs`.
+    #[serde(rename = "graph.context_refs")]
     ContextRefs(ContextRefsParams),
 }
 
@@ -127,23 +155,23 @@ impl ProductParameters {
             ProductParameters::ContextRefs(_) => ProductId::ContextRefs,
         }
     }
+}
 
-    /// Refuse parameters a product cannot answer: context references with
-    /// no anchor, or a turn without its session.
-    pub fn check(&self) -> Result<(), ReadError> {
-        if let ProductParameters::ContextRefs(params) = self {
-            if params.commission.is_none() && params.session.is_none() {
-                return Err(ReadError::Parameters {
-                    reason: "context_refs needs a commission or a session",
-                });
-            }
-            if params.turn.is_some() && params.session.is_none() {
-                return Err(ReadError::Parameters {
-                    reason: "context_refs names a turn without its session",
-                });
-            }
-        }
-        Ok(())
+impl From<ExplainWorkParams> for ProductParameters {
+    fn from(params: ExplainWorkParams) -> Self {
+        ProductParameters::ExplainWork(params)
+    }
+}
+
+impl From<ExplainCostParams> for ProductParameters {
+    fn from(params: ExplainCostParams) -> Self {
+        ProductParameters::ExplainCost(params)
+    }
+}
+
+impl From<ContextRefsParams> for ProductParameters {
+    fn from(params: ContextRefsParams) -> Self {
+        ProductParameters::ContextRefs(params)
     }
 }
 
@@ -181,8 +209,8 @@ pub enum ExplainWorkRow {
         /// Where it is.
         state: AttemptState,
     },
-    /// A tool attempt.
-    Attempt {
+    /// A tool attempt (`tool_attempt`).
+    ToolAttempt {
         /// The evidence.
         pointer: EvidencePointer,
         /// Its operation.
@@ -243,7 +271,7 @@ pub struct CostLineRow {
     pub request: Option<Id>,
     /// The run attempt, when known.
     #[serde(deserialize_with = "crate::ident::nullable")]
-    pub run_attempt: Option<Id>,
+    pub run_attempt: Option<RunAttemptId>,
     /// Cash: the settled paid amount.
     pub cash: CostBasis,
     /// Allocation: the subscription allocation attributed to the line.
@@ -252,39 +280,63 @@ pub struct CostLineRow {
     pub pending_liability: CostBasis,
 }
 
-/// One basis's total over a set of lines. `known` sums the known lines and
-/// is `null` when no line is known; it never stands in for a pending or an
-/// unknown line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One basis's total over a set of lines. Each [`AmountBasis`] has its own
+/// sum, `null` when no line of that basis is known; no sum stands in for a
+/// pending or an unknown line, and observed, conservative and held amounts
+/// are never added together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CostTotal {
-    /// The sum of the known lines; `null` when there is none.
+    /// The sum of the observed lines; `null` when there is none.
     #[serde(deserialize_with = "crate::ident::nullable")]
-    pub known: Option<MicroDollars>,
-    /// How many lines are known.
-    pub known_lines: u32,
+    pub observed: Option<MicroDollars>,
+    /// How many lines are observed.
+    pub observed_lines: u32,
+    /// The sum of the conservative lines; `null` when there is none.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub conservative: Option<MicroDollars>,
+    /// How many lines are conservative.
+    pub conservative_lines: u32,
+    /// The sum of the held lines; `null` when there is none.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub held: Option<MicroDollars>,
+    /// How many lines are held.
+    pub held_lines: u32,
     /// How many lines are pending.
     pub pending_lines: u32,
     /// How many lines are unknown.
     pub unknown_lines: u32,
 }
 
+fn add(sum: &mut Option<MicroDollars>, lines: &mut u32, amount: MicroDollars) -> Option<()> {
+    let total = sum.map_or(0, |known| known.0).checked_add(amount.0)?;
+    *sum = Some(MicroDollars(total));
+    *lines = lines.checked_add(1)?;
+    Some(())
+}
+
 impl CostTotal {
-    /// The total of `bases`, or `None` when the sum or a count overflows.
+    /// The total of `bases`, or `None` when a sum or a count overflows.
     pub fn of<'a>(bases: impl IntoIterator<Item = &'a CostBasis>) -> Option<CostTotal> {
-        let mut total = CostTotal {
-            known: None,
-            known_lines: 0,
-            pending_lines: 0,
-            unknown_lines: 0,
-        };
+        let mut total = CostTotal::default();
         for basis in bases {
-            match basis {
-                CostBasis::Known { amount } => {
-                    let sum = total.known.map_or(0, |known| known.0);
-                    total.known = Some(MicroDollars(sum.checked_add(amount.0)?));
-                    total.known_lines = total.known_lines.checked_add(1)?;
-                }
+            match *basis {
+                CostBasis::Known {
+                    amount,
+                    basis: AmountBasis::Observed,
+                } => add(&mut total.observed, &mut total.observed_lines, amount)?,
+                CostBasis::Known {
+                    amount,
+                    basis: AmountBasis::Conservative,
+                } => add(
+                    &mut total.conservative,
+                    &mut total.conservative_lines,
+                    amount,
+                )?,
+                CostBasis::Known {
+                    amount,
+                    basis: AmountBasis::Held,
+                } => add(&mut total.held, &mut total.held_lines, amount)?,
                 CostBasis::Pending => total.pending_lines = total.pending_lines.checked_add(1)?,
                 CostBasis::Unknown => total.unknown_lines = total.unknown_lines.checked_add(1)?,
             }
@@ -297,9 +349,17 @@ impl CostTotal {
         self.pending_lines == 0 && self.unknown_lines == 0
     }
 
-    /// Whether `known` agrees with `known_lines`.
+    /// Whether every line is observed: complete, with no conservative or
+    /// held line.
+    pub fn is_observed(&self) -> bool {
+        self.is_complete() && self.conservative_lines == 0 && self.held_lines == 0
+    }
+
+    /// Whether each sum is present exactly when its basis has a line.
     pub fn is_consistent(&self) -> bool {
-        self.known.is_some() == (self.known_lines > 0)
+        self.observed.is_some() == (self.observed_lines > 0)
+            && self.conservative.is_some() == (self.conservative_lines > 0)
+            && self.held.is_some() == (self.held_lines > 0)
     }
 }
 
@@ -351,8 +411,8 @@ wire_enum! {
         Candidate = "candidate",
         /// A verdict.
         Verdict = "verdict",
-        /// A build artefact.
-        Artefact = "artefact",
+        /// A build artifact.
+        Artifact = "artifact",
     }
 }
 

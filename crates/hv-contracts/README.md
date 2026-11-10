@@ -246,11 +246,14 @@ engine client, transport or async runtime.
 - `graph::seal` is the `ProjectionSeal`: the watermark vector
   (`snapshot_complete` apart from `tail_through`), content versions,
   revisions, read basis and digest.
-- `graph::read` and `graph::products` are the derived-read envelope (5 s,
-  1,000 rows and 1 MiB per page by default and at most) and the v1
-  products `graph.explain_work`, `graph.explain_cost` and
+- `graph::read` and `graph::products` are the derived-read envelope and
+  the v1 products `graph.explain_work`, `graph.explain_cost` and
   `graph.context_refs`, whose rows carry pointers and coverage, never
-  content.
+  content. A tool call (`ProductCall`) carries only parameters and a sealed
+  continuation token; the host fills the rest. The bounds are the
+  registered `graph.read.*` settings (5 s, 1,000 rows, 1 MiB for the whole
+  serialized result, 10,000 edges, each also the ceiling), in
+  `docs/contracts/graphlake/settings-registry.json`.
 
 `tests/graph_vocab.rs`, `tests/graph_fact.rs`, `tests/graph_feed_seal.rs`
 and `tests/graph_read.rs` hold the table completeness checks, the

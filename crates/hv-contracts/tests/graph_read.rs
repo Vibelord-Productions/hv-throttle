@@ -1,31 +1,38 @@
 //! The derived-read envelope and the v1 products (`hv-contracts::graph::read`
-//! and `products`, L23, HV-47): the default bounds are 5 s, 1,000 rows and
-//! 1 MiB per page and every bound refuses zero and anything above its
-//! maximum; a request's freshness policy and cut agree; "not covered" is a
-//! typed coverage entry and coverage is never empty; a complete result is
-//! complete; a continuation is bound to its token, revision, parameters and
-//! authorization revision; ExplainCost keeps cash, allocation and pending
-//! liability apart and never reads an unknown cost as zero.
+//! and `products`, L23, HV-47; plugins' consumer review B1, S1 to S7, N1 to
+//! N5): the bounds are registered settings with defaults and structural
+//! ceilings; a tool call carries only parameters and a continuation, and the
+//! host fills the rest; each product has one spelling; every non-serving
+//! status has a typed reason; a refused result discloses no source; a page,
+//! envelope included, fits its byte bound; a continuation is one sealed
+//! opaque token; warnings are a set; and ExplainCost keeps cash, allocation,
+//! pending liability and every amount basis apart, never reading an unknown
+//! cost as zero.
 
 mod graph_fixtures;
 
 use graph_fixtures::*;
 use hv_contracts::eval::Outcome;
-use hv_contracts::graph::fact::{CostBasis, Sequence, Subject};
+use hv_contracts::graph::fact::{AmountBasis, CostBasis, Sequence, Subject};
 use hv_contracts::graph::products::*;
 use hv_contracts::graph::read::*;
 use hv_contracts::graph::vocab::{Authority, FactKind, RecordFamily};
-use hv_contracts::ident::{BoundError, BoundedVec, Generation, Opaque, OperationId, Revision};
+use hv_contracts::ident::{BoundError, BoundedVec, Generation, Id, OperationId, Revision};
 use hv_contracts::model::WireEnum;
 use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::identity::NativeSessionId;
-use serde_json::json;
+use hv_contracts::ports::store::{OwnerEpoch, StoreId, StoreIdentity};
+use hv_contracts::ports::work::RunAttemptId;
+use hv_contracts::run_receipt::AttemptState;
+use hv_contracts::settings::Registry;
+use hv_contracts::tools::result::{ArtifactRef, ArtifactState};
+use serde_json::{Value, json};
 
-fn explain_work() -> ProductParameters {
-    ProductParameters::ExplainWork(ExplainWorkParams {
+fn explain_work() -> ExplainWorkParams {
+    ExplainWorkParams {
         commission: id("cm-0001"),
         revision: None,
-    })
+    }
 }
 
 fn basis() -> ReadBasis {
@@ -87,6 +94,7 @@ fn complete_result() -> ExplainWorkResult {
         request_id: id("req-1"),
         product_revision: PRODUCT_REVISION,
         status: ReadStatus::Complete,
+        reason: None,
         read_basis: Some(basis()),
         source_coverage: BoundedVec::new(vec![
             covered(Authority::Service),
@@ -106,40 +114,152 @@ fn complete_result() -> ExplainWorkResult {
     }
 }
 
-// ------------------------------------------------------------ bounds
+fn empty_result(status: ReadStatus, reason: ReadStatusReason) -> ExplainWorkResult {
+    let coverage = if status == ReadStatus::Refused {
+        Vec::new()
+    } else {
+        vec![not_covered(
+            Authority::Service,
+            CoverageGap::SourceUnavailable,
+        )]
+    };
+    DerivedReadResult {
+        request_id: id("req-2"),
+        product_revision: PRODUCT_REVISION,
+        status,
+        reason: Some(reason),
+        read_basis: None,
+        source_coverage: BoundedVec::new(coverage).unwrap(),
+        missing_obligations: BoundedVec::empty(),
+        redaction_summary: RedactionSummary::None,
+        rows_or_artifact: RowsOrArtifact::Inline {
+            rows: BoundedVec::empty(),
+        },
+        row_count: 0,
+        result_digest: None,
+        terminal_verification: TerminalVerification::Failed,
+        continuation: None,
+        warnings: BoundedVec::empty(),
+    }
+}
 
-/// Sets one bound to zero, or to one past its maximum.
+fn artifact(media_type: &str, bytes: u64) -> ArtifactRef {
+    ArtifactRef {
+        id: "art-1".to_owned(),
+        bytes,
+        digest: digest('a').into_string(),
+        state: ArtifactState::Committed,
+        media_type: media_type.to_owned(),
+    }
+}
+
+// ------------------------------------------------------------ bounds and settings
+
+// A default page always has room for rows beside the worst envelope.
+const _: () = assert!(READ_ENVELOPE_WORST_CASE_BYTES < READ_PAGE_MAX_BYTES_DEFAULT);
+
+/// The graphlake settings registry, as committed.
+const GRAPHLAKE_SETTINGS: &str =
+    include_str!("../../../docs/contracts/graphlake/settings-registry.json");
+
+/// Sets one bound to zero, or to one past its ceiling.
 type SetBound = fn(&mut ReadBounds, bool);
 
 #[test]
-fn the_default_bounds_are_five_seconds_a_thousand_rows_and_one_mebibyte() {
+fn the_default_bounds_are_the_registered_defaults() {
     let bounds = ReadBounds::default();
     assert_eq!(bounds, ReadBounds::DEFAULT);
-    assert_eq!(bounds.deadline_ms, 5_000);
-    assert_eq!(bounds.rows, 1_000);
-    assert_eq!(bounds.bytes, 1_048_576);
-    assert_eq!(bounds.traversed_edges, READ_EDGES_MAX);
+    assert_eq!(bounds.deadline_ms, READ_DEADLINE_MS_DEFAULT);
+    assert_eq!(bounds.rows, READ_ROWS_DEFAULT);
+    assert_eq!(bounds.bytes, READ_PAGE_MAX_BYTES_DEFAULT);
+    assert_eq!(bounds.traversed_edges, READ_TRAVERSED_EDGES_DEFAULT);
     assert_eq!(bounds.memory_class, MemoryClass::Small);
     assert_eq!(bounds.check(), Ok(()));
-    assert_eq!(READ_ROWS_MAX, 1_000);
-    assert_eq!(READ_BYTES_MAX, 1_048_576);
-    assert_eq!(READ_DEADLINE_MS_MAX, 5_000);
+    assert_eq!(
+        (
+            READ_DEADLINE_MS_DEFAULT,
+            READ_ROWS_DEFAULT,
+            READ_PAGE_MAX_BYTES_DEFAULT,
+            READ_TRAVERSED_EDGES_DEFAULT
+        ),
+        (5_000, 1_000, 1_048_576, 10_000)
+    );
+    assert_eq!(READ_DEADLINE_MS_CEILING, 5_000);
+    assert_eq!(READ_ROWS_CEILING, 1_000);
+    assert_eq!(READ_PAGE_MAX_BYTES_CEILING, 1_048_576);
+    assert_eq!(READ_TRAVERSED_EDGES_CEILING, 10_000);
+}
+
+#[test]
+fn the_settings_registry_registers_every_bound() {
+    let text = GRAPHLAKE_SETTINGS;
+    let registry = Registry::from_json(text).expect("the registry loads");
+    for (key, default, ceiling, unit) in [
+        (
+            READ_DEADLINE_MS_KEY,
+            u64::from(READ_DEADLINE_MS_DEFAULT),
+            u64::from(READ_DEADLINE_MS_CEILING),
+            "milliseconds",
+        ),
+        (
+            READ_ROWS_KEY,
+            u64::from(READ_ROWS_DEFAULT),
+            READ_ROWS_CEILING as u64,
+            "items",
+        ),
+        (
+            READ_PAGE_MAX_BYTES_KEY,
+            READ_PAGE_MAX_BYTES_DEFAULT,
+            READ_PAGE_MAX_BYTES_CEILING,
+            "bytes",
+        ),
+        (
+            READ_TRAVERSED_EDGES_KEY,
+            u64::from(READ_TRAVERSED_EDGES_DEFAULT),
+            u64::from(READ_TRAVERSED_EDGES_CEILING),
+            "items",
+        ),
+    ] {
+        let descriptor = registry
+            .get(key)
+            .unwrap_or_else(|| panic!("{key} is registered"));
+        assert_eq!(descriptor.owner, READ_SETTINGS_OWNER, "{key}");
+        assert_eq!(descriptor.default, json!(default), "{key}");
+        let value = serde_json::to_value(descriptor).expect("a descriptor serializes");
+        assert_eq!(value["type"]["max"], json!(ceiling), "{key}");
+        assert_eq!(value["type"]["min"], json!(1), "{key}");
+        assert_eq!(value["unit"], json!(unit), "{key}");
+    }
+    let raw: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(raw["settings"].as_array().unwrap().len(), 4);
 }
 
 #[test]
 fn every_bound_refuses_zero_and_overflow() {
     let cases: [(&str, SetBound); 4] = [
         ("bounds.deadline_ms", |b, over| {
-            b.deadline_ms = if over { READ_DEADLINE_MS_MAX + 1 } else { 0 }
+            b.deadline_ms = if over {
+                READ_DEADLINE_MS_CEILING + 1
+            } else {
+                0
+            }
         }),
         ("bounds.rows", |b, over| {
             b.rows = if over { 1_001 } else { 0 }
         }),
         ("bounds.bytes", |b, over| {
-            b.bytes = if over { READ_BYTES_MAX + 1 } else { 0 }
+            b.bytes = if over {
+                READ_PAGE_MAX_BYTES_CEILING + 1
+            } else {
+                0
+            }
         }),
         ("bounds.traversed_edges", |b, over| {
-            b.traversed_edges = if over { READ_EDGES_MAX + 1 } else { 0 }
+            b.traversed_edges = if over {
+                READ_TRAVERSED_EDGES_CEILING + 1
+            } else {
+                0
+            }
         }),
     ];
     for (field, set) in cases {
@@ -162,7 +282,7 @@ fn the_host_takes_the_narrower_bounds() {
     let request = ReadBounds {
         deadline_ms: 4_000,
         rows: 200,
-        bytes: READ_BYTES_MAX,
+        bytes: READ_PAGE_MAX_BYTES_CEILING,
         traversed_edges: 50,
         memory_class: MemoryClass::Standard,
     };
@@ -185,18 +305,79 @@ fn the_host_takes_the_narrower_bounds() {
     );
 }
 
-// ------------------------------------------------------------ requests
+// ------------------------------------------------------------ calls and requests
+
+#[test]
+fn a_tool_call_carries_parameters_and_a_continuation_only() {
+    let policy = ReadBounds {
+        rows: 100,
+        ..ReadBounds::DEFAULT
+    };
+    let call = ProductCall {
+        parameters: explain_work(),
+        continuation: Some(Continuation::new("sealed.page-2").unwrap()),
+    };
+    let request = DerivedReadRequest::from_call(ProductId::ExplainWork, call, policy).unwrap();
+    assert_eq!(request.product(), ProductId::ExplainWork);
+    assert_eq!(request.product_revision, PRODUCT_REVISION);
+    assert_eq!(request.freshness_policy, FreshnessPolicy::LatestSeal);
+    assert_eq!(request.required_source_cut, None);
+    assert_eq!(request.bounds, policy, "the policy's bounds");
+    assert_eq!(
+        request.continuation.as_ref().unwrap().as_str(),
+        "sealed.page-2"
+    );
+    assert_eq!(request.check(), Ok(()));
+
+    // Parameters of another product, and refused policy bounds.
+    let call = ProductCall {
+        parameters: explain_work(),
+        continuation: None,
+    };
+    assert_eq!(
+        DerivedReadRequest::from_call(ProductId::ExplainCost, call.clone(), policy),
+        Err(ReadError::ProductMismatch)
+    );
+    let zero = ReadBounds {
+        rows: 0,
+        ..ReadBounds::DEFAULT
+    };
+    assert!(matches!(
+        DerivedReadRequest::from_call(ProductId::ExplainWork, call, zero),
+        Err(ReadError::Bound { .. })
+    ));
+
+    // The call's wire form has no bounds and no source cut.
+    let value = serde_json::to_value(ProductCall {
+        parameters: explain_work(),
+        continuation: None,
+    })
+    .unwrap();
+    assert_eq!(
+        value,
+        json!({"parameters": {"commission": "cm-0001", "revision": null}, "continuation": null})
+    );
+    for field in ["bounds", "required_source_cut", "freshness_policy"] {
+        let mut extra = value.clone();
+        extra[field] = json!(null);
+        assert!(
+            serde_json::from_value::<ProductCall<ExplainWorkParams>>(extra).is_err(),
+            "{field}"
+        );
+    }
+}
 
 #[test]
 fn a_request_agrees_with_itself_or_is_refused() {
-    let request = DerivedReadRequest::new(explain_work());
-    assert_eq!(request.product, ProductId::ExplainWork);
-    assert_eq!(request.check(), Ok(()));
-
-    let mut wrong = request.clone();
-    wrong.product = ProductId::ExplainCost;
-    assert_eq!(wrong.check(), Err(ReadError::ProductMismatch));
-
+    let request = DerivedReadRequest::from_call(
+        ProductId::ExplainWork,
+        ProductCall {
+            parameters: explain_work(),
+            continuation: None,
+        },
+        ReadBounds::DEFAULT,
+    )
+    .unwrap();
     let mut wrong = request.clone();
     wrong.product_revision = 2;
     assert_eq!(wrong.check(), Err(ReadError::ProductRevision { found: 2 }));
@@ -217,50 +398,47 @@ fn a_request_agrees_with_itself_or_is_refused() {
     wrong.freshness_policy = FreshnessPolicy::LatestSeal;
     assert_eq!(wrong.check(), Err(ReadError::Freshness), "a cut it ignores");
 
-    let mut wrong = request.clone();
+    let mut wrong = request;
     wrong.bounds.rows = 0;
     assert!(matches!(wrong.check(), Err(ReadError::Bound { .. })));
-
-    let no_anchor = DerivedReadRequest::new(ProductParameters::ContextRefs(ContextRefsParams {
-        commission: None,
-        session: None,
-        turn: None,
-    }));
-    assert!(matches!(
-        no_anchor.check(),
-        Err(ReadError::Parameters { .. })
-    ));
-    let turn_alone = DerivedReadRequest::new(ProductParameters::ContextRefs(ContextRefsParams {
-        commission: Some(id("cm-0001")),
-        session: None,
-        turn: Some(id("turn-3")),
-    }));
-    assert!(matches!(
-        turn_alone.check(),
-        Err(ReadError::Parameters { .. })
-    ));
-    let session = DerivedReadRequest::new(ProductParameters::ContextRefs(ContextRefsParams {
-        commission: None,
-        session: Some(NativeSessionId::parse(SESSION).unwrap()),
-        turn: Some(id("turn-3")),
-    }));
-    assert_eq!(session.check(), Ok(()));
 }
 
 #[test]
-fn the_request_wire_form_is_typed() {
-    let request = DerivedReadRequest::new(ProductParameters::ExplainCost(ExplainCostParams {
-        scope: CostScope::Operation {
-            operation_id: OperationId::new(OPERATION).unwrap(),
+fn each_product_has_one_spelling() {
+    assert_eq!(
+        ProductId::ALL
+            .iter()
+            .map(|product| product.wire())
+            .collect::<Vec<_>>(),
+        [
+            "graph.explain_work",
+            "graph.explain_cost",
+            "graph.context_refs"
+        ]
+    );
+    let run_attempt = RunAttemptId::parse("run-1#2").unwrap();
+    let request = DerivedReadRequest::from_call(
+        ProductId::ExplainCost,
+        ProductCall {
+            parameters: ExplainCostParams {
+                scope: CostScope::RunAttempt {
+                    run_attempt: run_attempt.clone(),
+                },
+            },
+            continuation: None,
         },
-    }));
+        ReadBounds::DEFAULT,
+    )
+    .unwrap();
     let value = serde_json::to_value(&request).unwrap();
     assert_eq!(
         value,
         json!({
-            "product": "graph.explain_cost",
+            "parameters": {
+                "product": "graph.explain_cost",
+                "scope": {"by": "run_attempt", "run_attempt": "run-1#2"}
+            },
             "product_revision": 1,
-            "parameters": {"explain_cost": {"scope": {"by": "operation", "operation_id": OPERATION}}},
             "required_source_cut": null,
             "freshness_policy": "latest_seal",
             "bounds": {
@@ -273,30 +451,89 @@ fn the_request_wire_form_is_typed() {
             "continuation": null
         })
     );
-    let decoded: DerivedReadRequest = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(decoded, request);
-    // Unknown members, an unknown product and an untyped parameter blob are
-    // refused.
-    let mut extra = value.clone();
+    assert!(value.get("product").is_none(), "no second spelling");
+    assert_eq!(
+        serde_json::from_value::<DerivedReadRequest>(value.clone()).unwrap(),
+        request
+    );
+    // An unknown product, the short spelling, an untyped blob and a plain
+    // run id are refused.
+    for parameters in [
+        json!({"product": "graph.query"}),
+        json!({"product": "explain_cost", "scope": {"by": "operation", "operation_id": OPERATION}}),
+        json!({"sql": "select 1"}),
+        json!({"product": "graph.explain_cost", "scope": {"by": "run_attempt", "run_attempt": "run-1"}}),
+    ] {
+        let mut wrong = value.clone();
+        wrong["parameters"] = parameters.clone();
+        assert!(
+            serde_json::from_value::<DerivedReadRequest>(wrong).is_err(),
+            "{parameters}"
+        );
+    }
+    let mut extra = value;
     extra["principal"] = json!("u-1");
     assert!(serde_json::from_value::<DerivedReadRequest>(extra).is_err());
-    let mut unknown = value.clone();
-    unknown["product"] = json!("graph.query");
-    assert!(serde_json::from_value::<DerivedReadRequest>(unknown).is_err());
-    let mut blob = value;
-    blob["parameters"] = json!({"sql": "select 1"});
-    assert!(serde_json::from_value::<DerivedReadRequest>(blob).is_err());
-    assert_eq!(
-        ProductId::ALL
-            .iter()
-            .map(|product| product.wire())
-            .collect::<Vec<_>>(),
-        [
-            "graph.explain_work",
-            "graph.explain_cost",
-            "graph.context_refs"
-        ]
-    );
+    let operation = ProductParameters::from(ExplainCostParams {
+        scope: CostScope::Operation {
+            operation_id: OperationId::new(OPERATION).unwrap(),
+        },
+    });
+    assert_eq!(operation.product(), ProductId::ExplainCost);
+}
+
+#[test]
+fn a_context_anchor_is_a_tagged_enum() {
+    let session = NativeSessionId::parse(SESSION).unwrap();
+    let cases = [
+        (
+            ContextAnchor::Commission {
+                commission: id("cm-0001"),
+            },
+            json!({"by": "commission", "commission": "cm-0001"}),
+        ),
+        (
+            ContextAnchor::Session {
+                session: session.clone(),
+            },
+            json!({"by": "session", "session": SESSION}),
+        ),
+        (
+            ContextAnchor::SessionAndTurn {
+                session,
+                turn: id("turn-3"),
+            },
+            json!({"by": "session_and_turn", "session": SESSION, "turn": "turn-3"}),
+        ),
+    ];
+    for (anchor, wire) in cases {
+        let parameters = ProductParameters::from(ContextRefsParams {
+            anchor: anchor.clone(),
+        });
+        let value = serde_json::to_value(&parameters).unwrap();
+        assert_eq!(
+            value,
+            json!({"product": "graph.context_refs", "anchor": wire})
+        );
+        assert_eq!(
+            serde_json::from_value::<ProductParameters>(value).unwrap(),
+            parameters
+        );
+    }
+    // A turn never travels without its session, and there is no empty
+    // anchor.
+    for anchor in [
+        json!({"by": "session_and_turn", "turn": "turn-3"}),
+        json!({"by": "turn", "turn": "turn-3"}),
+        json!({}),
+        json!({"by": "commission", "commission": "cm-0001", "session": SESSION}),
+    ] {
+        let value = json!({"product": "graph.context_refs", "anchor": anchor});
+        assert!(
+            serde_json::from_value::<ProductParameters>(value).is_err(),
+            "{anchor}"
+        );
+    }
 }
 
 // ------------------------------------------------------------ results
@@ -347,37 +584,84 @@ fn a_complete_result_is_complete() {
 }
 
 #[test]
-fn coverage_is_never_an_empty_list() {
-    let mut result = complete_result();
-    result.source_coverage = BoundedVec::empty();
-    assert_eq!(result.check(), Err(ReadError::NoCoverage));
-
-    // An unavailable result still says which source is not covered.
-    let unavailable: ExplainWorkResult = DerivedReadResult {
-        request_id: id("req-2"),
-        product_revision: PRODUCT_REVISION,
-        status: ReadStatus::Unavailable,
-        read_basis: None,
-        source_coverage: BoundedVec::new(vec![not_covered(
-            Authority::Service,
-            CoverageGap::SourceUnavailable,
-        )])
-        .unwrap(),
-        missing_obligations: BoundedVec::empty(),
-        redaction_summary: RedactionSummary::None,
-        rows_or_artifact: RowsOrArtifact::Inline {
-            rows: BoundedVec::empty(),
-        },
-        row_count: 0,
-        result_digest: None,
-        terminal_verification: TerminalVerification::Failed,
-        continuation: None,
-        warnings: BoundedVec::empty(),
-    };
-    assert_eq!(unavailable.check(), Ok(()));
-    let value = serde_json::to_value(&unavailable).unwrap();
+fn every_non_serving_status_has_a_typed_reason() {
+    let refusals = [
+        (ReadStatusReason::Unauthorized, "unauthorized"),
+        (ReadStatusReason::Malformed, "malformed"),
+        (ReadStatusReason::StaleContinuation, "stale_continuation"),
+        (ReadStatusReason::ProductRevision, "product_revision"),
+        (ReadStatusReason::Bounds, "bounds"),
+    ];
+    let unavailable = [
+        (ReadStatusReason::NoQualifyingSeal, "no_qualifying_seal"),
+        (ReadStatusReason::EngineUnavailable, "engine_unavailable"),
+        (ReadStatusReason::DeadlineReached, "deadline_reached"),
+        (ReadStatusReason::BytesReached, "bytes_reached"),
+    ];
     assert_eq!(
-        value["source_coverage"],
+        ReadStatusReason::ALL.len(),
+        refusals.len() + unavailable.len()
+    );
+    for (reason, wire) in refusals {
+        assert_eq!(reason.wire(), wire);
+        assert_eq!(reason.status(), ReadStatus::Refused);
+        assert_eq!(empty_result(ReadStatus::Refused, reason).check(), Ok(()));
+        assert!(
+            empty_result(ReadStatus::Unavailable, reason)
+                .check()
+                .is_err(),
+            "{wire} does not label an unavailable result"
+        );
+    }
+    for (reason, wire) in unavailable {
+        assert_eq!(reason.wire(), wire);
+        assert_eq!(reason.status(), ReadStatus::Unavailable);
+        assert_eq!(
+            empty_result(ReadStatus::Unavailable, reason).check(),
+            Ok(())
+        );
+        assert!(empty_result(ReadStatus::Refused, reason).check().is_err());
+    }
+    // A reason is serializable and null exactly when rows are served.
+    let refused = empty_result(ReadStatus::Refused, ReadStatusReason::StaleContinuation);
+    let value = serde_json::to_value(&refused).unwrap();
+    assert_eq!(value["reason"], "stale_continuation");
+    assert_eq!(
+        serde_json::from_value::<ExplainWorkResult>(value).unwrap(),
+        refused
+    );
+    let mut complete = complete_result();
+    complete.reason = Some(ReadStatusReason::Bounds);
+    assert!(complete.check().is_err(), "a complete result with a reason");
+    let mut unexplained = empty_result(ReadStatus::Unavailable, ReadStatusReason::BytesReached);
+    unexplained.reason = None;
+    assert!(
+        unexplained.check().is_err(),
+        "an unavailable result without a reason"
+    );
+}
+
+#[test]
+fn a_refused_result_discloses_no_source() {
+    let refused = empty_result(ReadStatus::Refused, ReadStatusReason::Unauthorized);
+    assert!(refused.source_coverage.is_empty());
+    assert_eq!(refused.check(), Ok(()));
+    let mut disclosing = refused;
+    disclosing.source_coverage = BoundedVec::new(vec![not_covered(
+        Authority::Service,
+        CoverageGap::NotProjected,
+    )])
+    .unwrap();
+    assert!(
+        disclosing.check().is_err(),
+        "a refused result lists a source"
+    );
+
+    // Every other status states its coverage, as a typed entry.
+    let mut unavailable = empty_result(ReadStatus::Unavailable, ReadStatusReason::NoQualifyingSeal);
+    assert_eq!(unavailable.check(), Ok(()));
+    assert_eq!(
+        serde_json::to_value(&unavailable).unwrap()["source_coverage"],
         json!([{
             "authority": "service",
             "store": null,
@@ -386,9 +670,14 @@ fn coverage_is_never_an_empty_list() {
             "gap": "source_unavailable"
         }])
     );
+    unavailable.source_coverage = BoundedVec::empty();
+    assert_eq!(unavailable.check(), Err(ReadError::NoCoverage));
+    let mut complete = complete_result();
+    complete.source_coverage = BoundedVec::empty();
+    assert_eq!(complete.check(), Err(ReadError::NoCoverage));
 
     // A coverage entry that contradicts its state is refused.
-    let mut wrong = unavailable.clone();
+    let mut wrong = empty_result(ReadStatus::Unavailable, ReadStatusReason::EngineUnavailable);
     let mut entry = not_covered(Authority::Service, CoverageGap::NotProjected);
     entry.gap = None;
     wrong.source_coverage = BoundedVec::new(vec![entry]).unwrap();
@@ -399,18 +688,58 @@ fn coverage_is_never_an_empty_list() {
     assert!(wrong.check().is_err(), "covered with a gap");
 
     // Unavailable and refused carry nothing.
-    let mut wrong = unavailable.clone();
+    let mut wrong = empty_result(ReadStatus::Unavailable, ReadStatusReason::EngineUnavailable);
     wrong.result_digest = Some(result_digest::<ExplainWorkRow>(&[]));
     assert!(wrong.check().is_err());
-    let mut wrong = unavailable;
-    wrong.status = ReadStatus::Refused;
+    let mut wrong = empty_result(ReadStatus::Refused, ReadStatusReason::Malformed);
     wrong.rows_or_artifact = RowsOrArtifact::Artifact {
-        artifact: ArtifactRef {
-            digest: digest('a'),
-            bytes: 10,
-        },
+        artifact: artifact(RESULT_MEDIA_TYPE_JSON, 10),
     };
     assert!(wrong.check().is_err());
+}
+
+#[test]
+fn a_result_artifact_is_the_tools_artifact_ref_in_json_or_jsonl() {
+    for media_type in [RESULT_MEDIA_TYPE_JSON, RESULT_MEDIA_TYPE_JSONL] {
+        let mut result = complete_result();
+        result.rows_or_artifact = RowsOrArtifact::Artifact {
+            artifact: artifact(media_type, 4_096),
+        };
+        assert_eq!(result.check(), Ok(()), "{media_type}");
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["rows_or_artifact"]["form"], "artifact");
+        assert_eq!(
+            value["rows_or_artifact"]["artifact"]["media_type"],
+            media_type
+        );
+    }
+    assert_eq!(RESULT_MEDIA_TYPE_JSON, "application/json");
+    assert_eq!(RESULT_MEDIA_TYPE_JSONL, "application/jsonl");
+    for (artifact, why) in [
+        (artifact("text/plain", 10), "another media type"),
+        (
+            artifact(RESULT_MEDIA_TYPE_JSON, READ_PAGE_MAX_BYTES_CEILING + 1),
+            "over a page",
+        ),
+        (
+            ArtifactRef {
+                digest: "md5:abc".to_owned(),
+                ..artifact(RESULT_MEDIA_TYPE_JSON, 10)
+            },
+            "a digest that is not a payload digest",
+        ),
+        (
+            ArtifactRef {
+                id: "an id".to_owned(),
+                ..artifact(RESULT_MEDIA_TYPE_JSON, 10)
+            },
+            "an unbounded id",
+        ),
+    ] {
+        let mut result = complete_result();
+        result.rows_or_artifact = RowsOrArtifact::Artifact { artifact };
+        assert!(result.check().is_err(), "{why}");
+    }
 }
 
 #[test]
@@ -423,31 +752,36 @@ fn rows_count_and_digest_are_checked() {
     result.result_digest = Some(digest('0'));
     assert!(result.check().is_err());
 
-    let mut result = complete_result();
-    result.rows_or_artifact = RowsOrArtifact::Artifact {
-        artifact: ArtifactRef {
-            digest: digest('a'),
-            bytes: READ_BYTES_MAX + 1,
-        },
-    };
-    assert!(result.check().is_err(), "an artifact larger than a page");
-
     // Rows stop at their bound on decode.
     let mut value = serde_json::to_value(complete_result()).unwrap();
     let row = value["rows_or_artifact"]["rows"][0].clone();
-    value["rows_or_artifact"]["rows"] = serde_json::Value::Array(vec![row; READ_ROWS_MAX + 1]);
+    value["rows_or_artifact"]["rows"] = Value::Array(vec![row; READ_ROWS_CEILING + 1]);
     assert!(serde_json::from_value::<ExplainWorkResult>(value).is_err());
 }
 
 #[test]
-fn a_continuation_is_bound_and_announced() {
-    let params = explain_work();
+fn warnings_are_a_set() {
+    let mut result = complete_result();
+    result.warnings =
+        BoundedVec::new(vec![ReadWarning::BoundsNarrowed, ReadWarning::TopKBounded]).unwrap();
+    assert_eq!(result.check(), Ok(()));
+    result.warnings = BoundedVec::new(vec![
+        ReadWarning::BoundsNarrowed,
+        ReadWarning::BoundsNarrowed,
+    ])
+    .unwrap();
+    assert!(result.check().is_err(), "a warning listed twice");
+}
+
+#[test]
+fn a_continuation_is_one_sealed_token_bound_by_the_host() {
+    let params = ProductParameters::from(explain_work());
     let binding = continuation_binding(&read_token(), PRODUCT_REVISION, &params, Revision(5));
     assert_eq!(
         binding,
         continuation_binding(&read_token(), PRODUCT_REVISION, &params, Revision(5))
     );
-    let other_params = ProductParameters::ExplainWork(ExplainWorkParams {
+    let other_params = ProductParameters::from(ExplainWorkParams {
         commission: id("cm-0002"),
         revision: None,
     });
@@ -465,81 +799,192 @@ fn a_continuation_is_bound_and_announced() {
         assert_ne!(changed, binding);
     }
 
+    // On the wire the continuation is one opaque string: no key, no
+    // binding.
     let mut result = complete_result();
-    result.continuation = Some(Continuation {
-        key: Opaque::new("k:2").unwrap(),
-        binding,
-    });
+    result.continuation = Some(Continuation::new("sealed.v1.abc").unwrap());
     assert!(result.check().is_err(), "a continuation without more_pages");
     result.warnings = BoundedVec::new(vec![ReadWarning::MorePages]).unwrap();
     assert_eq!(result.check(), Ok(()));
+    let value = serde_json::to_value(&result).unwrap();
+    assert_eq!(value["continuation"], "sealed.v1.abc");
+    let mut structured = value;
+    structured["continuation"] = json!({"key": "k", "binding": binding.as_str()});
+    assert!(serde_json::from_value::<ExplainWorkResult>(structured).is_err());
+    assert!(Continuation::new(&"k".repeat(513)).is_err(), "bounded");
+    assert!(Continuation::new("a b").is_err(), "opaque token alphabet");
+}
+
+#[test]
+fn the_byte_bound_covers_the_whole_result() {
+    // The whole serialized result, envelope included, is bounded.
+    let result = complete_result();
+    let len = result.check_encoded(&ReadBounds::DEFAULT).unwrap();
+    assert_eq!(len, serde_json::to_vec(&result).unwrap().len() as u64);
+    let tight = ReadBounds {
+        bytes: len - 1,
+        ..ReadBounds::DEFAULT
+    };
+    assert!(matches!(
+        result.check_encoded(&tight),
+        Err(ReadError::Bound {
+            field: "bounds.bytes",
+            ..
+        })
+    ));
+
+    // The worst-case envelope: every list at its bound, every string at its
+    // byte bound, every number at its widest, and no row.
+    let widest_store = StoreIdentity {
+        store_id: StoreId::new(&"s".repeat(128)).unwrap(),
+        incarnation: hv_contracts::ports::store::Generation(u64::MAX),
+        owner_epoch: OwnerEpoch(u64::MAX),
+    };
+    let coverage = SourceCoverage {
+        authority: Authority::Throttle,
+        store: Some(widest_store),
+        through: Some(cursor(&"c".repeat(1024))),
+        state: CoverageState::NotCovered,
+        gap: Some(CoverageGap::BelowRequiredCut),
+    };
+    let obligation = MissingObligation {
+        family: RecordFamily::RocketContextInjection,
+        subject: Some(Subject {
+            authority: Authority::Throttle,
+            family: RecordFamily::RocketContextInjection,
+            id: Id::new(&"i".repeat(128)).unwrap(),
+        }),
+        reason: ObligationReason::UnresolvedTarget,
+    };
+    let rows: Vec<ExplainWorkRow> = Vec::new();
+    let worst: ExplainWorkResult = DerivedReadResult {
+        request_id: Id::new(&"r".repeat(128)).unwrap(),
+        product_revision: u32::MAX,
+        status: ReadStatus::Partial,
+        reason: None,
+        read_basis: Some(ReadBasis {
+            deployment: hv_contracts::graph::seal::EngineDeployment {
+                service_id: Id::new(&"v".repeat(128)).unwrap(),
+                engine_digest: digest('0'),
+            },
+            read_token: hv_contracts::graph::seal::ReadToken::new(&"t".repeat(1024)).unwrap(),
+            purge_generation: Generation(u64::MAX),
+            authorization_revision: Revision(u64::MAX),
+            projection_seal_ref: digest('0'),
+        }),
+        source_coverage: BoundedVec::new(vec![coverage; READ_COVERAGE_MAX]).unwrap(),
+        missing_obligations: BoundedVec::new(vec![obligation; READ_OBLIGATIONS_MAX]).unwrap(),
+        redaction_summary: RedactionSummary::Applied,
+        result_digest: Some(result_digest(&rows)),
+        rows_or_artifact: RowsOrArtifact::Inline {
+            rows: BoundedVec::new(rows).unwrap(),
+        },
+        row_count: 0,
+        terminal_verification: TerminalVerification::Provisional,
+        continuation: Some(Continuation::new(&"k".repeat(512)).unwrap()),
+        warnings: BoundedVec::new(ReadWarning::ALL.to_vec()).unwrap(),
+    };
+    let envelope = worst.check_encoded(&ReadBounds::DEFAULT).unwrap();
+    assert!(
+        envelope <= READ_ENVELOPE_WORST_CASE_BYTES,
+        "the worst envelope is {envelope} bytes"
+    );
+    assert_eq!(READ_COVERAGE_MAX, 256);
 }
 
 // ------------------------------------------------------------ ExplainCost
 
 #[test]
-fn cost_totals_keep_the_bases_apart_and_never_read_unknown_as_zero() {
-    // No line known: the sum is null, not zero.
+fn cost_totals_keep_every_basis_apart_and_never_read_unknown_as_zero() {
+    let known = |amount: u64, basis: AmountBasis| CostBasis::Known {
+        amount: MicroDollars(amount),
+        basis,
+    };
+    // No line known: every sum is null, not zero.
     let total = CostTotal::of(&[CostBasis::Unknown, CostBasis::Pending]).unwrap();
-    assert_eq!(total.known, None);
-    assert_eq!(total.pending_lines, 1);
-    assert_eq!(total.unknown_lines, 1);
+    assert_eq!(
+        (total.observed, total.conservative, total.held),
+        (None, None, None)
+    );
+    assert_eq!((total.pending_lines, total.unknown_lines), (1, 1));
     assert!(!total.is_complete());
     assert!(total.is_consistent());
     assert_eq!(
         serde_json::to_value(total).unwrap(),
-        json!({"known": null, "known_lines": 0, "pending_lines": 1, "unknown_lines": 1})
+        json!({
+            "observed": null, "observed_lines": 0,
+            "conservative": null, "conservative_lines": 0,
+            "held": null, "held_lines": 0,
+            "pending_lines": 1, "unknown_lines": 1
+        })
     );
 
-    // A measured zero is a known zero.
-    let zero = CostTotal::of(&[CostBasis::Known {
-        amount: MicroDollars(0),
-    }])
+    // Observed, conservative and held are summed apart, never together.
+    let mixed = CostTotal::of(&[
+        known(100, AmountBasis::Observed),
+        known(40, AmountBasis::Conservative),
+        known(5_000, AmountBasis::Held),
+        known(1, AmountBasis::Observed),
+    ])
     .unwrap();
-    assert_eq!(zero.known, Some(MicroDollars(0)));
-    assert!(zero.is_complete());
+    assert_eq!(mixed.observed, Some(MicroDollars(101)));
+    assert_eq!(mixed.conservative, Some(MicroDollars(40)));
+    assert_eq!(mixed.held, Some(MicroDollars(5_000)));
+    assert_eq!(
+        (
+            mixed.observed_lines,
+            mixed.conservative_lines,
+            mixed.held_lines
+        ),
+        (2, 1, 1)
+    );
+    assert!(mixed.is_complete());
+    assert!(
+        !mixed.is_observed(),
+        "conservative and held are not settled"
+    );
+    assert!(mixed.is_consistent());
+
+    // A measured zero is a known zero.
+    let zero = CostTotal::of(&[known(0, AmountBasis::Observed)]).unwrap();
+    assert_eq!(zero.observed, Some(MicroDollars(0)));
+    assert!(zero.is_observed());
 
     // Overflow is refused, never wrapped.
-    let huge = CostBasis::Known {
-        amount: MicroDollars(u64::MAX),
-    };
+    let huge = known(u64::MAX, AmountBasis::Observed);
     assert_eq!(CostTotal::of(&[huge, huge]), None);
+    let mut inconsistent = zero;
+    inconsistent.observed = None;
+    assert!(!inconsistent.is_consistent());
 
+    let run_attempt = RunAttemptId::parse("run-1#1").unwrap();
     let line = |cash, allocation, pending_liability| CostLineRow {
         pointer: pointer(FactKind::InferenceUsageRecorded),
         operation_id: Some(OperationId::new(OPERATION).unwrap()),
         request: Some(id("req-9")),
-        run_attempt: Some(id("ra-0001")),
+        run_attempt: Some(run_attempt.clone()),
         cash,
         allocation,
         pending_liability,
     };
     let lines = [
         line(
-            CostBasis::Known {
-                amount: MicroDollars(1_200),
-            },
+            known(1_200, AmountBasis::Observed),
             CostBasis::Unknown,
-            CostBasis::Known {
-                amount: MicroDollars(0),
-            },
+            known(0, AmountBasis::Held),
         ),
         line(
             CostBasis::Pending,
-            CostBasis::Known {
-                amount: MicroDollars(300),
-            },
-            CostBasis::Known {
-                amount: MicroDollars(5_000),
-            },
+            known(300, AmountBasis::Conservative),
+            known(5_000, AmountBasis::Held),
         ),
     ];
     let totals = CostTotals::of(&lines).unwrap();
-    assert_eq!(totals.cash.known, Some(MicroDollars(1_200)));
+    assert_eq!(totals.cash.observed, Some(MicroDollars(1_200)));
     assert_eq!(totals.cash.pending_lines, 1);
-    assert_eq!(totals.allocation.known, Some(MicroDollars(300)));
+    assert_eq!(totals.allocation.conservative, Some(MicroDollars(300)));
     assert_eq!(totals.allocation.unknown_lines, 1);
-    assert_eq!(totals.pending_liability.known, Some(MicroDollars(5_000)));
+    assert_eq!(totals.pending_liability.held, Some(MicroDollars(5_000)));
     assert!(totals.pending_liability.is_complete());
 
     let rows = vec![
@@ -548,16 +993,21 @@ fn cost_totals_keep_the_bases_apart_and_never_read_unknown_as_zero() {
     ];
     let value = serde_json::to_value(&rows).unwrap();
     assert_eq!(value[0]["row"], "line");
-    assert_eq!(value[0]["cash"], json!({"basis": "known", "amount": 1200}));
-    assert_eq!(value[0]["allocation"], json!({"basis": "unknown"}));
-    assert_eq!(value[1]["row"], "totals");
-    assert_eq!(value[1]["cash"]["known"], 1200);
+    assert_eq!(value[0]["run_attempt"], "run-1#1");
     assert_eq!(
-        serde_json::from_value::<Vec<ExplainCostRow>>(value).unwrap(),
+        value[0]["cash"],
+        json!({"state": "known", "amount": 1200, "basis": "observed"})
+    );
+    assert_eq!(value[0]["allocation"], json!({"state": "unknown"}));
+    assert_eq!(value[1]["row"], "totals");
+    assert_eq!(value[1]["cash"]["observed"], 1200);
+    assert_eq!(
+        serde_json::from_value::<Vec<ExplainCostRow>>(value.clone()).unwrap(),
         rows
     );
-    // A float amount is refused.
-    assert!(serde_json::from_value::<CostBasis>(json!({"basis": "known", "amount": 0.5})).is_err());
+    let mut plain_id = value;
+    plain_id[0]["run_attempt"] = json!("ra-0001");
+    assert!(serde_json::from_value::<Vec<ExplainCostRow>>(plain_id).is_err());
 }
 
 #[test]
@@ -580,6 +1030,7 @@ fn product_rows_carry_pointers_not_content() {
     with_content["text"] = json!("the snapshot's text");
     assert!(serde_json::from_value::<ContextRefRow>(with_content).is_err());
     assert_eq!(serde_json::from_value::<ContextRefRow>(value).unwrap(), row);
+    assert_eq!(ContextRefKind::Artifact.wire(), "artifact");
 
     let work = ExplainWorkRow::Commission {
         pointer: pointer(FactKind::WorkCommissionRevised),
@@ -596,4 +1047,20 @@ fn product_rows_carry_pointers_not_content() {
         pointer(FactKind::WorkCommissionRevised).sequence,
         Sequence::Revision(Revision(3))
     );
+
+    // A tool attempt's row is tagged `tool_attempt`.
+    let tool = ExplainWorkRow::ToolAttempt {
+        pointer: pointer(FactKind::WorkAttemptSettled),
+        operation_id: OperationId::new(OPERATION).unwrap(),
+        state: AttemptState::Completed,
+    };
+    let value = serde_json::to_value(&tool).unwrap();
+    assert_eq!(value["row"], "tool_attempt");
+    assert_eq!(
+        serde_json::from_value::<ExplainWorkRow>(value.clone()).unwrap(),
+        tool
+    );
+    let mut old = value;
+    old["row"] = json!("attempt");
+    assert!(serde_json::from_value::<ExplainWorkRow>(old).is_err());
 }

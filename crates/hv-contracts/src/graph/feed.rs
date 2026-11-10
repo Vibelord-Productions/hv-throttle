@@ -13,8 +13,16 @@
 //! and never writes an owner's store, and an owner's commit never waits on
 //! the graph. A `StorePort`-backed owner forwards
 //! [`StorePort::read_outbox`](crate::ports::store::StorePort::read_outbox);
-//! an owner that is not (Throttle's `fact_seq` journal, the Lanes host,
-//! Reactor) implements the same two methods with the same types.
+//! an owner that is not (hv-inference, the Lanes host, Reactor) implements
+//! the same two methods with the same types.
+//!
+//! **Cursors.** A cursor is opaque to the graph, and a producer's cursor
+//! must be a total order per store: a later commit has a later cursor, so
+//! "every fact up to C" means one thing. A per-tenant counter is not one.
+//! hv-inference's per-organization `fact_seq` therefore is not its cursor;
+//! it will use its commit order (`ingest_xid8`). Its producer is not wired
+//! yet: hv-inference has no outbox and no incarnation, so nothing here
+//! claims Throttle coverage until it has both.
 //!
 //! **The tail.** [`FactFeed::read`] returns at most `limit` facts after a
 //! cursor, as one [`OutboxPage`]: the facts, the cursor to read after next,

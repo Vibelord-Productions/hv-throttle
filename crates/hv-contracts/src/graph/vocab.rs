@@ -32,19 +32,32 @@
 //!   ([`FactClass`]).
 //!
 //! **The finite trigger rule** (lock A11, L24; BEY-7700). Graph maintenance
-//! runs on a finite trigger rule. Projecting facts produces facts of its
-//! own: projector and rebuild runs, seal and publication receipts, and the
-//! Work that schedules graph maintenance. Those kinds are
-//! [`FactClass::ProjectionMaintenance`]. They are kept and projected like
-//! any other evidence, but they never schedule a projection:
-//! [`triggers_projection`] is the pure rule, true exactly for
-//! [`FactClass::Domain`] kinds. A projection triggered by domain facts can
-//! therefore only produce facts that trigger nothing, and the chain ends.
-//! Ordinary evaluation evidence (`eval.run.recorded`,
-//! `eval.verdict.recorded`, `work.verdict.recorded`) stays domain evidence,
-//! even though an evaluation also runs as Work. A completeness seal
-//! declares the access domain it covers ([`crate::graph::seal::ProjectionSeal`]
-//! `domain`; the `graph.seal.recorded` payload).
+//! runs on a finite trigger rule:
+//!
+//! - A projection run produces facts of its own: publication receipts,
+//!   seal records and rebuild records. Those kinds are
+//!   [`FactClass::ProjectionMaintenance`]. They are kept and projected like
+//!   any other evidence, but they never schedule a projection.
+//!   [`triggers_projection`] is the pure rule, true exactly for
+//!   [`FactClass::Domain`] kinds.
+//! - A projection run never commissions Work. A rebuild or a backfill is
+//!   commissioned only by a person or by a Work schedule (a standing
+//!   commission, A56). A gap backfill is a schedule, or one idempotent
+//!   request per gap id.
+//! - For a commission whose sealed TaskSpec carries
+//!   `purpose: graph_maintenance` (a field the service adds), Work emits
+//!   `work.graph_maintenance.admitted` and `.ended` in place of
+//!   `work.commission.*`. Those two kinds are projection maintenance. The
+//!   facts of the commission's subtree (its run attempts, tool attempts,
+//!   jobs and model calls) stay [`FactClass::Domain`].
+//!
+//! A projection triggered by domain facts can therefore only produce facts
+//! that trigger nothing, and the chain ends. Ordinary evaluation evidence
+//! (`eval.run.recorded`, `eval.verdict.recorded`, `work.verdict.recorded`)
+//! stays domain evidence, even though an evaluation also runs as Work. A
+//! completeness seal declares the access domain it covers
+//! ([`crate::graph::seal::ProjectionSeal`] `domain`; the
+//! `graph.seal.recorded` payload).
 //!
 //! Vocabulary revision [`GRAPH_VOCAB_REVISION`] has no extension namespace.
 //! The hook for one is [`EXTENSION_PREFIX`]: a later revision registers a
@@ -80,8 +93,12 @@ wire_enum! {
         /// The Hypervibe service: Work, principals, grants and memberships
         /// (`hv_control`).
         Service = "service",
-        /// Throttle's runtime: inference calls, usage and money holds
-        /// (`hv_inference`, cursor `fact_seq`).
+        /// Throttle's runtime: inference calls, refusals, usage and money
+        /// holds (`hv_inference`). Its producer is not wired yet:
+        /// hv-inference has no outbox and no incarnation, so no seal can
+        /// claim Throttle coverage until it has both. Its cursor will be its
+        /// commit order (`ingest_xid8`), not the per-organization
+        /// `fact_seq`.
         ThrottleRuntime = "throttle-runtime",
         /// throttle-platform: device connections, session bindings,
         /// invitations and membership removal, written through the service
@@ -89,7 +106,7 @@ wire_enum! {
         ThrottlePlatform = "throttle-platform",
         /// Rocket!: the session-journal outbox.
         Rocket = "rocket",
-        /// Reactor: builds, artefacts, evaluation runs, verdicts and resource
+        /// Reactor: builds, artifacts, evaluation runs, verdicts and resource
         /// generations.
         Reactor = "reactor",
         /// Lanes: the host outbox.
@@ -106,11 +123,11 @@ wire_enum! {
     pub enum Authority {
         /// The service store, `hv_control`.
         Service = "service",
-        /// Throttle's inference store, `hv_inference`.
+        /// Throttle's inference store, `hv_inference` (not yet a producer).
         Throttle = "throttle",
         /// Rocket!'s session journal.
         Rocket = "rocket",
-        /// Reactor's job, artefact and verdict stores.
+        /// Reactor's job, artifact and verdict stores.
         Reactor = "reactor",
         /// The Lanes host.
         Lanes = "lanes",
@@ -166,8 +183,9 @@ wire_enum! {
         /// sessions, lanes, builds and evaluations.
         Domain = "domain",
         /// Evidence of maintaining the projection itself: projector and
-        /// rebuild runs, seal and publication receipts, and graph-maintenance
-        /// Work. Kept, and never a trigger.
+        /// rebuild records, seal and publication receipts, and the
+        /// `work.graph_maintenance.*` records Work emits for a
+        /// graph-maintenance commission. Kept, and never a trigger.
         ProjectionMaintenance = "projection_maintenance",
     }
 }
@@ -240,6 +258,8 @@ wire_enum! {
         InferenceUsageRecorded = "inference.usage.recorded",
         /// Throttle recorded a prompt-cache observation.
         InferenceCacheRecorded = "inference.cache.recorded",
+        /// Throttle refused a request on the native route.
+        InferenceRequestRefused = "inference.request.refused",
         /// Throttle placed a money hold.
         MoneyHoldPlaced = "money.hold.placed",
         /// A money hold settled.
@@ -293,8 +313,8 @@ wire_enum! {
         BuildJobAdmitted = "build.job.admitted",
         /// A job ended (proposed name).
         BuildJobEnded = "build.job.ended",
-        /// A job produced an artefact (proposed name).
-        BuildArtefactProduced = "build.artefact.produced",
+        /// A job produced an artifact (proposed name).
+        BuildArtifactProduced = "build.artifact.produced",
         /// Reactor recorded an evaluation run (proposed name).
         EvalRunRecorded = "eval.run.recorded",
         /// Reactor recorded a verdict (proposed name).
@@ -312,8 +332,10 @@ wire_enum! {
         /// A graph rebuild completed (projection maintenance; proposed
         /// name).
         GraphRebuildCompleted = "graph.rebuild.completed",
-        /// Work admitted a graph-maintenance job: a rebuild or backfill run
-        /// as bounded Work (projection maintenance; proposed name).
+        /// Work admitted a commission whose sealed TaskSpec carries
+        /// `purpose: graph_maintenance`, in place of
+        /// `work.commission.admitted` (projection maintenance; proposed
+        /// name).
         WorkGraphMaintenanceAdmitted = "work.graph_maintenance.admitted",
         /// A graph-maintenance job ended (projection maintenance; proposed
         /// name).
@@ -435,8 +457,8 @@ wire_enum! {
         BuildJob = "build.job",
         /// An executor (identity-only).
         BuildExecutor = "build.executor",
-        /// A build artefact, keyed by its digest.
-        BuildArtefact = "build.artefact",
+        /// A build artifact, keyed by its digest.
+        BuildArtifact = "build.artifact",
         /// An evaluation run.
         EvalRun = "eval.run",
         /// A verdict Reactor recorded.
@@ -500,7 +522,7 @@ impl RecordFamily {
             | F::LanesLaneJob => Authority::Lanes,
             F::BuildJob
             | F::BuildExecutor
-            | F::BuildArtefact
+            | F::BuildArtifact
             | F::EvalRun
             | F::EvalVerdict
             | F::ResourceGeneration => Authority::Reactor,
@@ -546,7 +568,7 @@ impl RecordFamily {
             F::LanesHost => N::Host,
             F::BuildJob => N::Job,
             F::BuildExecutor => N::Executor,
-            F::BuildArtefact => N::Artefact,
+            F::BuildArtifact => N::Artifact,
             F::EvalRun => N::EvalRun,
             F::ResourceGeneration => N::Resource,
             F::GraphProjection => N::ProjectionPublication,
@@ -632,8 +654,8 @@ wire_enum! {
         Host = "host",
         /// An executor.
         Executor = "executor",
-        /// A build artefact.
-        Artefact = "artefact",
+        /// A build artifact.
+        Artifact = "artifact",
         /// An evaluation run.
         EvalRun = "eval_run",
         /// A resource generation.
@@ -741,7 +763,7 @@ wire_enum! {
         AdmittedFor = "admitted_for",
         /// A job ran on an executor.
         RanOn = "ran_on",
-        /// An artefact was built by a job.
+        /// An artifact was built by a job.
         BuiltBy = "built_by",
         /// An evaluation run evaluates a candidate.
         Evaluates = "evaluates",
@@ -757,6 +779,10 @@ wire_enum! {
         RunsRebuild = "runs_rebuild",
         /// A graph-maintenance job was commissioned by an operation.
         MaintenanceAs = "maintenance_as",
+        /// A money hold is for a model call.
+        HoldForRequest = "hold_for_request",
+        /// A money hold is for one delivery attempt.
+        HoldForAttempt = "hold_for_attempt",
     }
 }
 
@@ -810,7 +836,7 @@ impl EdgeKind {
             E::RunsJob => (N::Lane, N::Job),
             E::AdmittedFor => (N::Job, N::RunAttempt),
             E::RanOn => (N::Job, N::Executor),
-            E::BuiltBy => (N::Artefact, N::Job),
+            E::BuiltBy => (N::Artifact, N::Job),
             E::Evaluates => (N::EvalRun, N::Candidate),
             E::RanAs => (N::EvalRun, N::Job),
             E::FromRun => (N::Verdict, N::EvalRun),
@@ -818,6 +844,8 @@ impl EdgeKind {
             E::Seals => (N::Seal, N::ProjectionPublication),
             E::RunsRebuild => (N::MaintenanceJob, N::Rebuild),
             E::MaintenanceAs => (N::MaintenanceJob, N::Operation),
+            E::HoldForRequest => (N::Hold, N::InferenceCall),
+            E::HoldForAttempt => (N::Hold, N::InferenceAttempt),
         }
     }
 }
@@ -965,12 +993,14 @@ wire_enum! {
         Attention = "attention",
         /// A Reactor job.
         BuildJob = "build_job",
-        /// A build artefact.
-        Artefact = "artefact",
+        /// A build artifact.
+        Artifact = "artifact",
         /// An evaluation run.
         EvalRun = "eval_run",
         /// A resource generation.
         ResourceGeneration = "resource_generation",
+        /// A refused request.
+        RequestRefused = "request_refused",
         /// A provider partition publication.
         Publication = "publication",
         /// A completeness seal record.
@@ -1201,13 +1231,39 @@ const SESSION_BINDING_EDGES: &[EdgeRule] = &[edge(
     true,
 )];
 const CALL_REQUIRED: &[RequiredId] = &[RequiredId::OperationId, RequiredId::Request];
-const HOLD_REQUIRED: &[RequiredId] = &[RequiredId::OperationId];
-const HOLD_EDGES: &[EdgeRule] = &[edge(
-    EdgeKind::ReservesFor,
-    BySubject,
-    ById(RequiredId::OperationId),
-    true,
-)];
+// A hold's only required identity is the hold itself (its subject): the
+// legacy sweep has no request and no attempt.
+const HOLD_REQUIRED: &[RequiredId] = &[];
+const HOLD_EDGES: &[EdgeRule] = &[
+    edge(
+        EdgeKind::ReservesFor,
+        BySubject,
+        ById(RequiredId::OperationId),
+        false,
+    ),
+    edge(
+        EdgeKind::HoldForRequest,
+        BySubject,
+        ById(RequiredId::Request),
+        false,
+    ),
+    edge(EdgeKind::HoldForAttempt, BySubject, ByRef, false),
+];
+const REQUEST_ONLY: &[RequiredId] = &[RequiredId::Request];
+const INFERENCE_REQUEST_REFUSED_EDGES: &[EdgeRule] = &[
+    edge(
+        EdgeKind::ForOperation,
+        BySubject,
+        ById(RequiredId::OperationId),
+        false,
+    ),
+    edge(
+        EdgeKind::AttributedTo,
+        BySubject,
+        ById(RequiredId::Principal),
+        false,
+    ),
+];
 const SESSION_ONLY: &[RequiredId] = &[RequiredId::Session];
 const TURN_EDGES: &[EdgeRule] = &[edge(
     EdgeKind::InSession,
@@ -1764,6 +1820,18 @@ pub static FACT_KINDS: &[FactKindRow] = &[
         Agreed,
     ),
     row(
+        FactKind::InferenceRequestRefused,
+        OwnerLane::ThrottleRuntime,
+        RecordFamily::InferenceCall,
+        Occurrence,
+        Assert,
+        REQUEST_ONLY,
+        Some(NodeKind::InferenceCall),
+        INFERENCE_REQUEST_REFUSED_EDGES,
+        PayloadShape::RequestRefused,
+        Agreed,
+    ),
+    row(
         FactKind::MoneyHoldPlaced,
         OwnerLane::ThrottleRuntime,
         RecordFamily::MoneyHold,
@@ -2079,15 +2147,15 @@ pub static FACT_KINDS: &[FactKindRow] = &[
         Proposed,
     ),
     row(
-        FactKind::BuildArtefactProduced,
+        FactKind::BuildArtifactProduced,
         OwnerLane::Reactor,
-        RecordFamily::BuildArtefact,
+        RecordFamily::BuildArtifact,
         Occurrence,
         Assert,
         JOB_ONLY,
-        Some(NodeKind::Artefact),
+        Some(NodeKind::Artifact),
         BUILD_ARTEFACT_PRODUCED_EDGES,
-        PayloadShape::Artefact,
+        PayloadShape::Artifact,
         Proposed,
     ),
     row(
