@@ -938,6 +938,7 @@ pub struct ActivationReceipt {
     /// See [`ActivationState`]; kept as text so a newer state still parses.
     pub state: String,
     pub preflight: Preflight,
+    /// Per-role evidence and typed readiness, in step order.
     #[serde(default)]
     pub role_steps: Vec<RoleStep>,
     pub outcome: ActivationOutcome,
@@ -975,7 +976,20 @@ pub struct Preflight {
     pub handoff_or_drain: String,
 }
 
-/// One role's step. A retry observes and reconciles this same
+crate::model::wire_enum! {
+    /// The readiness result of one role's activation probe.
+    pub enum ReadinessResult {
+        /// The role passed its readiness probe.
+        Ready = "ready",
+        /// The role failed its readiness probe.
+        Failed = "failed",
+        /// The run ended before the role's readiness probe.
+        NotProbed = "not_probed",
+    }
+}
+
+/// One role's step, with readiness evidence and a typed result.
+/// A retry observes and reconciles this same
 /// `step_operation_id` before dispatching another effect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -993,7 +1007,15 @@ pub struct RoleStep {
     pub to_schema: u64,
     /// What the owner's `apply` answered (`hypervibe.migration/1`).
     pub migration_result: MigrationResultKind,
+    /// The probe's evidence text, retained independently of its typed result.
     pub readiness: String,
+    /// Absent on receipts written before this field. A present null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub readiness_result: Option<ReadinessResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1007,6 +1029,14 @@ pub struct ActivationOutcome {
 }
 
 impl ActivationReceipt {
+    /// Roles whose probes failed, in step order. Older untyped steps are omitted.
+    pub fn failed_roles(&self) -> impl Iterator<Item = &str> {
+        self.role_steps
+            .iter()
+            .filter(|step| step.readiness_result == Some(ReadinessResult::Failed))
+            .map(|step| step.role.as_str())
+    }
+
     /// The receipt's state, when it is one this contract knows.
     pub fn activation_state(&self) -> Option<ActivationState> {
         ActivationState::parse(&self.state)
