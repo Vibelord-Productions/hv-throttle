@@ -9490,6 +9490,27 @@ mod tests {
             .expect("the existing root compatibility contract remains permissive");
     }
 
+    #[test]
+    fn native_inference_account_confirmation_uses_registered_bounds() {
+        let (default, (min, max)) = account_connect_confirmation_limits();
+        assert_eq!((default, min, max), (120, 10, 600));
+        for value in [min, max] {
+            let text = format!("[account.connect]\nconfirmation_ttl_s = {value}\n");
+            let raw: RawInference = toml::from_str(&text).unwrap();
+            let resolved = resolve_inference(Some(&raw)).unwrap();
+            assert_eq!(resolved.account_connect_confirmation_ttl_s, value);
+        }
+        for value in [min - 1, max + 1] {
+            let text = format!("[account.connect]\nconfirmation_ttl_s = {value}\n");
+            let raw: RawInference = toml::from_str(&text).unwrap();
+            let error = resolve_inference(Some(&raw)).unwrap_err();
+            assert!(error.to_string().contains("confirmation_ttl_s"));
+        }
+        let raw: RawInference = toml::from_str("[account.connect]\n").unwrap();
+        let resolved = resolve_inference(Some(&raw)).unwrap();
+        assert_eq!(resolved.account_connect_confirmation_ttl_s, default);
+    }
+
     /// BEY-7522 wave 1 PR 3: the root `[inference]` table. Absent means every
     /// descriptor default; each key parses; a value outside its range and an
     /// unknown key are refused naming the key, never clamped.

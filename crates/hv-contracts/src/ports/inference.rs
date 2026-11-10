@@ -3191,6 +3191,6 @@ pub enum AccountConnectResponse {
     Confirmed(OperationId),
     /// Durable custody acknowledged the account.
     Connected(AccountConnectReceipt),
-    /// The operation did not complete; transport adds the native refusal row.
+    /// The operation did not complete; the row includes its native status.
     Refused(AccountConnectRefusal),
 }
