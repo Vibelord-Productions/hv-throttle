@@ -360,6 +360,11 @@ pub trait RemoteAdmission: Send + Sync + 'static {
     /// Decide `call`.
     fn admit(&self, call: RemoteCall) -> AdmitFuture<'_>;
 
+    /// The authenticated team usage reader, when this listener serves it.
+    fn team_usage(&self) -> Option<Arc<dyn super::usage::TeamUsageReader>> {
+        None
+    }
+
     /// Write one request record, its introspection verdict when the socket
     /// was asked, and its admission row when the per-person cap refused it
     /// (DM-HVI-ADMISSION). Called once per request, served or refused, off the
@@ -735,13 +740,22 @@ async fn remote_gate(State(gate): State<Gate>, request: Request, next: Next) -> 
     let path = request.uri().path().to_owned();
     let infer = path == NATIVE_ROUTE_PATH && request.method() == Method::POST;
     let catalog = path == CATALOG_PATH && request.method() == Method::GET;
+    if path == super::usage::TEAM_USAGE_PATH && request.method() == Method::GET {
+        return super::usage::serve_remote(
+            gate.admission.clone(),
+            request,
+            received_ms,
+            gate.forwarder_uid,
+        )
+        .await;
+    }
     if !infer && !catalog {
         return gate
             .refuse_native(
                 &pending,
                 &nothing,
                 NativeRefusal::UnknownPath,
-                "this listener serves POST /hv.inference/1/infer and GET /hv.inference/1/catalog only",
+                "this listener serves POST /hv.inference/1/infer GET /hv.inference/1/catalog and GET /hv.inference/1/usage/team",
             )
             .await;
     }

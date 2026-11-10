@@ -21,6 +21,8 @@ pub mod codes {
     /// A bearer or proof was presented to a socket admitted by OS credentials.
     pub const LOCAL_SOCKET_CREDENTIAL_PRESENTED: &str = "local_socket_credential_presented";
 }
+/// A team usage window exceeds its registered bound (HTTP 400, BEY-7686).
+pub const USAGE_WINDOW_TOO_WIDE: &str = "usage_window_too_wide";
 
 /// The refusal codes of contracts §8, with their HTTP status and retryability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

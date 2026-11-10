@@ -28,6 +28,9 @@ use super::rollup::{
 };
 use super::{now_ms, require_uuid, MigrationRefusal, Refusal, StoreError};
 
+// The team usage read (team wave PR 8): the snapshot, the audit row and the
+// quota readings, in their own file.
+mod team_usage;
 // The team daily budget's transactions (team wave PR 6): a child module, so
 // they share this adapter's error mapping and its one fact writer.
 pub mod client_journal;
@@ -174,8 +177,7 @@ impl SqliteStore {
                 return Err(MigrationRefusal::Concurrent {
                     expected: migration.version - 1,
                     found,
-                }
-                .into());
+                }.into());
             }
             tx.execute_batch(migration.sqlite).map_err(map_err)?;
             tx.execute(
@@ -192,6 +194,11 @@ impl SqliteStore {
             applied.push(migration.version);
         }
         Ok(applied)
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_connection(&self) -> &Connection {
+        &self.conn
     }
 
     /// Insert one fact in its own transaction.
@@ -1076,7 +1083,7 @@ mod tests {
         );
         assert_eq!(store.writer_schema().expect("schema"), WRITER_SCHEMA);
         let journal = store.journal().expect("journal");
-        for (row, migration) in journal.iter().zip(&MIGRATIONS) {
+        for (row, migration) in journal.iter().zip(MIGRATIONS) {
             assert_eq!(row.version, migration.version);
             assert_eq!(row.sha256, migration.sha256(Dialect::Sqlite));
             assert!(row.applied_ms > 0);
@@ -1090,7 +1097,7 @@ mod tests {
     #[test]
     fn each_version_has_the_pinned_catalogue() {
         let mut store = SqliteStore::open_in_memory().expect("open");
-        for version in 1..=WRITER_SCHEMA {
+        for version in MIGRATIONS.iter().map(|m| m.version) {
             store.migrate_to(version).expect("migrate");
             assert_eq!(
                 store.catalogue().expect("catalogue"),
@@ -1139,7 +1146,7 @@ mod tests {
     #[test]
     fn a_duplicate_or_absent_fact_seq_is_refused() {
         let mut store = migrated();
-        let fact = FactRow::new(
+        let mut fact = FactRow::new(
             "00000000-0000-4000-8000-000000000001",
             1,
             "11111111-1111-4111-8111-111111111111",
@@ -1148,6 +1155,7 @@ mod tests {
             "edge",
             "evt-1",
         );
+        fact.catalog_revision = Some("0123456789abc".to_owned());
         store.insert_fact(&fact).expect("the first fact");
         assert_eq!(store.fact_seq_cursor(ORG), Ok(Some(2)));
         let raw = |id: &str, fact_seq: Option<i64>| {
@@ -1161,9 +1169,9 @@ mod tests {
                     &format!(
                         "INSERT INTO hv_inference_usage_facts
                            (id, occurred_at, deployment_id, organization_id, kind, source,
-                            source_watermark, source_event_id, ingest_xid8{column})
+                            source_watermark, source_event_id, ingest_xid8, catalog_revision{column})
                          VALUES (?1, 1, '11111111-1111-4111-8111-111111111111', ?2,
-                                 'request', 'edge', 0, ?1, 9{value})"
+                                 'request', 'edge', 0, ?1, 9, '0123456789abc'{value})"
                     ),
                     [id, ORG],
                 )
@@ -1293,6 +1301,7 @@ mod tests {
                 "edge",
                 &format!("evt-{index}"),
             );
+            fact.catalog_revision = Some("0123456789abc".to_owned());
             fact.client_class = Some((*candidate).to_owned());
             let stored = store.insert_fact(&fact);
             if is_client_class(candidate) {
@@ -1313,7 +1322,7 @@ mod tests {
     fn one_batch_shares_a_commit_sequence_and_the_next_batch_moves_it() {
         let mut store = migrated();
         let fact = |n: u32| {
-            FactRow::new(
+            let mut fact = FactRow::new(
                 &format!("00000000-0000-4000-8000-{n:012x}"),
                 1,
                 "11111111-1111-4111-8111-111111111111",
@@ -1321,7 +1330,9 @@ mod tests {
                 "request",
                 "edge",
                 &format!("evt-{n}"),
-            )
+            );
+            fact.catalog_revision = Some("0123456789abc".to_owned());
+            fact
         };
         store.insert_facts(&[fact(1), fact(2)]).expect("batch one");
         store.insert_facts(&[fact(3)]).expect("batch two");

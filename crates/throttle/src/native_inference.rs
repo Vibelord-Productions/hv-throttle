@@ -87,6 +87,7 @@ mod render;
 pub mod socket;
 mod stream;
 pub mod team_budget;
+pub mod usage;
 mod validate;
 
 pub use render::{render, RenderError, Rendered};

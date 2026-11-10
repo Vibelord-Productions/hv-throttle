@@ -30,6 +30,10 @@ use super::rollup::{
 };
 use super::{now_ms, require_uuid, MigrationRefusal, Refusal, StoreError};
 
+// The team usage read (team wave PR 8): the snapshot, the audit row, the
+// quota readings and the economics ledger read, in their own file.
+mod team_usage;
+pub use team_usage::ECONOMICS_READER_ROLE;
 // The team daily budget's transactions (team wave PR 6): a child module, so
 // they share this adapter's error mapping, its organization-scoped
 // transactions and its one fact writer.
@@ -157,8 +161,7 @@ impl PgStore {
                 return Err(MigrationRefusal::Concurrent {
                     expected: migration.version - 1,
                     found,
-                }
-                .into());
+                }.into());
             }
             tx.batch_execute(migration.postgres)
                 .await
@@ -175,6 +178,11 @@ impl PgStore {
             applied.push(migration.version);
         }
         Ok(applied)
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_client(&self) -> &tokio_postgres::Client {
+        &self.client
     }
 
     /// Insert one fact in its own transaction.
