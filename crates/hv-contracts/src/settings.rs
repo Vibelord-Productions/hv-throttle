@@ -107,6 +107,13 @@
 //! A choice_set is an unordered subset of its listed values and a
 //! choice_list an ordered subset of distinct values.
 //!
+//! A choice, choice_set or choice_list may carry `value_labels`, with one
+//! display label for every allowed value and no other keys. Each label is
+//! nonblank, at most [`DISPLAY_TEXT_MAX_CHARS`] characters, without control
+//! characters. An absent map displays raw values; a present `null` is refused.
+//! Clients display labels but send and store values. Labels never participate
+//! in value validation, merge, ceiling resolution or layer revisions.
+//!
 //! # Values
 //!
 //! A value is carried as JSON ([`serde_json::Value`]) and validated against
@@ -158,6 +165,8 @@ pub const OWNER_MAX_CHARS: usize = 64;
 pub const SUMMARY_MAX_CHARS: usize = 240;
 /// The most characters one choice value may have.
 pub const CHOICE_MAX_CHARS: usize = 64;
+/// The most characters a display title or choice label may have.
+pub const DISPLAY_TEXT_MAX_CHARS: usize = 64;
 /// The largest item bound an id collection may declare.
 pub const ID_COLLECTION_MAX_ITEMS: u32 = 4096;
 /// The largest per-id character bound an id collection may declare.
@@ -1113,6 +1122,16 @@ pub struct SettingDescriptor {
     /// parameter name; absent for every other key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameters: Option<BTreeMap<String, ParameterDomain>>,
+    /// Display labels keyed by every allowed choice value, with no extra keys.
+    /// Only choice, choice_set and choice_list carry this member. Each label
+    /// follows the line rules and has at most [`DISPLAY_TEXT_MAX_CHARS`]
+    /// characters. An absent map leaves the raw values as their labels.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub value_labels: Option<BTreeMap<String, String>>,
 }
 
 /// How a concrete key relates to a descriptor's key.
@@ -1213,6 +1232,7 @@ impl SettingDescriptor {
             }
         }
         check_type(&self.value_type)?;
+        self.check_value_labels()?;
         if self.unit != Unit::None && !self.value_type.is_numeric() {
             return Err(DescriptorError::UnitOnNonNumeric);
         }
@@ -1236,6 +1256,48 @@ impl SettingDescriptor {
         }
         self.check_value(&self.default)
             .map_err(DescriptorError::Default)
+    }
+
+    fn check_value_labels(&self) -> Result<(), DescriptorError> {
+        let Some(labels) = &self.value_labels else {
+            return Ok(());
+        };
+        let refuse = |reason| DescriptorError::Range(format!("value_labels: {reason}"));
+        let values = match &self.value_type {
+            ValueType::Choice { values }
+            | ValueType::ChoiceSet { values }
+            | ValueType::ChoiceList { values, .. } => values,
+            _ => {
+                return Err(refuse(format!(
+                    "{} is not a choice, choice_set or choice_list key",
+                    self.key
+                )));
+            }
+        };
+        let allowed: BTreeSet<&str> = values.iter().map(String::as_str).collect();
+        for value in &allowed {
+            if !labels.contains_key(*value) {
+                return Err(refuse(format!("missing key {value:?}")));
+            }
+        }
+        for (value, label) in labels {
+            if !allowed.contains(value.as_str()) {
+                return Err(refuse(format!("extra key {value:?}")));
+            }
+            let reason = if label.trim().is_empty() {
+                Some("empty label")
+            } else if label.chars().count() > DISPLAY_TEXT_MAX_CHARS {
+                Some("label too long")
+            } else if !is_line(label) {
+                Some("label containing a control character")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                return Err(refuse(format!("key {value:?}: {reason}")));
+            }
+        }
+        Ok(())
     }
 
     /// A bound fits its type: a ceiling or floor is numeric, a restriction
