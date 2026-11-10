@@ -1694,7 +1694,11 @@ async fn i4_anthropic_overflow_draws_and_settles_the_strict_hold() {
 fn cp16_config(claude: bool, upstream: &str, cap: Option<f64>) -> throttle::config::Config {
     let account = if claude { "claude/api" } else { "codex/api" };
     let mut config = if claude {
-        claude_config(upstream, vec![claude_paid(account, upstream)], Some(account))
+        claude_config(
+            upstream,
+            vec![claude_paid(account, upstream)],
+            Some(account),
+        )
     } else {
         codex_config(vec![paid(account, upstream)], Some(account))
     };
@@ -1751,7 +1755,8 @@ async fn cp16_unbounded_inputs(claude: bool) {
             assert!(app.state.attach_paid_ceiling(ceiling));
             let mut claims = paid_root(Some(AUTHORITY_REF));
             if claude {
-                claims.allowed_models = std::collections::BTreeSet::from(["claude-sonnet-5".to_owned()]);
+                claims.allowed_models =
+                    std::collections::BTreeSet::from(["claude-sonnet-5".to_owned()]);
             }
             Some(sign(&claims))
         } else {
@@ -1760,8 +1765,12 @@ async fn cp16_unbounded_inputs(claude: bool) {
         let path = if claude { MESSAGES_PATH } else { CODEX_PATH };
         for shape in &shapes {
             let mut body = cp16_inline_body(claude);
-            body.as_object_mut().unwrap().extend(shape.as_object().unwrap().clone());
-            let response = app.post(path, body, Some(CLIENT_TOKEN), grant.as_deref()).await;
+            body.as_object_mut()
+                .unwrap()
+                .extend(shape.as_object().unwrap().clone());
+            let response = app
+                .post(path, body, Some(CLIENT_TOKEN), grant.as_deref())
+                .await;
             if mode == "uncapped" {
                 assert_eq!(response.status().as_u16(), 200, "{mode}: {shape}");
                 response.bytes().await.unwrap();
@@ -1774,9 +1783,19 @@ async fn cp16_unbounded_inputs(claude: bool) {
                 assert_eq!(recorder.paid_hits(), 0, "refusal precedes upstream");
             }
         }
-        assert_eq!(recorder.paid_hits(), if mode == "uncapped" { shapes.len() } else { 0 });
+        assert_eq!(
+            recorder.paid_hits(),
+            if mode == "uncapped" { shapes.len() } else { 0 }
+        );
         // A supported inline request proves the capped fixture has a live route.
-        let response = app.post(path, cp16_inline_body(claude), Some(CLIENT_TOKEN), grant.as_deref()).await;
+        let response = app
+            .post(
+                path,
+                cp16_inline_body(claude),
+                Some(CLIENT_TOKEN),
+                grant.as_deref(),
+            )
+            .await;
         assert_eq!(response.status().as_u16(), 200);
         response.bytes().await.unwrap();
     }
@@ -1797,15 +1816,27 @@ async fn cp16_unpriced_beta_refuses_before_upstream_only_under_a_cap() {
     for claude in [false, true] {
         for capped in [false, true] {
             let recorder = Recorder::bind(always_ok()).await;
-            let app = App::serve(cp16_config(claude, &recorder.url(), capped.then_some(100.0)), None).await;
+            let app = App::serve(
+                cp16_config(claude, &recorder.url(), capped.then_some(100.0)),
+                None,
+            )
+            .await;
             let path = if claude { MESSAGES_PATH } else { CODEX_PATH };
             let authorization = format!("Bearer {CLIENT_TOKEN}");
             let headers = if claude {
-                vec![("x-api-key", CLIENT_TOKEN), ("anthropic-beta", "unpriced-fixture-beta")]
+                vec![
+                    ("x-api-key", CLIENT_TOKEN),
+                    ("anthropic-beta", "unpriced-fixture-beta"),
+                ]
             } else {
-                vec![("authorization", authorization.as_str()), ("openai-beta", "unpriced-fixture-beta")]
+                vec![
+                    ("authorization", authorization.as_str()),
+                    ("openai-beta", "unpriced-fixture-beta"),
+                ]
             };
-            let response = app.post_headers(path, cp16_inline_body(claude), &headers).await;
+            let response = app
+                .post_headers(path, cp16_inline_body(claude), &headers)
+                .await;
             assert_eq!(response.status().as_u16(), if capped { 400 } else { 200 });
             response.bytes().await.unwrap();
             assert_eq!(recorder.paid_hits(), usize::from(!capped));
@@ -1834,36 +1865,55 @@ async fn cp16_auto_to_priority_is_pinned_to_default_before_the_strict_hold() {
                 .header("content-type", "text/event-stream")
                 .body(axum::body::Body::from(sse))
                 .unwrap()
-        })).await;
+        }))
+        .await;
         let lanes = authority();
         let app = App::serve(
-            cp16_config(false, &recorder.url(), (mode == "emergency").then_some(100.0)),
+            cp16_config(
+                false,
+                &recorder.url(),
+                (mode == "emergency").then_some(100.0),
+            ),
             shared(&lanes),
-        ).await;
+        )
+        .await;
         let dir = tempfile::tempdir().unwrap();
         let ceiling = Arc::new(open_ceiling(dir.path()));
         let grant = if mode == "project" {
-            ceiling.apply_policy(ceiling_policy(1, 100_000_000, 100_000_000, 0)).unwrap();
+            ceiling
+                .apply_policy(ceiling_policy(1, 100_000_000, 100_000_000, 0))
+                .unwrap();
             assert!(app.state.attach_paid_ceiling(ceiling.clone()));
             Some(sign(&paid_root(Some(AUTHORITY_REF))))
         } else {
             None
         };
-        for tier in [None, Some(json!(null)), Some(json!("auto")), Some(json!("priority"))] {
+        for tier in [
+            None,
+            Some(json!(null)),
+            Some(json!("auto")),
+            Some(json!("priority")),
+        ] {
             let mut body = cp16_inline_body(false);
             if let Some(tier) = &tier {
                 body["service_tier"] = tier.clone();
             }
-            let response = app.post(CODEX_PATH, body, Some(CLIENT_TOKEN), grant.as_deref()).await;
+            let response = app
+                .post(CODEX_PATH, body, Some(CLIENT_TOKEN), grant.as_deref())
+                .await;
             assert_eq!(response.status().as_u16(), 200);
             let response = response.text().await.unwrap();
             let seen = recorder.seen();
-            let forwarded: serde_json::Value = serde_json::from_slice(&seen.last().unwrap().body).unwrap();
+            let forwarded: serde_json::Value =
+                serde_json::from_slice(&seen.last().unwrap().body).unwrap();
             if mode == "uncapped" || tier == Some(json!("priority")) {
                 assert_eq!(forwarded.get("service_tier"), tier.as_ref());
                 assert!(response.contains("\"service_tier\":\"priority\""));
             } else {
-                assert_eq!(forwarded["service_tier"], "default", "CP16 auto-tier detector");
+                assert_eq!(
+                    forwarded["service_tier"], "default",
+                    "CP16 auto-tier detector"
+                );
                 assert!(response.contains("\"service_tier\":\"default\""));
             }
         }

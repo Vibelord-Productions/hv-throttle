@@ -1734,26 +1734,38 @@ fn apply_budget_settlement(
 
     // Price once in integer micros. Held daily charges keep the realistic amount;
     // the hard-cap ledger consumes the strict amount instead.
-    let charge_micros = (!held).then(|| strict_actual_micros(actual)).flatten().unwrap_or_else(|| {
-        crate::paid_ceiling::usd_charge_to_micros(cost_usd)
-            .map_or(u64::MAX, |amount| amount.micros)
-    });
+    let charge_micros = (!held)
+        .then(|| strict_actual_micros(actual))
+        .flatten()
+        .unwrap_or_else(|| {
+            crate::paid_ceiling::usd_charge_to_micros(cost_usd)
+                .map_or(u64::MAX, |amount| amount.micros)
+        });
     // Each fact records the increment above the budget, not a crossing count.
     // Sum these amounts; a held increment remains explicitly conservative.
     let soft_budget_overshoot_micros = reservation.strict.as_ref().and_then(|limits| {
-        let budget = crate::paid_ceiling::usd_cap_to_micros(limits.daily_budget_usd).ok()?.micros;
-        let spent = data.per_account_daily.get(&reservation.account).map_or(0, |days| {
-            [reservation.day.as_str(), CLOCKLESS_BUDGET_DAY].into_iter().fold(0_u64, |sum, day| {
-                let amount = days.get(day).map_or(0, |bucket| {
-                    bucket.budget_committed_micros.unwrap_or_else(|| {
-                        crate::paid_ceiling::usd_charge_to_micros(bucket.api_cost_usd)
-                            .map_or(u64::MAX, |amount| amount.micros)
+        let budget = crate::paid_ceiling::usd_cap_to_micros(limits.daily_budget_usd)
+            .ok()?
+            .micros;
+        let spent = data
+            .per_account_daily
+            .get(&reservation.account)
+            .map_or(0, |days| {
+                [reservation.day.as_str(), CLOCKLESS_BUDGET_DAY]
+                    .into_iter()
+                    .fold(0_u64, |sum, day| {
+                        let amount = days.get(day).map_or(0, |bucket| {
+                            bucket.budget_committed_micros.unwrap_or_else(|| {
+                                crate::paid_ceiling::usd_charge_to_micros(bucket.api_cost_usd)
+                                    .map_or(u64::MAX, |amount| amount.micros)
+                            })
+                        });
+                        sum.saturating_add(amount)
                     })
-                });
-                sum.saturating_add(amount)
-            })
-        });
-        charge_micros.checked_sub(budget.saturating_sub(spent)).filter(|over| *over > 0)
+            });
+        charge_micros
+            .checked_sub(budget.saturating_sub(spent))
+            .filter(|over| *over > 0)
     });
 
     if spend != crate::pricing::TokenSpend::default() || cost_usd > 0.0 {
@@ -1768,7 +1780,10 @@ fn apply_budget_settlement(
                     .map_or(u64::MAX, |amount| amount.micros)
             });
             let consumed = if held {
-                reservation.strict.as_ref().map_or(charge_micros, |hold| hold.micros)
+                reservation
+                    .strict
+                    .as_ref()
+                    .map_or(charge_micros, |hold| hold.micros)
             } else {
                 charge_micros
             };
@@ -6817,7 +6832,8 @@ impl StateStore {
             attempt,
             None,
             None,
-        ).ok()
+        )
+        .ok()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6838,8 +6854,12 @@ impl StateStore {
         {
             return Err(CeilingBudgetRefusal::OverBudget);
         }
-        let now_ms = sampled_now_ms.filter(|&now_ms| now_ms != u64::MAX).ok_or(CeilingBudgetRefusal::ClockUnavailable)?;
-        let today = self.budget_day_key_from_millis(Some(now_ms)).ok_or(CeilingBudgetRefusal::ClockUnavailable)?;
+        let now_ms = sampled_now_ms
+            .filter(|&now_ms| now_ms != u64::MAX)
+            .ok_or(CeilingBudgetRefusal::ClockUnavailable)?;
+        let today = self
+            .budget_day_key_from_millis(Some(now_ms))
+            .ok_or(CeilingBudgetRefusal::ClockUnavailable)?;
         let retention_cutoff = retention_cutoff_day_at(Some(now_ms), 90);
         let id = uuid::Uuid::new_v4().to_string();
         let _disk = (!self.durable.is_null()).then(|| self.disk_lock.lock());
@@ -6913,7 +6933,8 @@ impl StateStore {
                     .try_fold(0_u64, |sum, hold| {
                         // A predecessor in-flight estimate has no proven worst case.
                         sum.checked_add(hold.strict.as_ref()?.micros)
-                    }).ok_or(CeilingBudgetRefusal::HardCap)?;
+                    })
+                    .ok_or(CeilingBudgetRefusal::HardCap)?;
                 if committed
                     .checked_add(pending)
                     .and_then(|sum| sum.checked_add(strict.as_ref()?.micros))
@@ -7042,7 +7063,11 @@ impl StateStore {
         limits: OverflowBudgetLimits<'_>,
     ) -> Result<String, CeilingBudgetRefusal> {
         self.reserve_budget_within_ceiling_at(
-            account, estimated_usd, strict, daily_budget_usd, limits,
+            account,
+            estimated_usd,
+            strict,
+            daily_budget_usd,
+            limits,
             wall_millis_at(SystemTime::now()),
         )
     }
@@ -7077,20 +7102,19 @@ impl StateStore {
             _ => None,
         };
         let now = sampled_now_ms.ok_or(CeilingBudgetRefusal::ClockUnavailable)?;
-        let id = self
-            .reserve_attempt_budget_with_limits_at(
-                account,
-                estimated_usd,
+        let id = self.reserve_attempt_budget_with_limits_at(
+            account,
+            estimated_usd,
+            daily_budget_usd,
+            Some(now),
+            limits.attempt,
+            Some(StrictBudgetHold {
+                micros,
                 daily_budget_usd,
-                Some(now),
-                limits.attempt,
-                Some(StrictBudgetHold {
-                    micros,
-                    daily_budget_usd,
-                    project: project.clone(),
-                }),
-                cap.map(|amount| amount.micros),
-            )?;
+                project: project.clone(),
+            }),
+            cap.map(|amount| amount.micros),
+        )?;
         if let (Some(project), Some(ceiling)) = (project, self.paid_ceiling()) {
             let source = AmountSource::OverflowStrictHold {
                 strict_micros: micros,
@@ -11976,8 +12000,15 @@ mod tests {
             project: Option<&crate::paid_ceiling::ProjectRef>,
         ) -> Result<String, CeilingBudgetRefusal> {
             store.reserve_budget_within_ceiling_at(
-                "cp16-api", 0.125, inputs(), daily,
-                OverflowBudgetLimits { emergency_ceiling_usd: cap, project, attempt: None },
+                "cp16-api",
+                0.125,
+                inputs(),
+                daily,
+                OverflowBudgetLimits {
+                    emergency_ceiling_usd: cap,
+                    project,
+                    attempt: None,
+                },
                 Some(now),
             )
         }
@@ -11995,12 +12026,20 @@ mod tests {
             assert_ne!(old_day, new_day);
             let old = reserve_at(&store, 1.0, Some(0.5), before, None).unwrap();
             let new = reserve_at(&store, 1.0, Some(0.5), after, None).unwrap();
-            assert!(matches!(reserve_at(&store, 1.0, Some(0.5), after, None), Err(CeilingBudgetRefusal::HardCap)));
+            assert!(matches!(
+                reserve_at(&store, 1.0, Some(0.5), after, None),
+                Err(CeilingBudgetRefusal::HardCap)
+            ));
             assert_eq!(store.inner.lock().budget_reservations.len(), 2);
-            let settled = store.complete_budget_reservation(&old, Some(actual(25_000))).unwrap();
+            let settled = store
+                .complete_budget_reservation(&old, Some(actual(25_000)))
+                .unwrap();
             assert_eq!(settled.day, old_day);
             let data = store.inner.lock();
-            assert_eq!(data.per_account_daily["cp16-api"][&old_day].ceiling_committed_micros, Some(125_000));
+            assert_eq!(
+                data.per_account_daily["cp16-api"][&old_day].ceiling_committed_micros,
+                Some(125_000)
+            );
             assert!(!data.per_account_daily["cp16-api"].contains_key(&new_day));
             assert_eq!(data.budget_reservations[&new].day, new_day);
         }
@@ -12008,10 +12047,17 @@ mod tests {
         #[test]
         fn overflow_legacy_in_flight_hold_refuses_strict_admission() {
             let store = StateStore::new_empty();
-            let old = store.reserve_budget_at("cp16-api", 0.125, 10.0, Some(CP16_NOW)).unwrap();
-            assert!(matches!(reserve_at(&store, 10.0, Some(1.0), CP16_NOW, None), Err(CeilingBudgetRefusal::HardCap)));
+            let old = store
+                .reserve_budget_at("cp16-api", 0.125, 10.0, Some(CP16_NOW))
+                .unwrap();
+            assert!(matches!(
+                reserve_at(&store, 10.0, Some(1.0), CP16_NOW, None),
+                Err(CeilingBudgetRefusal::HardCap)
+            ));
             assert_eq!(store.inner.lock().budget_reservations.len(), 1);
-            store.complete_budget_reservation(&old, Some(actual(0))).unwrap();
+            store
+                .complete_budget_reservation(&old, Some(actual(0)))
+                .unwrap();
             assert!(reserve_at(&store, 10.0, Some(1.0), CP16_NOW, None).is_ok());
         }
 
@@ -12020,10 +12066,19 @@ mod tests {
             for (body_bytes, max_output_tokens) in [(u64::MAX, 1), (1, u64::MAX)] {
                 let store = StateStore::new_empty();
                 let result = store.reserve_budget_within_ceiling_at(
-                    "cp16-api", 0.125,
-                    crate::paid_ceiling::StrictHoldInputs { body_bytes, max_output_tokens, ..inputs() },
+                    "cp16-api",
+                    0.125,
+                    crate::paid_ceiling::StrictHoldInputs {
+                        body_bytes,
+                        max_output_tokens,
+                        ..inputs()
+                    },
                     10.0,
-                    OverflowBudgetLimits { emergency_ceiling_usd: Some(1.0), project: None, attempt: None },
+                    OverflowBudgetLimits {
+                        emergency_ceiling_usd: Some(1.0),
+                        project: None,
+                        attempt: None,
+                    },
                     Some(CP16_NOW),
                 );
                 assert!(matches!(result, Err(CeilingBudgetRefusal::NoStrictHold)));
@@ -12042,7 +12097,10 @@ mod tests {
             for hold in store.inner.lock().budget_reservations.values_mut() {
                 hold.strict.as_mut().unwrap().micros = i64::MAX as u64;
             }
-            assert!(matches!(reserve_at(&store, 10.0, Some(9e12), CP16_NOW, None), Err(CeilingBudgetRefusal::HardCap)));
+            assert!(matches!(
+                reserve_at(&store, 10.0, Some(9e12), CP16_NOW, None),
+                Err(CeilingBudgetRefusal::HardCap)
+            ));
             assert_eq!(store.inner.lock().budget_reservations.len(), 3);
         }
 
@@ -12051,11 +12109,26 @@ mod tests {
             let store = StateStore::new_empty();
             let id = reserve_at(&store, 10.0, Some(1.0), CP16_NOW, None).unwrap();
             let day = store.budget_day_key_from_millis(Some(CP16_NOW)).unwrap();
-            store.inner.lock().per_account_daily.entry("cp16-api".to_owned()).or_default()
-                .entry(day.clone()).or_default().ceiling_committed_micros = Some(u64::MAX - 1);
-            store.complete_budget_reservation(&id, Some(actual(25_000))).unwrap();
-            assert_eq!(store.inner.lock().per_account_daily["cp16-api"][&day].ceiling_committed_micros, Some(u64::MAX));
-            assert!(matches!(reserve_at(&store, 10.0, Some(9e12), CP16_NOW, None), Err(CeilingBudgetRefusal::HardCap)));
+            store
+                .inner
+                .lock()
+                .per_account_daily
+                .entry("cp16-api".to_owned())
+                .or_default()
+                .entry(day.clone())
+                .or_default()
+                .ceiling_committed_micros = Some(u64::MAX - 1);
+            store
+                .complete_budget_reservation(&id, Some(actual(25_000)))
+                .unwrap();
+            assert_eq!(
+                store.inner.lock().per_account_daily["cp16-api"][&day].ceiling_committed_micros,
+                Some(u64::MAX)
+            );
+            assert!(matches!(
+                reserve_at(&store, 10.0, Some(9e12), CP16_NOW, None),
+                Err(CeilingBudgetRefusal::HardCap)
+            ));
             assert!(store.inner.lock().budget_reservations.is_empty());
         }
 
@@ -12066,16 +12139,38 @@ mod tests {
             let store = StateStore::load(&path);
             let id = reserve_at(&store, 10.0, Some(0.5), CP16_NOW, None).unwrap();
             // Exactly 15 minutes is still held; one millisecond later it is swept.
-            assert!(reserve_at(&store, 10.0, Some(0.5), CP16_NOW + RESERVATION_TTL_MS, None).is_err());
+            assert!(
+                reserve_at(&store, 10.0, Some(0.5), CP16_NOW + RESERVATION_TTL_MS, None).is_err()
+            );
             assert!(store.inner.lock().budget_reservations.contains_key(&id));
-            assert!(matches!(reserve_at(&store, 10.0, Some(0.5), CP16_NOW + RESERVATION_TTL_MS + 1, None), Err(CeilingBudgetRefusal::HardCap)));
+            assert!(matches!(
+                reserve_at(
+                    &store,
+                    10.0,
+                    Some(0.5),
+                    CP16_NOW + RESERVATION_TTL_MS + 1,
+                    None
+                ),
+                Err(CeilingBudgetRefusal::HardCap)
+            ));
             assert!(store.inner.lock().budget_reservations.is_empty());
             let day = store.budget_day_key_from_millis(Some(CP16_NOW)).unwrap();
             let persisted = store.durable.load();
-            assert!(persisted.budget_reservations.is_empty(), "a rejected draw must persist the sweep");
-            assert_eq!(persisted.per_account_daily["cp16-api"][&day].ceiling_committed_micros, Some(500_000));
-            assert_eq!(persisted.per_account_daily["cp16-api"][&day].api_cost_usd, 0.125);
-            assert!(store.complete_budget_reservation(&id, Some(actual(0))).is_none());
+            assert!(
+                persisted.budget_reservations.is_empty(),
+                "a rejected draw must persist the sweep"
+            );
+            assert_eq!(
+                persisted.per_account_daily["cp16-api"][&day].ceiling_committed_micros,
+                Some(500_000)
+            );
+            assert_eq!(
+                persisted.per_account_daily["cp16-api"][&day].api_cost_usd,
+                0.125
+            );
+            assert!(store
+                .complete_budget_reservation(&id, Some(actual(0)))
+                .is_none());
         }
 
         #[test]
@@ -12091,18 +12186,25 @@ mod tests {
             assert_eq!(committed(&store), 125_002);
             assert_eq!(settled.soft_budget_overshoot_micros, Some(2));
             let day = store.today_key().unwrap();
-            assert_eq!(store.inner.lock().per_account_daily["cp16-api"][&day].budget_committed_micros, Some(125_002));
+            assert_eq!(
+                store.inner.lock().per_account_daily["cp16-api"][&day].budget_committed_micros,
+                Some(125_002)
+            );
         }
 
         #[test]
         fn overflow_actual_above_strict_hold_records_the_full_charge() {
             let store = StateStore::new_empty();
             let id = reserve(&store, 10.0, 0.5).unwrap();
-            let settled = store.complete_budget_reservation(&id, Some(actual(150_000))).unwrap();
+            let settled = store
+                .complete_budget_reservation(&id, Some(actual(150_000)))
+                .unwrap();
             assert_eq!(settled.cost_usd, 0.75);
             assert_eq!(committed(&store), 750_000);
             assert!(reserve(&store, 10.0, 1.0).is_none());
-            assert!(store.complete_budget_reservation(&id, Some(actual(0))).is_none());
+            assert!(store
+                .complete_budget_reservation(&id, Some(actual(0)))
+                .is_none());
         }
 
         #[test]
@@ -12112,16 +12214,27 @@ mod tests {
             let held = reserve(&store, 0.375, 2.0).unwrap();
             let next = reserve(&store, 0.375, 2.0).unwrap();
             // Existing spend leaves only 0.0625 of the budget for the held charge.
-            let first = store.complete_budget_reservation(&first, Some(actual(62_500))).unwrap();
+            let first = store
+                .complete_budget_reservation(&first, Some(actual(62_500)))
+                .unwrap();
             assert_eq!(first.soft_budget_overshoot_micros, None);
             let held_settlement = store.complete_budget_reservation(&held, None).unwrap();
             assert!(held_settlement.held && held_settlement.conservative);
             assert_eq!(held_settlement.cost_usd, 0.125);
             assert_eq!(held_settlement.soft_budget_overshoot_micros, Some(62_500));
-            assert_eq!(evidence(&held, &held_settlement).soft_budget_overshoot_micros, Some(62_500));
-            let next_settlement = store.complete_budget_reservation(&next, Some(actual(25_000))).unwrap();
+            assert_eq!(
+                evidence(&held, &held_settlement).soft_budget_overshoot_micros,
+                Some(62_500)
+            );
+            let next_settlement = store
+                .complete_budget_reservation(&next, Some(actual(25_000)))
+                .unwrap();
             assert_eq!(next_settlement.soft_budget_overshoot_micros, Some(125_000));
-            assert_eq!(held_settlement.soft_budget_overshoot_micros.unwrap() + next_settlement.soft_budget_overshoot_micros.unwrap(), 187_500);
+            assert_eq!(
+                held_settlement.soft_budget_overshoot_micros.unwrap()
+                    + next_settlement.soft_budget_overshoot_micros.unwrap(),
+                187_500
+            );
             assert_eq!(store.account_spend_today_usd("cp16-api"), 0.5625);
             assert_eq!(committed(&store), 937_500);
         }
@@ -12129,13 +12242,19 @@ mod tests {
         #[test]
         fn overflow_zero_cap_refuses_and_absent_cap_keeps_soft_admission() {
             let store = StateStore::new_empty();
-            assert!(matches!(reserve_at(&store, 1.0, Some(0.0), CP16_NOW, None), Err(CeilingBudgetRefusal::HardCap)));
+            assert!(matches!(
+                reserve_at(&store, 1.0, Some(0.0), CP16_NOW, None),
+                Err(CeilingBudgetRefusal::HardCap)
+            ));
             assert!(store.inner.lock().budget_reservations.is_empty());
             for _ in 0..8 {
                 reserve_at(&store, 1.0, None, CP16_NOW, None).unwrap();
             }
             assert_eq!(store.inner.lock().budget_reservations.len(), 8);
-            assert!(matches!(reserve_at(&store, 1.0, None, CP16_NOW, None), Err(CeilingBudgetRefusal::OverBudget)));
+            assert!(matches!(
+                reserve_at(&store, 1.0, None, CP16_NOW, None),
+                Err(CeilingBudgetRefusal::OverBudget)
+            ));
         }
 
         #[test]
@@ -12147,15 +12266,29 @@ mod tests {
                 let book_path = dir.path().join("book.json");
                 let project = ProjectRef::new("cp16-ws", "cp16-project");
                 let ceiling = Arc::new(PaidCeilingAuthority::open(&book_path).unwrap());
-                ceiling.apply_policy(CeilingPolicy {
-                    authority_ref: "cp16-authority".to_owned(), project: project.clone(), revision: 1,
-                    currency: Currency::Usd, ceiling_micros: 1_000_000,
-                    overflow_envelope_micros: 1_000_000, reserved_envelope_micros: 0,
-                }).unwrap();
+                ceiling
+                    .apply_policy(CeilingPolicy {
+                        authority_ref: "cp16-authority".to_owned(),
+                        project: project.clone(),
+                        revision: 1,
+                        currency: Currency::Usd,
+                        ceiling_micros: 1_000_000,
+                        overflow_envelope_micros: 1_000_000,
+                        reserved_envelope_micros: 0,
+                    })
+                    .unwrap();
                 let store = StateStore::load(&state_path);
                 assert!(store.attach_paid_ceiling(ceiling.clone()));
                 let id = reserve_at(&store, 10.0, None, CP16_NOW, Some(&project)).unwrap();
-                assert_eq!(ceiling.snapshot(&project).unwrap().unwrap().overflow.outstanding_micros, 500_000);
+                assert_eq!(
+                    ceiling
+                        .snapshot(&project)
+                        .unwrap()
+                        .unwrap()
+                        .overflow
+                        .outstanding_micros,
+                    500_000
+                );
                 let (store, ceiling) = if restart {
                     drop(store);
                     drop(ceiling);
@@ -12164,17 +12297,38 @@ mod tests {
                     assert!(store.attach_paid_ceiling(ceiling.clone()));
                     (store, ceiling)
                 } else {
-                    let second = reserve_at(&store, 10.0, None, CP16_NOW + RESERVATION_TTL_MS + 1, Some(&project)).unwrap();
-                    store.complete_budget_reservation(&second, Some(actual(0))).unwrap();
+                    let second = reserve_at(
+                        &store,
+                        10.0,
+                        None,
+                        CP16_NOW + RESERVATION_TTL_MS + 1,
+                        Some(&project),
+                    )
+                    .unwrap();
+                    store
+                        .complete_budget_reservation(&second, Some(actual(0)))
+                        .unwrap();
                     (store, ceiling)
                 };
                 let snapshot = ceiling.snapshot(&project).unwrap().unwrap();
                 assert_eq!(snapshot.overflow.outstanding_micros, 0);
                 assert_eq!(snapshot.overflow.consumed_micros, 500_000);
                 let day = store.budget_day_key_from_millis(Some(CP16_NOW)).unwrap();
-                assert_eq!(store.inner.lock().per_account_daily["cp16-api"][&day].ceiling_committed_micros, Some(500_000));
-                assert!(store.complete_budget_reservation(&id, Some(actual(0))).is_none());
-                assert_eq!(ceiling.snapshot(&project).unwrap().unwrap().committed_micros, 500_000);
+                assert_eq!(
+                    store.inner.lock().per_account_daily["cp16-api"][&day].ceiling_committed_micros,
+                    Some(500_000)
+                );
+                assert!(store
+                    .complete_budget_reservation(&id, Some(actual(0)))
+                    .is_none());
+                assert_eq!(
+                    ceiling
+                        .snapshot(&project)
+                        .unwrap()
+                        .unwrap()
+                        .committed_micros,
+                    500_000
+                );
             }
         }
 

@@ -1331,8 +1331,11 @@ struct OverflowBudgetView {
 impl From<&crate::config::ApiOverflowConfig> for OverflowBudgetView {
     fn from(config: &crate::config::ApiOverflowConfig) -> Self {
         Self {
-            enforced_usd: config.emergency_ceiling_usd
-                .map_or(config.daily_budget_usd, |cap| cap.min(config.daily_budget_usd)),
+            enforced_usd: config
+                .emergency_ceiling_usd
+                .map_or(config.daily_budget_usd, |cap| {
+                    cap.min(config.daily_budget_usd)
+                }),
             soft_target_usd: config.normal_target_usd,
         }
     }
@@ -8167,7 +8170,9 @@ enum OverflowBudget {
     StrictAdmissionRefused(crate::state::CeilingBudgetRefusal),
     /// Today's per-account budget is already committed; carries the estimate that
     /// would have been reserved, for the caller's rejection log.
-    OverBudget { estimated_usd: f64 },
+    OverBudget {
+        estimated_usd: f64,
+    },
 }
 
 fn request_has_cache_ttl_matching(
@@ -12670,9 +12675,11 @@ impl Dialect for CodexDialect {
                     && overflow_hard_cap_applies(&s, &s.config.api_overflow, lanes.as_deref())
                     && method == "POST"
                 {
-                    let mut value = serde_json::from_slice(&body).map_err(|_| ProxyError::BodyRead)?;
+                    let mut value =
+                        serde_json::from_slice(&body).map_err(|_| ProxyError::BodyRead)?;
                     crate::paid_ceiling::pin_default_service_tier(&mut value);
-                    body = Bytes::from(serde_json::to_vec(&value).map_err(|_| ProxyError::BodyRead)?);
+                    body =
+                        Bytes::from(serde_json::to_vec(&value).map_err(|_| ProxyError::BodyRead)?);
                 }
                 let paid_fast = if account.provider == Provider::OpenAIApi {
                     match codex_paid_tier_decision(method == "POST", &body, &model) {
@@ -12845,7 +12852,9 @@ impl Dialect for CodexDialect {
                         OverflowBudget::StrictAdmissionRefused(error) => {
                             warn!(account = %account_name, ?error, "strict overflow admission refused");
                             return Ok(crate::paid_ceiling::OverflowRefusal::AdmissionRefused
-                                .response(&format!("strict overflow admission refused: {error:?}")));
+                                .response(&format!(
+                                    "strict overflow admission refused: {error:?}"
+                                )));
                         }
                         OverflowBudget::UnsupportedStrictInput(detail) => {
                             return Ok(crate::paid_ceiling::OverflowRefusal::UnsupportedInput
@@ -15517,7 +15526,9 @@ impl Dialect for AnthropicDialect {
                         OverflowBudget::StrictAdmissionRefused(error) => {
                             warn!(account = %account_name, ?error, "strict overflow admission refused");
                             return Ok(crate::paid_ceiling::OverflowRefusal::AdmissionRefused
-                                .response(&format!("strict overflow admission refused: {error:?}")));
+                                .response(&format!(
+                                    "strict overflow admission refused: {error:?}"
+                                )));
                         }
                         OverflowBudget::UnsupportedStrictInput(detail) => {
                             return Ok(crate::paid_ceiling::OverflowRefusal::UnsupportedInput

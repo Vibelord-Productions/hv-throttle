@@ -129,9 +129,10 @@ impl OverflowRefusal {
 /// Capped overflow pins only implicit tiers; an explicit priority tier stays priced as such.
 pub(crate) fn pin_default_service_tier(value: &mut serde_json::Value) {
     if let Some(object) = value.as_object_mut() {
-        if object.get("service_tier").is_none_or(|tier| {
-            tier.is_null() || tier.as_str() == Some("auto")
-        }) {
+        if object
+            .get("service_tier")
+            .is_none_or(|tier| tier.is_null() || tier.as_str() == Some("auto"))
+        {
             object.insert("service_tier".to_owned(), serde_json::json!("default"));
         }
     }
@@ -2897,24 +2898,45 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let authority = open_unit(dir.path());
         let project = policy(1).project;
-        authority.reserve_overflow(
-            &project, "overflow-exceeded", ConvertedMicros::exact(500),
-            AmountSource::IntegerMicros, NOW,
-        ).unwrap();
-        let receipt = authority.settle_overflow(
-            &project, "overflow-exceeded", OverflowCharge::Priced {
-                amount: ConvertedMicros::exact(750), legacy_cost_usd: "0.00075".to_owned(),
-            },
-        ).unwrap().unwrap();
+        authority
+            .reserve_overflow(
+                &project,
+                "overflow-exceeded",
+                ConvertedMicros::exact(500),
+                AmountSource::IntegerMicros,
+                NOW,
+            )
+            .unwrap();
+        let receipt = authority
+            .settle_overflow(
+                &project,
+                "overflow-exceeded",
+                OverflowCharge::Priced {
+                    amount: ConvertedMicros::exact(750),
+                    legacy_cost_usd: "0.00075".to_owned(),
+                },
+            )
+            .unwrap()
+            .unwrap();
         assert!(receipt.exceeded_hold);
         assert!(!receipt.consumed_full_hold);
         assert_eq!(receipt.consumed_micros, 750);
         assert_eq!(receipt.released_micros, 0);
         assert_eq!(committed(&authority, &project), 750);
-        assert!(authority.settle_overflow(&project, "overflow-exceeded", OverflowCharge::Unknown).unwrap().is_none());
-        assert!(matches!(authority.reserve_overflow(
-            &project, "overflow-next", ConvertedMicros::exact(1), AmountSource::IntegerMicros, NOW,
-        ), Err(CeilingError::EnvelopeExhausted { .. })));
+        assert!(authority
+            .settle_overflow(&project, "overflow-exceeded", OverflowCharge::Unknown)
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            authority.reserve_overflow(
+                &project,
+                "overflow-next",
+                ConvertedMicros::exact(1),
+                AmountSource::IntegerMicros,
+                NOW,
+            ),
+            Err(CeilingError::EnvelopeExhausted { .. })
+        ));
     }
 
     #[test]
