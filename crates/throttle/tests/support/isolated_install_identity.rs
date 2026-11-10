@@ -62,6 +62,18 @@ fn tokens() -> &'static ManagedLocalClientTokens {
         .1
 }
 
+/// The managed local client token of `pool` under this process's isolated
+/// identity. A test that builds its app here must derive its bearer here too:
+/// `throttle_base::local_client_token` reads the AMBIENT identity, which is
+/// not the one the app was built over, and the app answers 401 (BEY-7913).
+#[allow(dead_code)]
+pub fn managed_local_client_token(pool: &str) -> String {
+    tokens()
+        .for_pool(pool)
+        .unwrap_or_else(|| panic!("no managed local client token for pool {pool:?}"))
+        .to_owned()
+}
+
 /// `throttle::proxy::create_app_with_state` over this process's isolated
 /// identity: the production constructor minus its ambient identity read.
 #[allow(dead_code)] // includers that only need the reserved-capacity constructor (BEY-7913)

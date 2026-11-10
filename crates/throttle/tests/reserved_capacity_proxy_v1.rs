@@ -1813,8 +1813,7 @@ async fn combined_loopback_preserves_legacy_exemption_but_never_exempts_reserved
         );
     }
 
-    let managed_token = throttle::throttle_base::local_client_token("claude")
-        .expect("derive managed local control token");
+    let managed_token = isolated_install_identity::managed_local_client_token("claude");
     let authenticated = client
         .get(format!(
             "{}/v1/reserved-capacity/capabilities",
@@ -3478,7 +3477,7 @@ async fn control_and_provider_live_path_is_exact_bounded_and_legacy_independent(
         .await
         .unwrap();
     assert_eq!(unauthenticated_booking.status(), StatusCode::UNAUTHORIZED);
-    let managed_codex = throttle::throttle_base::local_client_token("codex").unwrap();
+    let managed_codex = isolated_install_identity::managed_local_client_token("codex");
     let authenticated_booking = client
         .get(&shared_models_url)
         .bearer_auth(managed_codex)
