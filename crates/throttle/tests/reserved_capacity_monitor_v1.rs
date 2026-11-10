@@ -18,7 +18,9 @@ use throttle::config::{
 };
 use throttle::monitor::client::{spawn_poller, Fetched};
 use throttle::monitor::model::{App, ConnState};
-use throttle::proxy::create_app_with_state_and_reserved_capacity;
+#[path = "support/isolated_install_identity.rs"]
+mod isolated_install_identity;
+use isolated_install_identity::create_app_with_state_and_reserved_capacity;
 use throttle::reserved_capacity::{
     unix_ms_to_rfc3339, AcquireDispatch, CreateBooking, CreateBookingRequest, DefinitiveSettlement,
     DispatchAcquireOutcome, MarkSubmittingOutcome, ProjectionLimits, ProvisionalReason,

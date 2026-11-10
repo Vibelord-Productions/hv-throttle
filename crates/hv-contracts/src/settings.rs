@@ -870,6 +870,8 @@ pub enum Unit {
     Columns,
     /// Percent, 0 to 100 unless the range says otherwise.
     Percent,
+    /// parts per thousand; 1000 is one whole
+    Thousandths,
     /// A fraction of a whole, 0 to 1 unless the range says otherwise.
     Fraction,
     /// Model tokens.
