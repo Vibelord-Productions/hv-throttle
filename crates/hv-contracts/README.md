@@ -6,7 +6,8 @@ command descriptors and handler port (`command`), the money types and
 arithmetic over supplied rates (`money`), the usage observation types and
 the physical-account keys they name (`usage`, `account_identity`), the
 refusal codes and document (`refusal`), the admitted-attempt carrier header
-(`attempt`), the run receipt and its pure join (`run_receipt`), the
+(`attempt`), the finite build job contracts (`build`), the run receipt
+and its pure join (`run_receipt`), the
 installation contracts, the machine folder's location rule and the version
 report every root prints (`installation`, `installation::home`,
 `installation::version`), bounded wire
@@ -126,6 +127,25 @@ hand-written, and the documents a decoder must refuse are in `refused/`.
 - checks that every member the socket wrote before `role` and
   `session_method` keeps its bytes (hypervibe #226);
 - plants live answers for machine sessions and checks that they are refused.
+
+## Build contracts
+
+`build` holds BuildCTL's job values as the owner writes them at bw-tools
+`e39a0c18` (HV-REACTOR-03, BEY-7489): validated ids, the full 17-state job
+union, the custody identity, the store/epoch/sequence cursor with the
+`buildctl.events/1` page and the subscribe-time observation, the cancel and
+priority receipts, and the worker's admission refusal with its saved fence.
+No state collapses into a generic finished flag; a derived `terminal` flag
+that disagrees with its state is refused. Every wire struct refuses unknown
+fields except the worker receipt, which keeps additive keys in `extra`. The
+pure rules over these values are in `hv-work::build`.
+
+`tests/build_contracts.rs` round-trips `tests/fixtures/build/corpus.jsonl`,
+which `tests/oracle/build_corpus.py` records from the oracle: a real
+coordinator on a temporary store answers priority, cancel, event and
+subscribe requests, and the oracle's own functions write the other receipt
+shapes and the refusals. The gate regenerates the corpus with `python3 -I`
+and passes it in `HV_CONTRACTS_BUILD_CORPUS`.
 
 ## The `conv-rocket-app` feature
 
