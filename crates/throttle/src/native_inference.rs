@@ -2173,7 +2173,10 @@ mod tests {
             (10, 600)
         );
         assert_eq!(defaults.account_connect_confirmation_ttl_s, 120);
-        assert_eq!(confirmation.default, serde_json::json!(confirmation_default));
+        assert_eq!(
+            confirmation.default,
+            serde_json::json!(confirmation_default)
+        );
         assert_eq!(
             integer("inference.account.connect.confirmation_ttl_s"),
             widen(confirmation_range)
