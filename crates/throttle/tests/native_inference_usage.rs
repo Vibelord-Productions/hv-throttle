@@ -130,8 +130,9 @@ impl RemoteAdmission for Double {
         request: RequestRow,
         _verdict: Option<IntrospectionVerdictRow>,
         _admission: Option<AdmissionRow>,
-    ) {
+    ) -> Result<(), String> {
         self.records.lock().unwrap().push(request);
+        Ok(())
     }
 
     fn team_usage(&self) -> Option<Arc<dyn TeamUsageReader>> {
