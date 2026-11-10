@@ -34,9 +34,11 @@ use throttle::plan_health::PlanHealth;
 use throttle::pricing::{strict_api_cost_micros_at, TokenSpend};
 use throttle::provider::Provider;
 use throttle::proxy::{
-    create_app_with_state_and_reserved_capacity, create_control_app_with_reserved_capacity,
-    create_proxy_app_with_reserved_capacity, Runtime,
+    create_control_app_with_reserved_capacity, create_proxy_app_with_reserved_capacity, Runtime,
 };
+#[path = "support/isolated_install_identity.rs"]
+mod isolated_install_identity;
+use isolated_install_identity::create_app_with_state_and_reserved_capacity;
 use throttle::reserved_capacity::{
     unix_ms_to_rfc3339, BookingResource, CapabilitiesResponse, CapabilityStatus,
     CreateBookingRequest, DispatchResource, DispatchState, ErrorCode, ProjectionLimits,
