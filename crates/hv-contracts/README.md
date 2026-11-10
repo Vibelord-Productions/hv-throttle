@@ -64,8 +64,11 @@ and reads 0034's CHECKs; `throttle-platform`'s `custody::EnvelopeVault`
 implements the port and is proven against the imported envelope there.
 
 `ports::lease` is Throttle's metadata-only credential lease owner port. It
-keeps the platform integration horizon at its established 600-second default
-and maximum, rejects an over-maximum request, and carries no value: a
+refuses requests above an eight-hour ceiling. Each implementation declares
+`LeaseLimits` with `default <= max <= ceiling`; an undeclared default is
+fifteen minutes. Requests within the ceiling clamp to the implementation's
+maximum. Google declares a 600-second default and maximum, retaining its
+established horizon. The port carries no value: a
 `LeaseRecord`'s `material` is a zero-sized `Redacted` marker with no serde
 implementation. Its timestamps are caller-supplied Unix seconds, so the pure
 contract reads no clock. `LeaseScope` and `LeaseState` are closed enums, and

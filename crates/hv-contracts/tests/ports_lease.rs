@@ -8,9 +8,9 @@ use hv_contracts::ident::{Id, PAGE_MAX_ITEMS};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::WireEnum;
 use hv_contracts::ports::lease::{
-    AuthorityRef, LeasePage, LeasePageBound, LeaseRecord, LeaseRefusal, LeaseRevokeReason,
-    LeaseScope, LeaseState, LeaseTimestamp, LeaseTtl, Redacted, LEASE_DEFAULT_TTL_SECS,
-    LEASE_MAX_TTL_SECS,
+    AuthorityRef, LeaseLimits, LeasePage, LeasePageBound, LeaseRecord, LeaseRefusal,
+    LeaseRevokeReason, LeaseScope, LeaseState, LeaseTimestamp, LeaseTtl, Redacted,
+    LEASE_DEFAULT_TTL, LEASE_TTL_CEILING,
 };
 use hv_contracts::tools::secret::LeaseId;
 
@@ -56,26 +56,106 @@ fn closed_words_and_unknowns_are_pinned() {
 }
 
 #[test]
-fn ttl_default_max_and_over_max_refusal_are_typed() {
-    assert_eq!(LEASE_DEFAULT_TTL_SECS, 600);
-    assert_eq!(LEASE_MAX_TTL_SECS, 600);
-    assert_eq!(LeaseTtl::resolve(None).unwrap(), LeaseTtl::DEFAULT);
+fn ttl_ceiling_and_over_ceiling_refusal_are_typed() {
+    assert_eq!(LEASE_TTL_CEILING.as_secs(), 28_800);
+    let limits = LeaseLimits::new(None, LEASE_TTL_CEILING).unwrap();
     assert_eq!(
-        LeaseTtl::resolve(Some(LeaseTtl::seconds(0))).unwrap(),
-        LeaseTtl::DEFAULT
+        limits.resolve(Some(LEASE_TTL_CEILING)).unwrap(),
+        LEASE_TTL_CEILING
     );
+    let over = serde_json::from_str::<LeaseTtl>(&fixture("refused/ttl_over_max.json")).unwrap();
+    assert_eq!(over.as_secs(), 28_801);
+    let refusal = LeaseRefusal::TtlOverMaximum {
+        requested: over,
+        maximum: LEASE_TTL_CEILING,
+    };
+    assert_eq!(LeaseTtl::resolve(Some(over)), Err(refusal.clone()));
+    assert_eq!(limits.resolve(Some(over)), Err(refusal));
+}
+
+#[test]
+fn provider_limits_refuse_a_max_above_the_ceiling_or_default_above_max() {
+    let over = LeaseTtl::seconds(28_801);
     assert_eq!(
-        LeaseTtl::resolve(Some(LeaseTtl::MAX)).unwrap(),
-        LeaseTtl::MAX
+        LeaseLimits::new(None, over),
+        Err(LeaseRefusal::InvalidLimits {
+            default: LEASE_DEFAULT_TTL,
+            max: over
+        })
     );
     assert!(matches!(
-        serde_json::from_str::<LeaseTtl>(&fixture("refused/ttl_over_max.json"))
-            .ok()
-            .and_then(|ttl| LeaseTtl::resolve(Some(ttl)).err()),
-        Some(LeaseRefusal::TtlOverMaximum { .. })
+        LeaseLimits::new(Some(LeaseTtl::seconds(601)), LeaseTtl::seconds(600)),
+        Err(LeaseRefusal::InvalidLimits { .. })
     ));
-    assert_eq!(LeaseTtl::MAX.clamp(900), LEASE_MAX_TTL_SECS);
-    assert_eq!(LeaseTtl::MAX.clamp(30), 30);
+    // Implementors can supply a literal; resolution still validates it.
+    let invalid = LeaseLimits {
+        default: LEASE_DEFAULT_TTL,
+        max: over,
+    };
+    assert!(matches!(
+        invalid.resolve(None),
+        Err(LeaseRefusal::InvalidLimits { .. })
+    ));
+}
+
+#[test]
+fn undeclared_provider_default_is_fifteen_minutes() {
+    assert_eq!(LEASE_DEFAULT_TTL.as_secs(), 900);
+    let limits = LeaseLimits::new(None, LEASE_TTL_CEILING).unwrap();
+    assert_eq!(limits.default, LEASE_DEFAULT_TTL);
+    assert_eq!(limits.resolve(None).unwrap().as_secs(), 900);
+    assert_eq!(
+        limits
+            .resolve(Some(LeaseTtl::seconds(0)))
+            .unwrap()
+            .as_secs(),
+        900
+    );
+    let declared =
+        LeaseLimits::new(Some(LeaseTtl::seconds(1_200)), LeaseTtl::seconds(1_800)).unwrap();
+    assert_eq!(declared.resolve(None).unwrap().as_secs(), 1_200);
+    assert_eq!(
+        declared
+            .resolve(Some(LeaseTtl::seconds(30)))
+            .unwrap()
+            .as_secs(),
+        30
+    );
+}
+
+#[test]
+fn google_limits_keep_the_six_hundred_second_default_and_clamp() {
+    let google = LeaseLimits::new(Some(LeaseTtl::seconds(600)), LeaseTtl::seconds(600)).unwrap();
+    assert_eq!(google.resolve(None).unwrap().as_secs(), 600);
+    assert_eq!(
+        google
+            .resolve(Some(LeaseTtl::seconds(0)))
+            .unwrap()
+            .as_secs(),
+        600
+    );
+    assert_eq!(
+        google
+            .resolve(Some(LeaseTtl::seconds(600)))
+            .unwrap()
+            .as_secs(),
+        600
+    );
+    let ttl = google.resolve(Some(LeaseTtl::seconds(900))).unwrap();
+    assert_eq!(ttl.as_secs(), 600);
+    assert_eq!(ttl.clamp(900), 600);
+    assert_eq!(ttl.clamp(30), 30);
+    assert_eq!(
+        google.resolve(Some(LEASE_TTL_CEILING)).unwrap().as_secs(),
+        600
+    );
+    assert!(matches!(
+        google.resolve(Some(LeaseTtl::seconds(28_801))),
+        Err(LeaseRefusal::TtlOverMaximum {
+            maximum: LEASE_TTL_CEILING,
+            ..
+        })
+    ));
 }
 
 #[test]
