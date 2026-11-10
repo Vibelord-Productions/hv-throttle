@@ -665,7 +665,14 @@ fn an_elicitation_answer_is_a_control_and_never_shows_its_values() {
 /// on an owner that drops its rule.
 #[derive(Default)]
 struct Ledger {
-    admissions: BTreeMap<OperationId, (WorkScope, hv_contracts::ports::work::CommissionAdmission, CommissionId)>,
+    admissions: BTreeMap<
+        OperationId,
+        (
+            WorkScope,
+            hv_contracts::ports::work::CommissionAdmission,
+            CommissionId,
+        ),
+    >,
     views: BTreeMap<(WorkScope, CommissionId), CommissionView>,
     operations: BTreeMap<(WorkScope, OperationId), (AttemptReceipt, AttemptId)>,
     ran: Vec<AttemptSpec>,
@@ -949,7 +956,11 @@ impl Ledger {
     /// another scope holds is not found, so nothing of its record shows.
     fn use_of(&self, scope: &WorkScope, operation: &OperationId) -> Result<Option<Use>, WorkError> {
         if let Some((held_scope, _, _)) = self.admissions.get(operation) {
-            return Err(if held_scope == scope { WorkError::Conflicting } else { WorkError::NotFound });
+            return Err(if held_scope == scope {
+                WorkError::Conflicting
+            } else {
+                WorkError::NotFound
+            });
         }
 
         let any_scope = self.broken == Some(Broken::OperationScope);
@@ -988,13 +999,19 @@ impl WorkPort for Ledger {
             if held_scope != scope {
                 return Err(WorkError::NotFound);
             }
-            return if held == &admission { Ok(id.clone()) } else { Err(WorkError::Conflicting) };
+            return if held == &admission {
+                Ok(id.clone())
+            } else {
+                Err(WorkError::Conflicting)
+            };
         }
         if self.use_of(scope, &admission.operation_id)?.is_some() {
             return Err(WorkError::Conflicting);
         }
         if let Some(prior) = &admission.revision_of {
-            let prior = self.commissions.get(prior)
+            let prior = self
+                .commissions
+                .get(prior)
                 .ok_or(WorkError::Commission(CommissionRefusal::NotAdmitted))?;
             if prior.scope != *scope {
                 return Err(WorkError::NotFound);
@@ -1004,15 +1021,24 @@ impl WorkPort for Ledger {
             }
         }
         let id = CommissionId::new(&format!("commission-{}", admission.operation_id)).unwrap();
-        let mut record = Held::admitted(scope.clone(), admission.spec.acceptance.receiver.clone(),
-            admission.spec.acceptance.decision_timeout_ms);
+        let mut record = Held::admitted(
+            scope.clone(),
+            admission.spec.acceptance.receiver.clone(),
+            admission.spec.acceptance.decision_timeout_ms,
+        );
         record.revision_of = admission.revision_of.clone();
         self.commissions.insert(id.clone(), record);
-        self.views.insert((scope.clone(), id.clone()), CommissionView {
-            spec: admission.spec.clone(),
-            state: hv_contracts::ports::work::CommissionState::Admitted,
-        });
-        self.admissions.insert(admission.operation_id.clone(), (scope.clone(), admission, id.clone()));
+        self.views.insert(
+            (scope.clone(), id.clone()),
+            CommissionView {
+                spec: admission.spec.clone(),
+                state: hv_contracts::ports::work::CommissionState::Admitted,
+            },
+        );
+        self.admissions.insert(
+            admission.operation_id.clone(),
+            (scope.clone(), admission, id.clone()),
+        );
         Ok(id)
     }
 
@@ -2885,7 +2911,8 @@ fn commission_admission_wire_goldens_and_refusals() {
     }
     let mut value: serde_json::Value = serde_json::from_str(include_str!(
         "fixtures/ports/work/commission/admit_revision.json"
-    )).unwrap();
+    ))
+    .unwrap();
     value["revision_of"] = json!("x".repeat(ID_MAX_BYTES));
     assert!(serde_json::from_value::<CommissionAdmission>(value).is_ok());
 }
@@ -2897,12 +2924,19 @@ fn ledger_admission_replays_conflicts_and_preserves_the_prior() {
     let mut ledger = Ledger::default();
     let request: CommissionAdmission = serde_json::from_str(include_str!(
         "fixtures/ports/work/commission/admit_new.json"
-    )).unwrap();
+    ))
+    .unwrap();
     let id = WorkPort::admit(&mut ledger, &scope, request.clone()).unwrap();
-    assert_eq!(WorkPort::admit(&mut ledger, &scope, request.clone()), Ok(id.clone()));
+    assert_eq!(
+        WorkPort::admit(&mut ledger, &scope, request.clone()),
+        Ok(id.clone())
+    );
     let mut changed = request;
     changed.spec.outcome = "changed".to_owned();
-    assert_eq!(WorkPort::admit(&mut ledger, &scope, changed.clone()), Err(WorkError::Conflicting));
+    assert_eq!(
+        WorkPort::admit(&mut ledger, &scope, changed.clone()),
+        Err(WorkError::Conflicting)
+    );
     changed.operation_id = OperationId::new("0190b6e2-0000-7000-8000-000000000002").unwrap();
     changed.revision_of = Some(id.clone());
     let new = WorkPort::admit(&mut ledger, &scope, changed).unwrap();
