@@ -1638,6 +1638,42 @@
         "schema": "lanes.harness-profile/1"
       },
       "unit": "none"
+    },
+    {
+      "default": 300,
+      "key": "lanes.terminal.theme_grace_ms",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "organization",
+        "account",
+        "device"
+      ],
+      "summary": "How long the first frame waits for the terminal background answer, independently of keyboard escape disambiguation.",
+      "type": {
+        "kind": "integer",
+        "max": 5000,
+        "min": 0
+      },
+      "unit": "milliseconds"
+    },
+    {
+      "default": 0.5,
+      "key": "lanes.terminal.theme_light_luminance",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "organization",
+        "account",
+        "device"
+      ],
+      "summary": "The minimum relative luminance of a reported terminal background that selects the light theme.",
+      "type": {
+        "kind": "number",
+        "max": 1,
+        "min": 0
+      },
+      "unit": "fraction"
     }
   ]
 }
