@@ -3207,8 +3207,7 @@ fn committed_request_rows(path: &Path) -> Vec<throttle::state::RequestLog> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_request_row_commits_before_dispatch_on_the_local_socket_path() {
-    let daemon =
-        start_daemon_with_store(|_| {}, Arc::new(NativeOperations::default()), true).await;
+    let daemon = start_daemon_with_store(|_| {}, Arc::new(NativeOperations::default()), true).await;
     let call = attributed(&daemon, "list files");
     let frame = encode(&call);
     let reply = infer(&daemon.socket, &frame).await;
@@ -3224,7 +3223,9 @@ async fn the_request_row_commits_before_dispatch_on_the_local_socket_path() {
                 .as_ref()
                 .is_some_and(|lineage| lineage.request_id == request_id.as_str())
         })
-        .expect("CP17: the local request row must be committed before the provider receives the call");
+        .expect(
+            "CP17: the local request row must be committed before the provider receives the call",
+        );
     assert_eq!(
         identity_problems(row, &call, &frame, true),
         Vec::<String>::new()

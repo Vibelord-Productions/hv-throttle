@@ -92,7 +92,11 @@ impl Upstream {
     async fn handle(&self, request: Request) -> Response {
         if let Some(admission) = &self.admission {
             self.rows_at_dispatch.lock().unwrap().push(
-                admission.records().into_iter().map(|(row, _)| row).collect(),
+                admission
+                    .records()
+                    .into_iter()
+                    .map(|(row, _)| row)
+                    .collect(),
             );
         }
         let body = axum::body::to_bytes(request.into_body(), usize::MAX)
