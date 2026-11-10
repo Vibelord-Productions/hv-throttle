@@ -7,10 +7,9 @@
 //! `PaidCeilingAuthority::book_reserved_within_ceiling` over the real
 //! `ReservedCapacityService`), every child of a project draws the same
 //! envelope, open and unknown attempts count in full, and neither a restart
-//! nor a policy change refills it. The prologue hook shows hard-cap execution
-//! as UNAVAILABLE (no exact per-attempt enforcement in this build) and never
-//! lets such a request reach a paid upstream. Every refusal is paired with a
-//! control on the same fixture that does admit or pay.
+//! nor a policy change refills it. Both serve loops enforce a strict draw
+//! before paid dispatch. Missing authority refuses in the prologue. Every
+//! refusal has a control on the same fixture that does admit or pay.
 //!
 //! Sabotage legs (run in the managed job, each must turn this file red):
 //! * grant the ceiling to each child independently (`ProjectRef::of_binding`
@@ -97,7 +96,7 @@ fn draw(
     project: &ProjectRef,
     strict_hold: u64,
 ) -> Result<CeilingBudgetReservation, CeilingBudgetRefusal> {
-    state.reserve_budget_within_ceiling(
+    state.reserve_project_budget_within_ceiling(
         ceiling,
         project,
         OVERFLOW_ACCOUNT,
@@ -234,7 +233,7 @@ fn concurrent_overflow_attempts_and_unknown_outcomes_never_exceed_the_envelope()
     assert_eq!(snapshot.overflow.outstanding_micros, 8 * HOLD);
     assert_eq!(snapshot.committed_micros, 8 * HOLD);
     assert!(snapshot.committed_micros <= snapshot.policy.ceiling_micros);
-    assert_eq!(snapshot.hard_cap, "unavailable");
+    assert_eq!(snapshot.hard_cap, "exact");
 
     // Unknown outcomes (no admissible usage) consume the FULL strict hold;
     // provider-complete actuals consume only the actual, the rest being
@@ -313,7 +312,7 @@ fn an_owner_refusal_never_touches_the_ceiling_and_a_ceiling_refusal_charges_noth
     // The owner's own daily budget refuses first: the ceiling is untouched.
     assert_eq!(
         state
-            .reserve_budget_within_ceiling(
+            .reserve_project_budget_within_ceiling(
                 &ceiling,
                 &project(),
                 OVERFLOW_ACCOUNT,
@@ -343,7 +342,7 @@ fn an_owner_refusal_never_touches_the_ceiling_and_a_ceiling_refusal_charges_noth
     ] {
         assert_eq!(
             state
-                .reserve_budget_within_ceiling(
+                .reserve_project_budget_within_ceiling(
                     &ceiling,
                     &project(),
                     OVERFLOW_ACCOUNT,
@@ -383,7 +382,7 @@ fn an_owner_refusal_never_touches_the_ceiling_and_a_ceiling_refusal_charges_noth
         "0.01 USD is 0.01000000000000000020816681711721685 exactly: upward is 10,001"
     );
     let estimate = state
-        .reserve_budget_within_ceiling(
+        .reserve_project_budget_within_ceiling(
             &ceiling,
             &project(),
             OVERFLOW_ACCOUNT,
@@ -748,11 +747,7 @@ fn the_prologue_judgement_refuses_hard_caps_it_cannot_enforce_exactly() {
         ("named", &named),
         ("child", &paid_child),
     ] {
-        let verdict = admit_lanes_binding(
-            binding,
-            Some(&ceiling),
-            throttle::paid_ceiling::hard_cap_enforcement(),
-        );
+        let verdict = admit_lanes_binding(binding, Some(&ceiling), unavailable);
         assert_eq!(refusal_code(&verdict), UNAVAILABLE, "{label}");
         assert!(
             verdict
@@ -763,7 +758,12 @@ fn the_prologue_judgement_refuses_hard_caps_it_cannot_enforce_exactly() {
         );
         // Only under exact enforcement would the same binding be admitted.
         assert!(
-            admit_lanes_binding(binding, Some(&ceiling), HardCapEnforcement::Exact).is_ok(),
+            admit_lanes_binding(
+                binding,
+                Some(&ceiling),
+                throttle::paid_ceiling::hard_cap_enforcement()
+            )
+            .is_ok(),
             "{label}"
         );
     }
@@ -850,7 +850,7 @@ fn every_project_a_binding_can_name_can_be_capped() {
         refusal_code(&admit_lanes_binding(
             &long,
             Some(&ceiling),
-            throttle::paid_ceiling::hard_cap_enforcement()
+            HardCapEnforcement::Unavailable(HARD_CAP_UNAVAILABLE)
         )),
         UNAVAILABLE
     );
@@ -1067,7 +1067,7 @@ async fn paid_only_app(recorder: &Recorder, authority: &Arc<LanesBindingAuthorit
 }
 
 #[tokio::test]
-async fn hard_cap_execution_is_refused_before_any_paid_upstream() {
+async fn hard_cap_execution_is_refused_before_any_paid_upstream_without_a_sufficient_strict_draw() {
     let recorder = Recorder::bind(always_ok()).await;
     let lanes = authority();
     let app = paid_only_app(&recorder, &lanes).await;
@@ -1111,8 +1111,8 @@ async fn hard_cap_execution_is_refused_before_any_paid_upstream() {
     assert_eq!((status, code.as_deref()), (503, UNAVAILABLE), "{doc}");
     assert_eq!(recorder.paid_hits(), 1, "{:?}", recorder.seen());
 
-    // Compose the ceiling and register this project: even the root that
-    // claims nothing is now capped, and the cap cannot be enforced exactly.
+    // Register this project: even a root naming no authority is capped.
+    // Its strict draw exceeds the envelope and receives the typed refusal.
     let dir = tempfile::tempdir().expect("tempdir");
     let ceiling = Arc::new(open_ceiling(dir.path()));
     ceiling
@@ -1125,14 +1125,9 @@ async fn hard_cap_execution_is_refused_before_any_paid_upstream() {
                 .await,
         )
         .await;
-        assert_eq!((status, code.as_deref()), (503, UNAVAILABLE), "{doc}");
-        assert!(
-            doc["detail"]
-                .as_str()
-                .unwrap_or("")
-                .starts_with(HARD_CAP_UNAVAILABLE),
-            "{doc}"
-        );
+        assert_eq!(status, 403, "{code:?}: {doc}");
+        assert_eq!(doc["error"]["code"], "hard_cap_admission_refused");
+        assert_eq!(doc["retryability"], "final");
     }
     assert_eq!(recorder.paid_hits(), 1, "{:?}", recorder.seen());
 
@@ -1153,9 +1148,8 @@ async fn hard_cap_execution_is_refused_before_any_paid_upstream() {
     );
     assert_eq!(lanes_binding_waits(&app).await, waits_before + 1);
 
-    // A fully committed envelope is still UNAVAILABLE on this edge (503 with
-    // the committed figures), never presented as an enforced 429 cap; the D5
-    // refusals mint no local 429, so no per-pool counter moves for them.
+    // A fully committed envelope refuses in the Lanes prologue with its
+    // existing budget_exhausted document and advances the wait counter.
     draw(&app.state, &ceiling, &project(), 50_000).expect("fill the overflow envelope");
     let waits_before = lanes_binding_waits(&app).await;
     let (status, code, doc) = refusal(
@@ -1163,11 +1157,15 @@ async fn hard_cap_execution_is_refused_before_any_paid_upstream() {
             .await,
     )
     .await;
-    assert_eq!((status, code.as_deref()), (503, UNAVAILABLE), "{doc}");
+    assert_eq!(
+        (status, code.as_deref()),
+        (429, Some("budget_exhausted")),
+        "{doc}"
+    );
     let detail = doc["detail"].as_str().unwrap_or("");
-    assert!(detail.starts_with(HARD_CAP_UNAVAILABLE), "{doc}");
+    assert!(detail.starts_with("held:"), "{doc}");
     assert!(detail.contains("50000 of 100000"), "{doc}");
-    assert_eq!(lanes_binding_waits(&app).await, waits_before);
+    assert_eq!(lanes_binding_waits(&app).await, waits_before + 1);
     assert_eq!(recorder.paid_hits(), 1, "{:?}", recorder.seen());
 
     // Control: an uncapped project still pays on the same app.
@@ -1587,5 +1585,344 @@ mod reserved_owner {
             .expect("snapshot")
             .expect("registered");
         assert_eq!((snapshot.committed_micros, snapshot.open_holds), (0, 0));
+    }
+}
+
+/// I4 pairing: each real serve loop draws before contacting its paid upstream.
+async fn i4_serve_loop_draws_strict_liability(claude: bool) {
+    let recorder = Recorder::bind(always_ok()).await;
+    let lanes = authority();
+    let model = if claude {
+        "claude-sonnet-5"
+    } else {
+        PAID_MODEL
+    };
+    let account = if claude { "claude/api" } else { "codex/api" };
+    let mut config = if claude {
+        claude_config(
+            &recorder.url(),
+            vec![claude_paid(account, &recorder.url())],
+            Some(account),
+        )
+    } else {
+        codex_config(vec![paid(account, &recorder.url())], Some(account))
+    };
+    config.api_overflow.emergency_ceiling_usd = Some(0.01);
+    if claude {
+        config.pools.claude.overflow = config.api_overflow.clone();
+    } else {
+        config.pools.codex.overflow = config.api_overflow.clone();
+    }
+    let app = App::serve(config, shared(&lanes)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let ceiling = Arc::new(open_ceiling(dir.path()));
+    ceiling
+        .apply_policy(ceiling_policy(1, 10_000_000, 10_000_000, 0))
+        .unwrap();
+    assert!(app.state.attach_paid_ceiling(ceiling.clone()));
+    let mut claims = paid_root(Some(AUTHORITY_REF));
+    claims.allowed_models = std::collections::BTreeSet::from([model.to_owned()]);
+    let grant = sign(&claims);
+    let path = if claude { MESSAGES_PATH } else { CODEX_PATH };
+    let body = |text: String| {
+        if claude {
+            json!({"model": model, "max_tokens": 8, "messages": [{"role": "user", "content": text}]})
+        } else {
+            json!({"model": model, "max_output_tokens": 8, "stream": true, "input": text})
+        }
+    };
+    let large = body("x".repeat(5_000));
+    let strict = strict_overflow_hold_micros(
+        model,
+        false,
+        serde_json::to_vec(&large).unwrap().len() as u64,
+        8,
+    )
+    .unwrap();
+    assert!(
+        strict > 10_000,
+        "the strict hold must exceed the emergency cap"
+    );
+    let realistic = throttle::pricing::overflow_reservation_usd(model, 1_300, 32, 64).unwrap();
+    assert!(realistic < 0.01, "the realistic hold would fit");
+    let response = app
+        .post(path, large, Some(CLIENT_TOKEN), Some(&grant))
+        .await;
+    assert_eq!(response.status().as_u16(), 403);
+    let refusal: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(refusal["error"]["code"], "hard_cap_admission_refused");
+    assert_eq!(refusal["retryability"], "final");
+    assert_eq!(
+        recorder.paid_hits(),
+        0,
+        "no refused attempt reaches upstream"
+    );
+    assert_eq!(app.state.reserved_today_usd(account), 0.0);
+    assert_eq!(
+        committed(&ceiling),
+        0,
+        "no project liability on emergency refusal"
+    );
+    let response = app
+        .post(
+            path,
+            body("hi".to_owned()),
+            Some(CLIENT_TOKEN),
+            Some(&grant),
+        )
+        .await;
+    assert_eq!(response.status().as_u16(), 200);
+    let _ = response.bytes().await;
+    assert_eq!(recorder.paid_hits(), 1);
+    assert_eq!(app.state.reserved_today_usd(account), 0.0);
+    let snapshot = ceiling.snapshot(&project()).unwrap().unwrap();
+    assert_eq!(snapshot.overflow.outstanding_micros, 0);
+    assert!(snapshot.overflow.consumed_micros > 0);
+    assert!(snapshot.overflow.consumed_micros < 10_000);
+}
+
+#[tokio::test]
+async fn i4_codex_overflow_draws_and_settles_the_strict_hold() {
+    i4_serve_loop_draws_strict_liability(false).await;
+}
+
+#[tokio::test]
+async fn i4_anthropic_overflow_draws_and_settles_the_strict_hold() {
+    i4_serve_loop_draws_strict_liability(true).await;
+}
+
+fn cp16_config(claude: bool, upstream: &str, cap: Option<f64>) -> throttle::config::Config {
+    let account = if claude { "claude/api" } else { "codex/api" };
+    let mut config = if claude {
+        claude_config(
+            upstream,
+            vec![claude_paid(account, upstream)],
+            Some(account),
+        )
+    } else {
+        codex_config(vec![paid(account, upstream)], Some(account))
+    };
+    config.api_overflow.emergency_ceiling_usd = cap;
+    if claude {
+        config.pools.claude.overflow = config.api_overflow.clone();
+    } else {
+        config.pools.codex.overflow = config.api_overflow.clone();
+    }
+    config
+}
+
+fn cp16_inline_body(claude: bool) -> serde_json::Value {
+    if claude {
+        json!({"model": "claude-sonnet-5", "max_tokens": 8,
+            "messages": [{"role": "user", "content": "hi"}]})
+    } else {
+        json!({"model": PAID_MODEL, "max_output_tokens": 8, "stream": true, "input": "hi"})
+    }
+}
+
+async fn cp16_unbounded_inputs(claude: bool) {
+    let shapes = if claude {
+        vec![
+            json!({"mcp_servers": [{"type": "url", "url": "https://example.invalid/mcp"}]}),
+            json!({"container": "container_fixture"}),
+            json!({"messages": [{"role": "user", "content": [{"type": "document", "source": {"type": "file", "file_id": "file_fixture"}}]}]}),
+            json!({"messages": [{"role": "user", "content": [{"type": "image", "source": {"type": "url", "url": "https://example.invalid/image"}}]}]}),
+            json!({"tools": [{"type": "web_search_20250305", "name": "web_search"}]}),
+            json!({"tools": [{"type": "web_fetch_20250910", "name": "web_fetch"}]}),
+            json!({"tools": [{"type": "code_execution_20250825", "name": "code_execution"}]}),
+        ]
+    } else {
+        vec![
+            json!({"previous_response_id": "resp_fixture"}),
+            json!({"conversation": "conv_fixture"}),
+            json!({"prompt": {"id": "pmpt_fixture"}}),
+            json!({"input": [{"role": "user", "content": [{"type": "input_file", "file_id": "file_fixture"}]}]}),
+            json!({"input": [{"role": "user", "content": [{"type": "input_image", "image_url": "https://example.invalid/image"}]}]}),
+            json!({"tools": [{"type": "web_search"}]}),
+        ]
+    };
+    for mode in ["emergency", "project", "uncapped"] {
+        let recorder = Recorder::bind(always_ok()).await;
+        let lanes = authority();
+        let cap = (mode == "emergency").then_some(100.0);
+        let app = App::serve(cp16_config(claude, &recorder.url(), cap), shared(&lanes)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let ceiling = Arc::new(open_ceiling(dir.path()));
+        let grant = if mode == "project" {
+            ceiling
+                .apply_policy(ceiling_policy(1, 100_000_000, 100_000_000, 0))
+                .unwrap();
+            assert!(app.state.attach_paid_ceiling(ceiling));
+            let mut claims = paid_root(Some(AUTHORITY_REF));
+            if claude {
+                claims.allowed_models =
+                    std::collections::BTreeSet::from(["claude-sonnet-5".to_owned()]);
+            }
+            Some(sign(&claims))
+        } else {
+            None
+        };
+        let path = if claude { MESSAGES_PATH } else { CODEX_PATH };
+        for shape in &shapes {
+            let mut body = cp16_inline_body(claude);
+            body.as_object_mut()
+                .unwrap()
+                .extend(shape.as_object().unwrap().clone());
+            let response = app
+                .post(path, body, Some(CLIENT_TOKEN), grant.as_deref())
+                .await;
+            if mode == "uncapped" {
+                assert_eq!(response.status().as_u16(), 200, "{mode}: {shape}");
+                response.bytes().await.unwrap();
+            } else {
+                assert_eq!(response.status().as_u16(), 400, "{mode}: {shape}");
+                assert!(response.headers().get("retry-after").is_none());
+                let refusal: serde_json::Value = response.json().await.unwrap();
+                assert_eq!(refusal["error"]["code"], "hard_cap_unsupported_input");
+                assert_eq!(refusal["retryability"], "final");
+                assert_eq!(recorder.paid_hits(), 0, "refusal precedes upstream");
+            }
+        }
+        assert_eq!(
+            recorder.paid_hits(),
+            if mode == "uncapped" { shapes.len() } else { 0 }
+        );
+        // A supported inline request proves the capped fixture has a live route.
+        let response = app
+            .post(
+                path,
+                cp16_inline_body(claude),
+                Some(CLIENT_TOKEN),
+                grant.as_deref(),
+            )
+            .await;
+        assert_eq!(response.status().as_u16(), 200);
+        response.bytes().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn cp16_openai_provider_state_files_and_hosted_tools_refuse_only_under_a_cap() {
+    cp16_unbounded_inputs(false).await;
+}
+
+#[tokio::test]
+async fn cp16_anthropic_provider_state_files_and_server_tools_refuse_only_under_a_cap() {
+    cp16_unbounded_inputs(true).await;
+}
+
+#[tokio::test]
+async fn cp16_unpriced_beta_refuses_before_upstream_only_under_a_cap() {
+    for claude in [false, true] {
+        for capped in [false, true] {
+            let recorder = Recorder::bind(always_ok()).await;
+            let app = App::serve(
+                cp16_config(claude, &recorder.url(), capped.then_some(100.0)),
+                None,
+            )
+            .await;
+            let path = if claude { MESSAGES_PATH } else { CODEX_PATH };
+            let authorization = format!("Bearer {CLIENT_TOKEN}");
+            let headers = if claude {
+                vec![
+                    ("x-api-key", CLIENT_TOKEN),
+                    ("anthropic-beta", "unpriced-fixture-beta"),
+                ]
+            } else {
+                vec![
+                    ("authorization", authorization.as_str()),
+                    ("openai-beta", "unpriced-fixture-beta"),
+                ]
+            };
+            let response = app
+                .post_headers(path, cp16_inline_body(claude), &headers)
+                .await;
+            assert_eq!(response.status().as_u16(), if capped { 400 } else { 200 });
+            response.bytes().await.unwrap();
+            assert_eq!(recorder.paid_hits(), usize::from(!capped));
+        }
+    }
+}
+
+#[tokio::test]
+async fn cp16_auto_to_priority_is_pinned_to_default_before_the_strict_hold() {
+    for mode in ["emergency", "project", "uncapped"] {
+        // This provider project defaults to priority. Only an explicit default
+        // request selects Standard, so an unpinned auto request fails the witness.
+        let recorder = Recorder::bind(Arc::new(|seen| {
+            let body: serde_json::Value = serde_json::from_slice(&seen.body).unwrap();
+            let served = match body.get("service_tier").and_then(|tier| tier.as_str()) {
+                Some("default") => "default",
+                _ => "priority",
+            };
+            let model = seen.model.as_deref().unwrap();
+            let sse = codex_sse(model).replace(
+                "\"object\":\"response\"",
+                &format!("\"object\":\"response\",\"service_tier\":\"{served}\""),
+            );
+            axum::response::Response::builder()
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(axum::body::Body::from(sse))
+                .unwrap()
+        }))
+        .await;
+        let lanes = authority();
+        let app = App::serve(
+            cp16_config(
+                false,
+                &recorder.url(),
+                (mode == "emergency").then_some(100.0),
+            ),
+            shared(&lanes),
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ceiling = Arc::new(open_ceiling(dir.path()));
+        let grant = if mode == "project" {
+            ceiling
+                .apply_policy(ceiling_policy(1, 100_000_000, 100_000_000, 0))
+                .unwrap();
+            assert!(app.state.attach_paid_ceiling(ceiling.clone()));
+            Some(sign(&paid_root(Some(AUTHORITY_REF))))
+        } else {
+            None
+        };
+        for tier in [
+            None,
+            Some(json!(null)),
+            Some(json!("auto")),
+            Some(json!("priority")),
+        ] {
+            let mut body = cp16_inline_body(false);
+            if let Some(tier) = &tier {
+                body["service_tier"] = tier.clone();
+            }
+            let response = app
+                .post(CODEX_PATH, body, Some(CLIENT_TOKEN), grant.as_deref())
+                .await;
+            assert_eq!(response.status().as_u16(), 200);
+            let response = response.text().await.unwrap();
+            let seen = recorder.seen();
+            let forwarded: serde_json::Value =
+                serde_json::from_slice(&seen.last().unwrap().body).unwrap();
+            if mode == "uncapped" || tier == Some(json!("priority")) {
+                assert_eq!(forwarded.get("service_tier"), tier.as_ref());
+                assert!(response.contains("\"service_tier\":\"priority\""));
+            } else {
+                assert_eq!(
+                    forwarded["service_tier"], "default",
+                    "CP16 auto-tier detector"
+                );
+                assert!(response.contains("\"service_tier\":\"default\""));
+            }
+        }
+        assert_eq!(recorder.paid_hits(), 4);
+        if mode == "project" {
+            let snapshot = ceiling.snapshot(&project()).unwrap().unwrap();
+            assert_eq!(snapshot.overflow.outstanding_micros, 0);
+            assert!(snapshot.overflow.consumed_micros > 0);
+            assert!(snapshot.overflow.consumed_micros < 100_000_000);
+        }
     }
 }

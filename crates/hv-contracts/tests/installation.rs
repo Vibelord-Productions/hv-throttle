@@ -339,6 +339,29 @@ fn an_unsigned_release_set_pins_sha256_digests_and_full_commits() {
         .expect("a SHA-256 repository's commit id");
 }
 
+/// The installed path declares state with the closed artifact vocabulary.
+#[test]
+fn artifacts_keep_the_installed_path_state_declaration() {
+    use hv_contracts::installation::ArtifactState;
+    let (_, mut set) = internal_release_set();
+    assert!(set.artifacts.iter().all(|a| a.state.is_none()));
+    assert!(
+        !serde_json::to_value(&set).expect("encode")["artifacts"][0]
+            .as_object()
+            .expect("artifact")
+            .contains_key("state")
+    );
+    for state in [ArtifactState::Stateful, ArtifactState::Stateless] {
+        set.artifacts[0].state = Some(state);
+        let value = serde_json::to_value(&set).expect("encode");
+        let decoded: ReleaseSet = serde_json::from_value(value).expect("decode");
+        assert_eq!(decoded.artifacts[0].state, Some(state));
+        decoded
+            .check_unsigned()
+            .expect("the structure still installs");
+    }
+}
+
 #[test]
 fn the_installation_policy_keeps_the_safety_model() {
     let policy = example("installation-policy");
