@@ -481,6 +481,7 @@ fn kind_of(event: &InferenceEvent) -> &'static str {
         InferenceEvent::TextDelta(_) => "text_delta",
         InferenceEvent::ReasoningDelta { .. } => "reasoning_delta",
         InferenceEvent::OpaqueReasoning { .. } => "opaque_reasoning",
+        InferenceEvent::ToolCallDelta { .. } => "tool_call_delta",
         InferenceEvent::ToolCall { .. } => "tool_call",
         InferenceEvent::ServedModel(_) => "served_model",
         InferenceEvent::Completed(_) => "completed",
