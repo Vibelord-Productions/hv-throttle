@@ -1,5 +1,6 @@
 //! Spec B section 4.6: the contribution types and the tier table (PRD
-//! section 5B.13, RKT-PL-1 to RKT-PL-7, RKT-CF-6, RKT-CF-7).
+//! section 5B.13, RKT-PL-1 to RKT-PL-7, RKT-CF-6, RKT-CF-7; decisions A44 and
+//! A45).
 
 mod contract_values;
 
@@ -10,9 +11,9 @@ use hv_contracts::contribution::{
     AgentContribution, AgentDefinition, CommandContribution, Contribution, ContributionError,
     ContributionHeader, ContributionKind, EngineContribution, EngineKindContribution,
     FileContribution, HOOK_BLOCK_EXIT_CODE, HookClass, HookContribution, HookDecision, HookEvent,
-    HookInput, HookResult, InvocationChannel, McpServerContribution, McpTransport,
-    NarrowingContribution, PROFILE_AGENT_TOOLS, PanelContribution, PermissionRule, ProfileAgent,
-    ROLES, RuleDecision, SelectorPreference, Tier, ToolContribution, check_contribution,
+    HookInput, HookResult, InvocationChannel, NarrowingContribution, PROFILE_AGENT_TOOLS,
+    PanelContribution, PermissionRule, ProfileAgent, ROLES, RuleDecision, SelectorPreference, Tier,
+    ToolContribution, check_contribution,
 };
 use hv_contracts::ident::{Generation, Name};
 use hv_contracts::model::{ModelRef, RequestClass};
@@ -37,6 +38,9 @@ const CONTROL_KEYS: &[&str] = &[
 ];
 
 const DIGEST: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
+/// An action `hv-capabilities` imports from an MCP server (A44).
+const MCP_ACTION: &str = "external.mcp.search.query";
 
 fn header(id: &str, tier: Tier) -> ContributionHeader {
     ContributionHeader {
@@ -64,20 +68,19 @@ fn agent() -> AgentDefinition {
             effort: Some(Name::new("high").unwrap()),
         }),
         effort: Some("high".to_owned()),
-        tools: vec!["read".to_owned()],
+        tools: vec!["read".to_owned(), MCP_ACTION.to_owned()],
         permissions: vec![PermissionRule {
             tool: "shell".to_owned(),
             specifier: "cargo test".to_owned(),
             decision: RuleDecision::Ask,
         }],
         prompt: "Review the diff.".to_owned(),
-        mcp_servers: vec!["pkg/search".to_owned()],
     }
 }
 
 fn selector() -> SelectorPreference {
     SelectorPreference {
-        header: header("pkg/prefer", Tier::Script),
+        header: header("pkg/prefer", Tier::Declarative),
         reorder: vec!["a".to_owned(), "b".to_owned()],
         narrow_to: Some(vec!["b".to_owned()]),
     }
@@ -109,12 +112,6 @@ fn every_contribution() -> Vec<Contribution> {
             matcher: Some("shell".to_owned()),
             timeout_ms: Some(5_000),
             blocking: true,
-        }),
-        Contribution::McpServer(McpServerContribution {
-            header: header("pkg/search", Tier::Declarative),
-            path: "mcp/search.json".to_owned(),
-            transport: McpTransport::Stdio,
-            url_or_argv: "search-server --stdio".to_owned(),
         }),
         Contribution::Theme(file("pkg/theme")),
         Contribution::Keymap(file("pkg/keymap")),
@@ -159,19 +156,18 @@ fn tier_table_is_closed() {
         K::Workflow,
         K::Command,
         K::Hook,
-        K::McpServer,
         K::Theme,
         K::Keymap,
         K::StatusLineScript,
         K::Roles,
         K::Ratings,
+        K::SelectorPreference,
     ];
-    let script = [K::Command, K::Tool, K::Hook, K::SelectorPreference];
     let process = [K::Tool, K::Engine, K::Panel];
     for kind in ContributionKind::ALL {
         assert_eq!(Tier::Declarative.allows(kind), declarative.contains(&kind));
-        assert_eq!(Tier::Script.allows(kind), script.contains(&kind));
         assert_eq!(Tier::Process.allows(kind), process.contains(&kind));
+        assert!(!Tier::Script.allows(kind), "{kind:?}");
         assert!(!Tier::Wasm.allows(kind), "{kind:?}");
     }
     // Every kind is allowed by some tier.
@@ -189,7 +185,7 @@ fn tier_table_is_closed() {
         assert_eq!(check_contribution(contribution), Ok(()), "{contribution:?}");
     }
     // A kind outside its tier is refused, never ignored.
-    let mut panel = contributions[13].clone();
+    let mut panel = contributions[12].clone();
     if let Contribution::Panel(c) = &mut panel {
         c.header.tier = Tier::Declarative;
     }
@@ -208,6 +204,145 @@ fn tier_table_is_closed() {
         check_contribution(&wasm),
         Err(ContributionError::TierForbids { .. })
     ));
+}
+
+/// Set a contribution's tier.
+fn at_tier(mut contribution: Contribution, tier: Tier) -> Contribution {
+    match &mut contribution {
+        Contribution::Skill(c)
+        | Contribution::Workflow(c)
+        | Contribution::Theme(c)
+        | Contribution::Keymap(c)
+        | Contribution::StatusLineScript(c) => c.header.tier = tier,
+        Contribution::Agent(c) => c.header.tier = tier,
+        Contribution::Command(c) => c.header.tier = tier,
+        Contribution::Hook(c) => c.header.tier = tier,
+        Contribution::Roles(c) | Contribution::Ratings(c) => c.header.tier = tier,
+        Contribution::Tool(c) => c.header.tier = tier,
+        Contribution::SelectorPreference(c) => c.header.tier = tier,
+        Contribution::Panel(c) => c.header.tier = tier,
+        Contribution::Engine(c) => c.header.tier = tier,
+    }
+    contribution
+}
+
+#[test]
+fn script_and_wasm_tiers_allow_nothing() {
+    // A45: no kind runs at the deferred tiers until their decision rows
+    // exist, including the four the script tier once carried.
+    for tier in [Tier::Script, Tier::Wasm] {
+        for kind in ContributionKind::ALL {
+            assert!(!tier.allows(kind), "{tier:?} allows {kind:?}");
+        }
+        for contribution in every_contribution() {
+            let kind = contribution.kind();
+            assert_eq!(
+                check_contribution(&at_tier(contribution, tier)),
+                Err(ContributionError::TierForbids { tier, kind }),
+                "{tier:?} {kind:?}"
+            );
+        }
+    }
+    // Every kind keeps a tier, and only the declarative and process tiers
+    // allow anything.
+    for kind in ContributionKind::ALL {
+        let tiers: Vec<Tier> = Tier::ALL
+            .into_iter()
+            .filter(|tier| tier.allows(kind))
+            .collect();
+        assert!(!tiers.is_empty(), "{kind:?} has no tier");
+        assert!(
+            tiers
+                .iter()
+                .all(|t| matches!(t, Tier::Declarative | Tier::Process)),
+            "{kind:?}: {tiers:?}"
+        );
+    }
+}
+
+#[test]
+fn selector_preference_is_declarative() {
+    // A45: a selector preference is data, a reorder or narrowing inside the
+    // effective policy, so it keeps a tier now that the script tier allows
+    // nothing.
+    use ContributionKind as K;
+    assert!(Tier::Declarative.allows(K::SelectorPreference));
+    for tier in [Tier::Script, Tier::Process, Tier::Wasm] {
+        assert!(!tier.allows(K::SelectorPreference), "{tier:?}");
+    }
+    let declarative = Contribution::SelectorPreference(selector());
+    assert_eq!(selector().header.tier, Tier::Declarative);
+    assert_eq!(check_contribution(&declarative), Ok(()));
+    let script = at_tier(declarative, Tier::Script);
+    assert_eq!(
+        check_contribution(&script),
+        Err(ContributionError::TierForbids {
+            tier: Tier::Script,
+            kind: K::SelectorPreference,
+        })
+    );
+}
+
+#[test]
+fn mcp_server_is_not_an_engine_kind() {
+    // A44: hv-capabilities hosts MCP servers and imports them as
+    // `external.mcp` actions; the engine reaches them only through
+    // CapabilityPort, so neither the kind nor a contribution decodes here.
+    let kinds: Vec<String> = ContributionKind::ALL.iter().map(variant_name).collect();
+    assert_eq!(kinds.len(), 14);
+    assert!(!kinds.iter().any(|k| k.contains("mcp")), "{kinds:?}");
+    let kind = serde_json::from_value::<ContributionKind>(serde_json::json!("mcp_server"));
+    assert!(kind.is_err());
+    // The old contribution, complete, no longer decodes.
+    let server = serde_json::json!({
+        "mcp_server": {
+            "header": {
+                "id": "pkg/search",
+                "version": 1,
+                "digest": DIGEST,
+                "tier": "declarative",
+            },
+            "path": "mcp/search.json",
+            "transport": "stdio",
+            "url_or_argv": "search-server --stdio",
+        }
+    });
+    assert!(serde_json::from_value::<Contribution>(server).is_err());
+}
+
+#[test]
+fn an_agent_names_mcp_actions_never_servers() {
+    // Rocket!'s ruling on RKT-CF-6: a per-agent MCP subset is `external.mcp`
+    // ActionIds in the tool list. hv-capabilities resolves which hosted
+    // contribution serves each action, so the definition names no server.
+    let definition = agent();
+    assert!(definition.tools.iter().any(|t| t == MCP_ACTION));
+    assert_eq!(definition.check(), Ok(()));
+    let contribution = Contribution::Agent(AgentContribution {
+        header: header("pkg/agent", Tier::Declarative),
+        definition: definition.clone(),
+    });
+    assert_eq!(check_contribution(&contribution), Ok(()));
+    let keys = keys_of(&definition);
+    assert!(keys.contains("tools"), "{keys:?}");
+    assert!(!keys.contains("mcp_servers"), "{keys:?}");
+
+    // A definition that names MCP servers does not decode, alone or inside
+    // a contribution.
+    let mut named = serde_json::to_value(&definition).unwrap();
+    named["mcp_servers"] = serde_json::json!(["pkg/search"]);
+    let decoded = serde_json::from_value::<AgentDefinition>(named.clone());
+    assert!(decoded.is_err());
+    let mut wrapped = serde_json::to_value(&contribution).unwrap();
+    wrapped["agent"]["definition"] = named;
+    let decoded = serde_json::from_value::<Contribution>(wrapped);
+    assert!(decoded.is_err());
+
+    // The profile agent never gains one.
+    let mut profile = ProfileAgent::definition();
+    profile.tools.push(MCP_ACTION.to_owned());
+    let refused = ContributionError::ProfileAgentTool(MCP_ACTION.to_owned());
+    assert_eq!(profile.check(), Err(refused));
 }
 
 #[test]

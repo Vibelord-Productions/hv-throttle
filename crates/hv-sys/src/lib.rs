@@ -31,24 +31,28 @@
 //! process-group kill, sits under A25 by integration's approval of 8
 //! November 2026.
 //!
-//! OS primitives only. The crate depends on no workspace crate, chooses no
-//! async runtime and carries no policy: it never constructs a child command,
-//! never names an environment variable to remove and never decides what an
-//! invalid clock reading means to a caller. Those stay with their owners. At
-//! this cut the RC11 child constructors, their reserved-environment scrub and
-//! the `Clock` trait remain in `throttle-base`, which implements them over this
-//! crate (`docs/implementation/port-architecture/throttle-base.md`, section
-//! 4.1).
+//! Under A25 as amended, [`command`] holds the one raw process constructor.
+//! It always removes reserved-provider environment names from a fixed table
+//! (XC-08). It makes no domain decision. Callers choose stdin, working
+//! directory, environment allowlists, and other process settings. The default
+//! constructor uses only std; the async variant requires the optional `tokio`
+//! feature, which `hyper` never enables. This crate depends on no workspace
+//! crate and never decides what an invalid clock reading means to a caller.
 //!
-//! The crate root denies `clippy::disallowed_methods` and carries no local
-//! allow. No raw `Command::new` lives here, so the three structurally pinned
-//! RC11 boundary constructors in `throttle-base` remain the only ones.
+//! The crate root denies `clippy::disallowed_methods`. Only the raw constructors
+//! carry local allows. `hv-node-runtime::process::child_command` wraps the std
+//! constructor. The three pinned RC11 constructors in `throttle-base` remain
+//! until step 2 at the HVQ-67 donor re-pin, when they become wrappers too.
+//! The `Clock` trait and `SystemClock` remain in `throttle-base`.
 
 pub mod clock;
+pub mod command;
 #[cfg(unix)]
 pub mod local_socket;
 #[cfg(unix)]
 pub mod poll_wake;
 pub mod process;
+#[cfg(target_os = "linux")]
+pub mod process_handle;
 #[cfg(unix)]
 pub mod tty;
