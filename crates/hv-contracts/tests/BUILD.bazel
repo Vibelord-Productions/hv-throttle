@@ -11,6 +11,7 @@ package(default_visibility = ["//visibility:public"])
 # Files other packages' generated targets name by label.
 exports_files(
     [
+        "common/mod.rs",
         "contract_values/amendments.json",
         "contract_values/mod.rs",
         "fixtures/lanes.settings.json",
@@ -180,9 +181,11 @@ hv_integration_test(
         "//:Cargo.toml",
         "//apps/hv-agent:Cargo.toml",
         "//apps/hv-inferenced:Cargo.toml",
+        "//apps/hv-node:Cargo.toml",
         "//apps/hv-service:Cargo.toml",
         "//apps/hv:Cargo.toml",
         "//apps/throttle-rc:Cargo.toml",
+        "//crates/hv-bw:Cargo.toml",
         "//crates/hv-client:Cargo.toml",
         "//crates/hv-contracts:Cargo.toml",
         "//crates/hv-contracts:package_files",
@@ -208,6 +211,21 @@ hv_integration_test(
         "//crates/throttle-providers:Cargo.toml",
         "//crates/throttle-workspace:Cargo.toml",
         "//crates/throttle:Cargo.toml",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "effect",
+    package = "crates/hv-contracts",
+    crate_name = "effect",
+    crate_root = "effect.rs",
+    srcs = ["effect.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
         ":all_files",
     ],
     size = "medium",
@@ -325,6 +343,27 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "mention",
+    package = "crates/hv-contracts",
+    crate_name = "mention",
+    crate_root = "mention.rs",
+    srcs = [
+        "contract_values/mod.rs",
+        "mention.rs",
+    ],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+        "contract_values/amendments.json",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "migration",
     package = "crates/hv-contracts",
     crate_name = "migration",
@@ -366,12 +405,14 @@ hv_integration_test(
         "//crates/hv-engine:src/log.rs",
         "//crates/hv-engine:src/operation.rs",
         "//crates/hv-engine:src/projection.rs",
+        "//crates/hv-engine:src/queue.rs",
         "//crates/hv-engine:src/ready.rs",
         "//crates/hv-engine:src/session.rs",
         "//crates/hv-engine:src/session_registry.rs",
         "//crates/hv-engine:src/store.rs",
         "//crates/hv-engine:src/store_port.rs",
         "//crates/hv-engine:src/turn.rs",
+        "//crates/hv-engine:src/usage.rs",
         ":all_files",
     ],
     size = "medium",
@@ -943,6 +984,24 @@ hv_integration_test(
     crate_name = "tools_secret",
     crate_root = "tools_secret.rs",
     srcs = ["tools_secret.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "wp15",
+    package = "crates/hv-contracts",
+    crate_name = "wp15",
+    crate_root = "wp15.rs",
+    srcs = [
+        "common/mod.rs",
+        "wp15.rs",
+    ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [

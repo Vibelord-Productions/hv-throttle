@@ -2,6 +2,7 @@
 //! no schema exporter; rocket.app's schema export is a separate protocol.
 
 use hv_contracts::ident::{ID_MAX_BYTES, LABEL_MAX_BYTES, NAME_MAX_BYTES};
+use hv_contracts::installation::migration::BackupMethod;
 use hv_contracts::ports::store::{
     BackupSupport, CommitBeforeEffect, DurabilityProfile, EFFECT_CLASSES_MAX, PROFILE_SETTINGS_MAX,
     StoreError, StoreSetting, SyncLevel, below_profile,
@@ -32,6 +33,59 @@ fn profile_round_trips_and_prints_only_qualified_covers() {
     assert_eq!(
         serde_json::from_value::<StoreError>(serde_json::to_value(&refusal).unwrap()).unwrap(),
         refusal
+    );
+}
+
+#[test]
+fn backup_method_display_matches_the_migration_kind() {
+    for method in [
+        BackupMethod::FileCopyAfterTruncate { wal_pages: 0 },
+        BackupMethod::SqliteBackupApi {},
+        BackupMethod::PgDump {},
+        BackupMethod::ProviderSnapshot {},
+    ] {
+        let value = serde_json::to_value(method).unwrap();
+        assert_eq!(
+            BackupSupport::Method(method).to_string(),
+            value["kind"].as_str().unwrap()
+        );
+    }
+}
+
+#[test]
+fn profile_settings_refuse_both_synchronous_names() {
+    for setting in ["synchronous", "synchronous_commit"] {
+        let mut value = fixture();
+        value["settings"].as_array_mut().unwrap().push(json!({
+            "setting": setting, "required": "off"
+        }));
+        let error = serde_json::from_value::<DurabilityProfile>(value).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("synchronization belongs only to the synchronous field"),
+            "{setting}: {error}"
+        );
+    }
+}
+
+#[test]
+fn below_profile_replaces_out_of_grammar_values_with_unknown() {
+    let refusal = below_profile(StoreSetting::JournalMode, "wal", "an invalid observed value");
+    assert_eq!(
+        serde_json::to_value(&refusal).unwrap(),
+        json!({"below_profile": {
+            "setting": "journal_mode", "required": "wal", "found": "unknown"
+        }})
+    );
+    assert!(refusal.wrote_nothing());
+    assert_eq!(
+        below_profile(StoreSetting::JournalMode, "invalid required value", "wal"),
+        StoreError::BelowProfile {
+            setting: StoreSetting::JournalMode,
+            required: hv_contracts::ident::Name::new("unknown").unwrap(),
+            found: hv_contracts::ident::Name::new("wal").unwrap(),
+        }
     );
 }
 

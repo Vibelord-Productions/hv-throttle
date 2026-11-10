@@ -94,7 +94,10 @@ hv_unit_test(
     package = "crates/hv-sys",
     crate = "//crates/hv-sys:hv-sys",
     features = [],
-    data = [":package_files"],
+    data = [
+        "//crates/hv-sys/tests:all_files",
+        ":package_files",
+    ],
 )
 
 hv_unit_test(
@@ -102,5 +105,8 @@ hv_unit_test(
     package = "crates/hv-sys",
     crate = "//crates/hv-sys:hv-sys_hv_all",
     features = ["tokio"],
-    data = [":package_files"],
+    data = [
+        "//crates/hv-sys/tests:all_files",
+        ":package_files",
+    ],
 )
