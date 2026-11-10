@@ -19,6 +19,7 @@ use rusqlite::{
 };
 
 use super::catalogue::{named_checks_in_sql, Catalogue, ColumnShape, TableShape};
+use super::client::{RequestClose, RequestJournalRow, SignAuditRow};
 use super::fact::{validate_uuids, FactDimensions, FactRow, Value};
 use super::migrations::{self, Dialect, JournalRow, WRITER_SCHEMA};
 use super::request::{request_column_names, AdmissionRow, IntrospectionVerdictRow, RequestRow};
@@ -29,6 +30,7 @@ use super::{now_ms, require_uuid, MigrationRefusal, Refusal, StoreError};
 
 // The team daily budget's transactions (team wave PR 6): a child module, so
 // they share this adapter's error mapping and its one fact writer.
+pub mod client_journal;
 mod team_budget;
 
 /// The fold of one organization-day: `?1` organization, `?2` the day
@@ -536,6 +538,171 @@ impl SqliteStore {
             )
             .optional()
             .map_err(map_err)
+    }
+
+    /// Append one DM-HVI-SIGN row ([`SignAuditRow`]). The named CHECKs of
+    /// 0007 refuse a path without its digest and every value outside the
+    /// row's vocabularies.
+    pub fn record_sign_audit(&mut self, row: &SignAuditRow) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "INSERT INTO hv_inference_sign_audit
+                   (at, op, purpose, server, htm, route, peer_uid, identified_by, artifact_id,
+                    artifact_digest, executable_path, release_id, outcome, lease_expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    row.at_us,
+                    row.op,
+                    row.purpose,
+                    row.server,
+                    row.htm,
+                    row.route,
+                    row.peer_uid,
+                    row.identified_by,
+                    row.artifact_id,
+                    row.artifact_digest,
+                    row.executable_path,
+                    row.release_id,
+                    row.outcome,
+                    row.lease_expires_at_us
+                ],
+            )
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// The newest `limit` DM-HVI-SIGN rows, oldest first.
+    pub fn sign_audit(&self, limit: u32) -> Result<Vec<SignAuditRow>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT at, op, purpose, server, htm, route, peer_uid, identified_by, artifact_id,
+                        artifact_digest, executable_path, release_id, outcome, lease_expires_at
+                   FROM hv_inference_sign_audit
+                  ORDER BY rowid DESC
+                  LIMIT ?1",
+            )
+            .map_err(map_err)?;
+        let mut rows = statement
+            .query_map([i64::from(limit)], |row| {
+                Ok(SignAuditRow {
+                    at_us: row.get(0)?,
+                    op: row.get(1)?,
+                    purpose: row.get(2)?,
+                    server: row.get(3)?,
+                    htm: row.get(4)?,
+                    route: row.get(5)?,
+                    peer_uid: row.get(6)?,
+                    identified_by: row.get(7)?,
+                    artifact_id: row.get(8)?,
+                    artifact_digest: row.get(9)?,
+                    executable_path: row.get(10)?,
+                    release_id: row.get(11)?,
+                    outcome: row.get(12)?,
+                    lease_expires_at_us: row.get(13)?,
+                })
+            })
+            .map_err(map_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        rows.reverse();
+        Ok(rows)
+    }
+
+    /// Open one DM-HVI-CLIENT-JOURNAL row for a forwarded `infer` frame. Its
+    /// key is `(operation_id, started_at)`: a retry under the same operation
+    /// id is a second row.
+    pub fn open_request(
+        &mut self,
+        operation_id: &str,
+        server: &str,
+        started_at_us: i64,
+    ) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "INSERT INTO hv_inference_request_journal (operation_id, server, started_at)
+                 VALUES (?1, ?2, ?3)",
+                params![operation_id, server, started_at_us],
+            )
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// Close an open journal row with its outcome. `Ok(false)` when no open
+    /// row has that key: a row is closed once.
+    pub fn close_request(&mut self, close: &RequestClose) -> Result<bool, StoreError> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE hv_inference_request_journal
+                    SET request_id = ?3, ended_at = ?4, outcome = ?5, settings_revision_seen = ?6
+                  WHERE operation_id = ?1 AND started_at = ?2 AND ended_at IS NULL",
+                params![
+                    close.operation_id,
+                    close.started_at_us,
+                    close.request_id,
+                    close.ended_at_us,
+                    close.outcome,
+                    close.settings_revision_seen
+                ],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
+    }
+
+    /// The newest `limit` DM-HVI-CLIENT-JOURNAL rows, oldest first.
+    pub fn request_journal(&self, limit: u32) -> Result<Vec<RequestJournalRow>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT operation_id, request_id, server, started_at, ended_at, outcome,
+                        settings_revision_seen
+                   FROM hv_inference_request_journal
+                  ORDER BY started_at DESC, operation_id DESC
+                  LIMIT ?1",
+            )
+            .map_err(map_err)?;
+        let mut rows = statement
+            .query_map([i64::from(limit)], |row| {
+                Ok(RequestJournalRow {
+                    operation_id: row.get(0)?,
+                    request_id: row.get(1)?,
+                    server: row.get(2)?,
+                    started_at_us: row.get(3)?,
+                    ended_at_us: row.get(4)?,
+                    outcome: row.get(5)?,
+                    settings_revision_seen: row.get(6)?,
+                })
+            })
+            .map_err(map_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        rows.reverse();
+        Ok(rows)
+    }
+
+    /// Delete the DM-HVI-SIGN rows answered and the DM-HVI-CLIENT-JOURNAL
+    /// rows started before `before_us`, in one transaction (the retention of
+    /// `inference.client.journal_retention`). The rows removed.
+    pub fn prune_client_records(&mut self, before_us: i64) -> Result<usize, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_err)?;
+        let audit = tx
+            .execute(
+                "DELETE FROM hv_inference_sign_audit WHERE at < ?1",
+                [before_us],
+            )
+            .map_err(map_err)?;
+        let journal = tx
+            .execute(
+                "DELETE FROM hv_inference_request_journal WHERE started_at < ?1",
+                [before_us],
+            )
+            .map_err(map_err)?;
+        tx.commit().map_err(map_err)?;
+        Ok(audit + journal)
     }
 
     /// The store's introspected catalogue: every `hv_inference_*` table's

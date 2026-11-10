@@ -44,6 +44,11 @@
 //!   `hv_inference.team_budget_burn`, the team budget authority: one row per
 //!   `(organization_id, pool, kind, utc_day)` with its amount, burn and held
 //!   micros ([`crate::team_budget`]).
+//! - 0007: the two machine-local rows of a `remote-client` machine (the team
+//!   wave spec's PR 7): `hv_inference.sign_audit` (DM-HVI-SIGN), one row per
+//!   answer of hv-inferenced's signer and per refused forwarded frame, and
+//!   `hv_inference.request_journal` (DM-HVI-CLIENT-JOURNAL), one row per
+//!   forwarded `infer` frame ([`client`]). No money and no usage.
 //!
 //! The logical schema both dialects must produce is pinned once, in
 //! [`catalogue`]; [`parity`](self) (the test module) migrates both stores,
@@ -184,6 +189,7 @@ macro_rules! request_class_read_columns {
 }
 
 pub mod catalogue;
+pub mod client;
 pub mod fact;
 pub mod migrations;
 pub mod registration;

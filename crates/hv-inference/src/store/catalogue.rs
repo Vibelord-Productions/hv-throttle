@@ -359,8 +359,39 @@ const TEAM_BUDGET_BURN_COLUMNS: &[ColumnSpec] = &[
 /// cap row (team wave PR 6; `crate::team_budget::second_authority_findings`).
 pub const TEAM_BUDGET_TABLE: &str = "team_budget_burn";
 
+/// `hv_inference.sign_audit` (DM-HVI-SIGN, 0007): the signer's audit record
+/// on a `remote-client` machine.
+const SIGN_AUDIT_COLUMNS: &[ColumnSpec] = &[
+    col("at", Timestamp, false, 7),
+    col("op", Text, false, 7),
+    col("purpose", Text, false, 7),
+    col("server", Text, false, 7),
+    col("htm", Text, true, 7),
+    col("route", Text, true, 7),
+    col("peer_uid", Int64, false, 7),
+    col("identified_by", Text, true, 7),
+    col("artifact_id", Text, true, 7),
+    col("artifact_digest", Text, true, 7),
+    col("executable_path", Text, true, 7),
+    col("release_id", Text, true, 7),
+    col("outcome", Text, false, 7),
+    col("lease_expires_at", Timestamp, true, 7),
+];
+
+/// `hv_inference.request_journal` (DM-HVI-CLIENT-JOURNAL, 0007): the client
+/// journal of forwarded `infer` frames on a `remote-client` machine.
+const REQUEST_JOURNAL_COLUMNS: &[ColumnSpec] = &[
+    col("operation_id", Text, false, 7),
+    col("request_id", Text, true, 7),
+    col("server", Text, false, 7),
+    col("started_at", Timestamp, false, 7),
+    col("ended_at", Timestamp, true, 7),
+    col("outcome", Text, true, 7),
+    col("settings_revision_seen", Int64, true, 7),
+];
+
 /// Every table of the store at [`super::WRITER_SCHEMA`].
-pub const TABLES: [TableSpec; 9] = [
+pub const TABLES: [TableSpec; 11] = [
     TableSpec {
         name: "schema_migrations",
         since: 1,
@@ -579,6 +610,43 @@ pub const TABLES: [TableSpec; 9] = [
             ("team_budget_burn_parts_check", 6),
             ("team_budget_burn_calls_check", 6),
             ("team_budget_burn_conservation_check", 6),
+        ],
+    },
+    TableSpec {
+        name: "sign_audit",
+        since: 7,
+        columns: SIGN_AUDIT_COLUMNS,
+        primary_key: None,
+        uniques: &[],
+        indexes: &[("sign_audit_at_ix", &["at"])],
+        checks: &[
+            ("sign_audit_op_check", 7),
+            ("sign_audit_purpose_check", 7),
+            ("sign_audit_server_check", 7),
+            ("sign_audit_peer_uid_check", 7),
+            ("sign_audit_identified_by_check", 7),
+            ("sign_audit_artifact_digest_check", 7),
+            ("sign_audit_outcome_check", 7),
+            ("sign_audit_path_beside_digest_check", 7),
+            ("sign_audit_route_check", 7),
+            ("sign_audit_admitted_check", 7),
+            ("sign_audit_lease_check", 7),
+        ],
+    },
+    TableSpec {
+        name: "request_journal",
+        since: 7,
+        columns: REQUEST_JOURNAL_COLUMNS,
+        primary_key: Some(("request_journal_pkey", &["operation_id", "started_at"])),
+        uniques: &[],
+        indexes: &[("request_journal_started_ix", &["started_at"])],
+        checks: &[
+            ("request_journal_operation_id_check", 7),
+            ("request_journal_request_id_check", 7),
+            ("request_journal_server_check", 7),
+            ("request_journal_outcome_check", 7),
+            ("request_journal_settings_revision_check", 7),
+            ("request_journal_ended_check", 7),
         ],
     },
 ];
@@ -859,6 +927,19 @@ mod tests {
             assert!(!expected(dialect, 4)
                 .tables
                 .contains_key("policy_applications"));
+            assert!(!six.tables.contains_key("sign_audit"));
+            let seven = expected(dialect, 7);
+            assert_eq!(seven.tables.len(), 11);
+            assert_eq!(seven.tables["sign_audit"].columns.len(), 14);
+            assert_eq!(seven.tables["sign_audit"].checks.len(), 11);
+            assert!(seven.tables["sign_audit"].primary_key.is_empty());
+            assert_eq!(seven.tables["request_journal"].columns.len(), 7);
+            assert_eq!(
+                seven.tables["request_journal"].primary_key,
+                vec!["operation_id".to_owned(), "started_at".to_owned()]
+            );
+            // 0007 adds tables only: the fact is unchanged.
+            assert_eq!(seven.tables["usage_facts"], six.tables["usage_facts"]);
         }
         assert_eq!(
             expected(Dialect::Postgres, crate::store::WRITER_SCHEMA)

@@ -67,7 +67,7 @@
 //! maps it to a principal (`local:<uid>` for the Just-me person). No
 //! credential crosses this route: a request carrying `Authorization`,
 //! `Proxy-Authorization` or `x-api-key` is refused
-//! (`400 native_credential_presented`), so no client learns to send one.
+//! (`400 local_socket_credential_presented`), so no client learns to send one.
 //!
 //! # Dispatch
 //!
@@ -203,7 +203,7 @@ pub const REFUSALS: &[NativeRefusalRow] = &[
     site(404, "native_route_socket_only", Final),
     site(404, "native_route_unknown_path", Final),
     site(403, "native_peer_not_admitted", Final),
-    site(400, "native_credential_presented", Final),
+    site(400, hv_contracts::refusal::codes::LOCAL_SOCKET_CREDENTIAL_PRESENTED, Final),
     site(415, "native_media_type_required", Final),
     site(400, "native_request_invalid", Final),
     site(400, "request_invalid", Final),
@@ -255,7 +255,9 @@ impl NativeRefusal {
             Self::SocketOnly => "native_route_socket_only",
             Self::UnknownPath => "native_route_unknown_path",
             Self::PeerNotAdmitted => "native_peer_not_admitted",
-            Self::CredentialPresented => "native_credential_presented",
+            Self::CredentialPresented => {
+                hv_contracts::refusal::codes::LOCAL_SOCKET_CREDENTIAL_PRESENTED
+            }
             Self::MediaTypeRequired => "native_media_type_required",
             Self::RequestInvalid => "native_request_invalid",
             Self::RequestTooLarge => "native_request_too_large",
@@ -1756,10 +1758,19 @@ pub fn doctor_verdict(settings: &crate::config::InferenceConfig) -> (bool, Strin
         || "the composition root's default ($HYPER_HOME/run/hv-inferenced.sock)".to_owned(),
         |path| path.display().to_string(),
     );
+    let remote = settings.remote_server.as_ref().map_or_else(
+        || "not a team member (inference.remote.server unset)".to_owned(),
+        |server| {
+            format!(
+                "remote-client to {server}, session lease {} s, client journal retention {} s",
+                settings.session_lease_secs, settings.client_journal_retention_secs
+            )
+        },
+    );
     (
         true,
         format!(
-            "native route on; socket {socket}; reasoning custody retention {} s, {} bytes, {} blocks",
+            "native route on; socket {socket}; reasoning custody retention {} s, {} bytes, {} blocks; {remote}",
             settings.reasoning_block_retention_secs,
             settings.reasoning_block_max_bytes,
             settings.reasoning_blocks_max_count
@@ -1939,7 +1950,7 @@ mod tests {
         assert_eq!(
             credential,
             InferenceError::NotAdmitted {
-                reason: "native_credential_presented: no credential on this route".to_owned(),
+                reason: "local_socket_credential_presented: no credential on this route".to_owned(),
             }
         );
         let off: InferenceError =
@@ -2109,8 +2120,9 @@ mod tests {
         // PR 3's six, the three team keys, `inference.team.*`, that
         // hv-control's team layer stores and its tests pin (HVS-FR-16;
         // published by #334, which PR 5's limiter and settings read consume),
-        // PR 5's eleven `inference.remote.*` keys, and the machine operation bound.
-        assert_eq!(registry.len(), 21);
+        // PR 5's eleven remote keys, PR 7's three member keys,
+        // and the machine operation bound.
+        assert_eq!(registry.len(), 24);
         let defaults = crate::config::InferenceConfig::default();
         let descriptor = |key: &str| {
             registry
@@ -2171,14 +2183,44 @@ mod tests {
                 defaults.reasoning_blocks_max_count,
                 crate::config::InferenceConfig::MAX_COUNT_RANGE,
             ),
+            // Team wave PR 7: the remote-client signer's lease and journal.
+            (
+                "inference.identity.session_lease",
+                defaults.session_lease_secs,
+                crate::config::InferenceConfig::SESSION_LEASE_SECS_RANGE,
+            ),
+            (
+                "inference.client.journal_retention",
+                defaults.client_journal_retention_secs,
+                crate::config::InferenceConfig::JOURNAL_RETENTION_SECS_RANGE,
+            ),
         ] {
             assert_eq!(descriptor(key).default, serde_json::json!(default), "{key}");
             assert_eq!(integer(key), widen(range), "{key}");
+        }
+        // `inference.remote.server` has no default: unset is not a member.
+        assert!(descriptor("inference.remote.server").default.is_null());
+        assert_eq!(defaults.remote_server, None);
+        match &descriptor("inference.remote.server").value_type {
+            hv_contracts::settings::ValueType::Text {
+                max_chars,
+                min_chars,
+                format,
+            } => {
+                assert_eq!(
+                    usize::try_from(*max_chars).unwrap(),
+                    crate::config::InferenceConfig::REMOTE_SERVER_MAX_CHARS
+                );
+                assert_eq!(*min_chars, None);
+                assert_eq!(*format, None);
+            }
+            other => panic!("inference.remote.server is {other:?}"),
         }
         // The doctor row reads the same table.
         let (ok, detail) = doctor_verdict(&defaults);
         assert!(ok);
         assert!(detail.contains("604800"), "{detail}");
+        assert!(detail.contains("not a team member"), "{detail}");
 
         // Team wave PR 5: `[inference.remote]` and the team value.
         let remote = crate::config::RemoteInferenceConfig::default();

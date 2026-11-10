@@ -86,7 +86,7 @@ impl Migration {
 }
 
 /// Every pair, in order.
-pub const MIGRATIONS: [Migration; 6] = [
+pub const MIGRATIONS: [Migration; 7] = [
     Migration {
         version: 1,
         slug: "usage_facts_baseline",
@@ -127,12 +127,20 @@ pub const MIGRATIONS: [Migration; 6] = [
         sqlite: include_str!("../../migrations/sqlite/0006_team_budget.sql"),
         postgres: include_str!("../../migrations/postgres/0006_team_budget.sql"),
     },
+    Migration {
+        version: 7,
+        slug: "signer_audit_and_client_journal",
+        sqlite: include_str!("../../migrations/sqlite/0007_signer_audit_and_client_journal.sql"),
+        postgres: include_str!(
+            "../../migrations/postgres/0007_signer_audit_and_client_journal.sql"
+        ),
+    },
 ];
 
 /// The writer schema this build moves a store to: the highest pair.
 pub const WRITER_SCHEMA: u64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
-const _: () = assert!(WRITER_SCHEMA == 6, "0001..0006 set the writer schema to 6");
+const _: () = assert!(WRITER_SCHEMA == 7, "0001..0007 set the writer schema to 7");
 
 /// One journal row as an adapter read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,13 +280,13 @@ mod tests {
             let all = pending(dialect, &[], WRITER_SCHEMA).expect("plan");
             assert_eq!(
                 all.iter().map(|m| m.version).collect::<Vec<_>>(),
-                vec![1, 2, 3, 4, 5, 6]
+                vec![1, 2, 3, 4, 5, 6, 7]
             );
-            let journal: Vec<JournalRow> = (1..=6).map(|v| row(v, dialect)).collect();
+            let journal: Vec<JournalRow> = (1..=7).map(|v| row(v, dialect)).collect();
             assert!(pending(dialect, &journal, WRITER_SCHEMA)
                 .expect("plan")
                 .is_empty());
-            assert_eq!(writer_schema(&journal), 6);
+            assert_eq!(writer_schema(&journal), 7);
             let partial = pending(dialect, &journal[..1], 2).expect("plan");
             assert_eq!(
                 partial.iter().map(|m| m.version).collect::<Vec<_>>(),
