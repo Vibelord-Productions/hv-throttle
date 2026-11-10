@@ -11,8 +11,8 @@ use std::fmt;
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 
-use super::JSONRPC;
 use super::method::{Event, MethodName, Params, ResultBody};
+use super::JSONRPC;
 use crate::ident::{Generation, Name, OperationId, Revision, ShortText};
 
 /// JSON-RPC's parse error.
