@@ -316,59 +316,24 @@ pub struct Artifact {
     pub build_features: Vec<String>,
     pub platform_requirements: String,
     pub provenance: String,
-    /// Whether the artifact keeps durable state (L24 A01): `true` for a
-    /// stateful artifact, which names the owners of its stores in
-    /// [`state_owners`](Self::state_owners), `false` for a stateless one,
-    /// whose list is empty. Absent until the ReleaseSet build declares it
-    /// (J13). Such a set still installs, but gate 3 refuses every rollback
-    /// that involves it (`state-undeclared`), and it refuses a stateful
-    /// artifact that names no owner (`no-state-owners`).
+    /// Whether the artifact keeps state of its own. A stateful artifact's
+    /// stores are named in the set's `state_owners`; an empty `state_owners`
+    /// list is valid only when every artifact is stateless (L24 A01). The
+    /// release job (J13) declares it. Absent on sets built before the
+    /// declaration: a rollback refuses them, as it refuses a stateful
+    /// artifact that no `state_owners` entry names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stateful: Option<bool>,
-    /// The owners ([`StateOwner::owner`]) of the stores a stateful artifact
-    /// keeps, each declared by the set's `state_owners`. Empty only for a
-    /// stateless artifact.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub state_owners: Vec<String>,
+    pub state: Option<ArtifactState>,
 }
 
-impl Artifact {
-    /// The A01 rules that hold within one set: a stateless or undeclared
-    /// artifact names no owner, a stateful one names each owner once, and
-    /// each owner it names has a store in `declared`. A stateful artifact
-    /// that names no owner is not refused here: the set says honestly that
-    /// its stores are not declared yet, and gate 3 refuses a rollback over it.
-    fn check_state(&self, declared: &BTreeSet<&str>) -> Result<(), ContractError> {
-        let document = ReleaseSet::NAME;
-        if self.stateful != Some(true) && !self.state_owners.is_empty() {
-            return Err(invalid(
-                document,
-                format!(
-                    "artifact {:?} names state owners but is not declared stateful",
-                    self.id
-                ),
-            ));
-        }
-        unique(
-            document,
-            &format!("artifact {:?}: state owner", self.id),
-            self.state_owners.iter().map(String::as_str),
-        )?;
-        match self
-            .state_owners
-            .iter()
-            .find(|owner| !declared.contains(owner.as_str()))
-        {
-            Some(owner) => Err(invalid(
-                document,
-                format!(
-                    "artifact {:?} names state owner {owner:?}, for which the set declares no store",
-                    self.id
-                ),
-            )),
-            None => Ok(()),
-        }
-    }
+/// Whether an artifact keeps state of its own ([`Artifact::state`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArtifactState {
+    /// It owns a store, which a `state_owners` entry names.
+    Stateful,
+    /// It keeps no state across runs.
+    Stateless,
 }
 
 /// A store and the migration that moves it to this release. Only the owning
@@ -508,10 +473,7 @@ impl Document for ReleaseSet {
             .map(|s| format!("{}/{}", s.owner, s.store))
             .collect();
         unique(Self::NAME, "state owner", stores.iter().map(String::as_str))?;
-        let declared: BTreeSet<&str> = self.state_owners.iter().map(|s| s.owner.as_str()).collect();
-        self.artifacts
-            .iter()
-            .try_for_each(|artifact| artifact.check_state(&declared))
+        Ok(())
     }
 }
 
