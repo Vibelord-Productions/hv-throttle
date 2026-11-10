@@ -1988,8 +1988,8 @@ wire_enum! {
         /// No provider account is connected. A person must connect an account;
         /// waiting for capacity cannot resolve this refusal.
         NoAccountConnected = "no_account_connected",
-        /// The encrypted custody authority is unavailable before authorization.
-        CustodyUnavailable = "custody_unavailable",
+        /// The encrypted custody adapter is not attached to this installation.
+        CustodyNotAttached = "custody_not_attached",
         /// Account connection refused: `provider_unreachable`.
         ProviderUnreachable = "provider_unreachable",
         /// Account connection refused: `confirmation_required`.

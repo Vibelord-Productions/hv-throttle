@@ -195,7 +195,7 @@ const fn site(
 /// Capacity is 503 on the native route, never 429 ([`capacity_response`]);
 /// the classic edge keeps its 429.
 pub const REFUSALS: &[NativeRefusalRow] = &[
-    site(503, "custody_unavailable", Final),
+    site(409, "custody_not_attached", Final),
     site(503, "provider_unreachable", Final),
     site(403, "confirmation_required", Final),
     site(403, "confirmation_expired", Final),
@@ -2334,7 +2334,7 @@ mod connect_refusal_tests {
     fn connect_refusals_have_registered_final_statuses() {
         for (refusal, status) in [
             (InferenceRefusal::NoAccountConnected, 409),
-            (InferenceRefusal::CustodyUnavailable, 503),
+            (InferenceRefusal::CustodyNotAttached, 409),
             (InferenceRefusal::ProviderUnreachable, 503),
             (InferenceRefusal::ConfirmationRequired, 403),
             (InferenceRefusal::ConfirmationExpired, 403),
