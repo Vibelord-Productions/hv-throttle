@@ -986,7 +986,7 @@
       "scopes": [
         "machine"
       ],
-      "summary": "Whether cleanup ends idle unregistered sessions in write mode.",
+      "summary": "Whether the daily clean-up ends idle unregistered sessions.",
       "type": {
         "kind": "bool"
       },
