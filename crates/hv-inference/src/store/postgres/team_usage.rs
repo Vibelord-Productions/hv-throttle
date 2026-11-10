@@ -317,7 +317,7 @@ async fn snapshot(
                 .and_then(|value| serde_json::from_value(serde_json::Value::String(value)).ok()),
             holder: row
                 .get::<_, Option<String>>(19)
-                .and_then(|value| hv_contracts::ident::Id::new(value).ok()),
+                .and_then(|value| hv_contracts::ident::Id::new(&value).ok()),
             pool: row.get(5),
             turn_key: row.get(6),
             request_class: request_class(class_text.as_deref()),

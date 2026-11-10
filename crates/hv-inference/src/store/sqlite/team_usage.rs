@@ -189,7 +189,7 @@ fn snapshot(tx: &Transaction<'_>, request: &SnapshotRequest) -> Result<UsageSnap
                 holder: row
                     .get::<_, Option<String>>(19)
                     .map_err(map_err)?
-                    .and_then(|value| hv_contracts::ident::Id::new(value).ok()),
+                    .and_then(|value| hv_contracts::ident::Id::new(&value).ok()),
                 pool: row.get(5).map_err(map_err)?,
                 turn_key: row.get(6).map_err(map_err)?,
                 request_class: request_class(class_text.as_deref()),
