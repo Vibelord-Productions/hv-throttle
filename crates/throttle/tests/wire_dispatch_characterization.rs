@@ -29,6 +29,11 @@
 //! Self-contained: each tests/ file is its own crate, so the harness shape is
 //! duplicated from tests/integration.rs / proxy_anthropic_characterization.rs.
 
+#[path = "support/isolated_install_identity.rs"]
+mod isolated_install_identity;
+
+use isolated_install_identity::create_app_with_state;
+
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -49,7 +54,6 @@ use throttle::credential::Credential;
 use throttle::oauth::OAuthCredential;
 use throttle::pricing::{strict_api_cost_usd, TokenSpend};
 use throttle::provider::Provider;
-use throttle::proxy::create_app_with_state;
 use throttle::state::StateStore;
 
 // ---------------------------------------------------------------------------
@@ -224,6 +228,67 @@ fn cfg(accounts: Vec<AccountConfig>, server_upstream: String) -> Config {
         context: Default::default(),
         tier_targets: Default::default(),
     }
+}
+
+/// Every app in this file uses the scratch identity fixture. The guard runs
+/// the entire file under a held ambient identity lock with redirected paths.
+/// The production constructor proves that an unisolated app is still refused.
+#[cfg(target_os = "linux")]
+#[test]
+fn wire_dispatch_tests_never_touch_the_production_install_identity_path() {
+    isolated_install_identity::detect_concurrent_app_starts("wire_dispatch_identity_detector_child");
+}
+
+/// Runs only when the guard starts this test binary with redirected paths.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wire_dispatch_identity_detector_child() {
+    let suite = std::sync::OnceLock::new();
+    let config = || {
+        let upstream = "http://127.0.0.1:9";
+        cfg(
+            vec![account(
+                "wire-identity-detector",
+                Provider::Anthropic,
+                upstream,
+                None,
+                None,
+            )],
+            upstream.into(),
+        )
+    };
+    isolated_install_identity::detector_child(
+        isolated_install_identity::DETECTOR_APPS,
+        || {
+            create_app_with_state(config(), StateStore::new_empty(), None)?;
+            // The detector invokes this closure only after it verifies the
+            // redirected paths. Descendants inherit those paths and meet the
+            // same held lock. Skip both guard entries to prevent recursion.
+            let output = suite.get_or_init(|| {
+                throttle_base::ordinary_child_command(std::env::current_exe().unwrap())
+                    .args([
+                        "--skip",
+                        "wire_dispatch_tests_never_touch_the_production_install_identity_path",
+                        "--skip",
+                        "wire_dispatch_identity_detector_child",
+                        "--test-threads=16",
+                    ])
+                    .output()
+                    .expect("run every wire-dispatch test under the held ambient identity lock")
+            });
+            anyhow::ensure!(
+                output.status.success(),
+                "wire-dispatch tests touched the held ambient identity or failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Ok(())
+        },
+        || {
+            throttle::proxy::create_app_with_state(config(), StateStore::new_empty(), None)
+                .map(drop)
+        },
+    );
 }
 
 async fn post_messages(proxy: &TestServer, body: Value) -> reqwest::Response {
