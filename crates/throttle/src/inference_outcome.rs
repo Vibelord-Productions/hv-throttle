@@ -715,6 +715,12 @@ pub struct RequestLineage {
     /// other route and on predecessor rows (read as unknown).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controls: Option<hv_contracts::ports::inference::ControlsReceipt>,
+    /// The engine's operation id of a native-route call, stable across its
+    /// retries (the run-receipt join key, bwllaming/hypervibe#196): on the
+    /// row a caller's hang-up before the head leaves (team wave PR 5).
+    /// Absent on every other row and on predecessor rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
 }
 
 impl RequestLineage {
@@ -1074,6 +1080,7 @@ impl ClientHints {
             settled_cost_micros: settlement.cost_micros,
             parked: settlement.parked,
             controls: None,
+            operation_id: None,
         }
     }
 

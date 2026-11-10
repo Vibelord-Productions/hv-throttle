@@ -113,6 +113,12 @@ pub const MIGRATIONS: [Migration; 5] = [
         sqlite: include_str!("../../migrations/sqlite/0004_fact_seq.sql"),
         postgres: include_str!("../../migrations/postgres/0004_fact_seq.sql"),
     },
+    Migration {
+        version: 5,
+        slug: "remote_requests",
+        sqlite: include_str!("../../migrations/sqlite/0005_remote_requests.sql"),
+        postgres: include_str!("../../migrations/postgres/0005_remote_requests.sql"),
+    },
     // Team wave PR 6 (the team daily budget, BEY-7684): 0006, the number the
     // coordinator assigned across the team chain (PR 5 takes 0005).
     Migration {

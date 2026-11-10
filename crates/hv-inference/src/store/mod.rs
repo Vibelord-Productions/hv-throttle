@@ -28,6 +28,12 @@
 //!   inside the insert transaction (the team wave spec's R5 join; PR 6's
 //!   `team_budget_burn` and `policy_applications` follow on top of this
 //!   chain).
+//! - 0005: the remote path's request record, `hv_inference.requests`, its
+//!   introspection verdict, `hv_inference.introspection_verdicts`, and the
+//!   per-person cap's admission rows, `hv_inference.admissions` (team wave
+//!   PR 5; [`request`]): one request row per request the team server's
+//!   remote listener received, keyed by Throttle's `request_id` and joined
+//!   by the engine's `operation_id`.
 //! - 0006 (team wave PR 6, the team daily budget; the number the coordinator
 //!   assigned across the team chain, after PR 5's 0005): six nullable fact
 //!   columns, the cost `basis` (`overflow_list_price` | `subscription`), the
@@ -181,6 +187,7 @@ pub mod catalogue;
 pub mod fact;
 pub mod migrations;
 pub mod registration;
+pub mod request;
 pub mod rollup;
 pub mod vocab;
 

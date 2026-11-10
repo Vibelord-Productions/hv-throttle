@@ -10523,8 +10523,14 @@ async fn run_pipeline_charged<D: Dialect + Send>(
     }
 
     // Keep the full 122-bit UUID payload; an eight-hex display suffix has
-    // birthday collisions at ordinary daily request volumes.
-    let request_id = uuid::Uuid::new_v4().to_string();
+    // birthday collisions at ordinary daily request volumes. A native-route
+    // call the team server's remote listener already recorded keeps that
+    // record's id (a v4 uuid the listener minted; team wave PR 5), so the
+    // outcome's `request_id` joins the request record.
+    let request_id = native
+        .as_ref()
+        .and_then(|context| context.request_id())
+        .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned);
     let hints = crate::inference_outcome::ClientHints::from_ingress(
         dialect.pool() == "codex",
         &headers,
@@ -21232,6 +21238,14 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             "hv.inference/1 is served only on the native local socket",
         );
     };
+    // The call's request id, assigned before dispatch: the remote listener's
+    // when it admitted the call (team wave PR 5), else a fresh one. The serve
+    // loop takes it, and every row of this call (its attempts, a refusal, a
+    // caller's hang-up before the head) carries it, so they join by key.
+    let request_id = req
+        .extensions()
+        .get::<native::remote::RemoteRequestId>()
+        .map_or_else(|| uuid::Uuid::new_v4().to_string(), |id| id.0.clone());
     if !s.config.inference().native_route {
         return native::refusal_response(
             NativeRefusal::Disabled,
@@ -21329,7 +21343,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     let plan = match planned {
         Ok(plan) => plan,
         Err(refusal) => {
-            record_native_refusal(&s, &request, &refusal, now);
+            record_native_refusal(&s, &request, &refusal, now, &request_id);
             return native::refusal_response(
                 NativeRefusal::Inference(refusal.refusal),
                 refusal.control,
@@ -21350,11 +21364,10 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         .into_iter()
         .map(|(account, info)| (account, (info.utilization_5h, info.utilization_7d)))
         .collect();
-    let context = Arc::new(native::NativeRouteContext::new(
-        native::base_receipt(&plan),
-        before,
-        capability_epoch,
-    ));
+    let context = Arc::new(
+        native::NativeRouteContext::new(native::base_receipt(&plan), before, capability_epoch)
+            .with_request_id(Some(request_id)),
+    );
     // Team wave PR 6: a team principal's call passes its team's daily budget
     // here, before any upstream byte; a local person has no team. No gate
     // mounted for a team principal refuses, fail closed.
@@ -21494,6 +21507,7 @@ fn record_native_refusal(
     request: &hv_contracts::ports::inference::InferenceRequest,
     refusal: &crate::native_inference::Refusal,
     now: u64,
+    request_id: &str,
 ) {
     let status = crate::native_inference::NativeRefusal::Inference(refusal.refusal)
         .site()
@@ -21511,7 +21525,7 @@ fn record_native_refusal(
             .unwrap_or_default(),
         lineage: Some(crate::inference_outcome::RequestLineage {
             version: crate::inference_outcome::REQUEST_LINEAGE_VERSION,
-            request_id: uuid::Uuid::new_v4().to_string(),
+            request_id: request_id.to_owned(),
             route: crate::inference_outcome::RouteReason::Refused,
             controls: Some(crate::native_inference::refused_receipt(request, refusal)),
             ..Default::default()

@@ -83,6 +83,8 @@ impl StoreRegistration {
     /// What each step does to old readers. Every pair only adds: 0001 creates
     /// the store, 0002 adds nullable columns with no default, 0003 adds a
     /// table, 0004 adds the store-assigned `fact_seq` and its cursor table,
+    /// 0005 adds the remote path's request record, introspection verdict and
+    /// per-person admission tables (team wave PR 5).
     /// 0006 (team wave PR 6) adds nullable fact columns (the cost basis, the
     /// turn key, the commission, the settlement coverage and the R5 join
     /// keys), the policy application record and the team budget authority.
