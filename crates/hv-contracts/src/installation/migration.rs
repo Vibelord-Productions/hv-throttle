@@ -101,6 +101,28 @@ pub fn step_id(store: &Id, to_schema: u64) -> Result<Id, BoundError> {
     Id::new(&format!("{}@{to_schema}", store.as_str()))
 }
 
+/// A migration file's digest, as an owner's journal records it and a release
+/// manifest names it: the SHA-256 of the file's text with every `\r\n` read
+/// as `\n`, in bare lowercase hex (64 characters, no `sha256:` prefix). A
+/// checkout that converts line endings digests the same file to the same
+/// value, so it never reads a store as drifted; a lone `\r` is text. This is
+/// hv_control's one spelling in both dialects, its SQLite
+/// `migrations.sha256` and its PostgreSQL `hv_control.schema_migrations.sha256`.
+/// A journal whose owner records the exact bytes (the donor's) does not use it.
+pub fn migration_sha256(text: impl AsRef<[u8]>) -> String {
+    let text = text.as_ref();
+    let mut hasher = Sha256::new();
+    let mut start = 0;
+    for (index, pair) in text.windows(2).enumerate() {
+        if pair == b"\r\n" {
+            hasher.update(&text[start..index]);
+            start = index + 1;
+        }
+    }
+    hasher.update(&text[start..]);
+    hex::encode(hasher.finalize())
+}
+
 fn check_schema(
     document: &'static str,
     found: &str,
