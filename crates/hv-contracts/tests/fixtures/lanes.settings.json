@@ -1837,6 +1837,46 @@
         "kind": "bool"
       },
       "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.decisions.host_unseen_after",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "Lanes measures the host's admitted-contact interval (publish and heartbeat cadence)",
+        "status": "pending"
+      },
+      "scopes": [
+        "account",
+        "workspace",
+        "device"
+      ],
+      "summary": "A host appears unreachable when its last admitted contact is older than this duration.",
+      "type": {
+        "kind": "integer",
+        "max": 0,
+        "min": 0
+      },
+      "unit": "milliseconds"
+    },
+    {
+      "default": 2592000000,
+      "key": "lanes.host.operation_journal.retention",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "How long a final operation receipt retains its detail after the operation id was issued.",
+      "type": {
+        "kind": "integer",
+        "max": 2592000000,
+        "min": 2592000000
+      },
+      "unit": "milliseconds"
     }
   ]
 }
