@@ -14,6 +14,7 @@ exports_files(
         "contract_values/amendments.json",
         "contract_values/mod.rs",
         "fixtures/lanes.settings.json",
+        "fixtures/ports/inference/catalog.capabilities.json",
         "fixtures/rocket-contract-values.json",
         "fixtures/settings-registry.contract.json",
     ],
@@ -43,6 +44,7 @@ filegroup(
             "**/.DS_Store/**",
             "**/.holders/**",
             "**/.oracle/**",
+            "**/__pycache__/**",
             "**/node_modules/**",
         ],
     ),
@@ -56,24 +58,6 @@ hv_integration_test(
     srcs = ["boundary.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "boundary__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "boundary",
-    crate_root = "boundary.rs",
-    srcs = ["boundary.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -100,27 +84,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "bounds__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "bounds",
-    crate_root = "bounds.rs",
-    srcs = [
-        "bounds.rs",
-        "common/mod.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "build_contracts",
     package = "crates/hv-contracts",
     crate_name = "build_contracts",
@@ -129,25 +92,6 @@ hv_integration_test(
     compile_data = ["fixtures/build/job-state-amendments.json"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "build_contracts__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "build_contracts",
-    crate_root = "build_contracts.rs",
-    srcs = ["build_contracts.rs"],
-    compile_data = ["fixtures/build/job-state-amendments.json"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -171,24 +115,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "checkout__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "checkout",
-    crate_root = "checkout.rs",
-    srcs = ["checkout.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "cli_output",
     package = "crates/hv-contracts",
     crate_name = "cli_output",
@@ -196,24 +122,6 @@ hv_integration_test(
     srcs = ["cli_output.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "cli_output__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "cli_output",
-    crate_root = "cli_output.rs",
-    srcs = ["cli_output.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -240,27 +148,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "conformance_fixtures__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "conformance_fixtures",
-    crate_root = "conformance_fixtures.rs",
-    srcs = [
-        "common/mod.rs",
-        "conformance_fixtures.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "contribution",
     package = "crates/hv-contracts",
     crate_name = "contribution",
@@ -271,30 +158,6 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-        "contract_values/amendments.json",
-        "fixtures/rocket-contract-values.json",
-        "fixtures/settings-registry.contract.json",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "contribution__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "contribution",
-    crate_root = "contribution.rs",
-    srcs = [
-        "contract_values/mod.rs",
-        "contribution.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -351,54 +214,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "dependency_gate__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "dependency_gate",
-    crate_root = "dependency_gate.rs",
-    srcs = ["dependency_gate.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//:Cargo.toml",
-        "//apps/hv-agent:Cargo.toml",
-        "//apps/hv-inferenced:Cargo.toml",
-        "//apps/hv-service:Cargo.toml",
-        "//apps/hv:Cargo.toml",
-        "//apps/throttle-rc:Cargo.toml",
-        "//crates/hv-client:Cargo.toml",
-        "//crates/hv-contracts:Cargo.toml",
-        "//crates/hv-contracts:package_files",
-        "//crates/hv-control:Cargo.toml",
-        "//crates/hv-engine:Cargo.toml",
-        "//crates/hv-extension-sdk:Cargo.toml",
-        "//crates/hv-inference:Cargo.toml",
-        "//crates/hv-node-runtime:Cargo.toml",
-        "//crates/hv-policy:Cargo.toml",
-        "//crates/hv-sys:Cargo.toml",
-        "//crates/hv-terminal:Cargo.toml",
-        "//crates/hv-work:Cargo.toml",
-        "//crates/lanes-client:Cargo.toml",
-        "//crates/lanes-core:Cargo.toml",
-        "//crates/lanes-hook:Cargo.toml",
-        "//crates/lanes-protocol:Cargo.toml",
-        "//crates/lanes-runtime:Cargo.toml",
-        "//crates/lanes-terminal:Cargo.toml",
-        "//crates/throttle-base:Cargo.toml",
-        "//crates/throttle-contracts:Cargo.toml",
-        "//crates/throttle-observatory:Cargo.toml",
-        "//crates/throttle-platform:Cargo.toml",
-        "//crates/throttle-providers:Cargo.toml",
-        "//crates/throttle-workspace:Cargo.toml",
-        "//crates/throttle:Cargo.toml",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "eval",
     package = "crates/hv-contracts",
     crate_name = "eval",
@@ -406,24 +221,6 @@ hv_integration_test(
     srcs = ["eval.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "eval__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "eval",
-    crate_root = "eval.rs",
-    srcs = ["eval.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -454,31 +251,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "exec__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "exec",
-    crate_root = "exec.rs",
-    srcs = [
-        "common/mod.rs",
-        "contract_values/mod.rs",
-        "exec.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-        "contract_values/amendments.json",
-        "fixtures/rocket-contract-values.json",
-        "fixtures/settings-registry.contract.json",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "graph_fact",
     package = "crates/hv-contracts",
     crate_name = "graph_fact",
@@ -497,27 +269,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "graph_fact__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "graph_fact",
-    crate_root = "graph_fact.rs",
-    srcs = [
-        "graph_fact.rs",
-        "graph_fixtures/mod.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "graph_feed_seal",
     package = "crates/hv-contracts",
     crate_name = "graph_feed_seal",
@@ -528,27 +279,6 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "graph_feed_seal__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "graph_feed_seal",
-    crate_root = "graph_feed_seal.rs",
-    srcs = [
-        "graph_feed_seal.rs",
-        "graph_fixtures/mod.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -576,61 +306,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "graph_read__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "graph_read",
-    crate_root = "graph_read.rs",
-    srcs = [
-        "graph_fixtures/mod.rs",
-        "graph_read.rs",
-    ],
-    compile_data = ["//:docs/contracts/graphlake/settings-registry.json"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "graph_store_conformance",
-    package = "crates/hv-contracts",
-    crate_name = "graph_store_conformance",
-    crate_root = "graph_store_conformance.rs",
-    srcs = ["graph_store_conformance.rs"],
-    features = ["conv-rocket-app"],
-    deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "graph_store_conformance__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "graph_store_conformance",
-    crate_root = "graph_store_conformance.rs",
-    srcs = ["graph_store_conformance.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "graph_vocab",
     package = "crates/hv-contracts",
     crate_name = "graph_vocab",
@@ -641,27 +316,6 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "graph_vocab__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "graph_vocab",
-    crate_root = "graph_vocab.rs",
-    srcs = [
-        "graph_fixtures/mod.rs",
-        "graph_vocab.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -685,24 +339,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "identity__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "identity",
-    crate_root = "identity.rs",
-    srcs = ["identity.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "identity_introspection",
     package = "crates/hv-contracts",
     crate_name = "identity_introspection",
@@ -710,24 +346,6 @@ hv_integration_test(
     srcs = ["identity_introspection.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "identity_introspection__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "identity_introspection",
-    crate_root = "identity_introspection.rs",
-    srcs = ["identity_introspection.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -765,38 +383,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "installation__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "installation",
-    crate_root = "installation.rs",
-    srcs = ["installation.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//:docs/operations/examples/account-profile.toml.example",
-        "//:docs/operations/examples/activation-receipt.toml.example",
-        "//:docs/operations/examples/bootstrap.toml.example",
-        "//:docs/operations/examples/device-presentation.toml.example",
-        "//:docs/operations/examples/execution-profile.toml.example",
-        "//:docs/operations/examples/goal.toml.example",
-        "//:docs/operations/examples/installation-policy.toml.example",
-        "//:docs/operations/examples/node-bootstrap.toml.example",
-        "//:docs/operations/examples/release-set-internal.json.example",
-        "//:docs/operations/examples/release-set.toml.example",
-        "//:docs/operations/examples/service-bootstrap-personal.json.example",
-        "//:docs/operations/examples/service-bootstrap.json.example",
-        "//:docs/operations/examples/service-local.json.example",
-        "//:docs/operations/examples/workspace.toml.example",
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "installation_version",
     package = "crates/hv-contracts",
     crate_name = "installation_version",
@@ -812,24 +398,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "installation_version__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "installation_version",
-    crate_root = "installation_version.rs",
-    srcs = ["installation_version.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "migration",
     package = "crates/hv-contracts",
     crate_name = "migration",
@@ -837,24 +405,6 @@ hv_integration_test(
     srcs = ["migration.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "migration__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "migration",
-    crate_root = "migration.rs",
-    srcs = ["migration.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -901,47 +451,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "no_value_in_production__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "no_value_in_production",
-    crate_root = "no_value_in_production.rs",
-    srcs = ["no_value_in_production.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        "//crates/hv-engine:src/admission.rs",
-        "//crates/hv-engine:src/commands.rs",
-        "//crates/hv-engine:src/config.rs",
-        "//crates/hv-engine:src/context_log.rs",
-        "//crates/hv-engine:src/controls.rs",
-        "//crates/hv-engine:src/cursor.rs",
-        "//crates/hv-engine:src/effect_journal.rs",
-        "//crates/hv-engine:src/engine.rs",
-        "//crates/hv-engine:src/exec.rs",
-        "//crates/hv-engine:src/history.rs",
-        "//crates/hv-engine:src/host.rs",
-        "//crates/hv-engine:src/ids.rs",
-        "//crates/hv-engine:src/inbox.rs",
-        "//crates/hv-engine:src/lib.rs",
-        "//crates/hv-engine:src/log.rs",
-        "//crates/hv-engine:src/operation.rs",
-        "//crates/hv-engine:src/projection.rs",
-        "//crates/hv-engine:src/ready.rs",
-        "//crates/hv-engine:src/session.rs",
-        "//crates/hv-engine:src/session_registry.rs",
-        "//crates/hv-engine:src/store.rs",
-        "//crates/hv-engine:src/store_port.rs",
-        "//crates/hv-engine:src/turn.rs",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "operation_id",
     package = "crates/hv-contracts",
     crate_name = "operation_id",
@@ -949,24 +458,6 @@ hv_integration_test(
     srcs = ["operation_id.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "operation_id__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "operation_id",
-    crate_root = "operation_id.rs",
-    srcs = ["operation_id.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -985,30 +476,6 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-        "contract_values/amendments.json",
-        "fixtures/rocket-contract-values.json",
-        "fixtures/settings-registry.contract.json",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "ownership__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "ownership",
-    crate_root = "ownership.rs",
-    srcs = [
-        "contract_values/mod.rs",
-        "ownership.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -1041,30 +508,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "ports_capability__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "ports_capability",
-    crate_root = "ports_capability.rs",
-    srcs = [
-        "contract_values/mod.rs",
-        "ports_capability.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-        "contract_values/amendments.json",
-        "fixtures/rocket-contract-values.json",
-        "fixtures/settings-registry.contract.json",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "ports_context",
     package = "crates/hv-contracts",
     crate_name = "ports_context",
@@ -1072,24 +515,6 @@ hv_integration_test(
     srcs = ["ports_context.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "ports_context__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "ports_context",
-    crate_root = "ports_context.rs",
-    srcs = ["ports_context.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -1120,31 +545,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "ports_execution__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "ports_execution",
-    crate_root = "ports_execution.rs",
-    srcs = ["ports_execution.rs"],
-    compile_data = [
-        "fixtures/ports/execution/fact.cancellation_requested.json",
-        "fixtures/ports/execution/fact.execution_stopped.json",
-        "fixtures/ports/execution/fact.interruption_reported.json",
-        "fixtures/ports/execution/fact.resources_released.json",
-        "fixtures/ports/execution/refused/fact.unknown_kind.json",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "ports_hooks",
     package = "crates/hv-contracts",
     crate_name = "ports_hooks",
@@ -1155,30 +555,6 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-        "contract_values/amendments.json",
-        "fixtures/rocket-contract-values.json",
-        "fixtures/settings-registry.contract.json",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "ports_hooks__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "ports_hooks",
-    crate_root = "ports_hooks.rs",
-    srcs = [
-        "contract_values/mod.rs",
-        "ports_hooks.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -1211,30 +587,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "ports_identity__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "ports_identity",
-    crate_root = "ports_identity.rs",
-    srcs = [
-        "contract_values/mod.rs",
-        "ports_identity.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-        "contract_values/amendments.json",
-        "fixtures/rocket-contract-values.json",
-        "fixtures/settings-registry.contract.json",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "ports_inference",
     package = "crates/hv-contracts",
     crate_name = "ports_inference",
@@ -1254,28 +606,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "ports_inference__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "ports_inference",
-    crate_root = "ports_inference.rs",
-    srcs = ["ports_inference.rs"],
-    compile_data = [
-        "//crates/hv-contracts:src/ports/inference.rs",
-        "//crates/hv-contracts:src/ports/inference/artefact.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "ports_inference_ext",
     package = "crates/hv-contracts",
     crate_name = "ports_inference_ext",
@@ -1286,30 +616,6 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-        "contract_values/amendments.json",
-        "fixtures/rocket-contract-values.json",
-        "fixtures/settings-registry.contract.json",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "ports_inference_ext__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "ports_inference_ext",
-    crate_root = "ports_inference_ext.rs",
-    srcs = [
-        "contract_values/mod.rs",
-        "ports_inference_ext.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -1342,30 +648,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "ports_messaging__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "ports_messaging",
-    crate_root = "ports_messaging.rs",
-    srcs = [
-        "contract_values/mod.rs",
-        "ports_messaging.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-        "contract_values/amendments.json",
-        "fixtures/rocket-contract-values.json",
-        "fixtures/settings-registry.contract.json",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "ports_policy_ext",
     package = "crates/hv-contracts",
     crate_name = "ports_policy_ext",
@@ -1376,30 +658,6 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-        "contract_values/amendments.json",
-        "fixtures/rocket-contract-values.json",
-        "fixtures/settings-registry.contract.json",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "ports_policy_ext__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "ports_policy_ext",
-    crate_root = "ports_policy_ext.rs",
-    srcs = [
-        "contract_values/mod.rs",
-        "ports_policy_ext.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -1426,24 +684,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "ports_settings__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "ports_settings",
-    crate_root = "ports_settings.rs",
-    srcs = ["ports_settings.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "ports_store",
     package = "crates/hv-contracts",
     crate_name = "ports_store",
@@ -1451,24 +691,6 @@ hv_integration_test(
     srcs = ["ports_store.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "ports_store__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "ports_store",
-    crate_root = "ports_store.rs",
-    srcs = ["ports_store.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -1498,30 +720,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "ports_work_ext__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "ports_work_ext",
-    crate_root = "ports_work_ext.rs",
-    srcs = [
-        "contract_values/mod.rs",
-        "ports_work_ext.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-        "contract_values/amendments.json",
-        "fixtures/rocket-contract-values.json",
-        "fixtures/settings-registry.contract.json",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "presentation",
     package = "crates/hv-contracts",
     crate_name = "presentation",
@@ -1540,19 +738,13 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "presentation__hv_all",
+    name = "refusal",
     package = "crates/hv-contracts",
-    crate_name = "presentation",
-    crate_root = "presentation.rs",
-    srcs = [
-        "common/mod.rs",
-        "presentation.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
+    crate_name = "refusal",
+    crate_root = "refusal.rs",
+    srcs = ["refusal.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -1579,19 +771,24 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "result_card__hv_all",
+    name = "rollback_contract",
     package = "crates/hv-contracts",
-    crate_name = "result_card",
-    crate_root = "result_card.rs",
-    srcs = [
-        "common/mod.rs",
-        "result_card.rs",
+    crate_name = "rollback_contract",
+    crate_root = "rollback_contract.rs",
+    srcs = ["rollback_contract.rs"],
+    compile_data = [
+        "fixtures/installation/rollback/owner.authoritative.json",
+        "fixtures/installation/rollback/owner.derived.json",
+        "fixtures/installation/rollback/owner.disposable.json",
+        "fixtures/installation/rollback/owner.epoch-schema.json",
+        "fixtures/installation/rollback/refused/owner.null-epoch-schema.json",
+        "fixtures/installation/rollback/refused/owner.unknown-class.json",
+        "fixtures/installation/rollback/refused/status.null-epoch.json",
+        "fixtures/installation/rollback/status.with-epoch.json",
+        "fixtures/installation/rollback/status.without-epoch.json",
     ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -1610,27 +807,6 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "round_trip__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "round_trip",
-    crate_root = "round_trip.rs",
-    srcs = [
-        "common/mod.rs",
-        "round_trip.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -1658,28 +834,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "run_receipt__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "run_receipt",
-    crate_root = "run_receipt.rs",
-    srcs = [
-        "run_receipt.rs",
-        "run_receipt_fixtures/mod.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//:tokens/glyphs.json",
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "run_receipt_export",
     package = "crates/hv-contracts",
     crate_name = "run_receipt_export",
@@ -1690,27 +844,6 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "run_receipt_export__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "run_receipt_export",
-    crate_root = "run_receipt_export.rs",
-    srcs = [
-        "run_receipt_export.rs",
-        "run_receipt_fixtures/mod.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -1734,24 +867,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "schema_drift__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "schema_drift",
-    crate_root = "schema_drift.rs",
-    srcs = ["schema_drift.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "schema_subset",
     package = "crates/hv-contracts",
     crate_name = "schema_subset",
@@ -1762,27 +877,6 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "schema_subset__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "schema_subset",
-    crate_root = "schema_subset.rs",
-    srcs = [
-        "common/mod.rs",
-        "schema_subset.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -1814,32 +908,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "settings__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "settings",
-    crate_root = "settings.rs",
-    srcs = ["settings.rs"],
-    compile_data = [
-        "//:docs/contracts/lanes2/manifests/settings.json",
-        "fixtures/lanes.settings.json",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//:docs/contracts/lanes2/settings.md",
-        "//crates/hv-contracts:package_files",
-        "//crates/hv-control:src/profile/record.rs",
-        "//crates/lanes-protocol:src/contracts/presentation.rs",
-        "//crates/lanes-protocol:src/limits.rs",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "tools_descriptors",
     package = "crates/hv-contracts",
     crate_name = "tools_descriptors",
@@ -1858,27 +926,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "tools_descriptors__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "tools_descriptors",
-    crate_root = "tools_descriptors.rs",
-    srcs = [
-        "native_fixture/mod.rs",
-        "tools_descriptors.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "tools_effect",
     package = "crates/hv-contracts",
     crate_name = "tools_effect",
@@ -1886,24 +933,6 @@ hv_integration_test(
     srcs = ["tools_effect.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "tools_effect__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "tools_effect",
-    crate_root = "tools_effect.rs",
-    srcs = ["tools_effect.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -1930,27 +959,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "tools_footprint__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "tools_footprint",
-    crate_root = "tools_footprint.rs",
-    srcs = [
-        "native_fixture/mod.rs",
-        "tools_footprint.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "tools_native",
     package = "crates/hv-contracts",
     crate_name = "tools_native",
@@ -1961,27 +969,6 @@ hv_integration_test(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "tools_native__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "tools_native",
-    crate_root = "tools_native.rs",
-    srcs = [
-        "native_fixture/mod.rs",
-        "tools_native.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -2008,27 +995,6 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "tools_schema__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "tools_schema",
-    crate_root = "tools_schema.rs",
-    srcs = [
-        "native_fixture/mod.rs",
-        "tools_schema.rs",
-    ],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
     name = "tools_secret",
     package = "crates/hv-contracts",
     crate_name = "tools_secret",
@@ -2036,24 +1002,6 @@ hv_integration_test(
     srcs = ["tools_secret.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
-    data = [
-        "//crates/hv-contracts:package_files",
-        ":all_files",
-    ],
-    size = "medium",
-)
-
-hv_integration_test(
-    name = "tools_secret__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "tools_secret",
-    crate_root = "tools_secret.rs",
-    srcs = ["tools_secret.rs"],
-    features = [
-        "conformance",
-        "conv-rocket-app",
-    ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",

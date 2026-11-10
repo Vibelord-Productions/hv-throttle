@@ -1,0 +1,9 @@
+{
+  "code": "capacity_wait",
+  "retryable": true,
+  "attempt_id": "rr-attempt/a1",
+  "epoch": 7,
+  "receipt_id": null,
+  "retry_after": null,
+  "detail": "durable requeue"
+}

@@ -41,6 +41,59 @@ a read-protected floor entry refuses reads as well as writes, and a
 `human_only_requires_person` otherwise (`PolicyRefusal`, the policy's
 typed refusal words).
 
+The Work port also reads and decides commissions (E1b). `WorkPort::verdict`
+answers a commission's current candidate, the latest proposed, as a
+`CandidateVerdict`: the candidate's digest, an optional `eval::Verdict`
+(absent reads "not run", never a word), an unverified reason only beside no
+verdict or an inconclusive one, the `eval::Disposition` that stands and the
+commission it revises. Its `decision_deadline_unix_ms` derives from the
+recorded proposal time plus the acceptance timeout sealed at admission.
+It is `None` when the sealed contract has no decision timeout. Work stores
+no second expiry, and the engine uses this value for its decision request.
+`WorkPort::record_disposition` records the receiver's
+`eval::Disposition` or refuses it with `WorkError::Disposition` and one of
+five words (`DispositionRefusal`): `not_receiver`, `candidate_mismatch`,
+`decision_expired`, `already_decided` and `not_passed` (an acceptance without
+a `pass` on that candidate, a `pass` bound to another candidate included; a rejection is
+allowed whatever the verdict). An identical repeat answers the
+original record, a decision timeout leaves the disposition `None` and the
+verdict unchanged, another scope's commission is `NotFound` from both
+methods, and a rework is a new `CommissionId`.
+`admit_disposition` takes the owner's observation that the decision request
+expired and holds the rules in their order, so a Work owner cannot drift
+from them. Work answers operation replay first, without reading a clock.
+For a live operation, Work reads its own clock once and records the
+observation with the operation. It never trusts a caller's time, and
+recovery never evaluates a disposition (L24 rule 3).
+A new answer after expiry is `decision_expired`, after the scope
+and candidate checks and before `already_decided` and `not_passed` (RKT-LN-12). A decision
+timeout never records an inconclusive verdict (RCT-FR-68).
+`tests/ports_work_ext.rs` proves each refusal and the repeat on a reference
+ledger and shows each probe going red on a ledger that drops its rule.
+
+An elicitation form with a `secret` field
+(`McpElicitationRequest::asks_for_secret`) is never shown: the engine
+answers it with `ElicitationAnswer::Cancel` and then stops the call, since
+an answer lets the executor continue the same call.
+
+Work also holds each commission's run attempts, numbered tries of its run
+whose number is Work's and crosses no port (the E1b follow-up).
+`WorkPort::record_inference` lists a model call's operation id on the
+current run attempt before the engine sends the call, and
+`WorkPort::begin_run_attempt` starts the next run attempt when the engine
+recovers under the commission, before any new model call. Both carry ids
+only and are idempotent by operation id: an identical repeat answers `Ok`
+and records nothing. Each operation id is listed in exactly one run attempt,
+so the same id under another commission, or one that names another Work
+operation, is `WorkError::Conflicting`, and re-recording a tool attempt's own
+id is a no-op. An unknown or foreign commission, and an operation id another
+scope holds, are `NotFound`. A commission that is not admitted, or is
+finished, is `WorkError::Commission` with `commission_not_admitted` or
+`commission_closed` (`CommissionRefusal`). Both FAIL CLOSED: the engine never
+sends a model call whose record failed. `tests/ports_work_ext.rs` proves each
+rule on the reference ledger and shows each probe going red on a ledger that
+drops it.
+
 The inference port's documents are the ones the Throttle adapter and the
 engine exchange. A message of one text part is spelled `{role, text,
 provenance}` and only that way, so every message has one encoding, and a
