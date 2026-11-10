@@ -1470,9 +1470,14 @@ mod tests {
         ),
         (415, "native_media_type_required", "src/native_inference.rs"),
         (400, "native_request_invalid", "src/native_inference.rs"),
+        (400, "request_invalid", "src/native_inference.rs"),
         (413, "native_request_too_large", "src/native_inference.rs"),
         (503, "native_route_disabled", "src/native_inference.rs"),
         (503, "native_catalog_unavailable", "src/native_inference.rs"),
+        // L24 A02: one dispatch per operation; the dedupe word of the #320
+        // ruling (item 5) and the in-custody refusal of a repeat.
+        (409, "operation_conflict", "src/native_inference.rs"),
+        (409, "operation_in_custody", "src/native_inference.rs"),
     ];
 
     fn native_registry_diff(
@@ -1535,6 +1540,58 @@ mod tests {
                 "{refusal}"
             );
         }
+    }
+
+    // ------------------------------------------------------------------
+    // The native route's remote listener (team wave PR 5): the remote
+    // admission's refusals, each `(status, code, file)`, one status per
+    // code. A `401` is `InferenceError::NotAdmitted` (not retried), a `503`
+    // is `Unreachable` or `Capacity`; never a `429`, and an authentication
+    // fault is never `Capacity`. The listener's transport refusals (unknown
+    // path, media type, too large, forwarder not admitted) are the native
+    // route's own rows above.
+    // ------------------------------------------------------------------
+
+    /// Every remote-admission refusal `(status, code, file)`, exactly once.
+    const REGISTERED_NATIVE_INFERENCE_REMOTE_REFUSALS: &[(u16, &str, &str)] = &[
+        (
+            401,
+            "malformed_credential",
+            "src/native_inference/remote.rs",
+        ),
+        (401, "proof_stale", "src/native_inference/remote.rs"),
+        (401, "proof_invalid", "src/native_inference/remote.rs"),
+        (401, "not_live", "src/native_inference/remote.rs"),
+        (401, "scoped_session", "src/native_inference/remote.rs"),
+        (401, "authority_forbidden", "src/native_inference/remote.rs"),
+        (503, "unreachable", "src/native_inference/remote.rs"),
+        (503, "concurrency", "src/native_inference/remote.rs"),
+        (
+            503,
+            "settings_revision_missing",
+            "src/native_inference/remote.rs",
+        ),
+    ];
+
+    #[test]
+    fn native_inference_remote_refusals_are_registered_in_the_root_registry_and_never_429() {
+        let problems = native_registry_diff(
+            crate::native_inference::remote::REMOTE_REFUSALS,
+            REGISTERED_NATIVE_INFERENCE_REMOTE_REFUSALS,
+        );
+        assert!(problems.is_empty(), "{problems:#?}");
+        // Sabotage: an unregistered remote row goes red.
+        let mut planted = crate::native_inference::remote::REMOTE_REFUSALS.to_vec();
+        planted.push(crate::native_inference::NativeRefusalRow {
+            status: 403,
+            code: "remote_planted",
+            file: "src/native_inference/remote.rs",
+        });
+        let findings = native_registry_diff(&planted, REGISTERED_NATIVE_INFERENCE_REMOTE_REFUSALS);
+        assert!(
+            findings.iter().any(|f| f.contains("remote_planted")),
+            "{findings:?}"
+        );
     }
 
     /// Prove the detector: an unregistered row, a 429, a changed status, a

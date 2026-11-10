@@ -4092,10 +4092,10 @@ pub static COMMANDS: &[CommandDescriptor] = &[
     CommandDescriptor {
         id: "action.uninstall",
         path: &["uninstall"],
-        args: &[Arg::flag("purge", false)],
-        cli: "hyper uninstall [--purge]",
+        args: &[Arg::flag("purge", false), Arg::flag("json", false)],
+        cli: "hyper uninstall [--purge] [--json]",
         label: "Uninstall Hypervibe",
-        summary: "Remove Hypervibe's programs and references and keep its data. --purge removes data as a separate step with its own review.",
+        summary: "Remove Hypervibe's programs and references and keep its data. --purge removes data as a separate step with its own review. --json prints the removal receipt as JSON.",
         family: "uninstall",
         effect: "Install",
         owner: "hv-node-runtime.activation",

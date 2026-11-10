@@ -131,14 +131,17 @@ hand-written, and the documents a decoder must refuse are in `refused/`.
 ## Build contracts
 
 `build` holds BuildCTL's job values as the owner writes them at bw-tools
-`e39a0c18` (HV-REACTOR-03, BEY-7489): validated ids, the full 17-state job
+`e39a0c18` (HV-REACTOR-03, BEY-7489): validated ids, the shared 19-state job
 union, the custody identity, the store/epoch/sequence cursor with the
 `buildctl.events/1` page and the subscribe-time observation, the cancel and
 priority receipts, and the worker's admission refusal with its saved fence.
 No state collapses into a generic finished flag; a derived `terminal` flag
 that disagrees with its state is refused. Every wire struct refuses unknown
 fields except the worker receipt, which keeps additive keys in `extra`. The
-pure rules over these values are in `hv-work::build`.
+pure rules over these values are in `hv-work::build`. `run_receipt` re-exports
+this one `JobState` definition. The pinned corpus stays verbatim; the explicit
+`job-state-amendments.json` rows add `pending` and `reconciling` under AR-3.
+Each state has an independent JSON golden in `tests/fixtures/build/job-state/`.
 
 `tests/build_contracts.rs` round-trips `tests/fixtures/build/corpus.jsonl`,
 which `tests/oracle/build_corpus.py` records from the oracle: a real
