@@ -29,11 +29,12 @@
 
 #[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use axum::Router;
 use throttle::config::Config;
 use throttle::proxy::LiveCredentials;
+use throttle::reserved_capacity::ReservedCapacityService;
 use throttle::state::StateStore;
 use throttle::telemetry::TelemetryClient;
 use throttle_base::product::{RuntimePaths, PRODUCTION_IDENTITY};
@@ -71,6 +72,25 @@ pub fn create_app_with_state(
     throttle::proxy::create_app_with_state_and_tokens(config, state, anthropic_base_url, tokens())
 }
 
+/// `throttle::proxy::create_app_with_state_and_reserved_capacity` over this
+/// process's isolated identity (BEY-7913): the same constructor minus its
+/// ambient identity read.
+#[allow(dead_code)]
+pub fn create_app_with_state_and_reserved_capacity(
+    config: Config,
+    state: StateStore,
+    anthropic_base_url: Option<String>,
+    reserved_capacity: Option<Arc<ReservedCapacityService>>,
+) -> anyhow::Result<(Router, LiveCredentials, Option<TelemetryClient>)> {
+    throttle::proxy::create_app_with_state_tokens_and_reserved_capacity(
+        config,
+        state,
+        anthropic_base_url,
+        tokens(),
+        reserved_capacity,
+    )
+}
+
 /// Names the detector child's scratch root; unset, the child entry is a no-op.
 #[cfg(target_os = "linux")]
 const DETECTOR_ROOT: &str = "THROTTLE_TEST_CHARACTERIZATION_IDENTITY_ROOT";
@@ -82,6 +102,7 @@ const DETECTOR_MARKER: &str = "ISOLATED-IDENTITY-DETECTOR";
 
 /// Apps the detector starts at once.
 #[cfg(target_os = "linux")]
+#[allow(dead_code)] // includers that only need the constructor (BEY-7913)
 pub const DETECTOR_APPS: usize = 8;
 
 /// The ambient install identity a process resolves when its data root is
@@ -99,6 +120,7 @@ fn ambient_install_id(root: &Path) -> PathBuf {
 /// Linux only: elsewhere `dirs` ignores `XDG_*`, so the child's ambient root
 /// would be the operator's real one.
 #[cfg(target_os = "linux")]
+#[allow(dead_code)] // includers that only need the constructor (BEY-7913)
 pub fn detect_concurrent_app_starts(entry: &str) {
     use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -189,6 +211,7 @@ pub fn detect_concurrent_app_starts(entry: &str) {
 /// constructor) to be refused with the production "install-identity lock
 /// busy" refusal after its bounded wait. Call it inside a Tokio runtime.
 #[cfg(target_os = "linux")]
+#[allow(dead_code)] // includers that only need the constructor (BEY-7913)
 pub fn detector_child(
     apps: usize,
     build: impl Fn() -> anyhow::Result<()> + Sync,
