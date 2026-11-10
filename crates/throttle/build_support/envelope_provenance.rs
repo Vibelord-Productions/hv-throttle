@@ -1,12 +1,13 @@
 //! Content-addressed provenance shared by `build.rs` and the D3 envelope gate.
 //!
-//! This module is deliberately standard-library-only: the build script and the
+//! This module uses the standard library and hv-sys's child constructor. The build script and the
 //! integration test include the same source so their path selection and hash
 //! grammar cannot drift into mutually green implementations.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+use hv_sys::command::child_command;
 
 pub const SUBJECT_PATHS_REL: &str = "tests/support/envelope-subject-paths.txt";
 pub const BUILD_CONTEXT_ENV: &str = "THROTTLE_ENVELOPE_BUILD_CONTEXT";
@@ -63,7 +64,7 @@ fn is_hex40(value: &str) -> bool {
 }
 
 fn git_hash_stdin(repo_root: &Path, bytes: &[u8]) -> Option<String> {
-    let mut child = Command::new("git")
+    let mut child = child_command("git")
         .current_dir(repo_root)
         .args(["hash-object", "--stdin"])
         .stdin(Stdio::piped())
@@ -106,7 +107,7 @@ fn file_blob_hash(repo_root: &Path, relative: &str) -> Option<String> {
     if !metadata.is_file() {
         return None;
     }
-    let output = Command::new("git")
+    let output = child_command("git")
         .current_dir(repo_root)
         .args(["hash-object", "--no-filters", relative])
         .output()
@@ -445,7 +446,7 @@ pub fn envelope_build_profile_key(repo_root: &Path, features: &[String]) -> Opti
     }
     entries.push(("CARGO_FEATURES".to_owned(), features.join(",")));
     let rustc = std::env::var("RUSTC").ok()?;
-    let output = Command::new(rustc).arg("-vV").output().ok()?;
+    let output = child_command(rustc).arg("-vV").output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -454,7 +455,7 @@ pub fn envelope_build_profile_key(repo_root: &Path, features: &[String]) -> Opti
         String::from_utf8(output.stdout).ok()?,
     ));
     let cargo = std::env::var("CARGO").ok()?;
-    let output = Command::new(cargo).arg("-vV").output().ok()?;
+    let output = child_command(cargo).arg("-vV").output().ok()?;
     if !output.status.success() {
         return None;
     }

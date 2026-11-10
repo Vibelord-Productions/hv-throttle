@@ -30,7 +30,7 @@ pub fn resolve_build_commit(
 /// later commit creating that loose ref still invalidates the embedded ID.
 pub fn git_watch_paths(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let git = |args: &[&str]| {
-        std::process::Command::new("git")
+        hv_sys::command::child_command("git")
             .current_dir(root)
             .args(args)
             .output()
@@ -195,7 +195,10 @@ mod tests {
         assert!(!super::git_watch_paths(&root).is_empty());
         fs::write(
             root.join("Cargo.toml"),
-            "[package]\nname='git-identity-probe'\nversion='0.0.0'\nedition='2021'\n[workspace]\n",
+            format!(
+                "[package]\nname='git-identity-probe'\nversion='0.0.0'\nedition='2021'\n[workspace]\n[build-dependencies]\nhv-sys={{path={:?}}}\n",
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../hv-sys")
+            ),
         )
         .unwrap();
         fs::write(root.join(".gitignore"), ".build-runs\nCargo.lock\n").unwrap();

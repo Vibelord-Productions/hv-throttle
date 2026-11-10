@@ -154,7 +154,12 @@ hv-contracts = { path = "../hv-contracts" }
 hv-inference = { path = "../hv-inference" }
 throttle-providers = { path = "../throttle-providers" }
 
+[build-dependencies]
+# A25: build-time probes use the same scrubbed constructor as runtime children.
+hv-sys = { path = "../hv-sys" }
+
 [dev-dependencies]
+hv-sys = { path = "../hv-sys" }
 tempfile = "3"
 tokio = { version = "1", features = ["full", "test-util"] }
 reqwest = { version = "0.12", features = ["stream", "json", "rustls-tls"], default-features = false }
