@@ -77,7 +77,10 @@
 //!   vocabulary and its kind table, the `GraphFact` envelope every owner
 //!   outbox carries, the `FactFeed` port, the `ProjectionSeal`, and the
 //!   derived-read envelope with the v1 products `graph.explain_work`,
-//!   `graph.explain_cost` and `graph.context_refs`;
+//!   `graph.explain_cost` and `graph.context_refs`, and the observatory's
+//!   backend-neutral `GraphStore` protocol in [`graph::store`] (C2,
+//!   BEY-7715), whose 15-case conformance suite the cargo feature
+//!   `conformance` compiles;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
