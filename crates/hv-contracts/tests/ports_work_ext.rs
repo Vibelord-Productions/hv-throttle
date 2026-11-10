@@ -665,7 +665,7 @@ fn an_elicitation_answer_is_a_control_and_never_shows_its_values() {
 /// on an owner that drops its rule.
 #[derive(Default)]
 struct Ledger {
-    commissions: BTreeMap<(WorkScope, CommissionId), CommissionView>,
+    views: BTreeMap<(WorkScope, CommissionId), CommissionView>,
     operations: BTreeMap<(WorkScope, OperationId), (AttemptReceipt, AttemptId)>,
     ran: Vec<AttemptSpec>,
     commissions: BTreeMap<CommissionId, Held>,
@@ -1057,7 +1057,7 @@ impl WorkPort for Ledger {
         scope: &WorkScope,
         commission: &CommissionId,
     ) -> Result<CommissionView, WorkError> {
-        self.commissions
+        self.views
             .get(&(scope.clone(), commission.clone()))
             .cloned()
             .ok_or(WorkError::NotFound)
@@ -2796,9 +2796,8 @@ fn commission_view_preserves_sealed_values_and_refuses_unknown_wire_members() {
     let scope = fixture_spec("write").scope;
     let id = CommissionId::new("commission-fixture").unwrap();
     let mut work = Ledger::default();
-    work.commissions
-        .insert((scope.clone(), id.clone()), view.clone());
-    let before = work.commissions.clone();
+    work.views.insert((scope.clone(), id.clone()), view.clone());
+    let before = work.views.clone();
     for _ in 0..2 {
         assert_eq!(work.commission(&scope, &id), Ok(view.clone()));
     }
@@ -2818,7 +2817,7 @@ fn commission_view_preserves_sealed_values_and_refuses_unknown_wire_members() {
     ] {
         assert_eq!(work.commission(&foreign, &id), Err(WorkError::NotFound));
     }
-    assert_eq!(work.commissions, before);
+    assert_eq!(work.views, before);
     assert!(work.operations.is_empty());
     assert!(work.ran.is_empty());
 }
