@@ -41,6 +41,18 @@
 //! (E1b, agreed with hypervibe-service). The disposition is
 //! [`crate::eval::Disposition`], the one definition; Work defines no kind
 //! list of its own.
+//!
+//! Work holds a commission's run as numbered run attempts: admission starts
+//! the first, and each engine recovery under the commission starts the next
+//! ([`WorkPort::begin_run_attempt`]). A run attempt lists the operation ids
+//! of its model calls ([`WorkPort::record_inference`]) and of the tool
+//! attempts Work linked to the commission while it was current, so the run
+//! receipt joins inference facts to run attempts on operation ids (R5).
+//! Both calls carry ids only, and each operation id is listed in exactly
+//! one run attempt. They FAIL CLOSED: the engine never sends a model call
+//! whose record failed. A commission Work holds but has not admitted, and
+//! one that is finished, are refused with a typed [`CommissionRefusal`]
+//! (the E1b follow-up the coordinator ruled).
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -770,6 +782,11 @@ pub enum WorkError {
     /// ([`WorkPort::record_disposition`]). Nothing was recorded.
     #[error("disposition refused: {0}")]
     Disposition(DispositionRefusal),
+    /// Work refused a run attempt's record for the commission's state, for
+    /// the typed reason ([`WorkPort::record_inference`],
+    /// [`WorkPort::begin_run_attempt`]). Nothing was recorded.
+    #[error("commission refused: {0}")]
+    Commission(CommissionRefusal),
 }
 
 /// A commission, as Work names it: one task with a named receiver, held in
@@ -1025,6 +1042,24 @@ wire_enum! {
     }
 }
 
+wire_enum! {
+    /// Why Work refuses a run attempt's record for a commission it holds in
+    /// the caller's scope ([`WorkPort::record_inference`] and
+    /// [`WorkPort::begin_run_attempt`]; the E1b follow-up the coordinator
+    /// ruled). It travels as [`WorkError::Commission`]. Nothing is recorded
+    /// on a refusal, and the engine sends no model call.
+    pub enum CommissionRefusal {
+        /// Work holds the commission but has not admitted it: its admission
+        /// is pending or was refused, so it has no run attempt.
+        NotAdmitted = "commission_not_admitted",
+        /// The commission is finished: a disposition stands on its current
+        /// candidate. A disposition settles a commission
+        /// ([`CandidateVerdict`]), and a rework runs under a new
+        /// [`CommissionId`].
+        Closed = "commission_closed",
+    }
+}
+
 /// The Work port (decision A21). Every call is synchronous and returns at
 /// once; the engine polls [`WorkPort::status`] instead of waiting.
 pub trait WorkPort {
@@ -1113,4 +1148,91 @@ pub trait WorkPort {
         commission: &CommissionId,
         disposition: Disposition,
     ) -> Result<Disposition, WorkError>;
+
+    /// List `operation`, the operation id of one model call the engine
+    /// minted under `commission`, on the commission's current run attempt,
+    /// before the engine sends the call. The call carries ids only: no
+    /// prompt, no model, no content and no number. The run receipt joins
+    /// inference facts to run attempts on this operation id (R5).
+    ///
+    /// A run attempt is one numbered try of a commission's run. Admission
+    /// starts the first and [`WorkPort::begin_run_attempt`] each next one;
+    /// the number is Work's and crosses no port. A run attempt lists the
+    /// operation ids of its model calls and of the tool attempts Work
+    /// linked to the commission while it was current (a Work owner links a
+    /// submission to the commission it runs under; [`AttemptSpec`] names
+    /// none). The rules, in their order:
+    ///
+    /// * An unknown commission, and one another scope holds, are
+    ///   [`WorkError::NotFound`], before any other rule.
+    /// * Idempotent by operation id: an identical repeat (the same scope,
+    ///   commission and operation id) answers `Ok` and records nothing. The
+    ///   id stays on the run attempt that first listed it, after a later
+    ///   run attempt began too, and whatever the commission's state now.
+    /// * Each operation id is listed in exactly one run attempt:
+    ///   - re-recording a tool attempt's own operation id, a tool attempt
+    ///     Work linked to this commission, is a no-op `Ok`: it is listed
+    ///     already, and it is not listed again as a model call;
+    ///   - the same id under another commission is
+    ///     [`WorkError::Conflicting`], and so is an id that names another
+    ///     Work operation: a tool attempt linked to another commission or
+    ///     to none, or the start of a run attempt. An operation id names
+    ///     one Work operation in its scope, so [`WorkPort::submit`] under a
+    ///     model call's id or a start's id is `Conflicting` too;
+    ///   - an operation id another scope holds is [`WorkError::NotFound`],
+    ///     so nothing of the other record shows (the rule of
+    ///     [`WorkPort::submit`]).
+    /// * [`WorkError::Commission`] with [`CommissionRefusal::NotAdmitted`]
+    ///   for a commission Work holds but has not admitted, and with
+    ///   [`CommissionRefusal::Closed`] for a finished one.
+    ///
+    /// Every refusal records nothing.
+    ///
+    /// FAIL CLOSED. The engine calls this when it mints a model call under
+    /// a commission, after journaling the call's operation intent and
+    /// before sending it, and never for a call outside a commission. It
+    /// sends the call only on `Ok`. On any error,
+    /// [`WorkError::Unavailable`] included, the call is NOT sent and the
+    /// turn surfaces a typed error; the engine never waits for Work and
+    /// never sends a model call whose record failed. Because the record
+    /// comes before the send, a crash between the two still lists the call;
+    /// with no usage fact, its cost reads unknown, never zero.
+    fn record_inference(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+        operation: &OperationId,
+    ) -> Result<(), WorkError>;
+
+    /// Start the next run attempt of `commission`: the current one ends and
+    /// keeps every record, and the model calls recorded and the tool
+    /// attempts linked afterwards are listed on the new one. It returns no
+    /// number: the run attempt's number is Work's.
+    ///
+    /// The engine calls it on recovery under a commission, before any new
+    /// model call, with an operation id minted for that recovery (S5) and
+    /// journaled before the call, so a crash before the answer sends the
+    /// same id again. The rules, in their order:
+    ///
+    /// * An unknown commission, and one another scope holds, are
+    ///   [`WorkError::NotFound`], before any other rule.
+    /// * Idempotent by operation id: an identical repeat (the same scope,
+    ///   commission and operation id) answers `Ok` and starts none, after a
+    ///   later run attempt began too.
+    /// * The operation id names this start only: an id that names another
+    ///   Work operation (a model call's record, a tool attempt or another
+    ///   commission's start) is [`WorkError::Conflicting`], and one another
+    ///   scope holds is [`WorkError::NotFound`].
+    /// * [`WorkError::Commission`] with [`CommissionRefusal::NotAdmitted`]
+    ///   or [`CommissionRefusal::Closed`], as for
+    ///   [`WorkPort::record_inference`].
+    ///
+    /// Every refusal starts nothing. FAIL CLOSED: on any error, the engine
+    /// sends no model call under the commission and surfaces a typed error.
+    fn begin_run_attempt(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+        operation: &OperationId,
+    ) -> Result<(), WorkError>;
 }

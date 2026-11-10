@@ -22,6 +22,18 @@
 //! rule. Each contract probe runs twice: against the reference ledger,
 //! where it holds, and against a
 //! ledger that drops the rule it names, where it must go red.
+//!
+//! The ledger also holds each commission's run attempts (the E1b follow-up
+//! the coordinator ruled): `record_inference` and `begin_run_attempt`, one
+//! probe per rule, each shown red on a ledger that drops it. An identical
+//! repeat of either answers `Ok` and records nothing; each operation id is
+//! listed in exactly one run attempt, so the same id under another
+//! commission, or one that names another Work operation, is conflicting; a
+//! tool attempt's own id is a no-op; a run attempt's start lists the later
+//! calls on the next run attempt; an unknown or foreign commission, and an
+//! operation id another scope holds, are not found; a commission that is
+//! not admitted, and a finished one, are refused with the typed
+//! `commission_not_admitted` and `commission_closed`.
 
 mod contract_values;
 
@@ -41,8 +53,8 @@ use hv_contracts::ports::identity::NativeSessionId;
 use hv_contracts::ports::work::{
     ApprovalDecisionWord, ApprovalRef, AttemptControl, AttemptId, AttemptPayload, AttemptReceipt,
     AttemptSpec, AttemptStatus, CandidateVerdict, CandidateVerdictFault, CommissionId,
-    DispositionAdmission, DispositionRefusal, FAILURE_CODES, Lookup, PayloadRefusal, WorkError,
-    WorkPort, WorkScope, admit_disposition,
+    CommissionRefusal, DispositionAdmission, DispositionRefusal, FAILURE_CODES, Lookup,
+    PayloadRefusal, WorkError, WorkPort, WorkScope, admit_disposition,
 };
 use hv_contracts::tools::effect::{ExecutionContext, IsolationMechanism};
 use hv_contracts::tools::footprint::RequestFootprint;
@@ -647,8 +659,10 @@ fn an_elicitation_answer_is_a_control_and_never_shows_its_values() {
 /// over the executor check, as a Work owner implements it. It keys each
 /// operation by its scope and id and keeps the digests it verified. It also
 /// holds commissions (E1b) and judges every disposition with
-/// `admit_disposition`; `broken` switches one rule off, so each contract
-/// probe below is shown to go red on an owner that drops its rule.
+/// `admit_disposition`, and it holds each commission's run attempts with
+/// the rules of `record_inference` and `begin_run_attempt`; `broken`
+/// switches one rule off, so each contract probe below is shown to go red
+/// on an owner that drops its rule.
 #[derive(Default)]
 struct Ledger {
     operations: BTreeMap<(WorkScope, OperationId), (AttemptReceipt, AttemptId)>,
@@ -658,6 +672,14 @@ struct Ledger {
     disposition_operations: Vec<DispositionOperation>,
     /// How many dispositions the ledger recorded.
     recorded: usize,
+    /// The commission the port's submissions run under, as a Work owner
+    /// binds a port to one: an attempt admitted while it names a
+    /// commission of the attempt's scope is linked to that commission's
+    /// current run attempt.
+    under: Option<CommissionId>,
+    /// The one Work operation each operation id names, with the scope that
+    /// holds it.
+    uses: BTreeMap<OperationId, (WorkScope, Use)>,
     broken: Option<Broken>,
 }
 
@@ -678,6 +700,43 @@ enum Broken {
     NoTimeout,
     /// It records what this refusal should have refused.
     Refusal(DispositionRefusal),
+    /// It lists an identical model call's record again.
+    RecordRepeat,
+    /// It lists an operation id that another commission lists, or that
+    /// names another Work operation, instead of refusing it as
+    /// conflicting.
+    OneRunAttempt,
+    /// It lists a tool attempt's own operation id again, as a model call.
+    ToolAttemptId,
+    /// It answers for an operation id whatever scope holds it.
+    OperationScope,
+    /// It answers a start and starts nothing.
+    StartNothing,
+    /// It starts another run attempt on an identical repeat.
+    StartRepeat,
+    /// It records for a commission this refusal should have refused.
+    Commission(CommissionRefusal),
+}
+
+/// The one Work operation an operation id names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Use {
+    /// A tool attempt's submission, with the commission it was linked to.
+    Submission(Option<CommissionId>),
+    /// A model call's record under the commission.
+    ModelCall(CommissionId),
+    /// The start of a run attempt of the commission.
+    RunStart(CommissionId),
+}
+
+/// One run attempt: the operation id that started it (none for the first,
+/// which admission starts) and the operation ids it lists, of its model
+/// calls and of the tool attempts linked while it was current.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Run {
+    begun_by: Option<OperationId>,
+    model_calls: Vec<OperationId>,
+    tool_attempts: Vec<OperationId>,
 }
 
 /// An injected owner clock. No disposition argument supplies its time.
@@ -721,9 +780,43 @@ struct Held {
     /// Copied from the acceptance contract when admitted, never edited.
     decision_timeout_ms: Option<u64>,
     revision_of: Option<CommissionId>,
+    /// Whether Work admitted it.
+    admitted: bool,
+    /// Its run attempts, oldest first; the last is current.
+    runs: Vec<Run>,
 }
 
 impl Held {
+    /// An admitted commission of `scope` naming `receiver`, on its first
+    /// run attempt.
+    fn admitted(
+        scope: WorkScope,
+        receiver: PrincipalRef,
+        decision_timeout_ms: Option<u64>,
+    ) -> Held {
+        Held {
+            scope,
+            receiver,
+            candidates: Vec::new(),
+            disposition: None,
+            decision_timeout_ms,
+            revision_of: None,
+            admitted: true,
+            runs: vec![Run::default()],
+        }
+    }
+
+    /// Why a run attempt's record is refused: not admitted, or finished (a
+    /// disposition stands).
+    fn refusal(&self) -> Option<CommissionRefusal> {
+        if !self.admitted {
+            Some(CommissionRefusal::NotAdmitted)
+        } else if self.disposition.is_some() {
+            Some(CommissionRefusal::Closed)
+        } else {
+            None
+        }
+    }
     fn current(&self) -> Option<CandidateVerdict> {
         let latest = self.candidates.last()?;
         Some(CandidateVerdict {
@@ -749,7 +842,29 @@ impl Ledger {
 
     /// Open `id` in the fixture scope, naming `receiver`.
     fn open(&mut self, id: &str, receiver: PrincipalRef) -> CommissionId {
-        self.open_with_timeout(id, receiver, None)
+        self.open_in(id, scope(), receiver)
+    }
+
+    /// Open `id` in `scope`, naming `receiver`: Work admits it, which
+    /// starts its first run attempt.
+    fn open_in(&mut self, id: &str, scope: WorkScope, receiver: PrincipalRef) -> CommissionId {
+        let id = commission(id);
+        let held = Held::admitted(scope, receiver, None);
+        assert!(self.commissions.insert(id.clone(), held).is_none());
+        id
+    }
+
+    /// Hold `id` in the fixture scope, naming `receiver`, without admitting
+    /// it: it has no run attempt.
+    fn hold_unadmitted(&mut self, id: &str, receiver: PrincipalRef) -> CommissionId {
+        let id = commission(id);
+        let held = Held {
+            admitted: false,
+            runs: Vec::new(),
+            ..Held::admitted(scope(), receiver, None)
+        };
+        assert!(self.commissions.insert(id.clone(), held).is_none());
+        id
     }
 
     fn open_with_timeout(
@@ -759,16 +874,17 @@ impl Ledger {
         decision_timeout_ms: Option<u64>,
     ) -> CommissionId {
         let id = commission(id);
-        let held = Held {
-            scope: scope(),
-            receiver,
-            candidates: Vec::new(),
-            disposition: None,
-            decision_timeout_ms,
-            revision_of: None,
-        };
+        let held = Held::admitted(scope(), receiver, decision_timeout_ms);
         assert!(self.commissions.insert(id.clone(), held).is_none());
         id
+    }
+
+    /// Admit the held commission `id`, which starts its first run attempt.
+    fn admit(&mut self, id: &CommissionId) {
+        let held = self.commissions.get_mut(id).expect("a held commission");
+        assert!(!held.admitted && held.runs.is_empty(), "admitted once");
+        held.admitted = true;
+        held.runs.push(Run::default());
     }
 
     /// Propose `candidate` within `id`, with the verifier's verdict (or why
@@ -804,12 +920,12 @@ impl Ledger {
                 .is_some_and(Disposition::asks_for_revision)
         );
         let held = Held {
-            scope: old.scope.clone(),
-            receiver: old.receiver.clone(),
-            candidates: Vec::new(),
-            disposition: None,
-            decision_timeout_ms: old.decision_timeout_ms,
             revision_of: Some(of.clone()),
+            ..Held::admitted(
+                old.scope.clone(),
+                old.receiver.clone(),
+                old.decision_timeout_ms,
+            )
         };
         let id = commission(id);
         assert!(
@@ -826,6 +942,34 @@ impl Ledger {
             .filter(|held| any_scope || held.scope == *scope)
             .ok_or(WorkError::NotFound)
     }
+
+    /// The Work operation `operation` names in `scope`, if any; an id
+    /// another scope holds is not found, so nothing of its record shows.
+    fn use_of(&self, scope: &WorkScope, operation: &OperationId) -> Result<Option<Use>, WorkError> {
+        let any_scope = self.broken == Some(Broken::OperationScope);
+        match self.uses.get(operation) {
+            None => Ok(None),
+            Some((holder, _)) if holder != scope && !any_scope => Err(WorkError::NotFound),
+            Some((_, used)) => Ok(Some(used.clone())),
+        }
+    }
+
+    /// The commission `id` of `scope` when it may take a run attempt's
+    /// record: admitted and not finished. A ledger that drops a commission
+    /// refusal records anyway, on a first run attempt it makes up.
+    fn running(&mut self, scope: &WorkScope, id: &CommissionId) -> Result<&mut Held, WorkError> {
+        let broken = self.broken;
+        let held = self.held(scope, id)?;
+        if let Some(refusal) = held.refusal() {
+            if broken != Some(Broken::Commission(refusal)) {
+                return Err(WorkError::Commission(refusal));
+            }
+            if held.runs.is_empty() {
+                held.runs.push(Run::default());
+            }
+        }
+        Ok(held)
+    }
 }
 
 impl WorkPort for Ledger {
@@ -836,6 +980,15 @@ impl WorkPort for Ledger {
             .any(|(scope, id)| *id == spec.operation_id && *scope != spec.scope)
         {
             return Err(WorkError::NotFound);
+        }
+        // An operation id names one Work operation: a model call's record or
+        // a run attempt's start holds it.
+        let named = matches!(
+            self.use_of(&spec.scope, &spec.operation_id)?,
+            Some(Use::ModelCall(_) | Use::RunStart(_))
+        );
+        if named && self.broken != Some(Broken::OneRunAttempt) {
+            return Err(WorkError::Conflicting);
         }
         spec.verified_payload()
             .map_err(|refusal| WorkError::Refused {
@@ -863,6 +1016,24 @@ impl WorkPort for Ledger {
                 Err(WorkError::Conflicting)
             };
         }
+        // Link the new attempt to the commission the port runs under, on its
+        // current run attempt.
+        let under = self.under.clone().filter(|id| {
+            self.commissions
+                .get(id)
+                .is_some_and(|held| held.scope == spec.scope)
+        });
+        if let Some(run) = under
+            .as_ref()
+            .and_then(|id| self.commissions.get_mut(id))
+            .and_then(|held| held.runs.last_mut())
+        {
+            run.tool_attempts.push(spec.operation_id.clone());
+        }
+        self.uses.insert(
+            spec.operation_id.clone(),
+            (spec.scope.clone(), Use::Submission(under)),
+        );
         self.ran.push(spec);
         let attempt = AttemptId(format!("w-{}", self.ran.len()));
         self.operations.insert(key, (receipt, attempt.clone()));
@@ -965,6 +1136,67 @@ impl WorkPort for Ledger {
             .disposition
             .clone()
             .ok_or(WorkError::NotFound)
+    }
+
+    fn record_inference(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+        operation: &OperationId,
+    ) -> Result<(), WorkError> {
+        let broken = self.broken;
+        self.held(scope, commission)?;
+        let listed = match self.use_of(scope, operation)? {
+            None => false,
+            Some(Use::ModelCall(of)) if of == *commission => broken != Some(Broken::RecordRepeat),
+            Some(Use::Submission(Some(of))) if of == *commission => {
+                broken != Some(Broken::ToolAttemptId)
+            }
+            Some(_) if broken == Some(Broken::OneRunAttempt) => false,
+            Some(_) => return Err(WorkError::Conflicting),
+        };
+        if listed {
+            return Ok(());
+        }
+        let held = self.running(scope, commission)?;
+        let run = held.runs.last_mut().expect("a running commission's run");
+        run.model_calls.push(operation.clone());
+        self.uses.insert(
+            operation.clone(),
+            (scope.clone(), Use::ModelCall(commission.clone())),
+        );
+        Ok(())
+    }
+
+    fn begin_run_attempt(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+        operation: &OperationId,
+    ) -> Result<(), WorkError> {
+        let broken = self.broken;
+        self.held(scope, commission)?;
+        let started = match self.use_of(scope, operation)? {
+            None => false,
+            Some(Use::RunStart(of)) if of == *commission => broken != Some(Broken::StartRepeat),
+            Some(_) if broken == Some(Broken::OneRunAttempt) => false,
+            Some(_) => return Err(WorkError::Conflicting),
+        };
+        if started {
+            return Ok(());
+        }
+        let held = self.running(scope, commission)?;
+        if broken != Some(Broken::StartNothing) {
+            held.runs.push(Run {
+                begun_by: Some(operation.clone()),
+                ..Run::default()
+            });
+        }
+        self.uses.insert(
+            operation.clone(),
+            (scope.clone(), Use::RunStart(commission.clone())),
+        );
+        Ok(())
     }
 }
 
@@ -1989,4 +2221,512 @@ fn the_commission_wire_and_the_refusal_words() {
         serde_json::from_str::<CandidateVerdict>(&text).unwrap(),
         decided
     );
+}
+
+// Run attempts: record_inference and begin_run_attempt (the E1b follow-up) --
+
+/// A fixture operation id ending in `suffix`.
+fn op(suffix: &str) -> OperationId {
+    OperationId::new(&format!("018f6b1e-7c3a-7d4e-9f00-{suffix:0>12}"))
+        .expect("a fixture operation id")
+}
+
+/// A run attempt as a probe expects it.
+fn run(
+    begun_by: Option<&OperationId>,
+    model_calls: &[&OperationId],
+    tool_attempts: &[&OperationId],
+) -> Run {
+    Run {
+        begun_by: begun_by.cloned(),
+        model_calls: model_calls.iter().copied().cloned().collect(),
+        tool_attempts: tool_attempts.iter().copied().cloned().collect(),
+    }
+}
+
+/// The run attempts of `id`, oldest first.
+fn runs(work: &Ledger, id: &CommissionId) -> Vec<Run> {
+    work.commissions[id].runs.clone()
+}
+
+/// Two scopes other than the fixture scope: another principal's and
+/// another session's.
+fn other_scopes() -> [WorkScope; 2] {
+    [
+        WorkScope {
+            principal: "someone-else".to_owned(),
+            ..scope()
+        },
+        WorkScope {
+            session: session("rk_01ARZ3NDEKTSV4RRFFQ69G5FAW"),
+            ..scope()
+        },
+    ]
+}
+
+/// Submit `spec` and drop the attempt id.
+fn submitted(work: &mut Ledger, spec: AttemptSpec) -> Result<(), WorkError> {
+    work.submit(spec).map(|_| ())
+}
+
+/// The identical repeat of a model call's record answers `Ok` and lists
+/// nothing new: the id stays on the run attempt that first listed it,
+/// after a later run attempt began, and after the commission finished too.
+fn probe_record_repeat(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-record-repeat", receiver());
+    let (call, start) = (op("ca"), op("5a"));
+    for attempt in ["the first record", "its repeat"] {
+        same(attempt, work.record_inference(&scope(), &id, &call), Ok(()))?;
+    }
+    same(
+        "the start",
+        work.begin_run_attempt(&scope(), &id, &start),
+        Ok(()),
+    )?;
+    same(
+        "a repeat after the start",
+        work.record_inference(&scope(), &id, &call),
+        Ok(()),
+    )?;
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    same(
+        "the acceptance",
+        record(work, &id, accepted(CANDIDATE)),
+        Ok(accepted(CANDIDATE)),
+    )?;
+    same(
+        "a repeat once finished",
+        work.record_inference(&scope(), &id, &call),
+        Ok(()),
+    )?;
+    same(
+        "the run attempts",
+        runs(work, &id),
+        vec![run(None, &[&call], &[]), run(Some(&start), &[], &[])],
+    )
+}
+
+/// Each operation id is listed in exactly one run attempt. The same id
+/// under another commission is conflicting, and so is an id that names
+/// another Work operation: a run attempt's start, a tool attempt linked to
+/// another commission or to none. A start or a submission under a model
+/// call's id is conflicting too. Nothing is recorded.
+fn probe_one_run_attempt(work: &mut Ledger) -> Result<(), String> {
+    let first = work.open("c-first", receiver());
+    let second = work.open("c-second", receiver());
+    let (call, start) = (op("ca"), op("5a"));
+    same(
+        "the model call",
+        work.record_inference(&scope(), &first, &call),
+        Ok(()),
+    )?;
+    same(
+        "the start",
+        work.begin_run_attempt(&scope(), &first, &start),
+        Ok(()),
+    )?;
+    work.under = Some(second.clone());
+    let linked = fixture_spec("write");
+    same(
+        "a tool attempt under the second commission",
+        submitted(work, linked.clone()),
+        Ok(()),
+    )?;
+    work.under = None;
+    let unlinked = fixture_spec("read");
+    same(
+        "a tool attempt under none",
+        submitted(work, unlinked.clone()),
+        Ok(()),
+    )?;
+    let records = [
+        ("the first's call under the second", &second, &call),
+        ("the first's start, under the first", &first, &start),
+        ("the first's start, under the second", &second, &start),
+        (
+            "the second's tool attempt under the first",
+            &first,
+            &linked.operation_id,
+        ),
+        ("a tool attempt under none", &first, &unlinked.operation_id),
+    ];
+    for (what, commission, operation) in records {
+        same(
+            what,
+            work.record_inference(&scope(), commission, operation),
+            Err(WorkError::Conflicting),
+        )?;
+    }
+    for (what, operation) in [
+        ("a start under a model call's id", &call),
+        ("a start under another commission's start", &start),
+        ("a start under a tool attempt's id", &linked.operation_id),
+    ] {
+        same(
+            what,
+            work.begin_run_attempt(&scope(), &second, operation),
+            Err(WorkError::Conflicting),
+        )?;
+    }
+    let reused = AttemptSpec {
+        operation_id: call.clone(),
+        ..fixture_spec("shell")
+    };
+    same(
+        "a submission under a model call's id",
+        submitted(work, reused),
+        Err(WorkError::Conflicting),
+    )?;
+    same("attempts run", work.ran.len(), 2)?;
+    same(
+        "the first's run attempts",
+        runs(work, &first),
+        vec![run(None, &[&call], &[]), run(Some(&start), &[], &[])],
+    )?;
+    same(
+        "the second's run attempts",
+        runs(work, &second),
+        vec![run(None, &[], &[&linked.operation_id])],
+    )
+}
+
+/// A tool attempt's own operation id, linked to the commission, is listed
+/// already: re-recording it answers `Ok` and lists nothing, after a later
+/// run attempt began too.
+fn probe_tool_attempt_id(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-tool", receiver());
+    work.under = Some(id.clone());
+    let tool = fixture_spec("write");
+    let own = tool.operation_id.clone();
+    same("the tool attempt", submitted(work, tool), Ok(()))?;
+    same(
+        "its own id",
+        work.record_inference(&scope(), &id, &own),
+        Ok(()),
+    )?;
+    let start = op("5a");
+    same(
+        "the start",
+        work.begin_run_attempt(&scope(), &id, &start),
+        Ok(()),
+    )?;
+    same(
+        "its own id after the start",
+        work.record_inference(&scope(), &id, &own),
+        Ok(()),
+    )?;
+    same(
+        "the run attempts",
+        runs(work, &id),
+        vec![run(None, &[], &[&own]), run(Some(&start), &[], &[])],
+    )
+}
+
+/// A start ends the current run attempt, which keeps its records, and the
+/// model calls recorded and the tool attempts linked afterwards are listed
+/// on the next one.
+fn probe_start(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-start", receiver());
+    work.under = Some(id.clone());
+    let (before, start, after) = (op("ca"), op("5a"), op("cb"));
+    same(
+        "a call before",
+        work.record_inference(&scope(), &id, &before),
+        Ok(()),
+    )?;
+    same(
+        "the start",
+        work.begin_run_attempt(&scope(), &id, &start),
+        Ok(()),
+    )?;
+    same(
+        "a call after",
+        work.record_inference(&scope(), &id, &after),
+        Ok(()),
+    )?;
+    let tool = fixture_spec("write");
+    let linked = tool.operation_id.clone();
+    same("a tool attempt after", submitted(work, tool), Ok(()))?;
+    same(
+        "the run attempts",
+        runs(work, &id),
+        vec![
+            run(None, &[&before], &[]),
+            run(Some(&start), &[&after], &[&linked]),
+        ],
+    )
+}
+
+/// The identical repeat of a start answers `Ok` and starts none, after a
+/// later run attempt began too.
+fn probe_start_repeat(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-start-repeat", receiver());
+    let (first, second, call) = (op("5a"), op("5b"), op("ca"));
+    for attempt in ["the first start", "its repeat"] {
+        same(
+            attempt,
+            work.begin_run_attempt(&scope(), &id, &first),
+            Ok(()),
+        )?;
+    }
+    same(
+        "the next start",
+        work.begin_run_attempt(&scope(), &id, &second),
+        Ok(()),
+    )?;
+    same(
+        "the first start again",
+        work.begin_run_attempt(&scope(), &id, &first),
+        Ok(()),
+    )?;
+    same(
+        "a call",
+        work.record_inference(&scope(), &id, &call),
+        Ok(()),
+    )?;
+    same(
+        "the run attempts",
+        runs(work, &id),
+        vec![
+            run(None, &[], &[]),
+            run(Some(&first), &[], &[]),
+            run(Some(&second), &[&call], &[]),
+        ],
+    )
+}
+
+/// The scope rule: an unknown commission, and one another principal's or
+/// another session's scope holds, are not found from both methods, and
+/// nothing is recorded.
+fn probe_run_scope(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-run-scope", receiver());
+    let (call, start) = (op("ca"), op("5a"));
+    for other in other_scopes() {
+        same(
+            "a call from another scope",
+            work.record_inference(&other, &id, &call),
+            Err(WorkError::NotFound),
+        )?;
+        same(
+            "a start from another scope",
+            work.begin_run_attempt(&other, &id, &start),
+            Err(WorkError::NotFound),
+        )?;
+    }
+    let unknown = commission("c-unknown");
+    same(
+        "an unknown commission's call",
+        work.record_inference(&scope(), &unknown, &call),
+        Err(WorkError::NotFound),
+    )?;
+    same(
+        "an unknown commission's start",
+        work.begin_run_attempt(&scope(), &unknown, &start),
+        Err(WorkError::NotFound),
+    )?;
+    same(
+        "the run attempts",
+        runs(work, &id),
+        vec![run(None, &[], &[])],
+    )
+}
+
+/// An operation id another scope holds is not found from both methods, so
+/// nothing of its record shows, and nothing is recorded.
+fn probe_operation_scope(work: &mut Ledger) -> Result<(), String> {
+    let ours = work.open("c-ours", receiver());
+    let (call, start) = (op("ca"), op("5a"));
+    same(
+        "our call",
+        work.record_inference(&scope(), &ours, &call),
+        Ok(()),
+    )?;
+    same(
+        "our start",
+        work.begin_run_attempt(&scope(), &ours, &start),
+        Ok(()),
+    )?;
+    for elsewhere in other_scopes() {
+        let theirs = work.open_in(
+            &format!("c-theirs-{}", elsewhere.principal),
+            elsewhere.clone(),
+            receiver(),
+        );
+        for taken in [&call, &start] {
+            same(
+                "a call under another scope's id",
+                work.record_inference(&elsewhere, &theirs, taken),
+                Err(WorkError::NotFound),
+            )?;
+            same(
+                "a start under another scope's id",
+                work.begin_run_attempt(&elsewhere, &theirs, taken),
+                Err(WorkError::NotFound),
+            )?;
+        }
+        same(
+            "their run attempts",
+            runs(work, &theirs),
+            vec![run(None, &[], &[])],
+        )?;
+    }
+    Ok(())
+}
+
+/// `commission_not_admitted`: a commission Work holds but has not admitted
+/// takes neither a call nor a start, and nothing is recorded, so the same
+/// ids record once it is admitted.
+fn probe_not_admitted(work: &mut Ledger) -> Result<(), String> {
+    let id = work.hold_unadmitted("c-pending", receiver());
+    let (call, start) = (op("ca"), op("5a"));
+    let refused = Err(WorkError::Commission(CommissionRefusal::NotAdmitted));
+    same(
+        "a call",
+        work.record_inference(&scope(), &id, &call),
+        refused.clone(),
+    )?;
+    same(
+        "a start",
+        work.begin_run_attempt(&scope(), &id, &start),
+        refused,
+    )?;
+    same("no run attempt", runs(work, &id), Vec::new())?;
+    work.admit(&id);
+    same(
+        "the call once admitted",
+        work.record_inference(&scope(), &id, &call),
+        Ok(()),
+    )?;
+    same(
+        "the start once admitted",
+        work.begin_run_attempt(&scope(), &id, &start),
+        Ok(()),
+    )?;
+    same(
+        "the run attempts",
+        runs(work, &id),
+        vec![run(None, &[&call], &[]), run(Some(&start), &[], &[])],
+    )
+}
+
+/// `commission_closed`: a finished commission, its candidate accepted or
+/// rejected, takes neither a call nor a start, and nothing is recorded, so
+/// the same ids are refused alike under the next one.
+fn probe_closed(work: &mut Ledger) -> Result<(), String> {
+    let accepted_id = work.open("c-accepted", receiver());
+    work.propose(&accepted_id, CANDIDATE, Some(Outcome::Pass), None);
+    same(
+        "the acceptance",
+        record(work, &accepted_id, accepted(CANDIDATE)),
+        Ok(accepted(CANDIDATE)),
+    )?;
+    let rejected_id = work.open("c-rejected", receiver());
+    work.propose(&rejected_id, CANDIDATE, Some(Outcome::Fail), None);
+    let rejection = rejected(CANDIDATE, RejectCategory::Incorrect);
+    same(
+        "the rejection",
+        record(work, &rejected_id, rejection.clone()),
+        Ok(rejection),
+    )?;
+    let (call, start) = (op("ca"), op("5a"));
+    let refused = Err(WorkError::Commission(CommissionRefusal::Closed));
+    for id in [&accepted_id, &rejected_id] {
+        same(
+            "a call",
+            work.record_inference(&scope(), id, &call),
+            refused.clone(),
+        )?;
+        same(
+            "a start",
+            work.begin_run_attempt(&scope(), id, &start),
+            refused.clone(),
+        )?;
+        same(
+            "the run attempts",
+            runs(work, id),
+            vec![run(None, &[], &[])],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_identical_model_call_record_is_listed_once() {
+    proves(probe_record_repeat, Broken::RecordRepeat);
+}
+
+#[test]
+fn an_operation_id_is_listed_in_exactly_one_run_attempt() {
+    proves(probe_one_run_attempt, Broken::OneRunAttempt);
+}
+
+#[test]
+fn re_recording_a_tool_attempts_own_id_is_a_no_op() {
+    proves(probe_tool_attempt_id, Broken::ToolAttemptId);
+}
+
+#[test]
+fn a_start_lists_later_records_on_the_next_run_attempt() {
+    proves(probe_start, Broken::StartNothing);
+}
+
+#[test]
+fn an_identical_start_starts_none() {
+    proves(probe_start_repeat, Broken::StartRepeat);
+}
+
+#[test]
+fn another_scopes_commission_is_not_found_from_both_run_methods() {
+    proves(probe_run_scope, Broken::Scope);
+}
+
+#[test]
+fn another_scopes_operation_id_is_not_found_from_both_run_methods() {
+    proves(probe_operation_scope, Broken::OperationScope);
+}
+
+#[test]
+fn a_commission_not_admitted_is_refused_commission_not_admitted() {
+    proves(
+        probe_not_admitted,
+        Broken::Commission(CommissionRefusal::NotAdmitted),
+    );
+}
+
+#[test]
+fn a_finished_commission_is_refused_commission_closed() {
+    proves(probe_closed, Broken::Commission(CommissionRefusal::Closed));
+}
+
+#[test]
+fn the_commission_refusal_words_and_their_place_in_work_error() {
+    // The two words, frozen, in their order.
+    let words: Vec<&str> = CommissionRefusal::ALL
+        .iter()
+        .map(|refusal| refusal.wire())
+        .collect();
+    assert_eq!(words, ["commission_not_admitted", "commission_closed"]);
+    for refusal in CommissionRefusal::ALL {
+        let error = WorkError::Commission(*refusal);
+        let value = serde_json::to_value(&error).unwrap();
+        assert_eq!(value, json!({ "commission": refusal.wire() }));
+        assert_eq!(serde_json::from_value::<WorkError>(value).unwrap(), error);
+        assert_eq!(
+            error.to_string(),
+            format!("commission refused: {}", refusal.wire())
+        );
+    }
+    // Neither family takes the other's words, nor a word without its
+    // prefix.
+    for (member, word) in [
+        ("commission", "not_admitted"),
+        ("commission", "closed"),
+        ("commission", "already_decided"),
+        ("disposition", "commission_closed"),
+    ] {
+        assert!(
+            serde_json::from_value::<WorkError>(json!({ member: word })).is_err(),
+            "{member}: {word}"
+        );
+    }
 }
