@@ -447,6 +447,23 @@ impl PgStore {
         verdict: Option<&IntrospectionVerdictRow>,
         admission: Option<&AdmissionRow>,
     ) -> Result<(), StoreError> {
+        self.write_request(request, verdict, admission, false).await
+    }
+
+    /// Claim an existing listener admission without replacing its identity or verdict.
+    /// A missing or already claimed admission is refused. The live index and
+    /// terminal digest check apply in the same transaction as this transition.
+    pub async fn claim_admitted_request(&mut self, request: &RequestRow) -> Result<(), StoreError> {
+        self.write_request(request, None, None, true).await
+    }
+
+    async fn write_request(
+        &mut self,
+        request: &RequestRow,
+        verdict: Option<&IntrospectionVerdictRow>,
+        admission: Option<&AdmissionRow>,
+        claim_admitted: bool,
+    ) -> Result<(), StoreError> {
         request.validate()?;
         if let Some(verdict) = verdict {
             verdict.validate(request)?;
@@ -457,7 +474,24 @@ impl PgStore {
         let tx = self
             .scoped_transaction(request.organization_id.as_deref())
             .await?;
-        insert_row(&tx, "hv_inference.requests", &request.columns()).await?;
+        if claim_admitted {
+            if !request.is_live_claim() {
+                return Err(StoreError::Refused(Refusal::NotFound));
+            }
+            let changed = tx.execute(
+                "UPDATE hv_inference.requests SET outcome = NULL
+                 WHERE request_id = $1::text::uuid AND organization_id IS NOT DISTINCT FROM $2::text::uuid
+                   AND operation_id = $3::text::uuid AND payload_digest = $4
+                   AND principal_id = $5 AND outcome = 'admitted' AND route = 'served'",
+                &[&request.request_id, &request.organization_id, &request.operation_id,
+                  &request.payload_digest, &request.principal_id],
+            ).await.map_err(map_err)?;
+            if changed != 1 {
+                return Err(StoreError::Refused(Refusal::NotFound));
+            }
+        } else {
+            insert_row(&tx, "hv_inference.requests", &request.columns()).await?;
+        }
         // The partial unique index arbitrates concurrent claims before the
         // terminal digest check. A mismatch rolls this transaction back.
         if request.is_live_claim() {
@@ -496,6 +530,25 @@ impl PgStore {
         Ok(())
     }
 
+    /// Update only an existing request's route, refusal and capacity projection.
+    /// Identity, custody outcome and introspection evidence remain unchanged.
+    /// A missing request in this organization is refused as `NotFound`.
+    pub async fn update_request_projection(&mut self, request: &RequestRow) -> Result<(), StoreError> {
+        request.validate()?;
+        let tx = self.scoped_transaction(request.organization_id.as_deref()).await?;
+        let changed = tx.execute(
+            "UPDATE hv_inference.requests SET route = $1, refusal = $2,
+             capacity_cause = $3, capacity_scope = $4
+             WHERE request_id = $5::text::uuid AND organization_id IS NOT DISTINCT FROM $6::text::uuid",
+            &[&request.route, &request.refusal, &request.capacity_cause,
+              &request.capacity_scope, &request.request_id, &request.organization_id],
+        ).await.map_err(map_err)?;
+        if changed != 1 {
+            return Err(StoreError::Refused(Refusal::NotFound));
+        }
+        tx.commit().await.map_err(map_err)
+    }
+
     /// Release one request's custody after a known terminal outcome.
     pub async fn finish_native_claim(
         &mut self,
@@ -505,7 +558,7 @@ impl PgStore {
         let tx = self.scoped_transaction(organization_id).await?;
         tx.execute(
             "UPDATE hv_inference.requests SET outcome = 'terminal'
-             WHERE request_id = $1::text::uuid AND route = 'served' AND outcome IS NULL",
+             WHERE request_id = $1::text::uuid AND outcome IS NULL",
             &[&request_id],
         )
         .await
@@ -914,16 +967,11 @@ async fn insert_row(
         .enumerate()
         .map(|(index, (_, value))| placeholder(index + 1, value))
         .collect();
-    let mut sql = format!(
+    let sql = format!(
         "INSERT INTO {table} ({}) VALUES ({})",
         names.join(", "),
         placeholders.join(", ")
     );
-    if table == "hv_inference.requests" {
-        sql.push_str(" ON CONFLICT (request_id) DO UPDATE SET route = excluded.route, refusal = excluded.refusal, capacity_cause = excluded.capacity_cause, capacity_scope = excluded.capacity_scope");
-    } else if table == "hv_inference.introspection_verdicts" {
-        sql.push_str(" ON CONFLICT (request_id) DO NOTHING");
-    }
     let owned: Vec<Box<dyn ToSql + Sync + Send + '_>> =
         columns.iter().map(|(_, value)| boxed(*value)).collect();
     let params: Vec<&(dyn ToSql + Sync)> = owned

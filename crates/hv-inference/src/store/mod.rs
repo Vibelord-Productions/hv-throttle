@@ -223,6 +223,8 @@ use std::fmt;
 /// both dialects share.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Refusal {
+    /// The requested row or eligible admission does not exist.
+    NotFound,
     /// Another live request holds this operation, regardless of its digest.
     OperationInCustody,
     /// A terminal request of this operation has another immutable digest.

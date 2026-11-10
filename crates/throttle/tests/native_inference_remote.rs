@@ -206,6 +206,24 @@ impl Double {
 }
 
 impl RemoteAdmission for Double {
+    fn update_projection(&self, request: RequestRow) -> Result<(), String> {
+        #[cfg(feature = "test-support")]
+        if let Ok(root) = std::env::var("HV_CP17_ROOT") {
+            let mut store = hv_inference::store::sqlite::SqliteStore::open(
+                &Path::new(&root).join("remote.sqlite"),
+            ).map_err(|error| error.to_string())?;
+            store.update_request_projection(&request).map_err(|error| error.to_string())?;
+        }
+        let mut records = self.records.lock().unwrap();
+        let (row, _) = records.iter_mut().find(|(row, _)| row.request_id == request.request_id)
+            .ok_or_else(|| "missing admission".to_owned())?;
+        row.route = request.route;
+        row.refusal = request.refusal;
+        row.capacity_cause = request.capacity_cause;
+        row.capacity_scope = request.capacity_scope;
+        Ok(())
+    }
+
     fn admit(&self, call: RemoteCall) -> AdmitFuture<'_> {
         Box::pin(async move {
             self.calls.fetch_add(1, Ordering::SeqCst);

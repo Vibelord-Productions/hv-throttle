@@ -1204,6 +1204,61 @@ fn observe_sqlite() -> Result<Observation, StoreError> {
         admission_rolled_back: store.request(Some(ORG), &uuid(0x510))?,
     };
 
+    // Projection updates are explicit and preserve all admission evidence.
+    let mut projection = served_request(0x501);
+    projection.route = "refused".to_owned();
+    projection.refusal = some("capacity");
+    projection.capacity_cause = some("pool");
+    projection.capacity_scope = some("person");
+    let original_verdict = store.introspection_verdict(Some(ORG), &projection.request_id)?;
+    store.update_request_projection(&projection)?;
+    assert_eq!(store.request(Some(ORG), &projection.request_id)?, Some(projection.clone()));
+    assert_eq!(store.introspection_verdict(Some(ORG), &projection.request_id)?, original_verdict);
+    let mut invalid = projection.clone();
+    invalid.capacity_scope = None;
+    assert_eq!(
+        store.update_request_projection(&invalid),
+        Err(StoreError::Refused(Refusal::Check("requests_capacity_pair_check".to_owned())))
+    );
+    assert_eq!(store.request(Some(ORG), &projection.request_id)?, Some(projection.clone()));
+    projection.organization_id = some(OTHER_ORG);
+    assert_eq!(store.update_request_projection(&projection), Err(StoreError::Refused(Refusal::NotFound)));
+    projection.organization_id = some(ORG);
+    projection.request_id = uuid(0x5ff);
+    assert_eq!(store.update_request_projection(&projection), Err(StoreError::Refused(Refusal::NotFound)));
+    assert_eq!(store.request(Some(ORG), &projection.request_id)?, None);
+
+    for organization in [Some(ORG), None] {
+        let (mut claim, _, _) = native_claim_rows(organization);
+        claim.request_id = uuid(if organization.is_some() { 0x6f0 } else { 0x6f1 });
+        claim.operation_id = Some(uuid(0x6f2));
+        let mut admitted = claim.clone();
+        admitted.outcome = some("admitted");
+        assert_eq!(store.claim_admitted_request(&claim), Err(StoreError::Refused(Refusal::NotFound)));
+        store.insert_request(&admitted, None, None)?;
+        store.claim_admitted_request(&claim)?;
+        assert_eq!(store.request(organization, &claim.request_id)?, Some(claim.clone()));
+        assert_eq!(store.claim_admitted_request(&claim), Err(StoreError::Refused(Refusal::NotFound)));
+        let mut contender = admitted.clone();
+        contender.request_id = uuid(if organization.is_some() { 0x6f3 } else { 0x6f4 });
+        store.insert_request(&contender, None, None)?;
+        contender.outcome = None;
+        assert_eq!(store.claim_admitted_request(&contender), Err(StoreError::Refused(Refusal::OperationInCustody)));
+        store.finish_native_claim(&claim.request_id)?;
+        contender.payload_digest = some("sha256:other");
+        assert_eq!(store.claim_admitted_request(&contender), Err(StoreError::Refused(Refusal::NotFound)));
+        assert_eq!(store.request(organization, &contender.request_id)?, Some(RequestRow { request_id: contender.request_id, ..admitted }));
+        let mut changed = claim.clone();
+        changed.request_id = uuid(if organization.is_some() { 0x6f5 } else { 0x6f6 });
+        changed.payload_digest = some("sha256:changed");
+        changed.outcome = some("admitted");
+        store.insert_request(&changed, None, None)?;
+        let admission_before = changed.clone();
+        changed.outcome = None;
+        assert_eq!(store.claim_admitted_request(&changed), Err(StoreError::Refused(Refusal::OperationConflict)));
+        assert_eq!(store.request(organization, &changed.request_id)?, Some(admission_before));
+    }
+
     for organization in [Some(ORG), None] {
         let (original, retry, conflict) = native_claim_rows(organization);
         store.insert_request(&original, None, None)?;
@@ -1367,6 +1422,61 @@ async fn observe_postgres(
         stored_admission: checks.admission(ORG, &uuid(0x505)).await?,
         admission_rolled_back: checks.request(Some(ORG), &uuid(0x510)).await?,
     };
+
+    // Projection updates are explicit and preserve all admission evidence.
+    let mut projection = served_request(0x501);
+    projection.route = "refused".to_owned();
+    projection.refusal = some("capacity");
+    projection.capacity_cause = some("pool");
+    projection.capacity_scope = some("person");
+    let original_verdict = checks.introspection_verdict(Some(ORG), &projection.request_id).await?;
+    checks.update_request_projection(&projection).await?;
+    assert_eq!(checks.request(Some(ORG), &projection.request_id).await?, Some(projection.clone()));
+    assert_eq!(checks.introspection_verdict(Some(ORG), &projection.request_id).await?, original_verdict);
+    let mut invalid = projection.clone();
+    invalid.capacity_scope = None;
+    assert_eq!(
+        checks.update_request_projection(&invalid).await,
+        Err(StoreError::Refused(Refusal::Check("requests_capacity_pair_check".to_owned())))
+    );
+    assert_eq!(checks.request(Some(ORG), &projection.request_id).await?, Some(projection.clone()));
+    projection.organization_id = some(OTHER_ORG);
+    assert_eq!(checks.update_request_projection(&projection).await, Err(StoreError::Refused(Refusal::NotFound)));
+    projection.organization_id = some(ORG);
+    projection.request_id = uuid(0x5ff);
+    assert_eq!(checks.update_request_projection(&projection).await, Err(StoreError::Refused(Refusal::NotFound)));
+    assert_eq!(checks.request(Some(ORG), &projection.request_id).await?, None);
+
+    for organization in [Some(ORG), None] {
+        let (mut claim, _, _) = native_claim_rows(organization);
+        claim.request_id = uuid(if organization.is_some() { 0x6f0 } else { 0x6f1 });
+        claim.operation_id = Some(uuid(0x6f2));
+        let mut admitted = claim.clone();
+        admitted.outcome = some("admitted");
+        assert_eq!(checks.claim_admitted_request(&claim).await, Err(StoreError::Refused(Refusal::NotFound)));
+        checks.insert_request(&admitted, None, None).await?;
+        checks.claim_admitted_request(&claim).await?;
+        assert_eq!(checks.request(organization, &claim.request_id).await?, Some(claim.clone()));
+        assert_eq!(checks.claim_admitted_request(&claim).await, Err(StoreError::Refused(Refusal::NotFound)));
+        let mut contender = admitted.clone();
+        contender.request_id = uuid(if organization.is_some() { 0x6f3 } else { 0x6f4 });
+        checks.insert_request(&contender, None, None).await?;
+        contender.outcome = None;
+        assert_eq!(checks.claim_admitted_request(&contender).await, Err(StoreError::Refused(Refusal::OperationInCustody)));
+        checks.finish_native_claim(organization, &claim.request_id).await?;
+        contender.payload_digest = some("sha256:other");
+        assert_eq!(checks.claim_admitted_request(&contender).await, Err(StoreError::Refused(Refusal::NotFound)));
+        assert_eq!(checks.request(organization, &contender.request_id).await?, Some(RequestRow { request_id: contender.request_id, ..admitted }));
+        let mut changed = claim.clone();
+        changed.request_id = uuid(if organization.is_some() { 0x6f5 } else { 0x6f6 });
+        changed.payload_digest = some("sha256:changed");
+        changed.outcome = some("admitted");
+        checks.insert_request(&changed, None, None).await?;
+        let admission_before = changed.clone();
+        changed.outcome = None;
+        assert_eq!(checks.claim_admitted_request(&changed).await, Err(StoreError::Refused(Refusal::OperationConflict)));
+        assert_eq!(checks.request(organization, &changed.request_id).await?, Some(admission_before));
+    }
 
     for organization in [Some(ORG), None] {
         let (original, retry, conflict) = native_claim_rows(organization);
@@ -1835,4 +1945,17 @@ fn parity_postgres_half_matches_the_sqlite_half() {
          verdicts, the rollup reads, the fact_seq cursor and the 0008 sentinel backfill",
         postgres.behaviour.verdicts.len()
     ));
+}
+
+#[test]
+fn sabotage_blanket_request_upsert_fails_the_duplicate_request_detector() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    store.migrate().unwrap();
+    store.insert_request(&served_request(0x501), None, None).unwrap();
+    let (label, duplicate, _, _, expected) = request_cases().into_iter()
+        .find(|(label, ..)| label == "a request id recorded twice").unwrap();
+    let observed = Verdict::from(store.test_blanket_request_upsert(&duplicate));
+    assert_eq!(observed, Verdict::Accepted, "the sabotage must execute its upsert");
+    let detected = std::panic::catch_unwind(|| assert_eq!(observed, expected, "{label}"));
+    assert!(detected.is_err(), "the unchanged duplicate-request case must reject blanket upserts");
 }

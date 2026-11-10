@@ -6195,6 +6195,32 @@ impl StateStore {
         }
     }
 
+    /// Update an existing native request's refusal projection, preserving its identity.
+    pub fn update_native_request_projection(
+        &self,
+        organization: Option<&str>,
+        request_id: &str,
+    ) -> Result<()> {
+        #[cfg(feature = "sqlite")]
+        {
+            let _disk = self.disk_lock.lock();
+            let mut records = self.native_records()?;
+            let mut row = records.request(organization, request_id)?.ok_or(
+                hv_inference::store::StoreError::Refused(hv_inference::store::Refusal::NotFound),
+            )?;
+            row.route = "refused".to_owned();
+            row.refusal = Some("capacity".to_owned());
+            row.capacity_cause = Some("pool".to_owned());
+            row.capacity_scope = Some("person".to_owned());
+            Ok(records.update_request_projection(&row)?)
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            let _ = (organization, request_id);
+            anyhow::bail!("native request records require SQLite")
+        }
+    }
+
     /// Commit custody, then acknowledge its display projection. Write errors
     /// propagate to admission; a failed acknowledgement never dispatches.
     pub fn commit_native_record(
@@ -6206,7 +6232,13 @@ impl StateStore {
         {
             {
                 let _disk = self.disk_lock.lock();
-                self.native_records()?.insert_request(request, None, None)?;
+                let mut records = self.native_records()?;
+                let prior = records.request(request.organization_id.as_deref(), &request.request_id)?;
+                if prior.is_some_and(|row| row.outcome.as_deref() == Some("admitted")) {
+                    records.claim_admitted_request(request)?;
+                } else {
+                    records.insert_request(request, None, None)?;
+                }
             }
             self.record_request(display);
             self.flush_sync_checked()

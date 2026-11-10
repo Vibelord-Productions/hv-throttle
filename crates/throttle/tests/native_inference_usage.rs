@@ -89,6 +89,10 @@ struct Double {
 }
 
 impl RemoteAdmission for Double {
+    fn update_projection(&self, _request: RequestRow) -> Result<(), String> {
+        Err("usage reads have no request admission projection".to_owned())
+    }
+
     fn admit(&self, call: RemoteCall) -> AdmitFuture<'_> {
         Box::pin(async move {
             assert_eq!(call.proof, PROOF);

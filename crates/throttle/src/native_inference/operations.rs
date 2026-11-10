@@ -439,6 +439,20 @@ impl OperationClaim {
             .resolve(&self.key, self.generation, State::Settled(Arc::new(lines)));
     }
 
+    /// Project the handler refusal before releasing the acknowledged claim.
+    pub fn release_refused(self, status: axum::http::StatusCode) {
+        let projection_failed = status == axum::http::StatusCode::TOO_MANY_REQUESTS
+            && self.durable_record.as_ref().is_some_and(|record| {
+                record.state.update_native_request_projection(
+                    self.key.organization.as_deref(), &record.request_id,
+                ).is_err()
+            });
+        if projection_failed {
+            return;
+        }
+        self.release();
+    }
+
     /// The serve loop answered without a stream (a capacity refusal, a
     /// non-2xx status): nothing was generated, and an identical repeat may
     /// be dispatched again.

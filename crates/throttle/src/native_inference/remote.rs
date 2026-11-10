@@ -365,6 +365,9 @@ pub trait RemoteAdmission: Send + Sync + 'static {
         None
     }
 
+    /// Update the route of an already recorded admission after a handler refusal.
+    fn update_projection(&self, request: RequestRow) -> Result<(), String>;
+
     /// Write one request record, its introspection verdict when the socket
     /// was asked, and its admission row when the per-person cap refused it
     /// (DM-HVI-ADMISSION). Called once per request, served or refused, off the
@@ -888,7 +891,9 @@ async fn remote_gate(State(gate): State<Gate>, request: Request, next: Next) -> 
         .await
         .unwrap_or_default();
     let route = handler_refusal(parts.status, &bytes);
-    let _ = gate.record(&pending, &stamp, &route).await;
+    let (projection, _) = pending.complete(&stamp, &route);
+    let admission = gate.admission.clone();
+    let _ = tokio::task::spawn_blocking(move || admission.update_projection(projection)).await;
     Response::from_parts(parts, Body::from(bytes))
 }
 
