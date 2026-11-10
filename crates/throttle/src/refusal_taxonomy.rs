@@ -848,8 +848,7 @@ mod tests {
         // in both directions.
         RegisteredSite {
             file: "src/execution_grant.rs",
-            line:
-                "Self::CapacityWait | Self::BudgetExhausted => http::StatusCode::TOO_MANY_REQUESTS,",
+            line: "Self::CapacityWait | Self::BudgetExhausted => http::StatusCode::TOO_MANY_REQUESTS,",
             count: 1,
             status: SiteStatus::Typed,
         },
@@ -1465,22 +1464,48 @@ mod tests {
         (403, "native_peer_not_admitted", "src/native_inference.rs"),
         (
             400,
-            "native_credential_presented",
+            "local_socket_credential_presented",
             "src/native_inference.rs",
         ),
         (415, "native_media_type_required", "src/native_inference.rs"),
         (400, "native_request_invalid", "src/native_inference.rs"),
+        (400, "request_invalid", "src/native_inference.rs"),
         (413, "native_request_too_large", "src/native_inference.rs"),
         (503, "native_route_disabled", "src/native_inference.rs"),
         (503, "native_catalog_unavailable", "src/native_inference.rs"),
+        // L24 A02: one dispatch per operation; the dedupe word of the #320
+        // ruling (item 5) and the in-custody refusal of a repeat.
+        (409, "operation_conflict", "src/native_inference.rs"),
+        (409, "operation_in_custody", "src/native_inference.rs"),
     ];
+
+    fn native_retryability_diff(
+        emitted: &[crate::native_inference::NativeRefusalRow],
+    ) -> Vec<String> {
+        use crate::native_inference::NativeRetryability::{EngineOnceInOpenTurn, Final};
+        let mut problems = Vec::new();
+        for site in emitted {
+            let expected = if site.code == "reasoning_block_unavailable" {
+                EngineOnceInOpenTurn
+            } else {
+                Final
+            };
+            if site.retryability != expected {
+                problems.push(format!(
+                    "native refusal {} has retryability {:?}; expected {expected:?}",
+                    site.code, site.retryability
+                ));
+            }
+        }
+        problems
+    }
 
     fn native_registry_diff(
         emitted: &[crate::native_inference::NativeRefusalRow],
         registered: &[(u16, &str, &str)],
     ) -> Vec<String> {
         use std::collections::BTreeSet;
-        let mut problems = Vec::new();
+        let mut problems = native_retryability_diff(emitted);
         let mut codes = BTreeSet::new();
         let mut seen = BTreeSet::new();
         for site in emitted {
@@ -1514,6 +1539,16 @@ mod tests {
     }
 
     #[test]
+    fn paid_ceiling_overflow_refusals_are_registered_and_final() {
+        let registered = [
+            (400, "hard_cap_unsupported_input", "src/paid_ceiling.rs"),
+            (403, "hard_cap_admission_refused", "src/paid_ceiling.rs"),
+        ];
+        let problems = native_registry_diff(crate::paid_ceiling::OVERFLOW_REFUSALS, &registered);
+        assert!(problems.is_empty(), "{problems:#?}");
+    }
+
+    #[test]
     fn native_inference_refusals_are_registered_in_the_root_registry_and_never_429() {
         let problems = native_registry_diff(
             crate::native_inference::REFUSALS,
@@ -1537,6 +1572,186 @@ mod tests {
         }
     }
 
+    // ------------------------------------------------------------------
+    // hv-inferenced's `remote-client` composition (team wave PR 7,
+    // BEY-7685; decision A48): the signer socket's `session`, `sign` and
+    // `store-session` and the frames it forwards to the team server. The
+    // emitting sites live in the composition root, which links this crate
+    // and so cannot be linked from it: the root's own test
+    // (`the_refusals_are_registered_in_the_root_registry_one_status_per_code_never_429`,
+    // `apps/hv-inferenced/src/remote_client/tests.rs`) reads this table's
+    // text and holds it to `remote_client::REFUSALS` in both directions.
+    // `binary_not_admitted` (a wrong binary) and `purpose_mismatch` (a wrong
+    // route) are A48's two words; the transport rows reuse the native
+    // route's codes at this site; capacity is never a row.
+    // ------------------------------------------------------------------
+
+    /// Every refusal of the `remote-client` socket `(status, code, file)`.
+    const REGISTERED_REMOTE_CLIENT_REFUSALS: &[(u16, &str, &str)] = &[
+        (
+            401,
+            "binary_not_admitted",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            401,
+            "purpose_mismatch",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (401, "not_live", "apps/hv-inferenced/src/remote_client.rs"),
+        (
+            401,
+            "unauthenticated",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            403,
+            "native_peer_not_admitted",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            400,
+            "local_socket_credential_presented",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            400,
+            "native_request_invalid",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            413,
+            "native_request_too_large",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            415,
+            "native_media_type_required",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            404,
+            "native_route_unknown_path",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            503,
+            "authority_unavailable",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            503,
+            "unreachable",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+    ];
+
+    #[test]
+    fn remote_client_refusals_are_one_status_per_code_never_429_and_name_a_wrong_binary_apart_from_a_wrong_route(
+    ) {
+        use std::collections::BTreeSet;
+        let codes: BTreeSet<&str> = REGISTERED_REMOTE_CLIENT_REFUSALS
+            .iter()
+            .map(|(_, code, _)| *code)
+            .collect();
+        assert_eq!(
+            codes.len(),
+            REGISTERED_REMOTE_CLIENT_REFUSALS.len(),
+            "a code is registered twice"
+        );
+        for (status, code, file) in REGISTERED_REMOTE_CLIENT_REFUSALS {
+            assert_ne!(*status, 429, "{code}: capacity is never a local 429");
+            assert_eq!(*file, "apps/hv-inferenced/src/remote_client.rs");
+        }
+        assert!(codes.contains("binary_not_admitted") && codes.contains("purpose_mismatch"));
+        // The transport rows keep the native route's status for its code.
+        for (status, code, _) in REGISTERED_REMOTE_CLIENT_REFUSALS {
+            if let Some((native, _, _)) = REGISTERED_NATIVE_INFERENCE_REFUSALS
+                .iter()
+                .find(|(_, native_code, _)| native_code == code)
+            {
+                assert_eq!(status, native, "{code}");
+            }
+        }
+    }
+
+    // The native route's remote listener (team wave PR 5): the remote
+    // admission's refusals, each `(status, code, file)`, one status per
+    // code. A `401` is `InferenceError::NotAdmitted` (not retried), a `503`
+    // is `Unreachable` or `Capacity`; never a `429`, and an authentication
+    // fault is never `Capacity`. The listener's transport refusals (unknown
+    // path, media type, too large, forwarder not admitted) are the native
+    // route's own rows above.
+    // ------------------------------------------------------------------
+
+    /// Every remote-admission refusal `(status, code, file)`, exactly once.
+    const REGISTERED_NATIVE_INFERENCE_REMOTE_REFUSALS: &[(u16, &str, &str)] = &[
+        (
+            401,
+            "malformed_credential",
+            "src/native_inference/remote.rs",
+        ),
+        (401, "proof_stale", "src/native_inference/remote.rs"),
+        (401, "proof_invalid", "src/native_inference/remote.rs"),
+        (401, "not_live", "src/native_inference/remote.rs"),
+        (401, "scoped_session", "src/native_inference/remote.rs"),
+        (401, "authority_forbidden", "src/native_inference/remote.rs"),
+        (503, "unreachable", "src/native_inference/remote.rs"),
+        (503, "concurrency", "src/native_inference/remote.rs"),
+        (
+            503,
+            "settings_revision_missing",
+            "src/native_inference/remote.rs",
+        ),
+    ];
+
+    #[test]
+    fn native_inference_remote_refusals_are_registered_in_the_root_registry_and_never_429() {
+        let problems = native_registry_diff(
+            crate::native_inference::remote::REMOTE_REFUSALS,
+            REGISTERED_NATIVE_INFERENCE_REMOTE_REFUSALS,
+        );
+        assert!(problems.is_empty(), "{problems:#?}");
+        // Sabotage: an unregistered remote row goes red.
+        let mut planted = crate::native_inference::remote::REMOTE_REFUSALS.to_vec();
+        planted.push(crate::native_inference::NativeRefusalRow {
+            status: 403,
+            code: "remote_planted",
+            file: "src/native_inference/remote.rs",
+            retryability: crate::native_inference::NativeRetryability::Final,
+        });
+        let findings = native_registry_diff(&planted, REGISTERED_NATIVE_INFERENCE_REMOTE_REFUSALS);
+        assert!(
+            findings.iter().any(|f| f.contains("remote_planted")),
+            "{findings:?}"
+        );
+    }
+
+    fn assert_native_retryability(emitted: &[crate::native_inference::NativeRefusalRow]) {
+        let problems = native_retryability_diff(emitted);
+        assert!(problems.is_empty(), "{problems:#?}");
+    }
+
+    #[test]
+    fn only_reasoning_block_unavailable_is_retryable_once() {
+        assert_native_retryability(crate::native_inference::REFUSALS);
+    }
+
+    #[test]
+    fn only_reasoning_block_unavailable_is_retryable_once_sabotage_goes_red() {
+        use crate::native_inference::NativeRetryability::EngineOnceInOpenTurn;
+        let mut planted = crate::native_inference::REFUSALS.to_vec();
+        let other = planted
+            .iter_mut()
+            .find(|site| site.code == "control_unsupported_by_route")
+            .expect("the final control refusal is registered");
+        other.retryability = EngineOnceInOpenTurn;
+        let problems = native_registry_diff(&planted, REGISTERED_NATIVE_INFERENCE_REFUSALS);
+        assert_eq!(problems.len(), 1, "{problems:#?}");
+        assert!(problems[0].contains("control_unsupported_by_route"));
+        assert!(std::panic::catch_unwind(|| assert_native_retryability(&planted)).is_err());
+    }
+
     /// Prove the detector: an unregistered row, a 429, a changed status, a
     /// repeated code and a stale row each go red.
     #[test]
@@ -1548,6 +1763,7 @@ mod tests {
             status: 409,
             code: "native_planted",
             file: "src/native_inference.rs",
+            retryability: crate::native_inference::NativeRetryability::Final,
         });
         let findings = native_registry_diff(&planted, REGISTERED_NATIVE_INFERENCE_REFUSALS);
         assert!(
@@ -1559,6 +1775,7 @@ mod tests {
             status: 429,
             code: "native_capacity",
             file: "src/native_inference.rs",
+            retryability: crate::native_inference::NativeRetryability::Final,
         });
         let findings = native_registry_diff(&capacity, REGISTERED_NATIVE_INFERENCE_REFUSALS);
         assert!(
@@ -1918,8 +2135,9 @@ mod tests {
                 .any(|finding| finding.contains("first argument")),
             "{local:?}"
         );
-        let unregistered =
-            scan("fn bad() { let _ = crate::lane_bus::refuse(crate::lane_bus::http::NOT_A_SITE, \"x\"); }\n");
+        let unregistered = scan(
+            "fn bad() { let _ = crate::lane_bus::refuse(crate::lane_bus::http::NOT_A_SITE, \"x\"); }\n",
+        );
         assert!(
             unregistered
                 .iter()

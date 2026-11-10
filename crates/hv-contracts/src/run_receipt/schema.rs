@@ -13,10 +13,10 @@ use serde_json::{Map, Value, json};
 
 use super::{
     AttemptState, ErrorCause, ErrorClass, EstimateBasis, JobPurpose, JobState,
-    RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, RejectionReason,
-    SentOutcome, UnknownReason, UnverifiedReason,
+    RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, SentOutcome,
+    UnknownReason, UnverifiedReason,
 };
-use crate::eval::Outcome;
+use crate::eval::{Outcome, RejectCategory};
 use crate::ident::{
     ALPHABET_TEXT, ALPHABET_TOKEN, ID_MAX_BYTES, NAME_MAX_BYTES, OPERATION_ID_BYTES, TEXT_MAX_BYTES,
 };
@@ -140,19 +140,47 @@ fn principal() -> Value {
     ])
 }
 
+/// A git object id ([`GitObjectId`](crate::ports::checkout::GitObjectId)):
+/// 40 lowercase hex digits in a SHA-1 repository, 64 in a SHA-256 one. The
+/// lanes2 subset has no hex alphabet, so the schema calls it a 40- to
+/// 64-byte token and the decoder checks the form, as the `rocket.app/1`
+/// export does.
+fn git_object_id() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 40,
+        "maxLength": 64,
+        "x-lanes-max-bytes": 64,
+        "x-lanes-alphabet": ALPHABET_TOKEN
+    })
+}
+
+/// The reason a rejection carries ([`RejectReason`](crate::eval::RejectReason)):
+/// a closed category and optional bounded text.
+fn reject_reason() -> Value {
+    let categories: Vec<Value> = RejectCategory::ALL
+        .iter()
+        .map(|category| Value::from(category.as_str()))
+        .collect();
+    object(vec![
+        ("category", json!({ "type": "string", "enum": categories })),
+        ("text", nullable(short_text())),
+    ])
+}
+
+/// The one [`Disposition`](crate::eval::Disposition), tagged by `kind`.
 fn disposition() -> Value {
     json!({ "oneOf": [
         object(vec![
-            ("decision", constant("accepted")),
+            ("kind", constant("accepted")),
             ("receiver", principal()),
-            ("candidate", name()),
+            ("candidate", git_object_id()),
         ]),
         object(vec![
-            ("decision", constant("rejected")),
+            ("kind", constant("rejected")),
             ("receiver", principal()),
-            ("candidate", name()),
-            ("reason", wire::<RejectionReason>()),
-            ("text", nullable(short_text())),
+            ("candidate", git_object_id()),
+            ("reason", reject_reason()),
         ]),
     ]})
 }
@@ -188,6 +216,24 @@ fn memory_events() -> Value {
     )
 }
 
+/// `error_cause`: any bounded word, so that a reader keeps a word from a
+/// later vocabulary and falls back to the class (BEY-7738). The description
+/// lists the words this reader knows.
+fn cause_word() -> Value {
+    let words: Vec<&str> = ErrorCause::ALL.iter().map(|cause| cause.wire()).collect();
+    let mut schema = name();
+    if let Value::Object(map) = &mut schema {
+        map.insert(
+            "description".to_owned(),
+            Value::from(format!(
+                "receipt-error-cause-v1. Known words: {}. A reader keeps any other word and falls back to error_class.",
+                words.join(", ")
+            )),
+        );
+    }
+    schema
+}
+
 fn job_outcome() -> Value {
     object(vec![
         ("state", wire::<JobState>()),
@@ -195,7 +241,7 @@ fn job_outcome() -> Value {
         ("oom_killed", nullable(boolean())),
         ("memory_events", nullable(memory_events())),
         ("error_class", nullable(wire::<ErrorClass>())),
-        ("error_cause", nullable(wire::<ErrorCause>())),
+        ("error_cause", nullable(cause_word())),
     ])
 }
 

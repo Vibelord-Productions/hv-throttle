@@ -19,12 +19,19 @@ use rusqlite::{
 };
 
 use super::catalogue::{named_checks_in_sql, Catalogue, ColumnShape, TableShape};
+use super::client::{RequestClose, RequestJournalRow, SignAuditRow};
 use super::fact::{validate_uuids, FactDimensions, FactRow, Value};
 use super::migrations::{self, Dialect, JournalRow, WRITER_SCHEMA};
+use super::request::{request_column_names, AdmissionRow, IntrospectionVerdictRow, RequestRow};
 use super::rollup::{
     day_bounds_us, limit_for, GrainCounts, RequestClassDailyRow, RequestClassRead, ROW_PIN,
 };
 use super::{now_ms, require_uuid, MigrationRefusal, Refusal, StoreError};
+
+// The team daily budget's transactions (team wave PR 6): a child module, so
+// they share this adapter's error mapping and its one fact writer.
+pub mod client_journal;
+mod team_budget;
 
 /// The fold of one organization-day: `?1` organization, `?2` the day
 /// (YYYY-MM-DD), `?3`/`?4` its `[start, end)` in microseconds. The class
@@ -203,42 +210,7 @@ impl SqliteStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_err)?;
-        let sequence: i64 = tx
-            .query_row(
-                "SELECT coalesce(max(ingest_xid8), 0) + 1 FROM hv_inference_usage_facts",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(map_err)?;
-        for fact in facts {
-            let columns = fact.columns();
-            tx.execute(SEED_FACT_SEQ, [&fact.organization_id])
-                .map_err(map_err)?;
-            let fact_seq: i64 = tx
-                .query_row(READ_FACT_SEQ, [&fact.organization_id], |row| row.get(0))
-                .map_err(map_err)?;
-            tx.execute(
-                ADVANCE_FACT_SEQ,
-                params![fact.organization_id, fact_seq + 1],
-            )
-            .map_err(map_err)?;
-            let mut names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
-            names.push("ingest_xid8");
-            names.push("fact_seq");
-            let placeholders: Vec<String> = (1..=names.len()).map(|i| format!("?{i}")).collect();
-            let sql = format!(
-                "INSERT INTO hv_inference_usage_facts ({}) VALUES ({})",
-                names.join(", "),
-                placeholders.join(", ")
-            );
-            let mut values: Vec<SqlValue> =
-                columns.iter().map(|(_, value)| sql_value(*value)).collect();
-            values.push(SqlValue::Integer(sequence));
-            values.push(SqlValue::Integer(fact_seq));
-            tx.prepare_cached(&sql)
-                .and_then(|mut statement| statement.execute(params_from_iter(values)))
-                .map_err(map_err)?;
-        }
+        insert_facts_in(&tx, facts)?;
         tx.commit().map_err(map_err)?;
         Ok(facts.len())
     }
@@ -414,6 +386,325 @@ impl SqliteStore {
             .map_err(map_err)
     }
 
+    /// Record one request, its introspection verdict when it asked the
+    /// socket and its admission row when the per-person cap decided it, in
+    /// one IMMEDIATE transaction (0005): all land, or none.
+    pub fn insert_request(
+        &mut self,
+        request: &RequestRow,
+        verdict: Option<&IntrospectionVerdictRow>,
+        admission: Option<&AdmissionRow>,
+    ) -> Result<(), StoreError> {
+        request.validate()?;
+        if let Some(verdict) = verdict {
+            verdict.validate(request)?;
+        }
+        if let Some(admission) = admission {
+            admission.validate(request)?;
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_err)?;
+        insert_row(&tx, "hv_inference_requests", &request.columns())?;
+        if let Some(verdict) = verdict {
+            insert_row(
+                &tx,
+                "hv_inference_introspection_verdicts",
+                &verdict.columns(),
+            )?;
+        }
+        if let Some(admission) = admission {
+            insert_row(&tx, "hv_inference_admissions", &admission.columns())?;
+        }
+        tx.commit().map_err(map_err)?;
+        Ok(())
+    }
+
+    /// One request's admission row, when the per-person cap decided it.
+    pub fn admission(
+        &self,
+        organization_id: &str,
+        request_id: &str,
+    ) -> Result<Option<AdmissionRow>, StoreError> {
+        require_uuid("organization", organization_id)?;
+        require_uuid("request", request_id)?;
+        self.conn
+            .query_row(
+                "SELECT request_id, organization_id, principal_id, in_flight_before, cap,
+                        cap_source, verdict, cause, scope, detail, retry_after_ms,
+                        budget_domain, reserved_micros, burn_before_micros,
+                        operation_id, catalog_revision
+                   FROM hv_inference_admissions
+                  WHERE request_id = ?1 AND organization_id = ?2",
+                params![request_id, organization_id],
+                |row| {
+                    Ok(AdmissionRow {
+                        request_id: row.get(0)?,
+                        organization_id: row.get(1)?,
+                        principal_id: row.get(2)?,
+                        in_flight_before: row.get(3)?,
+                        cap: row.get(4)?,
+                        cap_source: row.get(5)?,
+                        verdict: row.get(6)?,
+                        cause: row.get(7)?,
+                        scope: row.get(8)?,
+                        detail: row.get(9)?,
+                        retry_after_ms: row.get(10)?,
+                        budget_domain: row.get(11)?,
+                        reserved_micros: row.get(12)?,
+                        burn_before_micros: row.get(13)?,
+                        operation_id: row.get(14)?,
+                        catalog_revision: row.get(15)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(map_err)
+    }
+
+    /// One request record of `organization_id` (`None`: a record refused
+    /// before any organization was known).
+    pub fn request(
+        &self,
+        organization_id: Option<&str>,
+        request_id: &str,
+    ) -> Result<Option<RequestRow>, StoreError> {
+        require_uuid("request", request_id)?;
+        if let Some(organization_id) = organization_id {
+            require_uuid("organization", organization_id)?;
+        }
+        let sql = format!(
+            "SELECT {} FROM hv_inference_requests WHERE request_id = ?1 AND organization_id IS ?2",
+            request_column_names().join(", ")
+        );
+        self.conn
+            .query_row(&sql, params![request_id, organization_id], read_request)
+            .optional()
+            .map_err(map_err)
+    }
+
+    /// The request ids one operation of `organization_id` was recorded
+    /// under, oldest first: one per attempt.
+    pub fn request_ids_for_operation(
+        &self,
+        organization_id: Option<&str>,
+        operation_id: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        require_uuid("operation", operation_id)?;
+        if let Some(organization_id) = organization_id {
+            require_uuid("organization", organization_id)?;
+        }
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT request_id FROM hv_inference_requests
+                  WHERE operation_id = ?1 AND organization_id IS ?2
+                  ORDER BY received_at, request_id",
+            )
+            .map_err(map_err)?;
+        let rows = statement
+            .query_map(params![operation_id, organization_id], |row| row.get(0))
+            .map_err(map_err)?
+            .collect::<Result<Vec<String>, _>>()
+            .map_err(map_err)?;
+        Ok(rows)
+    }
+
+    /// One request's introspection verdict, when it asked the socket.
+    pub fn introspection_verdict(
+        &self,
+        organization_id: Option<&str>,
+        request_id: &str,
+    ) -> Result<Option<IntrospectionVerdictRow>, StoreError> {
+        require_uuid("request", request_id)?;
+        if let Some(organization_id) = organization_id {
+            require_uuid("organization", organization_id)?;
+        }
+        self.conn
+            .query_row(
+                "SELECT request_id, organization_id, verdict, answered_ms
+                   FROM hv_inference_introspection_verdicts
+                  WHERE request_id = ?1 AND organization_id IS ?2",
+                params![request_id, organization_id],
+                |row| {
+                    Ok(IntrospectionVerdictRow {
+                        request_id: row.get(0)?,
+                        organization_id: row.get(1)?,
+                        verdict: row.get(2)?,
+                        answered_ms: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(map_err)
+    }
+
+    /// Append one DM-HVI-SIGN row ([`SignAuditRow`]). The named CHECKs of
+    /// 0007 refuse a path without its digest and every value outside the
+    /// row's vocabularies.
+    pub fn record_sign_audit(&mut self, row: &SignAuditRow) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "INSERT INTO hv_inference_sign_audit
+                   (at, op, purpose, server, htm, route, peer_uid, identified_by, artifact_id,
+                    artifact_digest, executable_path, release_id, outcome, lease_expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    row.at_us,
+                    row.op,
+                    row.purpose,
+                    row.server,
+                    row.htm,
+                    row.route,
+                    row.peer_uid,
+                    row.identified_by,
+                    row.artifact_id,
+                    row.artifact_digest,
+                    row.executable_path,
+                    row.release_id,
+                    row.outcome,
+                    row.lease_expires_at_us
+                ],
+            )
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// The newest `limit` DM-HVI-SIGN rows, oldest first.
+    pub fn sign_audit(&self, limit: u32) -> Result<Vec<SignAuditRow>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT at, op, purpose, server, htm, route, peer_uid, identified_by, artifact_id,
+                        artifact_digest, executable_path, release_id, outcome, lease_expires_at
+                   FROM hv_inference_sign_audit
+                  ORDER BY rowid DESC
+                  LIMIT ?1",
+            )
+            .map_err(map_err)?;
+        let mut rows = statement
+            .query_map([i64::from(limit)], |row| {
+                Ok(SignAuditRow {
+                    at_us: row.get(0)?,
+                    op: row.get(1)?,
+                    purpose: row.get(2)?,
+                    server: row.get(3)?,
+                    htm: row.get(4)?,
+                    route: row.get(5)?,
+                    peer_uid: row.get(6)?,
+                    identified_by: row.get(7)?,
+                    artifact_id: row.get(8)?,
+                    artifact_digest: row.get(9)?,
+                    executable_path: row.get(10)?,
+                    release_id: row.get(11)?,
+                    outcome: row.get(12)?,
+                    lease_expires_at_us: row.get(13)?,
+                })
+            })
+            .map_err(map_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        rows.reverse();
+        Ok(rows)
+    }
+
+    /// Open one DM-HVI-CLIENT-JOURNAL row for a forwarded `infer` frame. Its
+    /// key is `(operation_id, started_at)`: a retry under the same operation
+    /// id is a second row.
+    pub fn open_request(
+        &mut self,
+        operation_id: &str,
+        server: &str,
+        started_at_us: i64,
+    ) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "INSERT INTO hv_inference_request_journal (operation_id, server, started_at)
+                 VALUES (?1, ?2, ?3)",
+                params![operation_id, server, started_at_us],
+            )
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// Close an open journal row with its outcome. `Ok(false)` when no open
+    /// row has that key: a row is closed once.
+    pub fn close_request(&mut self, close: &RequestClose) -> Result<bool, StoreError> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE hv_inference_request_journal
+                    SET request_id = ?3, ended_at = ?4, outcome = ?5, settings_revision_seen = ?6
+                  WHERE operation_id = ?1 AND started_at = ?2 AND ended_at IS NULL",
+                params![
+                    close.operation_id,
+                    close.started_at_us,
+                    close.request_id,
+                    close.ended_at_us,
+                    close.outcome,
+                    close.settings_revision_seen
+                ],
+            )
+            .map_err(map_err)?;
+        Ok(changed > 0)
+    }
+
+    /// The newest `limit` DM-HVI-CLIENT-JOURNAL rows, oldest first.
+    pub fn request_journal(&self, limit: u32) -> Result<Vec<RequestJournalRow>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT operation_id, request_id, server, started_at, ended_at, outcome,
+                        settings_revision_seen
+                   FROM hv_inference_request_journal
+                  ORDER BY started_at DESC, operation_id DESC
+                  LIMIT ?1",
+            )
+            .map_err(map_err)?;
+        let mut rows = statement
+            .query_map([i64::from(limit)], |row| {
+                Ok(RequestJournalRow {
+                    operation_id: row.get(0)?,
+                    request_id: row.get(1)?,
+                    server: row.get(2)?,
+                    started_at_us: row.get(3)?,
+                    ended_at_us: row.get(4)?,
+                    outcome: row.get(5)?,
+                    settings_revision_seen: row.get(6)?,
+                })
+            })
+            .map_err(map_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        rows.reverse();
+        Ok(rows)
+    }
+
+    /// Delete the DM-HVI-SIGN rows answered and the DM-HVI-CLIENT-JOURNAL
+    /// rows started before `before_us`, in one transaction (the retention of
+    /// `inference.client.journal_retention`). The rows removed.
+    pub fn prune_client_records(&mut self, before_us: i64) -> Result<usize, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_err)?;
+        let audit = tx
+            .execute(
+                "DELETE FROM hv_inference_sign_audit WHERE at < ?1",
+                [before_us],
+            )
+            .map_err(map_err)?;
+        let journal = tx
+            .execute(
+                "DELETE FROM hv_inference_request_journal WHERE started_at < ?1",
+                [before_us],
+            )
+            .map_err(map_err)?;
+        tx.commit().map_err(map_err)?;
+        Ok(audit + journal)
+    }
+
     /// The store's introspected catalogue: every `hv_inference_*` table's
     /// columns (`pragma_table_xinfo`), primary key, unique constraints and
     /// other indexes (`pragma_index_list`/`pragma_index_info`), and named
@@ -509,6 +800,51 @@ impl SqliteStore {
     }
 }
 
+/// Write `facts` inside the caller's IMMEDIATE transaction: one commit
+/// sequence for the batch, and each fact's organization's next `fact_seq`
+/// from its cursor row, which the same transaction advances. The one fact
+/// writer of this adapter: [`SqliteStore::insert_facts`] and the team budget's
+/// settlement (team wave PR 6) both write through it.
+fn insert_facts_in(tx: &rusqlite::Transaction<'_>, facts: &[FactRow]) -> Result<(), StoreError> {
+    let sequence: i64 = tx
+        .query_row(
+            "SELECT coalesce(max(ingest_xid8), 0) + 1 FROM hv_inference_usage_facts",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(map_err)?;
+    for fact in facts {
+        let columns = fact.columns();
+        tx.execute(SEED_FACT_SEQ, [&fact.organization_id])
+            .map_err(map_err)?;
+        let fact_seq: i64 = tx
+            .query_row(READ_FACT_SEQ, [&fact.organization_id], |row| row.get(0))
+            .map_err(map_err)?;
+        tx.execute(
+            ADVANCE_FACT_SEQ,
+            params![fact.organization_id, fact_seq + 1],
+        )
+        .map_err(map_err)?;
+        let mut names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
+        names.push("ingest_xid8");
+        names.push("fact_seq");
+        let placeholders: Vec<String> = (1..=names.len()).map(|i| format!("?{i}")).collect();
+        let sql = format!(
+            "INSERT INTO hv_inference_usage_facts ({}) VALUES ({})",
+            names.join(", "),
+            placeholders.join(", ")
+        );
+        let mut values: Vec<SqlValue> =
+            columns.iter().map(|(_, value)| sql_value(*value)).collect();
+        values.push(SqlValue::Integer(sequence));
+        values.push(SqlValue::Integer(fact_seq));
+        tx.prepare_cached(&sql)
+            .and_then(|mut statement| statement.execute(params_from_iter(values)))
+            .map_err(map_err)?;
+    }
+    Ok(())
+}
+
 fn version_i64(version: u64) -> i64 {
     i64::try_from(version).unwrap_or(i64::MAX)
 }
@@ -571,6 +907,52 @@ fn sql_value(value: Value<'_>) -> SqlValue {
         Value::Int64(n) => n.map_or(SqlValue::Null, SqlValue::Integer),
         Value::Bool(b) => b.map_or(SqlValue::Null, |b| SqlValue::Integer(i64::from(b))),
     }
+}
+
+/// Insert one row of `columns` into `table`, inside the caller's transaction.
+fn insert_row(
+    conn: &Connection,
+    table: &str,
+    columns: &[(&'static str, Value<'_>)],
+) -> Result<(), StoreError> {
+    let names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
+    let placeholders: Vec<String> = (1..=names.len()).map(|i| format!("?{i}")).collect();
+    let sql = format!(
+        "INSERT INTO {table} ({}) VALUES ({})",
+        names.join(", "),
+        placeholders.join(", ")
+    );
+    let values: Vec<SqlValue> = columns.iter().map(|(_, value)| sql_value(*value)).collect();
+    conn.prepare_cached(&sql)
+        .and_then(|mut statement| statement.execute(params_from_iter(values)))
+        .map_err(map_err)?;
+    Ok(())
+}
+
+/// One request record, in [`RequestRow::columns`] order.
+fn read_request(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestRow> {
+    Ok(RequestRow {
+        request_id: row.get(0)?,
+        operation_id: row.get(1)?,
+        received_at_us: row.get(2)?,
+        ingress: row.get(3)?,
+        route: row.get(4)?,
+        refusal: row.get(5)?,
+        principal_kind: row.get(6)?,
+        principal_id: row.get(7)?,
+        organization_id: row.get(8)?,
+        machine_id: row.get(9)?,
+        session_method: row.get(10)?,
+        key_thumbprint: row.get(11)?,
+        actor_kind: row.get(12)?,
+        actor_id: row.get(13)?,
+        role: row.get(14)?,
+        lane: row.get(15)?,
+        attribution: row.get(16)?,
+        settings_revision: row.get(17)?,
+        capacity_cause: row.get(18)?,
+        capacity_scope: row.get(19)?,
+    })
 }
 
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestClassDailyRow> {

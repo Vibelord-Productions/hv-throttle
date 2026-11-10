@@ -11,16 +11,18 @@
 //! registry, each with its authority and its ticket. Every drift test reads
 //! the copies through [`values`] and [`registry`], which apply the overlay;
 //! only the verbatim check reads [`pinned_values`] and [`pinned_registry`].
+//! The overlay also registers new contract values with their authority and
+//! ticket. A registration refuses a name already present in a pinned copy.
 //! An amendment whose word a copy already carries is refused, so re-pinning
 //! to a registry that has the word retires the amendment instead of
 //! doubling it.
 #![allow(dead_code)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// A file under `hv-contracts`' root, as JSON. The root is reached from the
@@ -153,7 +155,72 @@ pub const AMENDMENT_KEYS: [&str; 7] = [
 ];
 
 /// The keys of the overlay document.
-const OVERLAY_KEYS: [&str; 2] = ["note", "amendments"];
+const OVERLAY_KEYS: [&str; 3] = ["note", "amendments", "registrations"];
+
+/// A new contract value absent from the pinned registry. Every member is a
+/// closed vocabulary; provenance applies to the complete registration.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Registration {
+    /// The new contract value's name.
+    pub value: String,
+    /// Its vocabulary lists, in wire order.
+    pub members: BTreeMap<String, Vec<String>>,
+    /// The contract value's owner.
+    pub owner: String,
+    /// The decision that authorizes the contract value.
+    pub authority: String,
+    /// The ticket that tracks it.
+    pub tracking: String,
+}
+
+/// Parse new registrations, refusing unknown fields, missing provenance,
+/// empty vocabularies, empty words, and duplicate words.
+pub fn parse_registrations(document: &Value) -> Result<Vec<Registration>, String> {
+    let Some(rows) = document.get("registrations") else {
+        return Ok(Vec::new());
+    };
+    let registrations: Vec<Registration> =
+        serde_json::from_value(rows.clone()).map_err(|error| error.to_string())?;
+    for row in &registrations {
+        if [&row.value, &row.owner, &row.authority, &row.tracking]
+            .iter()
+            .any(|field| field.trim().is_empty())
+            || row.members.is_empty()
+            || row.members.iter().any(|(member, words)| {
+                member.trim().is_empty()
+                    || words.is_empty()
+                    || words.iter().any(|word| word.trim().is_empty())
+                    || words.iter().collect::<BTreeSet<_>>().len() != words.len()
+            })
+        {
+            return Err(format!(
+                "registration `{}` is incomplete or repeats a word",
+                row.value
+            ));
+        }
+    }
+    Ok(registrations)
+}
+
+/// Add new contract values, refusing a name already present. A registry
+/// that carries a value requires retirement of its registration overlay.
+pub fn try_register_with(values: &mut Value, registrations: &[Registration]) -> Result<(), String> {
+    let values = values.as_object_mut().ok_or("values is not an object")?;
+    for row in registrations {
+        if values.contains_key(&row.value) {
+            return Err(format!(
+                "{} already exists: retire the registration",
+                row.value
+            ));
+        }
+        values.insert(
+            row.value.clone(),
+            serde_json::to_value(&row.members).map_err(|error| error.to_string())?,
+        );
+    }
+    Ok(())
+}
 
 /// One amendment of the overlay: the word `add` joins the list
 /// `values[value][member]` right after the word `after`.
@@ -232,8 +299,10 @@ pub fn amendments() -> Vec<Amendment> {
 }
 
 /// Apply `amendments` in order to `values`, a copy of the registry's
-/// `values` member. Refused when a list already carries a new word (the copy
-/// caught up: retire the amendment) or does not carry the word it follows.
+/// `values` member. A row may follow a word the copy carries or a word an
+/// earlier row added, never a later row's. Refused when a list already
+/// carries a new word (the copy caught up: retire the amendment) or does not
+/// carry the word it follows.
 pub fn try_amend_with(values: &mut Value, amendments: &[Amendment]) -> Result<(), String> {
     for amendment in amendments {
         let at = format!("{}.{}", amendment.value, amendment.member);
@@ -262,7 +331,8 @@ pub fn try_amend_with(values: &mut Value, amendments: &[Amendment]) -> Result<()
 
 /// Apply the overlay's amendments to `values` ([`try_amend_with`]).
 pub fn try_amend(values: &mut Value) -> Result<(), String> {
-    try_amend_with(values, &amendments())
+    try_amend_with(values, &amendments())?;
+    try_register_with(values, &parse_registrations(&overlay())?)
 }
 
 /// [`try_amend`], panicking on a refusal.

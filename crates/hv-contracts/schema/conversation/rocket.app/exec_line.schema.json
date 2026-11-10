@@ -473,6 +473,7 @@
                                         "steering",
                                         "awaiting_approval",
                                         "awaiting_input",
+                                        "paused",
                                         "completed",
                                         "interrupted",
                                         "failed"
@@ -1138,11 +1139,90 @@
                                                   "type": "string",
                                                   "x-lanes-alphabet": "text",
                                                   "x-lanes-max-bytes": 4096
+                                                },
+                                                "unresolved": {
+                                                  "oneOf": [
+                                                    {
+                                                      "additionalProperties": false,
+                                                      "properties": {
+                                                        "obligations": {
+                                                          "items": {
+                                                            "additionalProperties": false,
+                                                            "properties": {
+                                                              "attempt": {
+                                                                "oneOf": [
+                                                                  {
+                                                                    "maxLength": 128,
+                                                                    "minLength": 1,
+                                                                    "type": "string",
+                                                                    "x-lanes-alphabet": "token",
+                                                                    "x-lanes-max-bytes": 128
+                                                                  },
+                                                                  {
+                                                                    "type": "null"
+                                                                  }
+                                                                ]
+                                                              },
+                                                              "operation_id": {
+                                                                "maxLength": 36,
+                                                                "minLength": 36,
+                                                                "type": "string",
+                                                                "x-lanes-alphabet": "token",
+                                                                "x-lanes-max-bytes": 36
+                                                              },
+                                                              "summary": {
+                                                                "maxLength": 256,
+                                                                "minLength": 1,
+                                                                "type": "string",
+                                                                "x-lanes-alphabet": "text",
+                                                                "x-lanes-max-bytes": 256
+                                                              }
+                                                            },
+                                                            "required": [
+                                                              "operation_id",
+                                                              "attempt",
+                                                              "summary"
+                                                            ],
+                                                            "type": "object"
+                                                          },
+                                                          "maxItems": 64,
+                                                          "type": "array"
+                                                        },
+                                                        "owner": {
+                                                          "maxLength": 64,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "token",
+                                                          "x-lanes-max-bytes": 64
+                                                        },
+                                                        "recovery": {
+                                                          "enum": [
+                                                            "reconcile",
+                                                            "attach",
+                                                            "resume",
+                                                            "fork",
+                                                            "stop"
+                                                          ],
+                                                          "type": "string"
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "owner",
+                                                        "obligations",
+                                                        "recovery"
+                                                      ],
+                                                      "type": "object"
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
                                                 }
                                               },
                                               "required": [
                                                 "code",
-                                                "message"
+                                                "message",
+                                                "unresolved"
                                               ],
                                               "type": "object"
                                             },
@@ -3925,6 +4005,17 @@
                             "body": {
                               "additionalProperties": false,
                               "properties": {
+                                "covered_through": {
+                                  "oneOf": [
+                                    {
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "item": {
                                   "additionalProperties": false,
                                   "properties": {
@@ -4543,11 +4634,90 @@
                                                   "type": "string",
                                                   "x-lanes-alphabet": "text",
                                                   "x-lanes-max-bytes": 4096
+                                                },
+                                                "unresolved": {
+                                                  "oneOf": [
+                                                    {
+                                                      "additionalProperties": false,
+                                                      "properties": {
+                                                        "obligations": {
+                                                          "items": {
+                                                            "additionalProperties": false,
+                                                            "properties": {
+                                                              "attempt": {
+                                                                "oneOf": [
+                                                                  {
+                                                                    "maxLength": 128,
+                                                                    "minLength": 1,
+                                                                    "type": "string",
+                                                                    "x-lanes-alphabet": "token",
+                                                                    "x-lanes-max-bytes": 128
+                                                                  },
+                                                                  {
+                                                                    "type": "null"
+                                                                  }
+                                                                ]
+                                                              },
+                                                              "operation_id": {
+                                                                "maxLength": 36,
+                                                                "minLength": 36,
+                                                                "type": "string",
+                                                                "x-lanes-alphabet": "token",
+                                                                "x-lanes-max-bytes": 36
+                                                              },
+                                                              "summary": {
+                                                                "maxLength": 256,
+                                                                "minLength": 1,
+                                                                "type": "string",
+                                                                "x-lanes-alphabet": "text",
+                                                                "x-lanes-max-bytes": 256
+                                                              }
+                                                            },
+                                                            "required": [
+                                                              "operation_id",
+                                                              "attempt",
+                                                              "summary"
+                                                            ],
+                                                            "type": "object"
+                                                          },
+                                                          "maxItems": 64,
+                                                          "type": "array"
+                                                        },
+                                                        "owner": {
+                                                          "maxLength": 64,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "token",
+                                                          "x-lanes-max-bytes": 64
+                                                        },
+                                                        "recovery": {
+                                                          "enum": [
+                                                            "reconcile",
+                                                            "attach",
+                                                            "resume",
+                                                            "fork",
+                                                            "stop"
+                                                          ],
+                                                          "type": "string"
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "owner",
+                                                        "obligations",
+                                                        "recovery"
+                                                      ],
+                                                      "type": "object"
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
                                                 }
                                               },
                                               "required": [
                                                 "code",
-                                                "message"
+                                                "message",
+                                                "unresolved"
                                               ],
                                               "type": "object"
                                             },
@@ -7268,7 +7438,8 @@
                                 }
                               },
                               "required": [
-                                "item"
+                                "item",
+                                "covered_through"
                               ],
                               "type": "object"
                             },
@@ -7906,11 +8077,90 @@
                                                   "type": "string",
                                                   "x-lanes-alphabet": "text",
                                                   "x-lanes-max-bytes": 4096
+                                                },
+                                                "unresolved": {
+                                                  "oneOf": [
+                                                    {
+                                                      "additionalProperties": false,
+                                                      "properties": {
+                                                        "obligations": {
+                                                          "items": {
+                                                            "additionalProperties": false,
+                                                            "properties": {
+                                                              "attempt": {
+                                                                "oneOf": [
+                                                                  {
+                                                                    "maxLength": 128,
+                                                                    "minLength": 1,
+                                                                    "type": "string",
+                                                                    "x-lanes-alphabet": "token",
+                                                                    "x-lanes-max-bytes": 128
+                                                                  },
+                                                                  {
+                                                                    "type": "null"
+                                                                  }
+                                                                ]
+                                                              },
+                                                              "operation_id": {
+                                                                "maxLength": 36,
+                                                                "minLength": 36,
+                                                                "type": "string",
+                                                                "x-lanes-alphabet": "token",
+                                                                "x-lanes-max-bytes": 36
+                                                              },
+                                                              "summary": {
+                                                                "maxLength": 256,
+                                                                "minLength": 1,
+                                                                "type": "string",
+                                                                "x-lanes-alphabet": "text",
+                                                                "x-lanes-max-bytes": 256
+                                                              }
+                                                            },
+                                                            "required": [
+                                                              "operation_id",
+                                                              "attempt",
+                                                              "summary"
+                                                            ],
+                                                            "type": "object"
+                                                          },
+                                                          "maxItems": 64,
+                                                          "type": "array"
+                                                        },
+                                                        "owner": {
+                                                          "maxLength": 64,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "token",
+                                                          "x-lanes-max-bytes": 64
+                                                        },
+                                                        "recovery": {
+                                                          "enum": [
+                                                            "reconcile",
+                                                            "attach",
+                                                            "resume",
+                                                            "fork",
+                                                            "stop"
+                                                          ],
+                                                          "type": "string"
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "owner",
+                                                        "obligations",
+                                                        "recovery"
+                                                      ],
+                                                      "type": "object"
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
                                                 }
                                               },
                                               "required": [
                                                 "code",
-                                                "message"
+                                                "message",
+                                                "unresolved"
                                               ],
                                               "type": "object"
                                             },
@@ -10854,6 +11104,20 @@
                                                   "x-lanes-alphabet": "text",
                                                   "x-lanes-max-bytes": 256
                                                 },
+                                                "paths": {
+                                                  "items": {
+                                                    "maxLength": 256,
+                                                    "minLength": 1,
+                                                    "type": "string",
+                                                    "x-lanes-alphabet": "text",
+                                                    "x-lanes-max-bytes": 256
+                                                  },
+                                                  "maxItems": 64,
+                                                  "type": "array"
+                                                },
+                                                "preview": {
+                                                  "type": "boolean"
+                                                },
                                                 "removed": {
                                                   "minimum": 0,
                                                   "type": "integer"
@@ -10876,6 +11140,8 @@
                                               },
                                               "required": [
                                                 "path",
+                                                "paths",
+                                                "preview",
                                                 "added",
                                                 "removed",
                                                 "risk_flags"
@@ -11663,6 +11929,7 @@
                                         "steering",
                                         "awaiting_approval",
                                         "awaiting_input",
+                                        "paused",
                                         "completed",
                                         "interrupted",
                                         "failed"
@@ -11812,9 +12079,6 @@
                                         "thread/page_from",
                                         "thread/update",
                                         "turn/queue",
-                                        "input/acquire",
-                                        "input/release",
-                                        "input/transfer",
                                         "input/status",
                                         "connection/close",
                                         "review/start",
@@ -12911,6 +13175,282 @@
                             "body"
                           ],
                           "type": "object"
+                        },
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "body": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "report": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "entries": {
+                                      "items": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "disposition": {
+                                            "oneOf": [
+                                              {
+                                                "additionalProperties": false,
+                                                "properties": {
+                                                  "sent": {
+                                                    "additionalProperties": false,
+                                                    "properties": {
+                                                      "artefact": {
+                                                        "maxLength": 512,
+                                                        "minLength": 1,
+                                                        "type": "string",
+                                                        "x-lanes-alphabet": "token",
+                                                        "x-lanes-max-bytes": 512
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "artefact"
+                                                    ],
+                                                    "type": "object"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "sent"
+                                                ],
+                                                "type": "object"
+                                              },
+                                              {
+                                                "additionalProperties": false,
+                                                "properties": {
+                                                  "dropped_unreadable": {
+                                                    "additionalProperties": false,
+                                                    "properties": {
+                                                      "artefact": {
+                                                        "maxLength": 512,
+                                                        "minLength": 1,
+                                                        "type": "string",
+                                                        "x-lanes-alphabet": "token",
+                                                        "x-lanes-max-bytes": 512
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "artefact"
+                                                    ],
+                                                    "type": "object"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "dropped_unreadable"
+                                                ],
+                                                "type": "object"
+                                              },
+                                              {
+                                                "additionalProperties": false,
+                                                "properties": {
+                                                  "dropped_prefix_changed": {
+                                                    "additionalProperties": false,
+                                                    "properties": {
+                                                      "artefact": {
+                                                        "maxLength": 512,
+                                                        "minLength": 1,
+                                                        "type": "string",
+                                                        "x-lanes-alphabet": "token",
+                                                        "x-lanes-max-bytes": 512
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "artefact"
+                                                    ],
+                                                    "type": "object"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "dropped_prefix_changed"
+                                                ],
+                                                "type": "object"
+                                              },
+                                              {
+                                                "additionalProperties": false,
+                                                "properties": {
+                                                  "dropped_account_bound": {
+                                                    "additionalProperties": false,
+                                                    "properties": {
+                                                      "artefact": {
+                                                        "maxLength": 512,
+                                                        "minLength": 1,
+                                                        "type": "string",
+                                                        "x-lanes-alphabet": "token",
+                                                        "x-lanes-max-bytes": 512
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "artefact"
+                                                    ],
+                                                    "type": "object"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "dropped_account_bound"
+                                                ],
+                                                "type": "object"
+                                              },
+                                              {
+                                                "additionalProperties": false,
+                                                "properties": {
+                                                  "substituted": {
+                                                    "additionalProperties": false,
+                                                    "properties": {
+                                                      "artefact": {
+                                                        "maxLength": 512,
+                                                        "minLength": 1,
+                                                        "type": "string",
+                                                        "x-lanes-alphabet": "token",
+                                                        "x-lanes-max-bytes": 512
+                                                      },
+                                                      "with": {
+                                                        "oneOf": [
+                                                          {
+                                                            "const": "neutral"
+                                                          },
+                                                          {
+                                                            "additionalProperties": false,
+                                                            "properties": {
+                                                              "artefact": {
+                                                                "additionalProperties": false,
+                                                                "properties": {
+                                                                  "kind": {
+                                                                    "enum": [
+                                                                      "anthropic.thinking_signature",
+                                                                      "anthropic.redacted_thinking",
+                                                                      "anthropic.compaction",
+                                                                      "openai.encrypted_reasoning",
+                                                                      "openai.compaction",
+                                                                      "gemini.thought_signature",
+                                                                      "openai_compat.reasoning_content",
+                                                                      "openrouter.reasoning_details"
+                                                                    ],
+                                                                    "type": "string"
+                                                                  },
+                                                                  "payload": {
+                                                                    "maxLength": 512,
+                                                                    "minLength": 1,
+                                                                    "type": "string",
+                                                                    "x-lanes-alphabet": "token",
+                                                                    "x-lanes-max-bytes": 512
+                                                                  }
+                                                                },
+                                                                "required": [
+                                                                  "kind",
+                                                                  "payload"
+                                                                ],
+                                                                "type": "object"
+                                                              }
+                                                            },
+                                                            "required": [
+                                                              "artefact"
+                                                            ],
+                                                            "type": "object"
+                                                          }
+                                                        ]
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "artefact",
+                                                      "with"
+                                                    ],
+                                                    "type": "object"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "substituted"
+                                                ],
+                                                "type": "object"
+                                              },
+                                              {
+                                                "additionalProperties": false,
+                                                "properties": {
+                                                  "refused_open_turn": {
+                                                    "additionalProperties": false,
+                                                    "properties": {
+                                                      "artefact": {
+                                                        "maxLength": 512,
+                                                        "minLength": 1,
+                                                        "type": "string",
+                                                        "x-lanes-alphabet": "token",
+                                                        "x-lanes-max-bytes": 512
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "artefact"
+                                                    ],
+                                                    "type": "object"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "refused_open_turn"
+                                                ],
+                                                "type": "object"
+                                              }
+                                            ]
+                                          },
+                                          "item": {
+                                            "maxLength": 128,
+                                            "minLength": 1,
+                                            "type": "string",
+                                            "x-lanes-alphabet": "token",
+                                            "x-lanes-max-bytes": 128
+                                          }
+                                        },
+                                        "required": [
+                                          "item",
+                                          "disposition"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      "maxItems": 64,
+                                      "type": "array"
+                                    },
+                                    "request_id": {
+                                      "oneOf": [
+                                        {
+                                          "maxLength": 128,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 128
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "turn": {
+                                      "maxLength": 128,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 128
+                                    }
+                                  },
+                                  "required": [
+                                    "turn",
+                                    "request_id",
+                                    "entries"
+                                  ],
+                                  "type": "object"
+                                }
+                              },
+                              "required": [
+                                "report"
+                              ],
+                              "type": "object"
+                            },
+                            "kind": {
+                              "const": "replay_reported"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "body"
+                          ],
+                          "type": "object"
                         }
                       ]
                     },
@@ -13163,6 +13703,20 @@
                                   "x-lanes-alphabet": "text",
                                   "x-lanes-max-bytes": 256
                                 },
+                                "paths": {
+                                  "items": {
+                                    "maxLength": 256,
+                                    "minLength": 1,
+                                    "type": "string",
+                                    "x-lanes-alphabet": "text",
+                                    "x-lanes-max-bytes": 256
+                                  },
+                                  "maxItems": 64,
+                                  "type": "array"
+                                },
+                                "preview": {
+                                  "type": "boolean"
+                                },
                                 "removed": {
                                   "minimum": 0,
                                   "type": "integer"
@@ -13185,6 +13739,8 @@
                               },
                               "required": [
                                 "path",
+                                "paths",
+                                "preview",
                                 "added",
                                 "removed",
                                 "risk_flags"
@@ -13925,6 +14481,7 @@
                             "pool_refused",
                             "budget_refused",
                             "inference_refused",
+                            "tool_call_too_large",
                             "client_not_admitted",
                             "composition_refused",
                             "pinned_route_unavailable",

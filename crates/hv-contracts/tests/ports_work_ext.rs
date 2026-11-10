@@ -14,6 +14,26 @@
 //! the retry contract of hypervibe #135: an identical retry returns the
 //! original attempt, a changed payload is conflicting and runs nothing, and
 //! another scope reads as not found.
+//!
+//! The same ledger holds commissions (E1b, agreed with hypervibe-service):
+//! the verdict read and the five disposition refusals, `not_receiver`,
+//! `candidate_mismatch`, `not_passed`, `decision_expired` and
+//! `already_decided`, one test each, plus the identical repeat and the scope
+//! rule. Each contract probe runs twice: against the reference ledger,
+//! where it holds, and against a
+//! ledger that drops the rule it names, where it must go red.
+//!
+//! The ledger also holds each commission's run attempts (the E1b follow-up
+//! the coordinator ruled): `record_inference` and `begin_run_attempt`, one
+//! probe per rule, each shown red on a ledger that drops it. An identical
+//! repeat of either answers `Ok` and records nothing; each operation id is
+//! listed in exactly one run attempt, so the same id under another
+//! commission, or one that names another Work operation, is conflicting; a
+//! tool attempt's own id is a no-op; a run attempt's start lists the later
+//! calls on the next run attempt; an unknown or foreign commission, and an
+//! operation id another scope holds, are not found; a commission that is
+//! not admitted, and a finished one, are refused with the typed
+//! `commission_not_admitted` and `commission_closed`.
 
 mod contract_values;
 
@@ -22,14 +42,19 @@ use std::fs;
 use std::path::Path;
 
 use contract_values::all_keys;
-use hv_contracts::ident::{Generation, OperationId};
+use hv_contracts::eval::{
+    Disposition, EvidenceRef, Outcome, RejectCategory, RejectReason, Verdict,
+};
+use hv_contracts::ident::{Digest, Generation, Id, Name, OperationId, ShortText};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::WireEnum;
+use hv_contracts::ports::checkout::GitObjectId;
 use hv_contracts::ports::identity::NativeSessionId;
 use hv_contracts::ports::work::{
     ApprovalDecisionWord, ApprovalRef, AttemptControl, AttemptId, AttemptPayload, AttemptReceipt,
-    AttemptSpec, AttemptStatus, FAILURE_CODES, Lookup, PayloadRefusal, WorkError, WorkPort,
-    WorkScope,
+    AttemptSpec, AttemptStatus, CandidateVerdict, CandidateVerdictFault, CommissionId,
+    CommissionRefusal, DispositionAdmission, DispositionRefusal, FAILURE_CODES, Lookup,
+    PayloadRefusal, WorkError, WorkPort, WorkScope, admit_disposition,
 };
 use hv_contracts::tools::effect::{ExecutionContext, IsolationMechanism};
 use hv_contracts::tools::footprint::RequestFootprint;
@@ -238,13 +263,16 @@ fn fixture_statuses_use_only_the_listed_failure_codes_and_one_settles() {
     unique.dedup();
     assert_eq!(unique.len(), FAILURE_CODES.len());
     // SPEC-TOOLS section 4.4's seventeen, then the E1 failure-code
-    // decision's two, in that order.
-    assert_eq!(FAILURE_CODES.len(), 19);
-    assert_eq!(&FAILURE_CODES[17..], ["preimage_mismatch", "not_text"]);
+    // decision's two, then Reactor's ops-economics-10 decision.
+    assert_eq!(FAILURE_CODES.len(), 20);
+    assert_eq!(
+        &FAILURE_CODES[17..],
+        ["preimage_mismatch", "not_text", "io_failed"]
+    );
 }
 
 #[test]
-fn the_goldens_show_the_two_added_failure_codes() {
+fn the_goldens_show_the_added_failure_codes() {
     let shown = |code: &str| -> Vec<String> {
         fixtures()
             .into_iter()
@@ -259,6 +287,19 @@ fn the_goldens_show_the_two_added_failure_codes() {
     };
     assert_eq!(shown("preimage_mismatch"), ["edit", "write"]);
     assert_eq!(shown("not_text"), ["apply_patch", "edit"]);
+    assert_eq!(
+        shown("io_failed"),
+        [
+            "apply_patch",
+            "edit",
+            "glob",
+            "grep",
+            "ls",
+            "read",
+            "shell",
+            "write"
+        ]
+    );
     // Each pure read shows a missing path.
     assert_eq!(shown("path_not_found"), ["glob", "grep", "ls", "read"]);
 }
@@ -491,8 +532,8 @@ fn a_payload_changed_after_admission_is_refused() {
         operation_id: OperationId::new("018f6b1e-7c3a-7d4e-9f00-0000000000ab").unwrap(),
         scope: scope(),
         generation: Generation(1),
-        thread: "t-1".to_owned(),
-        turn: "turn-1".to_owned(),
+        thread: Id::new("t-1").unwrap(),
+        turn: Id::new("turn-1").unwrap(),
         call_id: "call-1".to_owned(),
         tool: "write".to_owned(),
         command: "write notes.txt".to_owned(),
@@ -616,11 +657,319 @@ fn an_elicitation_answer_is_a_control_and_never_shows_its_values() {
 
 /// A reference Work ledger: the retry and lookup contract of hypervibe #135
 /// over the executor check, as a Work owner implements it. It keys each
-/// operation by its scope and id and keeps the digests it verified.
+/// operation by its scope and id and keeps the digests it verified. It also
+/// holds commissions (E1b) and judges every disposition with
+/// `admit_disposition`, and it holds each commission's run attempts with
+/// the rules of `record_inference` and `begin_run_attempt`; `broken`
+/// switches one rule off, so each contract probe below is shown to go red
+/// on an owner that drops its rule.
 #[derive(Default)]
 struct Ledger {
     operations: BTreeMap<(WorkScope, OperationId), (AttemptReceipt, AttemptId)>,
     ran: Vec<AttemptSpec>,
+    commissions: BTreeMap<CommissionId, Held>,
+    clock: OwnerClock,
+    disposition_operations: Vec<DispositionOperation>,
+    /// How many dispositions the ledger recorded.
+    recorded: usize,
+    /// The commission the port's submissions run under, as a Work owner
+    /// binds a port to one: an attempt admitted while it names a
+    /// commission of the attempt's scope is linked to that commission's
+    /// current run attempt.
+    under: Option<CommissionId>,
+    /// The one Work operation each operation id names, with the scope that
+    /// holds it.
+    uses: BTreeMap<OperationId, (WorkScope, Use)>,
+    broken: Option<Broken>,
+}
+
+/// The rule a sabotaged ledger drops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Broken {
+    /// It answers for a commission whatever scope asks.
+    Scope,
+    /// It does not know its own record again, and refuses the repeat.
+    Repeat,
+    /// It reads the clock again while answering an operation replay.
+    ReplayClock,
+    /// It loses the clock observation recorded with the operation.
+    DecisionTime,
+    /// It omits the derived deadline from the verdict read.
+    Deadline,
+    /// It expires a decision with no sealed timeout.
+    NoTimeout,
+    /// It records what this refusal should have refused.
+    Refusal(DispositionRefusal),
+    /// It lists an identical model call's record again.
+    RecordRepeat,
+    /// It lists an operation id that another commission lists, or that
+    /// names another Work operation, instead of refusing it as
+    /// conflicting.
+    OneRunAttempt,
+    /// It lists a tool attempt's own operation id again, as a model call.
+    ToolAttemptId,
+    /// It answers for an operation id whatever scope holds it.
+    OperationScope,
+    /// It answers a start and starts nothing.
+    StartNothing,
+    /// It starts another run attempt on an identical repeat.
+    StartRepeat,
+    /// It records for a commission this refusal should have refused.
+    Commission(CommissionRefusal),
+}
+
+/// The one Work operation an operation id names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Use {
+    /// A tool attempt's submission, with the commission it was linked to.
+    Submission(Option<CommissionId>),
+    /// A model call's record under the commission.
+    ModelCall(CommissionId),
+    /// The start of a run attempt of the commission.
+    RunStart(CommissionId),
+}
+
+/// One run attempt: the operation id that started it (none for the first,
+/// which admission starts) and the operation ids it lists, of its model
+/// calls and of the tool attempts linked while it was current.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Run {
+    begun_by: Option<OperationId>,
+    model_calls: Vec<OperationId>,
+    tool_attempts: Vec<OperationId>,
+}
+
+/// An injected owner clock. No disposition argument supplies its time.
+#[derive(Default)]
+struct OwnerClock {
+    now_unix_ms: u64,
+    reads: usize,
+}
+
+impl OwnerClock {
+    fn read(&mut self) -> u64 {
+        self.reads += 1;
+        self.now_unix_ms
+    }
+}
+
+/// The committed operation's request, answer, and first live observation.
+/// This port identifies an identical repeat by scope, commission, and payload.
+struct DispositionOperation {
+    scope: WorkScope,
+    commission: CommissionId,
+    disposition: Disposition,
+    observed_at_unix_ms: u64,
+}
+
+struct Proposed {
+    candidate: GitObjectId,
+    verdict: Option<Verdict>,
+    unverified_reason: Option<ShortText>,
+    proposed_at_unix_ms: u64,
+}
+
+/// One commission the reference ledger holds.
+struct Held {
+    scope: WorkScope,
+    receiver: PrincipalRef,
+    /// Each proposed candidate, oldest first, with its verdict and the
+    /// reason it is unverified.
+    candidates: Vec<Proposed>,
+    disposition: Option<Disposition>,
+    /// Copied from the acceptance contract when admitted, never edited.
+    decision_timeout_ms: Option<u64>,
+    revision_of: Option<CommissionId>,
+    /// Whether Work admitted it.
+    admitted: bool,
+    /// Its run attempts, oldest first; the last is current.
+    runs: Vec<Run>,
+}
+
+impl Held {
+    /// An admitted commission of `scope` naming `receiver`, on its first
+    /// run attempt.
+    fn admitted(
+        scope: WorkScope,
+        receiver: PrincipalRef,
+        decision_timeout_ms: Option<u64>,
+    ) -> Held {
+        Held {
+            scope,
+            receiver,
+            candidates: Vec::new(),
+            disposition: None,
+            decision_timeout_ms,
+            revision_of: None,
+            admitted: true,
+            runs: vec![Run::default()],
+        }
+    }
+
+    /// Why a run attempt's record is refused: not admitted, or finished (a
+    /// disposition stands).
+    fn refusal(&self) -> Option<CommissionRefusal> {
+        if !self.admitted {
+            Some(CommissionRefusal::NotAdmitted)
+        } else if self.disposition.is_some() {
+            Some(CommissionRefusal::Closed)
+        } else {
+            None
+        }
+    }
+    fn current(&self) -> Option<CandidateVerdict> {
+        let latest = self.candidates.last()?;
+        Some(CandidateVerdict {
+            candidate: latest.candidate.clone(),
+            verdict: latest.verdict.clone(),
+            unverified_reason: latest.unverified_reason.clone(),
+            disposition: self.disposition.clone(),
+            decision_deadline_unix_ms: self
+                .decision_timeout_ms
+                .map(|timeout| latest.proposed_at_unix_ms.saturating_add(timeout)),
+            revision_of: self.revision_of.clone(),
+        })
+    }
+}
+
+impl Ledger {
+    fn broken(rule: Broken) -> Ledger {
+        Ledger {
+            broken: Some(rule),
+            ..Ledger::default()
+        }
+    }
+
+    /// Open `id` in the fixture scope, naming `receiver`.
+    fn open(&mut self, id: &str, receiver: PrincipalRef) -> CommissionId {
+        self.open_in(id, scope(), receiver)
+    }
+
+    /// Open `id` in `scope`, naming `receiver`: Work admits it, which
+    /// starts its first run attempt.
+    fn open_in(&mut self, id: &str, scope: WorkScope, receiver: PrincipalRef) -> CommissionId {
+        let id = commission(id);
+        let held = Held::admitted(scope, receiver, None);
+        assert!(self.commissions.insert(id.clone(), held).is_none());
+        id
+    }
+
+    /// Hold `id` in the fixture scope, naming `receiver`, without admitting
+    /// it: it has no run attempt.
+    fn hold_unadmitted(&mut self, id: &str, receiver: PrincipalRef) -> CommissionId {
+        let id = commission(id);
+        let held = Held {
+            admitted: false,
+            runs: Vec::new(),
+            ..Held::admitted(scope(), receiver, None)
+        };
+        assert!(self.commissions.insert(id.clone(), held).is_none());
+        id
+    }
+
+    fn open_with_timeout(
+        &mut self,
+        id: &str,
+        receiver: PrincipalRef,
+        decision_timeout_ms: Option<u64>,
+    ) -> CommissionId {
+        let id = commission(id);
+        let held = Held::admitted(scope(), receiver, decision_timeout_ms);
+        assert!(self.commissions.insert(id.clone(), held).is_none());
+        id
+    }
+
+    /// Admit the held commission `id`, which starts its first run attempt.
+    fn admit(&mut self, id: &CommissionId) {
+        let held = self.commissions.get_mut(id).expect("a held commission");
+        assert!(!held.admitted && held.runs.is_empty(), "admitted once");
+        held.admitted = true;
+        held.runs.push(Run::default());
+    }
+
+    /// Propose `candidate` within `id`, with the verifier's verdict (or why
+    /// there is none) on it; the record must keep the field rules.
+    fn propose(
+        &mut self,
+        id: &CommissionId,
+        candidate: &str,
+        verdict: Option<Outcome>,
+        unverified_reason: Option<&str>,
+    ) {
+        let held = self.commissions.get_mut(id).expect("an open commission");
+        assert!(held.disposition.is_none(), "a decided commission");
+        held.candidates.push(Proposed {
+            candidate: oid(candidate),
+            verdict: verdict.map(|outcome| verdict_on(candidate, outcome)),
+            unverified_reason: unverified_reason.map(|text| ShortText::new(text).unwrap()),
+            proposed_at_unix_ms: self.clock.read(),
+        });
+        held.current()
+            .unwrap()
+            .check()
+            .expect("a well-formed record");
+    }
+
+    /// Open the rework of `of` under the new id `id`, after a rejection
+    /// that asks for a revision.
+    fn revise(&mut self, of: &CommissionId, id: &str) -> CommissionId {
+        let old = &self.commissions[of];
+        assert!(
+            old.disposition
+                .as_ref()
+                .is_some_and(Disposition::asks_for_revision)
+        );
+        let held = Held {
+            revision_of: Some(of.clone()),
+            ..Held::admitted(
+                old.scope.clone(),
+                old.receiver.clone(),
+                old.decision_timeout_ms,
+            )
+        };
+        let id = commission(id);
+        assert!(
+            self.commissions.insert(id.clone(), held).is_none(),
+            "a new id"
+        );
+        id
+    }
+
+    fn held(&mut self, scope: &WorkScope, id: &CommissionId) -> Result<&mut Held, WorkError> {
+        let any_scope = self.broken == Some(Broken::Scope);
+        self.commissions
+            .get_mut(id)
+            .filter(|held| any_scope || held.scope == *scope)
+            .ok_or(WorkError::NotFound)
+    }
+
+    /// The Work operation `operation` names in `scope`, if any; an id
+    /// another scope holds is not found, so nothing of its record shows.
+    fn use_of(&self, scope: &WorkScope, operation: &OperationId) -> Result<Option<Use>, WorkError> {
+        let any_scope = self.broken == Some(Broken::OperationScope);
+        match self.uses.get(operation) {
+            None => Ok(None),
+            Some((holder, _)) if holder != scope && !any_scope => Err(WorkError::NotFound),
+            Some((_, used)) => Ok(Some(used.clone())),
+        }
+    }
+
+    /// The commission `id` of `scope` when it may take a run attempt's
+    /// record: admitted and not finished. A ledger that drops a commission
+    /// refusal records anyway, on a first run attempt it makes up.
+    fn running(&mut self, scope: &WorkScope, id: &CommissionId) -> Result<&mut Held, WorkError> {
+        let broken = self.broken;
+        let held = self.held(scope, id)?;
+        if let Some(refusal) = held.refusal() {
+            if broken != Some(Broken::Commission(refusal)) {
+                return Err(WorkError::Commission(refusal));
+            }
+            if held.runs.is_empty() {
+                held.runs.push(Run::default());
+            }
+        }
+        Ok(held)
+    }
 }
 
 impl WorkPort for Ledger {
@@ -631,6 +980,15 @@ impl WorkPort for Ledger {
             .any(|(scope, id)| *id == spec.operation_id && *scope != spec.scope)
         {
             return Err(WorkError::NotFound);
+        }
+        // An operation id names one Work operation: a model call's record or
+        // a run attempt's start holds it.
+        let named = matches!(
+            self.use_of(&spec.scope, &spec.operation_id)?,
+            Some(Use::ModelCall(_) | Use::RunStart(_))
+        );
+        if named && self.broken != Some(Broken::OneRunAttempt) {
+            return Err(WorkError::Conflicting);
         }
         spec.verified_payload()
             .map_err(|refusal| WorkError::Refused {
@@ -658,6 +1016,24 @@ impl WorkPort for Ledger {
                 Err(WorkError::Conflicting)
             };
         }
+        // Link the new attempt to the commission the port runs under, on its
+        // current run attempt.
+        let under = self.under.clone().filter(|id| {
+            self.commissions
+                .get(id)
+                .is_some_and(|held| held.scope == spec.scope)
+        });
+        if let Some(run) = under
+            .as_ref()
+            .and_then(|id| self.commissions.get_mut(id))
+            .and_then(|held| held.runs.last_mut())
+        {
+            run.tool_attempts.push(spec.operation_id.clone());
+        }
+        self.uses.insert(
+            spec.operation_id.clone(),
+            (spec.scope.clone(), Use::Submission(under)),
+        );
         self.ran.push(spec);
         let attempt = AttemptId(format!("w-{}", self.ran.len()));
         self.operations.insert(key, (receipt, attempt.clone()));
@@ -681,6 +1057,146 @@ impl WorkPort for Ledger {
 
     fn status(&mut self, _: &AttemptId) -> Result<AttemptStatus, WorkError> {
         Err(WorkError::NotFound)
+    }
+
+    fn verdict(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+    ) -> Result<Option<CandidateVerdict>, WorkError> {
+        let mut current = self.held(scope, commission)?.current();
+        if self.broken == Some(Broken::Deadline)
+            && let Some(current) = &mut current
+        {
+            current.decision_deadline_unix_ms = None;
+        }
+        Ok(current)
+    }
+
+    fn record_disposition(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+        disposition: Disposition,
+    ) -> Result<Disposition, WorkError> {
+        let broken = self.broken;
+        if let Some(original) = self.disposition_operations.iter().find(|original| {
+            original.scope == *scope
+                && original.commission == *commission
+                && original.disposition == disposition
+        }) {
+            if broken == Some(Broken::Repeat) {
+                return Err(WorkError::Disposition(DispositionRefusal::AlreadyDecided));
+            }
+            if broken == Some(Broken::ReplayClock) {
+                self.clock.read();
+            }
+            return Ok(original.disposition.clone());
+        }
+        let observed_at_unix_ms = self.clock.read();
+        let held = self.held(scope, commission)?;
+        let current = held.current();
+        let decision_expired = current
+            .as_ref()
+            .and_then(|current| current.decision_deadline_unix_ms)
+            .is_some_and(|deadline| observed_at_unix_ms >= deadline)
+            || (broken == Some(Broken::NoTimeout) && held.decision_timeout_ms.is_none());
+        let judged = admit_disposition(
+            current.as_ref(),
+            &held.receiver,
+            &scope.principal,
+            &disposition,
+            decision_expired,
+        );
+        let admission = match judged {
+            Ok(DispositionAdmission::Repeat) if broken == Some(Broken::Repeat) => {
+                return Err(WorkError::Disposition(DispositionRefusal::AlreadyDecided));
+            }
+            Ok(admission) => admission,
+            Err(refusal) if broken == Some(Broken::Refusal(refusal)) => {
+                DispositionAdmission::Record
+            }
+            Err(refusal) => return Err(WorkError::Disposition(refusal)),
+        };
+        if admission == DispositionAdmission::Record {
+            held.disposition = Some(disposition.clone());
+            self.disposition_operations.push(DispositionOperation {
+                scope: scope.clone(),
+                commission: commission.clone(),
+                disposition,
+                observed_at_unix_ms: if broken == Some(Broken::DecisionTime) {
+                    0
+                } else {
+                    observed_at_unix_ms
+                },
+            });
+            self.recorded += 1;
+        }
+        self.held(scope, commission)?
+            .disposition
+            .clone()
+            .ok_or(WorkError::NotFound)
+    }
+
+    fn record_inference(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+        operation: &OperationId,
+    ) -> Result<(), WorkError> {
+        let broken = self.broken;
+        self.held(scope, commission)?;
+        let listed = match self.use_of(scope, operation)? {
+            None => false,
+            Some(Use::ModelCall(of)) if of == *commission => broken != Some(Broken::RecordRepeat),
+            Some(Use::Submission(Some(of))) if of == *commission => {
+                broken != Some(Broken::ToolAttemptId)
+            }
+            Some(_) if broken == Some(Broken::OneRunAttempt) => false,
+            Some(_) => return Err(WorkError::Conflicting),
+        };
+        if listed {
+            return Ok(());
+        }
+        let held = self.running(scope, commission)?;
+        let run = held.runs.last_mut().expect("a running commission's run");
+        run.model_calls.push(operation.clone());
+        self.uses.insert(
+            operation.clone(),
+            (scope.clone(), Use::ModelCall(commission.clone())),
+        );
+        Ok(())
+    }
+
+    fn begin_run_attempt(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+        operation: &OperationId,
+    ) -> Result<(), WorkError> {
+        let broken = self.broken;
+        self.held(scope, commission)?;
+        let started = match self.use_of(scope, operation)? {
+            None => false,
+            Some(Use::RunStart(of)) if of == *commission => broken != Some(Broken::StartRepeat),
+            Some(_) if broken == Some(Broken::OneRunAttempt) => false,
+            Some(_) => return Err(WorkError::Conflicting),
+        };
+        if started {
+            return Ok(());
+        }
+        let held = self.running(scope, commission)?;
+        if broken != Some(Broken::StartNothing) {
+            held.runs.push(Run {
+                begun_by: Some(operation.clone()),
+                ..Run::default()
+            });
+        }
+        self.uses.insert(
+            operation.clone(),
+            (scope.clone(), Use::RunStart(commission.clone())),
+        );
+        Ok(())
     }
 }
 
@@ -820,4 +1336,1397 @@ fn lookup_outcomes_and_the_receipt_round_trip() {
         json!("conflicting")
     );
     assert_eq!(WorkError::Conflicting.to_string(), "conflicting operation");
+}
+
+// Commissions, verdicts and dispositions (E1b) ------------------------------
+
+/// One named change to a fixture.
+type Mutate<T> = Box<dyn Fn(&mut T)>;
+
+const BASE: &str = "1111111111111111111111111111111111111111";
+const OLDER: &str = "2222222222222222222222222222222222222222";
+const CANDIDATE: &str = "3333333333333333333333333333333333333333";
+// Clock and sealed timeout fixture values, not product defaults.
+const PROPOSED_AT_UNIX_MS: u64 = 1_000;
+const DECISION_TIMEOUT_MS: u64 = 50;
+
+fn oid(text: &str) -> GitObjectId {
+    GitObjectId::parse(text).expect("a fixture object id")
+}
+
+fn commission(id: &str) -> CommissionId {
+    CommissionId::new(id).expect("a fixture commission id")
+}
+
+fn principal(kind: PrincipalKind, id: &str, org: &str) -> PrincipalRef {
+    PrincipalRef::new(kind, id, org).expect("a fixture principal")
+}
+
+/// The receiver every fixture commission names: the person the fixture
+/// scope's principal is.
+fn receiver() -> PrincipalRef {
+    principal(PrincipalKind::Person, "owner", "personal")
+}
+
+/// A verifier's verdict on `candidate`, against the fixture base.
+fn verdict_on(candidate: &str, outcome: Outcome) -> Verdict {
+    Verdict {
+        case: Id::new("case-1").unwrap(),
+        outcome,
+        candidate: oid(candidate),
+        base: oid(BASE),
+        verifier: principal(PrincipalKind::Machine, "reactor-node-1", "personal"),
+        evidence: EvidenceRef {
+            job: Id::new("job-1").unwrap(),
+            attempt: Some(Id::new("attempt-1").unwrap()),
+            worker: None,
+            state: Name::new(outcome.as_str()).unwrap(),
+            error_class: None,
+            error_cause: None,
+            exit_code: Some(i64::from(outcome != Outcome::Pass)),
+            source_revision: Some(oid(candidate)),
+            artifact: Some(
+                Digest::new(
+                    "sha256:035e1de2b6f993cd968104a287be4c15c2c2dab328c19188f479abc20ed02502",
+                )
+                .unwrap(),
+            ),
+        },
+    }
+}
+
+fn accepted_by(by: &PrincipalRef, candidate: &str) -> Disposition {
+    Disposition::Accepted {
+        receiver: by.clone(),
+        candidate: oid(candidate),
+    }
+}
+
+fn rejected_by(by: &PrincipalRef, candidate: &str, category: RejectCategory) -> Disposition {
+    Disposition::Rejected {
+        receiver: by.clone(),
+        candidate: oid(candidate),
+        reason: RejectReason {
+            category,
+            text: None,
+        },
+    }
+}
+
+fn accepted(candidate: &str) -> Disposition {
+    accepted_by(&receiver(), candidate)
+}
+
+fn rejected(candidate: &str, category: RejectCategory) -> Disposition {
+    rejected_by(&receiver(), candidate, category)
+}
+
+fn refused(refusal: DispositionRefusal) -> Result<Disposition, WorkError> {
+    Err(WorkError::Disposition(refusal))
+}
+
+/// `found` is `expected`, or the probe goes red naming `what`.
+fn same<T: PartialEq + std::fmt::Debug>(what: &str, found: T, expected: T) -> Result<(), String> {
+    if found == expected {
+        Ok(())
+    } else {
+        Err(format!("{what}: expected {expected:?}, found {found:?}"))
+    }
+}
+
+/// Record `disposition` for `id` from the fixture scope.
+fn record(
+    work: &mut Ledger,
+    id: &CommissionId,
+    disposition: Disposition,
+) -> Result<Disposition, WorkError> {
+    work.record_disposition(&scope(), id, disposition)
+}
+
+/// The current candidate's record of `id`, read from the fixture scope.
+fn read(work: &mut Ledger, id: &CommissionId) -> Result<CandidateVerdict, String> {
+    match work.verdict(&scope(), id) {
+        Ok(Some(record)) => Ok(record),
+        other => Err(format!("expected a current candidate, found {other:?}")),
+    }
+}
+
+/// `not_receiver`: another kind, another id or only another organization
+/// than the named receiver is refused, and so is the exact receiver
+/// through a scope whose principal is not that receiver; nothing is
+/// recorded. Beside them, the named receiver from its own scope records.
+fn probe_not_receiver(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-receiver", receiver());
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    let impostors = [
+        principal(PrincipalKind::LaneAgent, "owner", "personal"),
+        principal(PrincipalKind::Person, "someone-else", "personal"),
+        principal(PrincipalKind::Person, "owner", "another-org"),
+    ];
+    for impostor in &impostors {
+        for disposition in [
+            accepted_by(impostor, CANDIDATE),
+            rejected_by(impostor, CANDIDATE, RejectCategory::Incorrect),
+        ] {
+            same(
+                &format!("a disposition by {impostor}"),
+                record(work, &id, disposition),
+                refused(DispositionRefusal::NotReceiver),
+            )?;
+        }
+    }
+    let reviewer = principal(PrincipalKind::Person, "reviewer", "personal");
+    let theirs = work.open("c-reviewer", reviewer.clone());
+    work.propose(&theirs, CANDIDATE, Some(Outcome::Pass), None);
+    same(
+        "the named receiver through another principal's scope",
+        record(work, &theirs, accepted_by(&reviewer, CANDIDATE)),
+        refused(DispositionRefusal::NotReceiver),
+    )?;
+    same("dispositions recorded", work.recorded, 0)?;
+    same("the disposition", read(work, &id)?.disposition, None)?;
+    same(
+        "the named receiver",
+        record(work, &id, accepted(CANDIDATE)),
+        Ok(accepted(CANDIDATE)),
+    )
+}
+
+/// `candidate_mismatch`: before the first candidate, and for an older or an
+/// unknown candidate once a newer one is current. Beside them, the current
+/// candidate records.
+fn probe_candidate_mismatch(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-candidate", receiver());
+    same("no candidate yet", work.verdict(&scope(), &id), Ok(None))?;
+    same(
+        "a disposition before the first candidate",
+        record(work, &id, rejected(CANDIDATE, RejectCategory::Other)),
+        refused(DispositionRefusal::CandidateMismatch),
+    )?;
+    work.propose(&id, OLDER, Some(Outcome::Pass), None);
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    same(
+        "the current candidate is the latest proposed",
+        read(work, &id)?.candidate,
+        oid(CANDIDATE),
+    )?;
+    for disposition in [
+        accepted(OLDER),
+        rejected(OLDER, RejectCategory::Incorrect),
+        accepted(BASE),
+    ] {
+        same(
+            "a disposition of another candidate",
+            record(work, &id, disposition),
+            refused(DispositionRefusal::CandidateMismatch),
+        )?;
+    }
+    same("dispositions recorded", work.recorded, 0)?;
+    same(
+        "the current candidate",
+        record(work, &id, accepted(CANDIDATE)),
+        Ok(accepted(CANDIDATE)),
+    )
+}
+
+/// `not_passed`: an acceptance without a pass, whether the check has not
+/// run, failed, was inconclusive or erred; a rejection is allowed whatever
+/// the verdict. Beside them, a pass accepts.
+fn probe_not_passed(work: &mut Ledger) -> Result<(), String> {
+    let unverified = [
+        (None, Some("the check has not run")),
+        (Some(Outcome::Fail), None),
+        (Some(Outcome::Inconclusive), Some("the time budget ran out")),
+        (Some(Outcome::Error), None),
+    ];
+    for (n, (verdict, reason)) in unverified.into_iter().enumerate() {
+        let id = work.open(&format!("c-unverified-{n}"), receiver());
+        work.propose(&id, CANDIDATE, verdict, reason);
+        same(
+            "accept is available",
+            read(work, &id)?.admits_acceptance(),
+            false,
+        )?;
+        same(
+            &format!("an acceptance on {verdict:?}"),
+            record(work, &id, accepted(CANDIDATE)),
+            refused(DispositionRefusal::NotPassed),
+        )?;
+        let rejection = rejected(CANDIDATE, RejectCategory::InsufficientEvidence);
+        same(
+            &format!("a rejection on {verdict:?}"),
+            record(work, &id, rejection.clone()),
+            Ok(rejection),
+        )?;
+    }
+    let id = work.open("c-pass", receiver());
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    same(
+        "accept is available",
+        read(work, &id)?.admits_acceptance(),
+        true,
+    )?;
+    same(
+        "an acceptance on a pass",
+        record(work, &id, accepted(CANDIDATE)),
+        Ok(accepted(CANDIDATE)),
+    )
+}
+
+/// `decision_expired`: a timeout records no decision and changes no
+/// verdict. A new answer is stale even on a pass, or when already decided;
+/// scope, receiver and candidate checks still come first. A repeat only
+/// reads the disposition already committed.
+fn probe_decision_expired(work: &mut Ledger) -> Result<(), String> {
+    for (n, outcome) in [
+        None,
+        Some(Outcome::Pass),
+        Some(Outcome::Fail),
+        Some(Outcome::Inconclusive),
+        Some(Outcome::Error),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS;
+        let id = work.open_with_timeout(
+            &format!("c-expired-{n}"),
+            receiver(),
+            Some(DECISION_TIMEOUT_MS),
+        );
+        work.propose(&id, CANDIDATE, outcome, None);
+        let before = read(work, &id)?;
+        work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS;
+        same(
+            "a timeout leaves the record unchanged",
+            read(work, &id)?,
+            before.clone(),
+        )?;
+        let elsewhere = WorkScope {
+            principal: "someone-else".to_owned(),
+            ..scope()
+        };
+        same(
+            "expiry does not reveal another scope's commission",
+            work.record_disposition(&elsewhere, &id, accepted(CANDIDATE)),
+            Err(WorkError::NotFound),
+        )?;
+        let impostor = principal(PrincipalKind::Person, "someone-else", "personal");
+        same(
+            "receiver check precedes expiry",
+            record(work, &id, accepted_by(&impostor, CANDIDATE)),
+            refused(DispositionRefusal::NotReceiver),
+        )?;
+        same(
+            "candidate check precedes expiry",
+            record(work, &id, accepted(OLDER)),
+            refused(DispositionRefusal::CandidateMismatch),
+        )?;
+        for disposition in [
+            accepted(CANDIDATE),
+            rejected(CANDIDATE, RejectCategory::Incorrect),
+        ] {
+            same(
+                "a new answer after expiry",
+                record(work, &id, disposition),
+                refused(DispositionRefusal::DecisionExpired),
+            )?;
+            same(
+                "a late answer changes nothing",
+                read(work, &id)?,
+                before.clone(),
+            )?;
+        }
+    }
+    same("dispositions recorded after timeouts", work.recorded, 0)?;
+    let empty = work.open_with_timeout("c-expired-empty", receiver(), Some(DECISION_TIMEOUT_MS));
+    same(
+        "no candidate precedes expiry",
+        record(work, &empty, accepted(CANDIDATE)),
+        refused(DispositionRefusal::CandidateMismatch),
+    )?;
+    work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS;
+    let decided =
+        work.open_with_timeout("c-expired-decided", receiver(), Some(DECISION_TIMEOUT_MS));
+    work.propose(&decided, CANDIDATE, Some(Outcome::Pass), None);
+    let decision = accepted(CANDIDATE);
+    same(
+        "an answer before expiry",
+        record(work, &decided, decision.clone()),
+        Ok(decision.clone()),
+    )?;
+    let before = read(work, &decided)?;
+    work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS;
+    same(
+        "expiry precedes already_decided",
+        record(
+            work,
+            &decided,
+            rejected(CANDIDATE, RejectCategory::Incorrect),
+        ),
+        refused(DispositionRefusal::DecisionExpired),
+    )?;
+    same(
+        "a repeat after expiry reads the committed answer",
+        record(work, &decided, decision.clone()),
+        Ok(decision),
+    )?;
+    same(
+        "the committed record is unchanged",
+        read(work, &decided)?,
+        before,
+    )?;
+    same(
+        "only the answer before expiry was recorded",
+        work.recorded,
+        1,
+    )
+}
+
+/// Replay reads the committed answer and its first owner observation.
+fn probe_deadline_replay(work: &mut Ledger) -> Result<(), String> {
+    work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS;
+    let id = work.open_with_timeout("c-deadline-replay", receiver(), Some(DECISION_TIMEOUT_MS));
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS - 1;
+    let reads = work.clock.reads;
+    let decision = accepted(CANDIDATE);
+    same(
+        "an on-time answer",
+        record(work, &id, decision.clone()),
+        Ok(decision.clone()),
+    )?;
+    same("one live clock read", work.clock.reads, reads + 1)?;
+    same(
+        "the original owner observation",
+        work.disposition_operations[0].observed_at_unix_ms,
+        PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS - 1,
+    )?;
+    work.clock.now_unix_ms = u64::MAX;
+    same(
+        "replay after expiry",
+        record(work, &id, decision.clone()),
+        Ok(decision),
+    )?;
+    same("no clock read on replay", work.clock.reads, reads + 1)?;
+    same("one operation record", work.disposition_operations.len(), 1)?;
+    same(
+        "replay retains the original observation",
+        work.disposition_operations[0].observed_at_unix_ms,
+        PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS - 1,
+    )
+}
+
+fn probe_no_decision_timeout(work: &mut Ledger) -> Result<(), String> {
+    work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS;
+    let id = work.open("c-no-timeout", receiver());
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    same(
+        "no sealed timeout",
+        read(work, &id)?.decision_deadline_unix_ms,
+        None,
+    )?;
+    work.clock.now_unix_ms = u64::MAX;
+    let decision = accepted(CANDIDATE);
+    same(
+        "no expiry",
+        record(work, &id, decision.clone()),
+        Ok(decision),
+    )
+}
+
+fn probe_decision_deadline(work: &mut Ledger) -> Result<(), String> {
+    work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS;
+    let id = work.open_with_timeout("c-deadline", receiver(), Some(DECISION_TIMEOUT_MS));
+    work.propose(&id, OLDER, Some(Outcome::Pass), None);
+    same(
+        "the proposal time plus the sealed timeout",
+        read(work, &id)?.decision_deadline_unix_ms,
+        Some(PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS),
+    )?;
+    // A read uses the recorded proposal time.
+    work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS;
+    let reads = work.clock.reads;
+    same(
+        "a later read keeps the deadline",
+        read(work, &id)?.decision_deadline_unix_ms,
+        Some(PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS),
+    )?;
+    same("verdict reads no clock", work.clock.reads, reads)?;
+    work.propose(&id, CANDIDATE, None, None);
+    same(
+        "the latest candidate's proposal time",
+        read(work, &id)?.decision_deadline_unix_ms,
+        Some(PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS + DECISION_TIMEOUT_MS),
+    )?;
+    let saturated = work.open_with_timeout("c-saturated", receiver(), Some(u64::MAX));
+    work.propose(&saturated, CANDIDATE, None, None);
+    same(
+        "overflow cannot remove expiry",
+        read(work, &saturated)?.decision_deadline_unix_ms,
+        Some(u64::MAX),
+    )?;
+    let immediate = work.open_with_timeout("c-immediate", receiver(), Some(0));
+    work.propose(&immediate, CANDIDATE, Some(Outcome::Pass), None);
+    same(
+        "zero timeout expires at proposal",
+        read(work, &immediate)?.decision_deadline_unix_ms,
+        Some(work.clock.now_unix_ms),
+    )?;
+    same(
+        "the deadline itself is expired",
+        record(work, &immediate, accepted(CANDIDATE)),
+        refused(DispositionRefusal::DecisionExpired),
+    )
+}
+
+/// `already_decided`: once a disposition stands, a different one is
+/// refused, a rejection with another reason included, and the standing
+/// record is unchanged.
+fn probe_already_decided(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-decided", receiver());
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    let standing = rejected(CANDIDATE, RejectCategory::Incorrect);
+    same(
+        "the first disposition",
+        record(work, &id, standing.clone()),
+        Ok(standing.clone()),
+    )?;
+    let mut with_text = standing.clone();
+    if let Disposition::Rejected { reason, .. } = &mut with_text {
+        reason.text = Some(ShortText::new("flaky on the second run").unwrap());
+    }
+    for other in [
+        accepted(CANDIDATE),
+        rejected(CANDIDATE, RejectCategory::NeedsRevision),
+        with_text,
+    ] {
+        same(
+            "a different disposition",
+            record(work, &id, other),
+            refused(DispositionRefusal::AlreadyDecided),
+        )?;
+    }
+    same(
+        "the standing record",
+        read(work, &id)?.disposition,
+        Some(standing),
+    )?;
+    same("dispositions recorded", work.recorded, 1)
+}
+
+/// The identical repeat: it answers the original record and records
+/// nothing new, for an acceptance and for a rejection. Before any decision
+/// (a timeout records nothing) the disposition reads awaiting acceptance.
+fn probe_repeat(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-repeat", receiver());
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    let pending = read(work, &id)?.disposition;
+    same("undecided", pending.clone(), None)?;
+    same(
+        "the undecided reading",
+        Disposition::reading_of(pending.as_ref()),
+        "awaiting acceptance",
+    )?;
+    let decision = accepted(CANDIDATE);
+    for attempt in ["first", "repeat"] {
+        same(
+            attempt,
+            record(work, &id, decision.clone()),
+            Ok(decision.clone()),
+        )?;
+    }
+    let other = work.open("c-repeat-reject", receiver());
+    work.propose(&other, CANDIDATE, Some(Outcome::Fail), None);
+    let rejection = rejected(CANDIDATE, RejectCategory::NeedsRevision);
+    for attempt in ["first rejection", "repeated rejection"] {
+        same(
+            attempt,
+            record(work, &other, rejection.clone()),
+            Ok(rejection.clone()),
+        )?;
+    }
+    same("dispositions recorded", work.recorded, 2)
+}
+
+/// The scope rule: another principal's or another session's scope, and an
+/// unknown commission, are not found from both methods, and nothing is
+/// recorded.
+fn probe_scope(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-scope", receiver());
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    for other in [
+        WorkScope {
+            principal: "someone-else".to_owned(),
+            ..scope()
+        },
+        WorkScope {
+            session: session("rk_01ARZ3NDEKTSV4RRFFQ69G5FAW"),
+            ..scope()
+        },
+    ] {
+        same(
+            "a verdict read from another scope",
+            work.verdict(&other, &id),
+            Err(WorkError::NotFound),
+        )?;
+        same(
+            "a disposition from another scope",
+            work.record_disposition(&other, &id, accepted(CANDIDATE)),
+            Err(WorkError::NotFound),
+        )?;
+    }
+    let unknown = commission("c-unknown");
+    same(
+        "an unknown commission's verdict",
+        work.verdict(&scope(), &unknown),
+        Err(WorkError::NotFound),
+    )?;
+    same(
+        "an unknown commission's disposition",
+        record(work, &unknown, accepted(CANDIDATE)),
+        Err(WorkError::NotFound),
+    )?;
+    same("dispositions recorded", work.recorded, 0)
+}
+
+/// The probe holds on the reference ledger and goes red on the ledger that
+/// drops `rule`.
+fn proves(probe: fn(&mut Ledger) -> Result<(), String>, rule: Broken) {
+    probe(&mut Ledger::default()).expect("the reference ledger keeps the rule");
+    let sabotaged = probe(&mut Ledger::broken(rule));
+    assert!(
+        sabotaged.is_err(),
+        "a ledger that drops {rule:?} must fail the probe"
+    );
+}
+
+#[test]
+fn a_disposition_by_anyone_but_the_named_receiver_is_not_receiver() {
+    proves(
+        probe_not_receiver,
+        Broken::Refusal(DispositionRefusal::NotReceiver),
+    );
+}
+
+#[test]
+fn a_disposition_of_any_but_the_current_candidate_is_candidate_mismatch() {
+    proves(
+        probe_candidate_mismatch,
+        Broken::Refusal(DispositionRefusal::CandidateMismatch),
+    );
+}
+
+#[test]
+fn an_acceptance_without_a_pass_is_not_passed_and_a_rejection_is_not() {
+    proves(
+        probe_not_passed,
+        Broken::Refusal(DispositionRefusal::NotPassed),
+    );
+}
+
+#[test]
+fn a_late_disposition_is_decision_expired_and_changes_no_verdict() {
+    proves(
+        probe_decision_expired,
+        Broken::Refusal(DispositionRefusal::DecisionExpired),
+    );
+}
+
+#[test]
+fn a_replay_after_the_deadline_uses_the_original_owner_observation() {
+    for rule in [Broken::Repeat, Broken::ReplayClock, Broken::DecisionTime] {
+        proves(probe_deadline_replay, rule);
+    }
+}
+
+#[test]
+fn no_sealed_timeout_never_expires() {
+    proves(probe_no_decision_timeout, Broken::NoTimeout);
+}
+
+#[test]
+fn verdict_returns_the_deadline_derived_from_the_latest_proposal_and_sealed_timeout() {
+    proves(probe_decision_deadline, Broken::Deadline);
+}
+
+#[test]
+fn a_different_disposition_after_one_stands_is_already_decided() {
+    proves(
+        probe_already_decided,
+        Broken::Refusal(DispositionRefusal::AlreadyDecided),
+    );
+}
+
+#[test]
+fn an_identical_repeat_answers_the_original_record() {
+    proves(probe_repeat, Broken::Repeat);
+}
+
+#[test]
+fn another_scope_and_an_unknown_commission_are_not_found_from_both_methods() {
+    proves(probe_scope, Broken::Scope);
+}
+
+#[test]
+fn a_rework_is_a_new_commission_and_the_rejection_stands() {
+    let mut work = Ledger::default();
+    let first = work.open("c-1", receiver());
+    work.propose(&first, OLDER, Some(Outcome::Fail), None);
+    let rework = rejected(OLDER, RejectCategory::NeedsRevision);
+    assert_eq!(
+        record(&mut work, &first, rework.clone()),
+        Ok(rework.clone())
+    );
+    let second = work.revise(&first, "c-2");
+    assert_ne!(second, first, "a rework mints a new id");
+    assert_eq!(work.verdict(&scope(), &second), Ok(None));
+    work.propose(&second, CANDIDATE, Some(Outcome::Pass), None);
+    let revised = read(&mut work, &second).unwrap();
+    assert_eq!(revised.revision_of, Some(first.clone()));
+    assert_eq!(revised.disposition, None);
+    // The rejected candidate keeps its record under the old id.
+    let old = read(&mut work, &first).unwrap();
+    assert_eq!(old.candidate, oid(OLDER));
+    assert_eq!(old.disposition, Some(rework));
+    assert_eq!(old.revision_of, None);
+    // The revision's candidate is decided under the new id only.
+    assert_eq!(
+        record(&mut work, &first, accepted(CANDIDATE)),
+        refused(DispositionRefusal::CandidateMismatch)
+    );
+    assert_eq!(
+        record(&mut work, &second, accepted(CANDIDATE)),
+        Ok(accepted(CANDIDATE))
+    );
+}
+
+#[test]
+fn a_candidate_verdict_keeps_its_field_rules() {
+    let good = CandidateVerdict {
+        candidate: oid(CANDIDATE),
+        verdict: Some(verdict_on(CANDIDATE, Outcome::Pass)),
+        unverified_reason: None,
+        disposition: Some(accepted(CANDIDATE)),
+        decision_deadline_unix_ms: None,
+        revision_of: None,
+    };
+    assert_eq!(good.check(), Ok(()));
+    let reason = || Some(ShortText::new("the time budget ran out").unwrap());
+    // Allowed beside the good record: a reason with no verdict or an
+    // inconclusive one, and a rejection whatever the verdict.
+    let allowed: Vec<Mutate<CandidateVerdict>> = vec![
+        Box::new(move |v: &mut CandidateVerdict| {
+            v.verdict = None;
+            v.unverified_reason = reason();
+            v.disposition = None;
+        }),
+        Box::new(move |v: &mut CandidateVerdict| {
+            v.verdict = Some(verdict_on(CANDIDATE, Outcome::Inconclusive));
+            v.unverified_reason = reason();
+            v.disposition = Some(rejected(CANDIDATE, RejectCategory::Other));
+        }),
+        Box::new(|v: &mut CandidateVerdict| {
+            v.verdict = Some(verdict_on(CANDIDATE, Outcome::Fail));
+            v.disposition = Some(rejected(CANDIDATE, RejectCategory::Incorrect));
+        }),
+    ];
+    for change in allowed {
+        let mut record = good.clone();
+        change(&mut record);
+        assert_eq!(record.check(), Ok(()), "{record:?}");
+    }
+    let broken: Vec<(Mutate<CandidateVerdict>, CandidateVerdictFault)> = vec![
+        (
+            Box::new(|v: &mut CandidateVerdict| v.verdict = Some(verdict_on(OLDER, Outcome::Pass))),
+            CandidateVerdictFault::VerdictForAnotherCandidate,
+        ),
+        (
+            Box::new(move |v: &mut CandidateVerdict| v.unverified_reason = reason()),
+            CandidateVerdictFault::UnverifiedReasonWithAResult,
+        ),
+        (
+            Box::new(move |v: &mut CandidateVerdict| {
+                v.verdict = Some(verdict_on(CANDIDATE, Outcome::Fail));
+                v.unverified_reason = reason();
+                v.disposition = None;
+            }),
+            CandidateVerdictFault::UnverifiedReasonWithAResult,
+        ),
+        (
+            Box::new(|v: &mut CandidateVerdict| v.disposition = Some(accepted(OLDER))),
+            CandidateVerdictFault::DispositionForAnotherCandidate,
+        ),
+        (
+            Box::new(|v: &mut CandidateVerdict| {
+                v.verdict = Some(verdict_on(CANDIDATE, Outcome::Fail))
+            }),
+            CandidateVerdictFault::AcceptedWithoutAPass,
+        ),
+        (
+            Box::new(|v: &mut CandidateVerdict| v.verdict = None),
+            CandidateVerdictFault::AcceptedWithoutAPass,
+        ),
+    ];
+    for (change, fault) in broken {
+        let mut record = good.clone();
+        change(&mut record);
+        assert_eq!(record.check(), Err(fault), "{record:?}");
+    }
+    // A pass bound to an older candidate, beside a newer current one,
+    // admits no acceptance: `admit_disposition` refuses one as
+    // `not_passed` on such a record, so a Work owner whose record drifted
+    // from the field rules still cannot accept without a pass on that
+    // candidate. A rejection stays open on it. Beside it, the same record
+    // with the pass bound to the current candidate admits the acceptance.
+    let principal = scope().principal;
+    let undecided = CandidateVerdict {
+        disposition: None,
+        ..good.clone()
+    };
+    assert!(undecided.admits_acceptance());
+    assert_eq!(
+        admit_disposition(
+            Some(&undecided),
+            &receiver(),
+            &principal,
+            &accepted(CANDIDATE),
+            false,
+        ),
+        Ok(DispositionAdmission::Record)
+    );
+    let drifted = CandidateVerdict {
+        verdict: Some(verdict_on(OLDER, Outcome::Pass)),
+        ..undecided
+    };
+    assert_eq!(
+        drifted.check(),
+        Err(CandidateVerdictFault::VerdictForAnotherCandidate)
+    );
+    assert!(!drifted.admits_acceptance(), "{drifted:?}");
+    assert_eq!(
+        admit_disposition(
+            Some(&drifted),
+            &receiver(),
+            &principal,
+            &accepted(CANDIDATE),
+            false,
+        ),
+        Err(DispositionRefusal::NotPassed)
+    );
+    let rejection = rejected(CANDIDATE, RejectCategory::Incorrect);
+    assert_eq!(
+        admit_disposition(Some(&drifted), &receiver(), &principal, &rejection, false),
+        Ok(DispositionAdmission::Record)
+    );
+}
+
+#[test]
+fn the_commission_wire_and_the_refusal_words() {
+    // A commission id is a bounded token, checked built and decoded.
+    assert_eq!(
+        serde_json::to_value(commission("c-1")).unwrap(),
+        json!("c-1")
+    );
+    assert_eq!(
+        serde_json::from_value::<CommissionId>(json!("c-1")).unwrap(),
+        commission("c-1")
+    );
+    let long = "c".repeat(129);
+    for bad in ["", "two words", "quote\"d", long.as_str()] {
+        assert!(CommissionId::new(bad).is_err(), "{bad:?}");
+        assert!(
+            serde_json::from_value::<CommissionId>(json!(bad)).is_err(),
+            "{bad:?}"
+        );
+    }
+    // The five refusal words, frozen, and their place in WorkError.
+    let words: Vec<&str> = DispositionRefusal::ALL
+        .iter()
+        .map(|refusal| refusal.wire())
+        .collect();
+    assert_eq!(
+        words,
+        [
+            "candidate_mismatch",
+            "not_receiver",
+            "not_passed",
+            "decision_expired",
+            "already_decided"
+        ]
+    );
+    for refusal in DispositionRefusal::ALL {
+        let error = WorkError::Disposition(*refusal);
+        let value = serde_json::to_value(&error).unwrap();
+        assert_eq!(value, json!({ "disposition": refusal.wire() }));
+        assert_eq!(serde_json::from_value::<WorkError>(value).unwrap(), error);
+        assert_eq!(
+            error.to_string(),
+            format!("disposition refused: {}", refusal.wire())
+        );
+    }
+    assert!(serde_json::from_value::<WorkError>(json!({ "disposition": "rework" })).is_err());
+    assert!(serde_json::from_value::<DispositionRefusal>(json!("not_verified")).is_err());
+    // The record: every member present, "not run" spelled by absence and
+    // never by a word, and unknown members refused.
+    let unrun = CandidateVerdict {
+        candidate: oid(CANDIDATE),
+        verdict: None,
+        unverified_reason: Some(ShortText::new("the check has not run").unwrap()),
+        disposition: None,
+        decision_deadline_unix_ms: None,
+        revision_of: Some(commission("c-0")),
+    };
+    let value = serde_json::to_value(&unrun).unwrap();
+    assert_eq!(
+        value,
+        json!({
+            "candidate": CANDIDATE,
+            "verdict": null,
+            "unverified_reason": "the check has not run",
+            "disposition": null,
+            "decision_deadline_unix_ms": null,
+            "revision_of": "c-0",
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<CandidateVerdict>(value.clone()).unwrap(),
+        unrun
+    );
+    let mut legacy = value.clone();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("decision_deadline_unix_ms");
+    assert_eq!(
+        serde_json::from_value::<CandidateVerdict>(legacy).unwrap(),
+        unrun
+    );
+    let mut worded = value.clone();
+    worded["verdict"] = json!("not_checked");
+    assert!(serde_json::from_value::<CandidateVerdict>(worded).is_err());
+    let mut extra = value;
+    extra["outcome"] = json!("pass");
+    assert!(serde_json::from_value::<CandidateVerdict>(extra).is_err());
+    let decided = CandidateVerdict {
+        verdict: Some(verdict_on(CANDIDATE, Outcome::Pass)),
+        unverified_reason: None,
+        disposition: Some(accepted(CANDIDATE)),
+        decision_deadline_unix_ms: Some(u64::MAX),
+        revision_of: None,
+        ..unrun
+    };
+    let text = serde_json::to_string(&decided).unwrap();
+    assert_eq!(
+        serde_json::from_str::<CandidateVerdict>(&text).unwrap(),
+        decided
+    );
+}
+
+// Run attempts: record_inference and begin_run_attempt (the E1b follow-up) --
+
+/// A fixture operation id ending in `suffix`.
+fn op(suffix: &str) -> OperationId {
+    OperationId::new(&format!("018f6b1e-7c3a-7d4e-9f00-{suffix:0>12}"))
+        .expect("a fixture operation id")
+}
+
+/// A run attempt as a probe expects it.
+fn run(
+    begun_by: Option<&OperationId>,
+    model_calls: &[&OperationId],
+    tool_attempts: &[&OperationId],
+) -> Run {
+    Run {
+        begun_by: begun_by.cloned(),
+        model_calls: model_calls.iter().copied().cloned().collect(),
+        tool_attempts: tool_attempts.iter().copied().cloned().collect(),
+    }
+}
+
+/// The run attempts of `id`, oldest first.
+fn runs(work: &Ledger, id: &CommissionId) -> Vec<Run> {
+    work.commissions[id].runs.clone()
+}
+
+/// Two scopes other than the fixture scope: another principal's and
+/// another session's.
+fn other_scopes() -> [WorkScope; 2] {
+    [
+        WorkScope {
+            principal: "someone-else".to_owned(),
+            ..scope()
+        },
+        WorkScope {
+            session: session("rk_01ARZ3NDEKTSV4RRFFQ69G5FAW"),
+            ..scope()
+        },
+    ]
+}
+
+/// Submit `spec` and drop the attempt id.
+fn submitted(work: &mut Ledger, spec: AttemptSpec) -> Result<(), WorkError> {
+    work.submit(spec).map(|_| ())
+}
+
+/// The identical repeat of a model call's record answers `Ok` and lists
+/// nothing new: the id stays on the run attempt that first listed it,
+/// after a later run attempt began, and after the commission finished too.
+fn probe_record_repeat(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-record-repeat", receiver());
+    let (call, start) = (op("ca"), op("5a"));
+    for attempt in ["the first record", "its repeat"] {
+        same(attempt, work.record_inference(&scope(), &id, &call), Ok(()))?;
+    }
+    same(
+        "the start",
+        work.begin_run_attempt(&scope(), &id, &start),
+        Ok(()),
+    )?;
+    same(
+        "a repeat after the start",
+        work.record_inference(&scope(), &id, &call),
+        Ok(()),
+    )?;
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    same(
+        "the acceptance",
+        record(work, &id, accepted(CANDIDATE)),
+        Ok(accepted(CANDIDATE)),
+    )?;
+    same(
+        "a repeat once finished",
+        work.record_inference(&scope(), &id, &call),
+        Ok(()),
+    )?;
+    same(
+        "the run attempts",
+        runs(work, &id),
+        vec![run(None, &[&call], &[]), run(Some(&start), &[], &[])],
+    )
+}
+
+/// Each operation id is listed in exactly one run attempt. The same id
+/// under another commission is conflicting, and so is an id that names
+/// another Work operation: a run attempt's start, a tool attempt linked to
+/// another commission or to none. A start or a submission under a model
+/// call's id is conflicting too. Nothing is recorded.
+fn probe_one_run_attempt(work: &mut Ledger) -> Result<(), String> {
+    let first = work.open("c-first", receiver());
+    let second = work.open("c-second", receiver());
+    let (call, start) = (op("ca"), op("5a"));
+    same(
+        "the model call",
+        work.record_inference(&scope(), &first, &call),
+        Ok(()),
+    )?;
+    same(
+        "the start",
+        work.begin_run_attempt(&scope(), &first, &start),
+        Ok(()),
+    )?;
+    work.under = Some(second.clone());
+    let linked = fixture_spec("write");
+    same(
+        "a tool attempt under the second commission",
+        submitted(work, linked.clone()),
+        Ok(()),
+    )?;
+    work.under = None;
+    let unlinked = fixture_spec("read");
+    same(
+        "a tool attempt under none",
+        submitted(work, unlinked.clone()),
+        Ok(()),
+    )?;
+    let records = [
+        ("the first's call under the second", &second, &call),
+        ("the first's start, under the first", &first, &start),
+        ("the first's start, under the second", &second, &start),
+        (
+            "the second's tool attempt under the first",
+            &first,
+            &linked.operation_id,
+        ),
+        ("a tool attempt under none", &first, &unlinked.operation_id),
+    ];
+    for (what, commission, operation) in records {
+        same(
+            what,
+            work.record_inference(&scope(), commission, operation),
+            Err(WorkError::Conflicting),
+        )?;
+    }
+    for (what, operation) in [
+        ("a start under a model call's id", &call),
+        ("a start under another commission's start", &start),
+        ("a start under a tool attempt's id", &linked.operation_id),
+    ] {
+        same(
+            what,
+            work.begin_run_attempt(&scope(), &second, operation),
+            Err(WorkError::Conflicting),
+        )?;
+    }
+    let reused = AttemptSpec {
+        operation_id: call.clone(),
+        ..fixture_spec("shell")
+    };
+    same(
+        "a submission under a model call's id",
+        submitted(work, reused),
+        Err(WorkError::Conflicting),
+    )?;
+    same("attempts run", work.ran.len(), 2)?;
+    same(
+        "the first's run attempts",
+        runs(work, &first),
+        vec![run(None, &[&call], &[]), run(Some(&start), &[], &[])],
+    )?;
+    same(
+        "the second's run attempts",
+        runs(work, &second),
+        vec![run(None, &[], &[&linked.operation_id])],
+    )
+}
+
+/// A tool attempt's own operation id, linked to the commission, is listed
+/// already: re-recording it answers `Ok` and lists nothing, after a later
+/// run attempt began too.
+fn probe_tool_attempt_id(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-tool", receiver());
+    work.under = Some(id.clone());
+    let tool = fixture_spec("write");
+    let own = tool.operation_id.clone();
+    same("the tool attempt", submitted(work, tool), Ok(()))?;
+    same(
+        "its own id",
+        work.record_inference(&scope(), &id, &own),
+        Ok(()),
+    )?;
+    let start = op("5a");
+    same(
+        "the start",
+        work.begin_run_attempt(&scope(), &id, &start),
+        Ok(()),
+    )?;
+    same(
+        "its own id after the start",
+        work.record_inference(&scope(), &id, &own),
+        Ok(()),
+    )?;
+    same(
+        "the run attempts",
+        runs(work, &id),
+        vec![run(None, &[], &[&own]), run(Some(&start), &[], &[])],
+    )
+}
+
+/// A start ends the current run attempt, which keeps its records, and the
+/// model calls recorded and the tool attempts linked afterwards are listed
+/// on the next one.
+fn probe_start(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-start", receiver());
+    work.under = Some(id.clone());
+    let (before, start, after) = (op("ca"), op("5a"), op("cb"));
+    same(
+        "a call before",
+        work.record_inference(&scope(), &id, &before),
+        Ok(()),
+    )?;
+    same(
+        "the start",
+        work.begin_run_attempt(&scope(), &id, &start),
+        Ok(()),
+    )?;
+    same(
+        "a call after",
+        work.record_inference(&scope(), &id, &after),
+        Ok(()),
+    )?;
+    let tool = fixture_spec("write");
+    let linked = tool.operation_id.clone();
+    same("a tool attempt after", submitted(work, tool), Ok(()))?;
+    same(
+        "the run attempts",
+        runs(work, &id),
+        vec![
+            run(None, &[&before], &[]),
+            run(Some(&start), &[&after], &[&linked]),
+        ],
+    )
+}
+
+/// The identical repeat of a start answers `Ok` and starts none, after a
+/// later run attempt began too.
+fn probe_start_repeat(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-start-repeat", receiver());
+    let (first, second, call) = (op("5a"), op("5b"), op("ca"));
+    for attempt in ["the first start", "its repeat"] {
+        same(
+            attempt,
+            work.begin_run_attempt(&scope(), &id, &first),
+            Ok(()),
+        )?;
+    }
+    same(
+        "the next start",
+        work.begin_run_attempt(&scope(), &id, &second),
+        Ok(()),
+    )?;
+    same(
+        "the first start again",
+        work.begin_run_attempt(&scope(), &id, &first),
+        Ok(()),
+    )?;
+    same(
+        "a call",
+        work.record_inference(&scope(), &id, &call),
+        Ok(()),
+    )?;
+    same(
+        "the run attempts",
+        runs(work, &id),
+        vec![
+            run(None, &[], &[]),
+            run(Some(&first), &[], &[]),
+            run(Some(&second), &[&call], &[]),
+        ],
+    )
+}
+
+/// The scope rule: an unknown commission, and one another principal's or
+/// another session's scope holds, are not found from both methods, and
+/// nothing is recorded.
+fn probe_run_scope(work: &mut Ledger) -> Result<(), String> {
+    let id = work.open("c-run-scope", receiver());
+    let (call, start) = (op("ca"), op("5a"));
+    for other in other_scopes() {
+        same(
+            "a call from another scope",
+            work.record_inference(&other, &id, &call),
+            Err(WorkError::NotFound),
+        )?;
+        same(
+            "a start from another scope",
+            work.begin_run_attempt(&other, &id, &start),
+            Err(WorkError::NotFound),
+        )?;
+    }
+    let unknown = commission("c-unknown");
+    same(
+        "an unknown commission's call",
+        work.record_inference(&scope(), &unknown, &call),
+        Err(WorkError::NotFound),
+    )?;
+    same(
+        "an unknown commission's start",
+        work.begin_run_attempt(&scope(), &unknown, &start),
+        Err(WorkError::NotFound),
+    )?;
+    same(
+        "the run attempts",
+        runs(work, &id),
+        vec![run(None, &[], &[])],
+    )
+}
+
+/// An operation id another scope holds is not found from both methods, so
+/// nothing of its record shows, and nothing is recorded.
+fn probe_operation_scope(work: &mut Ledger) -> Result<(), String> {
+    let ours = work.open("c-ours", receiver());
+    let (call, start) = (op("ca"), op("5a"));
+    same(
+        "our call",
+        work.record_inference(&scope(), &ours, &call),
+        Ok(()),
+    )?;
+    same(
+        "our start",
+        work.begin_run_attempt(&scope(), &ours, &start),
+        Ok(()),
+    )?;
+    for elsewhere in other_scopes() {
+        let theirs = work.open_in(
+            &format!("c-theirs-{}", elsewhere.principal),
+            elsewhere.clone(),
+            receiver(),
+        );
+        for taken in [&call, &start] {
+            same(
+                "a call under another scope's id",
+                work.record_inference(&elsewhere, &theirs, taken),
+                Err(WorkError::NotFound),
+            )?;
+            same(
+                "a start under another scope's id",
+                work.begin_run_attempt(&elsewhere, &theirs, taken),
+                Err(WorkError::NotFound),
+            )?;
+        }
+        same(
+            "their run attempts",
+            runs(work, &theirs),
+            vec![run(None, &[], &[])],
+        )?;
+    }
+    Ok(())
+}
+
+/// `commission_not_admitted`: a commission Work holds but has not admitted
+/// takes neither a call nor a start, and nothing is recorded, so the same
+/// ids record once it is admitted.
+fn probe_not_admitted(work: &mut Ledger) -> Result<(), String> {
+    let id = work.hold_unadmitted("c-pending", receiver());
+    let (call, start) = (op("ca"), op("5a"));
+    let refused = Err(WorkError::Commission(CommissionRefusal::NotAdmitted));
+    same(
+        "a call",
+        work.record_inference(&scope(), &id, &call),
+        refused.clone(),
+    )?;
+    same(
+        "a start",
+        work.begin_run_attempt(&scope(), &id, &start),
+        refused,
+    )?;
+    same("no run attempt", runs(work, &id), Vec::new())?;
+    work.admit(&id);
+    same(
+        "the call once admitted",
+        work.record_inference(&scope(), &id, &call),
+        Ok(()),
+    )?;
+    same(
+        "the start once admitted",
+        work.begin_run_attempt(&scope(), &id, &start),
+        Ok(()),
+    )?;
+    same(
+        "the run attempts",
+        runs(work, &id),
+        vec![run(None, &[&call], &[]), run(Some(&start), &[], &[])],
+    )
+}
+
+/// `commission_closed`: a finished commission, its candidate accepted or
+/// rejected, takes neither a call nor a start, and nothing is recorded, so
+/// the same ids are refused alike under the next one.
+fn probe_closed(work: &mut Ledger) -> Result<(), String> {
+    let accepted_id = work.open("c-accepted", receiver());
+    work.propose(&accepted_id, CANDIDATE, Some(Outcome::Pass), None);
+    same(
+        "the acceptance",
+        record(work, &accepted_id, accepted(CANDIDATE)),
+        Ok(accepted(CANDIDATE)),
+    )?;
+    let rejected_id = work.open("c-rejected", receiver());
+    work.propose(&rejected_id, CANDIDATE, Some(Outcome::Fail), None);
+    let rejection = rejected(CANDIDATE, RejectCategory::Incorrect);
+    same(
+        "the rejection",
+        record(work, &rejected_id, rejection.clone()),
+        Ok(rejection),
+    )?;
+    let (call, start) = (op("ca"), op("5a"));
+    let refused = Err(WorkError::Commission(CommissionRefusal::Closed));
+    for id in [&accepted_id, &rejected_id] {
+        same(
+            "a call",
+            work.record_inference(&scope(), id, &call),
+            refused.clone(),
+        )?;
+        same(
+            "a start",
+            work.begin_run_attempt(&scope(), id, &start),
+            refused.clone(),
+        )?;
+        same(
+            "the run attempts",
+            runs(work, id),
+            vec![run(None, &[], &[])],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_identical_model_call_record_is_listed_once() {
+    proves(probe_record_repeat, Broken::RecordRepeat);
+}
+
+#[test]
+fn an_operation_id_is_listed_in_exactly_one_run_attempt() {
+    proves(probe_one_run_attempt, Broken::OneRunAttempt);
+}
+
+#[test]
+fn re_recording_a_tool_attempts_own_id_is_a_no_op() {
+    proves(probe_tool_attempt_id, Broken::ToolAttemptId);
+}
+
+#[test]
+fn a_start_lists_later_records_on_the_next_run_attempt() {
+    proves(probe_start, Broken::StartNothing);
+}
+
+#[test]
+fn an_identical_start_starts_none() {
+    proves(probe_start_repeat, Broken::StartRepeat);
+}
+
+#[test]
+fn another_scopes_commission_is_not_found_from_both_run_methods() {
+    proves(probe_run_scope, Broken::Scope);
+}
+
+#[test]
+fn another_scopes_operation_id_is_not_found_from_both_run_methods() {
+    proves(probe_operation_scope, Broken::OperationScope);
+}
+
+#[test]
+fn a_commission_not_admitted_is_refused_commission_not_admitted() {
+    proves(
+        probe_not_admitted,
+        Broken::Commission(CommissionRefusal::NotAdmitted),
+    );
+}
+
+#[test]
+fn a_finished_commission_is_refused_commission_closed() {
+    proves(probe_closed, Broken::Commission(CommissionRefusal::Closed));
+}
+
+#[test]
+fn the_commission_refusal_words_and_their_place_in_work_error() {
+    // The two words, frozen, in their order.
+    let words: Vec<&str> = CommissionRefusal::ALL
+        .iter()
+        .map(|refusal| refusal.wire())
+        .collect();
+    assert_eq!(words, ["commission_not_admitted", "commission_closed"]);
+    for refusal in CommissionRefusal::ALL {
+        let error = WorkError::Commission(*refusal);
+        let value = serde_json::to_value(&error).unwrap();
+        assert_eq!(value, json!({ "commission": refusal.wire() }));
+        assert_eq!(serde_json::from_value::<WorkError>(value).unwrap(), error);
+        assert_eq!(
+            error.to_string(),
+            format!("commission refused: {}", refusal.wire())
+        );
+    }
+    // Neither family takes the other's words, nor a word without its
+    // prefix.
+    for (member, word) in [
+        ("commission", "not_admitted"),
+        ("commission", "closed"),
+        ("commission", "already_decided"),
+        ("disposition", "commission_closed"),
+    ] {
+        assert!(
+            serde_json::from_value::<WorkError>(json!({ member: word })).is_err(),
+            "{member}: {word}"
+        );
+    }
 }
