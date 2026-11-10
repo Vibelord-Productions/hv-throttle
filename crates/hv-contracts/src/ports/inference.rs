@@ -83,9 +83,17 @@
 //!
 //! # Refusals
 //!
-//! A call that cannot start is an [`InferenceError`]. No capacity is
-//! [`InferenceError::Capacity`] (`rocket exec` reports `pool_refused`). A
-//! request Throttle will not serve as asked is [`InferenceError::Refused`]
+//! A call that cannot start is an [`InferenceError`]. A call Throttle does
+//! not admit for capacity is [`InferenceError::Capacity`]: an admission
+//! refusal, answered with HTTP 503 and never 429, whose closed
+//! [`CapacityCause`] says why and whose [`CapacityScope`] says whose limit
+//! it was. `rocket exec` reports the causes `pool` and `concurrency` as
+//! `pool_refused` (exit 75) and `budget`, of either scope, as
+//! `budget_refused` (exit 77: a person must act). A spent budget is an
+//! admission refusal, never a row of [`InferenceRefusal`] (coordinator
+//! ruling, 9 November 2026).
+//!
+//! A request Throttle will not serve as asked is [`InferenceError::Refused`]
 //! with a row of [`InferenceRefusal`], this port's closed refusal set, and
 //! the control or part that caused it (`rocket exec` reports
 //! `inference_refused`, the row in its detail). The same rows appear in a
@@ -1974,8 +1982,9 @@ pub struct Usage {
 }
 
 /// Why a call could not start (PRD section 5B.17). The first four map to a
-/// reason of the contract value `exec.exit_reasons`: `throttle_unreachable`,
-/// `pool_refused`, `inference_refused` and `client_not_admitted`. The last
+/// reason of the contract value `exec.exit_reasons`: `throttle_unreachable`;
+/// `pool_refused` or `budget_refused`, by the capacity refusal's
+/// [`CapacityCause`]; `inference_refused`; and `client_not_admitted`. The last
 /// three each map to an error item code of their own snake_case name;
 /// `rocket exec` reports them as `composition_refused` or
 /// `pinned_route_unavailable`.
@@ -1985,13 +1994,30 @@ pub enum InferenceError {
     /// Throttle cannot be reached. There is no fallback route.
     #[error("throttle unreachable")]
     Unreachable,
-    /// The pool has no capacity for the call now (`pool_refused`).
-    #[error("pool refused: {detail}")]
+    /// Throttle did not admit the call for capacity: an admission refusal,
+    /// answered with HTTP 503 and never 429. `cause` says why and `scope`
+    /// whose limit it was; both are required on the wire, so a refusal
+    /// without them is refused rather than read as a default. The causes
+    /// `pool` and `concurrency` report `pool_refused` (exit 75: retry within
+    /// the wait bound); `budget`, of either scope, reports `budget_refused`
+    /// (exit 77: a person must act; coordinator ruling, 9 November 2026).
+    #[error("{cause} refused ({scope}): {detail}")]
     Capacity {
-        /// When to retry, in milliseconds, when Throttle says.
+        /// Why the call was not admitted.
+        cause: CapacityCause,
+        /// Whose limit refused it.
+        scope: CapacityScope,
+        /// When to retry, in milliseconds, when Throttle says: for a
+        /// concurrency refusal, when a permit in flight is expected back;
+        /// for a budget refusal, only when the next UTC boundary is known to
+        /// reset the budget. `None` means unknown, never now.
         #[serde(deserialize_with = "crate::ident::nullable")]
         retry_after_ms: Option<u64>,
-        /// Why, for a person.
+        /// Why, for a person. Throttle may put a closed word of its own here,
+        /// such as `settings_revision_missing` on a team pool with no
+        /// applicable settings revision (cause `pool`, scope `team`;
+        /// Integration ruling, 9 November 2026); a detail word is never a
+        /// cause.
         detail: ShortText,
     },
     /// Throttle will not serve the request as asked (`inference_refused`,
@@ -2033,6 +2059,45 @@ pub enum InferenceError {
         /// The model asked for.
         requested: ModelRef,
     },
+}
+
+wire_enum! {
+    /// Why Throttle did not admit a call ([`InferenceError::Capacity`]): a
+    /// closed set of admission causes (coordinator ruling, 9 November 2026).
+    /// It is not a row set of [`InferenceRefusal`], which says why a request
+    /// cannot be served as asked; a cause says the request was not admitted
+    /// now. A new admission check takes one of these causes. A cause names
+    /// no amount, burn, window or account: the economics stay with Throttle
+    /// and Lanes, and a person reads them there.
+    pub enum CapacityCause {
+        /// The pool cannot take the call now, for a reason other than a cap
+        /// or a budget: no account or lane has room, or the limits that
+        /// would admit it are not known yet. `rocket exec` reports
+        /// `pool_refused`.
+        Pool = "pool",
+        /// A concurrency cap is full: the call would be one more in flight
+        /// than the cap allows, such as a team's per-person cap. `rocket
+        /// exec` reports `pool_refused`.
+        Concurrency = "concurrency",
+        /// A budget is spent: the call's reserved cost would take the
+        /// cumulative burn past the budget, such as a team's daily budget or
+        /// its overflow cap. `rocket exec` reports `budget_refused`.
+        Budget = "budget",
+    }
+}
+
+wire_enum! {
+    /// Whose limit refused a call ([`InferenceError::Capacity`]). A Just me
+    /// install has no team: its pool and concurrency refusals report
+    /// `person`, since the local pool belongs to the person. A team server
+    /// reports `person` for the per-person cap and `team` for the team's
+    /// pool, budget and overflow cap.
+    pub enum CapacityScope {
+        /// The team's limit.
+        Team = "team",
+        /// The person's limit.
+        Person = "person",
+    }
 }
 
 /// A started model call. The engine pulls one event per step.

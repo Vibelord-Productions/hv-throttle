@@ -7,7 +7,9 @@ arithmetic over supplied rates (`money`), the usage observation types and
 the physical-account keys they name (`usage`, `account_identity`), the
 refusal codes and document (`refusal`), the admitted-attempt carrier header
 (`attempt`), the run receipt and its pure join (`run_receipt`), the
-installation contracts (`installation`), bounded wire
+installation contracts, the machine folder's location rule and the version
+report every root prints (`installation`, `installation::home`,
+`installation::version`), bounded wire
 values (`ident`), model references and contract enums (`model`), the
 evaluation contracts for one candidate (`eval`: `EvalCase`, `EvalRun` and
 `Verdict`, with pure checks that refuse a mismatched source revision, a
@@ -124,7 +126,40 @@ exemptions.
 
 The drift tests compare serde field and variant names with
 `tests/fixtures/rocket-contract-values.json`, a verbatim copy of the Rocket!
-settings registry's contract values at bw-tools `3f5742997d`.
+settings registry's contract values at bw-tools `3f5742997d`. They read it,
+and `tests/fixtures/settings-registry.contract.json`, through
+`tests/contract_values`, which applies the amendments overlay
+(`tests/contract_values/amendments.json`): the words carried ahead of the
+registry, each with its authority and ticket. The pinned copies stay
+verbatim, and a test checks that neither holds an overlay word.
+
+## Session introspection
+
+`identity::introspection` holds `hypervibe.session-introspection/1`, the
+documents of the socket a team server's inference daemon asks (S2,
+BEY-7637). It has two documents. The request carries a session id and the
+RFC 7638 thumbprint of the key that signed the client's DPoP proof, which the
+caller has verified. The answer is either a live person session or a refusal
+with one of seven reasons. A live session has the principal, the machine,
+the grant subject, the teams, the expiry, the person's `MembershipRole`
+(`member`, `admin` or `owner`) and the `SessionMethod`. The method words are
+the platform's: `browser_pkce`, `device_code`, `web_pkce`,
+`machine_standing` and `device_token`.
+
+v1 answers person sessions only. `LiveSession::new` and the decoder refuse a
+live answer for a `machine_standing` or `device_token` session, and a
+`device_code` session with any role but `member`. `hv-service` serves the
+socket. `ports::identity::SessionIntrospectionPort` is the caller's port.
+
+The golden documents in `tests/fixtures/identity/introspection/` are
+hand-written, and the documents a decoder must refuse are in `refused/`.
+`tests/identity_introspection.rs` does four things:
+
+- round-trips every golden document byte for byte;
+- pins the four wire enums;
+- checks that every member the socket wrote before `role` and
+  `session_method` keeps its bytes (hypervibe #226);
+- plants live answers for machine sessions and checks that they are refused.
 
 ## The `conv-rocket-app` feature
 
