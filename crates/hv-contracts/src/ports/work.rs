@@ -77,11 +77,42 @@ use crate::tools::result::{
 };
 use crate::tools::secret::{LeaseId, SecretRef};
 
+/// Decode a read admission's bounded thread ID with Work's refusal word.
+///
+/// # Errors
+///
+/// Invalid IDs report `execution_context_invalid`, the field, and its bound.
+pub fn deserialize_read_thread<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Id, D::Error> {
+    deserialize_read_id(deserializer, "thread")
+}
+
+/// Decode a read admission's bounded turn ID with Work's refusal word.
+///
+/// # Errors
+///
+/// Invalid IDs report `execution_context_invalid`, the field, and its bound.
+pub fn deserialize_read_turn<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Id, D::Error> {
+    deserialize_read_id(deserializer, "turn")
+}
+
+fn deserialize_read_id<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    field: &str,
+) -> Result<Id, D::Error> {
+    Id::deserialize(deserializer).map_err(|error| {
+        serde::de::Error::custom(format!(
+            "execution_context_invalid ({}): {field} must be a nonempty token of at most {} bytes: {error}",
+            crate::refusal::RefusalCode::ProfileUnqualified.as_str(),
+            crate::ident::ID_MAX_BYTES,
+        ))
+    })
+}
+
 /// The executor port under Work, re-exported here (the one-bus design: one
 /// trait in `hv-contracts::ports::work`).
 pub use super::execution::{
-    DispatchError, ExecutionError, ExecutionFact, ExecutionFactKind, ExecutionPort, Observation,
-    Taken,
+    DispatchError, ExecutionError, ExecutionFact, ExecutionFactKind, ExecutionPort, ExecutorId,
+    Observation, Taken,
 };
 
 /// What the engine asks Work to run: one tool call of one turn.
@@ -98,10 +129,12 @@ pub struct AttemptSpec {
     /// The engine generation that submitted it (PRD section 5B.4). It is
     /// not part of the scope.
     pub generation: Generation,
-    /// The `rocket.app/1` thread id, as text.
-    pub thread: String,
-    /// The `rocket.app/1` turn id, as text.
-    pub turn: String,
+    /// The `rocket.app/1` thread id, with the same bound and alphabet as
+    /// the protocol's `ThreadId`: [`Id`].
+    pub thread: Id,
+    /// The `rocket.app/1` turn id, with the same bound and alphabet as
+    /// the protocol's `TurnId`: [`Id`].
+    pub turn: Id,
     /// The model's call id for the tool call.
     pub call_id: String,
     /// The tool that runs the command.
@@ -130,8 +163,13 @@ pub struct AttemptSpec {
     pub arguments_digest: Option<String>,
     /// The execution context the effect declared. With the payload and the
     /// footprint it makes the resolved effect recomputable
-    /// ([`AttemptSpec::resolved_effect`]).
-    #[serde(default)]
+    /// ([`AttemptSpec::resolved_effect`]). Absence means `None`; an
+    /// explicit `null` is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
     pub context: Option<ExecutionContext>,
     /// The secrets the call's process receives in its environment, as
     /// typed references, never values. The executor obtains a lease for

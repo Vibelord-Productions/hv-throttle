@@ -770,6 +770,22 @@
                 "body": {
                   "additionalProperties": false,
                   "properties": {
+                    "answered_via": {
+                      "oneOf": [
+                        {
+                          "enum": [
+                            "desk",
+                            "phone",
+                            "conversation",
+                            "directory"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "body": {
                       "oneOf": [
                         {
@@ -1016,7 +1032,8 @@
                     "revision",
                     "operation_id",
                     "expected_generation",
-                    "body"
+                    "body",
+                    "answered_via"
                   ],
                   "type": "object"
                 },
@@ -1743,218 +1760,6 @@
                 },
                 "method": {
                   "const": "turn/queue"
-                }
-              },
-              "required": [
-                "method",
-                "body"
-              ],
-              "type": "object"
-            }
-          ]
-        }
-      },
-      "required": [
-        "jsonrpc",
-        "id",
-        "method",
-        "params"
-      ],
-      "type": "object"
-    },
-    {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "jsonrpc": {
-          "const": "2.0"
-        },
-        "method": {
-          "const": "input/acquire"
-        },
-        "params": {
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "body": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "expected_generation": {
-                      "minimum": 0,
-                      "type": "integer"
-                    },
-                    "operation_id": {
-                      "maxLength": 36,
-                      "minLength": 36,
-                      "type": "string",
-                      "x-lanes-alphabet": "token",
-                      "x-lanes-max-bytes": 36
-                    },
-                    "thread": {
-                      "maxLength": 128,
-                      "minLength": 1,
-                      "type": "string",
-                      "x-lanes-alphabet": "token",
-                      "x-lanes-max-bytes": 128
-                    }
-                  },
-                  "required": [
-                    "operation_id",
-                    "thread",
-                    "expected_generation"
-                  ],
-                  "type": "object"
-                },
-                "method": {
-                  "const": "input/acquire"
-                }
-              },
-              "required": [
-                "method",
-                "body"
-              ],
-              "type": "object"
-            }
-          ]
-        }
-      },
-      "required": [
-        "jsonrpc",
-        "id",
-        "method",
-        "params"
-      ],
-      "type": "object"
-    },
-    {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "jsonrpc": {
-          "const": "2.0"
-        },
-        "method": {
-          "const": "input/release"
-        },
-        "params": {
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "body": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "expected_generation": {
-                      "minimum": 0,
-                      "type": "integer"
-                    },
-                    "operation_id": {
-                      "maxLength": 36,
-                      "minLength": 36,
-                      "type": "string",
-                      "x-lanes-alphabet": "token",
-                      "x-lanes-max-bytes": 36
-                    },
-                    "thread": {
-                      "maxLength": 128,
-                      "minLength": 1,
-                      "type": "string",
-                      "x-lanes-alphabet": "token",
-                      "x-lanes-max-bytes": 128
-                    }
-                  },
-                  "required": [
-                    "operation_id",
-                    "thread",
-                    "expected_generation"
-                  ],
-                  "type": "object"
-                },
-                "method": {
-                  "const": "input/release"
-                }
-              },
-              "required": [
-                "method",
-                "body"
-              ],
-              "type": "object"
-            }
-          ]
-        }
-      },
-      "required": [
-        "jsonrpc",
-        "id",
-        "method",
-        "params"
-      ],
-      "type": "object"
-    },
-    {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "jsonrpc": {
-          "const": "2.0"
-        },
-        "method": {
-          "const": "input/transfer"
-        },
-        "params": {
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "body": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "expected_generation": {
-                      "minimum": 0,
-                      "type": "integer"
-                    },
-                    "operation_id": {
-                      "maxLength": 36,
-                      "minLength": 36,
-                      "type": "string",
-                      "x-lanes-alphabet": "token",
-                      "x-lanes-max-bytes": 36
-                    },
-                    "thread": {
-                      "maxLength": 128,
-                      "minLength": 1,
-                      "type": "string",
-                      "x-lanes-alphabet": "token",
-                      "x-lanes-max-bytes": 128
-                    },
-                    "to": {
-                      "maxLength": 128,
-                      "minLength": 1,
-                      "type": "string",
-                      "x-lanes-alphabet": "token",
-                      "x-lanes-max-bytes": 128
-                    }
-                  },
-                  "required": [
-                    "operation_id",
-                    "thread",
-                    "expected_generation",
-                    "to"
-                  ],
-                  "type": "object"
-                },
-                "method": {
-                  "const": "input/transfer"
                 }
               },
               "required": [
@@ -4205,6 +4010,20 @@
                                   "x-lanes-alphabet": "text",
                                   "x-lanes-max-bytes": 256
                                 },
+                                "paths": {
+                                  "items": {
+                                    "maxLength": 256,
+                                    "minLength": 1,
+                                    "type": "string",
+                                    "x-lanes-alphabet": "text",
+                                    "x-lanes-max-bytes": 256
+                                  },
+                                  "maxItems": 64,
+                                  "type": "array"
+                                },
+                                "preview": {
+                                  "type": "boolean"
+                                },
                                 "removed": {
                                   "minimum": 0,
                                   "type": "integer"
@@ -4227,6 +4046,8 @@
                               },
                               "required": [
                                 "path",
+                                "paths",
+                                "preview",
                                 "added",
                                 "removed",
                                 "risk_flags"
