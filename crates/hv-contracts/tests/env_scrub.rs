@@ -1,17 +1,15 @@
-//! The proposed contract prohibition `tools.env.scrub_keys` (PRD RKT-SF-8
-//! "The scrub", RKT-SF-2; BEY-7555): its words are well formed, each class
-//! the ruling names has words that catch real variable names, ordinary
-//! variables pass, and the pinned registry copies do not carry the key yet,
-//! so the proposal stays visible as one.
+//! The fixed default `tools.env.scrub_keys`: classes, matcher, add-only
+//! settings and drift against the settings fragment and executor.
 
 mod contract_values;
 
 use std::collections::BTreeSet;
 
 use hv_contracts::env_scrub::{
-    SCRUB_KEYS_KEY, ScrubClass, ScrubKey, TOOLS_ENV_SCRUB_KEYS, is_well_formed, scrub_class,
-    scrub_class_in,
+    SCRUB_KEYS_KEY, ScrubClass, ScrubKey, ScrubKeysError, TOOLS_ENV_SCRUB_KEYS,
+    additions_from_setting, is_well_formed, matches_pattern, scrub_class, scrub_class_in,
 };
+use hv_contracts::model::WireEnum;
 
 /// Names the ruling and the code base name, with the class each must get.
 const SCRUBBED: &[(&str, ScrubClass)] = &[
@@ -55,13 +53,33 @@ const SCRUBBED: &[(&str, ScrubClass)] = &[
     ("WEBHOOK_SECRET", ScrubClass::Secret),
     ("SIGNING_PRIVATE_KEY", ScrubClass::Secret),
     ("CREDENTIALS_DIRECTORY", ScrubClass::Secret),
+    ("HYPER_HOME", ScrubClass::ProductVariable),
+    ("HV_AGENT_BENIGN", ScrubClass::ProductVariable),
+    ("LANES_DEVICE", ScrubClass::ProductVariable),
+    ("ROCKET_CONFIG", ScrubClass::ProductVariable),
+    ("GITHUB_SHA", ScrubClass::ToolCredential),
+    ("AWS_REGION", ScrubClass::ToolCredential),
+    ("GH_HOST", ScrubClass::ToolCredential),
+    ("NPM_CONFIG_USERCONFIG", ScrubClass::ToolCredential),
+    ("SSH_AGENT_PID", ScrubClass::ToolCredential),
+    ("GPG_TTY", ScrubClass::ToolCredential),
+    ("DOPPLER_PROJECT", ScrubClass::ToolCredential),
+    ("XDG_RUNTIME_DIR", ScrubClass::OwnerSocket),
+    ("TOOLSOCKET_PATH_HINT", ScrubClass::OwnerSocket),
+    ("GIT_AUTHOR_NAME", ScrubClass::GrantToken),
+    ("GIT_AUTHOR_EMAIL", ScrubClass::GrantToken),
+    ("vendor_apikey_backup", ScrubClass::ProviderCredential),
+    ("vendor_api_key_backup", ScrubClass::ProviderCredential),
+    ("vendor_token_backup", ScrubClass::GrantToken),
+    ("vendor_auth_config", ScrubClass::GrantToken),
+    ("signing_private_key_backup", ScrubClass::Secret),
+    ("database_passwd", ScrubClass::Secret),
 ];
 
 /// Names a child needs and must keep.
 const ORDINARY: &[&str] = &[
     "PATH",
     "HOME",
-    "HYPER_HOME",
     "USER",
     "LOGNAME",
     "SHELL",
@@ -73,13 +91,8 @@ const ORDINARY: &[&str] = &[
     "NO_COLOR",
     "TMPDIR",
     "EDITOR",
-    "XDG_RUNTIME_DIR",
-    "GITHUB_SHA",
-    "GIT_AUTHOR_NAME",
     "CARGO_HOME",
     "RUST_BACKTRACE",
-    "LANES_DEVICE",
-    "HV_AGENT_BENIGN",
 ];
 
 #[test]
@@ -101,13 +114,73 @@ fn every_word_is_well_formed_and_unique() {
 
 #[test]
 fn every_class_has_a_word() {
-    for class in ScrubClass::ALL {
+    assert_eq!(ScrubClass::ALL.len(), 8);
+    for &class in ScrubClass::ALL {
         assert!(
             TOOLS_ENV_SCRUB_KEYS.iter().any(|key| key.class == class),
             "{} has no word",
-            class.as_str()
+            class.wire()
         );
     }
+}
+
+#[test]
+fn classes_round_trip_and_unknown_classes_are_refused() {
+    for &class in ScrubClass::ALL {
+        let json = serde_json::to_string(&class).unwrap();
+        assert_eq!(serde_json::from_str::<ScrubClass>(&json).unwrap(), class);
+        assert_eq!(class.to_string(), class.wire());
+    }
+    assert!(serde_json::from_str::<ScrubClass>("\"other\"").is_err());
+}
+
+#[test]
+fn specific_classes_precede_the_broad_token_catch_all() {
+    assert!(matches_pattern("*TOKEN*", "THROTTLE_TOKEN"));
+    assert_eq!(
+        scrub_class("THROTTLE_TOKEN"),
+        Some(ScrubClass::ThrottleCredential)
+    );
+}
+
+#[test]
+fn invalid_patterns_never_match() {
+    for pattern in ["", "*", "**", "lower_*", "MID*DLE", "SP ACE"] {
+        assert!(!matches_pattern(pattern, "MID*DLE"), "{pattern}");
+    }
+}
+
+#[test]
+fn a_setting_may_add_patterns_but_cannot_drop_any_default() {
+    let defaults: Vec<String> = TOOLS_ENV_SCRUB_KEYS
+        .iter()
+        .map(|key| key.pattern.into())
+        .collect();
+    assert_eq!(additions_from_setting(&defaults), Ok(Vec::new()));
+    let mut extended = defaults.clone();
+    extended.push("CUSTOM_*".into());
+    assert_eq!(
+        additions_from_setting(&extended),
+        Ok(vec!["CUSTOM_*".into()])
+    );
+    for omitted in TOOLS_ENV_SCRUB_KEYS {
+        let reduced: Vec<String> = defaults
+            .iter()
+            .filter(|key| *key != omitted.pattern)
+            .cloned()
+            .collect();
+        assert_eq!(
+            additions_from_setting(&reduced),
+            Err(ScrubKeysError::MissingDefault {
+                pattern: omitted.pattern
+            })
+        );
+    }
+    extended.push("MID*DLE".into());
+    assert_eq!(
+        additions_from_setting(&extended),
+        Err(ScrubKeysError::MalformedPattern)
+    );
 }
 
 #[test]
@@ -178,4 +251,53 @@ fn the_pinned_registry_does_not_carry_the_proposal_yet() {
         !contract_values::all_keys(&registry).contains(SCRUB_KEYS_KEY),
         "the registry copy now carries {SCRUB_KEYS_KEY}"
     );
+}
+
+#[test]
+fn the_fragment_default_and_executor_delegation_cannot_drift_from_the_contract() {
+    // Read both source copies, rather than checking only donor settings copies.
+    let contract = include_str!("../src/env_scrub.rs");
+    let words: Vec<&str> = contract
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("ScrubKey::new(\""))
+        .map(|line| line.split_once('"').expect("pattern end").0)
+        .collect();
+    let expected: Vec<&str> = TOOLS_ENV_SCRUB_KEYS.iter().map(|key| key.pattern).collect();
+    assert_eq!(words, expected, "the contract source is the word set");
+
+    let fragment: serde_json::Value = serde_json::from_str(include_str!(
+        "../../hv-engine/settings/rocket-engine.settings.json"
+    ))
+    .unwrap();
+    let entry = fragment["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["key"] == SCRUB_KEYS_KEY)
+        .expect("registered default");
+    assert_eq!(entry["owner"], "rocket");
+    assert_eq!(entry["merge"], "set_union");
+    assert_eq!(entry["default"], serde_json::json!(expected));
+
+    let executor = include_str!("../../hv-node-runtime/src/tools/attempt.rs");
+    let defaults = executor
+        .split_once("pub const DEFAULT_SCRUB_KEYS:")
+        .unwrap()
+        .1
+        .split_once("\n};")
+        .unwrap()
+        .0;
+    assert!(
+        defaults.contains("TOOLS_ENV_SCRUB_KEYS[at].pattern"),
+        "derive every default"
+    );
+    assert!(!defaults.contains("\"*"), "no separate executor word set");
+    let matcher = executor
+        .split_once("pub fn scrubbed(key: &str, name: &str) -> bool {")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    assert_eq!(matcher.trim(), "matches_pattern(key, name)");
 }
