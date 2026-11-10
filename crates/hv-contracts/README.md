@@ -6,10 +6,11 @@ command descriptors and handler port (`command`), the money types and
 arithmetic over supplied rates (`money`), the usage observation types and
 the physical-account keys they name (`usage`, `account_identity`), the
 refusal codes and document (`refusal`), the admitted-attempt carrier header
-(`attempt`), the finite build job contracts (`build`), the run receipt and
-its pure join (`run_receipt`), the installation contracts, the machine
-folder's location rule and the version report every root prints
-(`installation`, `installation::home`, `installation::version`), bounded wire
+(`attempt`), the finite build job contracts (`build`), the run receipt
+and its pure join (`run_receipt`), the
+installation contracts, the machine folder's location rule and the version
+report every root prints (`installation`, `installation::home`,
+`installation::version`), bounded wire
 values (`ident`), model references and contract enums (`model`), the
 evaluation contracts for one candidate (`eval`: `EvalCase`, `EvalRun` and
 `Verdict`, with pure checks that refuse a mismatched source revision, a
@@ -53,8 +54,15 @@ model's controls. `tests/ports_inference.rs` round-trips the fixtures under
 legal message, request, receipt, start error and catalogue document against
 their bounds. The fixtures are hand-written, not generated. `contribution` holds the tier table and the
 contribution types only; manifests, signing, hosts and activation belong to
-other owners. `docs/architecture/rocket-interfaces.md` indexes every Rocket!
-interface, its owner and its state.
+other owners. Its `ContributionKind` is the engine-hosted subset of the
+`hypervibe.extension/1` vocabulary (A44): an MCP server is hosted by
+`hv-capabilities`, not the engine. The declarative and process tiers allow
+the kinds the table lists, a selector preference is declarative, and the
+script and WASM tiers allow nothing until their decision rows exist (A45).
+An agent definition names actions, never MCP servers: its MCP subset is the
+`external.mcp` ActionIds in its tools (RKT-CF-6).
+`docs/architecture/rocket-interfaces.md` indexes every Rocket! interface, its
+owner and its state.
 
 ## Tools
 
