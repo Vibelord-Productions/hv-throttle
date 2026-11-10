@@ -417,6 +417,13 @@ async fn a_team_budget_refusal_is_503_with_cause_budget_and_scope_team_before_an
         String::from_utf8_lossy(&reply.body)
     );
     assert_ne!(reply.status, 429);
+    let body = String::from_utf8_lossy(&reply.body);
+    assert!(
+        !body.contains("amount_micros")
+            && !body.contains("reserved_micros")
+            && !body.contains("burn_micros"),
+        "budget amounts must stay out of the Capacity body: {body}"
+    );
     let (cause, scope, retry_after_ms) = capacity(&reply);
     assert_eq!(cause, CapacityCause::Budget);
     assert_eq!(scope, CapacityScope::Team);

@@ -719,7 +719,7 @@ mod tests {
     use std::collections::HashMap;
     use std::time::Duration;
 
-    use hv_contracts::ports::inference::ControlsReceipt;
+    use hv_contracts::ports::inference::{Attribution, ControlsReceipt};
 
     const REQUEST: &str = "0b9d1c2e-5a6f-4c3d-9e8f-001122334455";
     const DEPLOYMENT: &str = "11111111-1111-4111-8111-111111111111";
@@ -757,6 +757,16 @@ mod tests {
             ControlsReceipt::default(),
             HashMap::new(),
             None,
+            super::super::NativeIdentity {
+                operation_id: REQUEST.to_owned(),
+                request_id: REQUEST.to_owned(),
+                request_class: "main".to_owned(),
+                principal: "local:1000".to_owned(),
+                attribution: Attribution::default(),
+                payload_digest:
+                    "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+                        .to_owned(),
+            },
         ))
     }
 

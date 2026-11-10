@@ -21541,6 +21541,23 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     }
 }
 
+/// The team budget's reservation for a native-route call (team wave PR 6):
+/// the overflow lane's own conservative hold for the rendered body, in
+/// micro-dollars, so the team's cap holds whatever lane serves the call. An
+/// unpriced model, or a cache TTL the overflow lane refuses, holds 0: the
+/// overflow lane never serves it, so it cannot spend the budget.
+fn native_team_reservation_micros(s: &AppState, model: &str, body: &[u8]) -> u64 {
+    let fast = serde_json::from_slice::<serde_json::Value>(body)
+        .map(|value| body_speed_is_fast(&value))
+        .unwrap_or(false);
+    let Some(cache_ttl) = overflow_cache_ttl(model, fast, body) else {
+        return 0;
+    };
+    overflow_reservation_usd_for_body(model, fast, cache_ttl, body, &s.config.api_overflow)
+        .and_then(|usd| hv_contracts::money::usd_to_micros(usd).ok())
+        .map_or(0, |micros| micros.0)
+}
+
 /// A refused native-route request's durable row (BEY-7522 wave 1 PR 3):
 /// lineage-bearing, route `refused`, with the receipt and the call's
 /// identity (L24 A02), never holding its operation. It is a request-log row

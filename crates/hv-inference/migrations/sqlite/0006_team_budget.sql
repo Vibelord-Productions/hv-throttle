@@ -116,3 +116,8 @@ ALTER TABLE hv_inference_admissions ADD COLUMN reserved_micros INTEGER
   CONSTRAINT admissions_reserved_micros_check CHECK (reserved_micros >= 0);
 ALTER TABLE hv_inference_admissions ADD COLUMN burn_before_micros INTEGER
   CONSTRAINT admissions_burn_before_micros_check CHECK (burn_before_micros >= 0);
+ALTER TABLE hv_inference_admissions ADD COLUMN operation_id TEXT
+  CONSTRAINT admissions_operation_id_check
+  CHECK (length(operation_id) = 36 AND operation_id NOT GLOB '*[^0-9a-f-]*');
+ALTER TABLE hv_inference_admissions ADD COLUMN catalog_revision TEXT
+  CONSTRAINT admissions_catalog_revision_check CHECK (length(catalog_revision) >= 1);

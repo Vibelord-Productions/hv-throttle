@@ -170,8 +170,12 @@ impl Basis {
 pub struct AdmissionContext {
     /// Throttle's request id, preserved into the serve loop.
     pub request_id: String,
+    /// The stable operation id stamped by DR-20.
+    pub operation_id: String,
     /// The admitted principal, never a body claim.
     pub principal_id: String,
+    /// The catalogue revision admitted for this request, when present.
+    pub catalog_revision: Option<String>,
 }
 
 impl AdmissionContext {
@@ -185,8 +189,10 @@ impl AdmissionContext {
     ) -> crate::store::request::AdmissionRow {
         crate::store::request::AdmissionRow {
             request_id: self.request_id.clone(),
+            operation_id: Some(self.operation_id.clone()),
             organization_id: budget.organization_id.clone(),
             principal_id: self.principal_id.clone(),
+            catalog_revision: self.catalog_revision.clone(),
             cap: Some(policy.per_person_concurrency.unwrap_or(2)),
             cap_source: Some(policy.cap_source.clone()),
             verdict: if refusal.is_some() {
