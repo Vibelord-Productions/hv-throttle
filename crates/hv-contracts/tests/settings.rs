@@ -2492,3 +2492,16 @@ fn text_may_declare_a_minimum_length() {
         json!({ "kind": "text", "max_chars": 4 })
     );
 }
+
+#[test]
+fn the_terminal_theme_probe_has_separate_registered_grace_and_luminance_values() {
+    let registry = lanes();
+    let grace = registry.get("lanes.terminal.theme_grace_ms").expect("theme grace");
+    assert_eq!(grace.default, json!(300));
+    assert_eq!(grace.unit, Unit::Milliseconds);
+    assert_eq!(grace.scopes, [Scope::Organization, Scope::Account, Scope::Device]);
+    let threshold = registry.get("lanes.terminal.theme_light_luminance").expect("theme threshold");
+    assert_eq!(threshold.default, json!(0.5));
+    assert_eq!(threshold.unit, Unit::Fraction);
+    assert_eq!(threshold.scopes, grace.scopes);
+}
