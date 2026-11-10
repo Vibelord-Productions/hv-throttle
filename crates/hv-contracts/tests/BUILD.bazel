@@ -906,6 +906,22 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "store_durability",
+    package = "crates/hv-contracts",
+    crate_name = "store_durability",
+    crate_root = "store_durability.rs",
+    srcs = ["store_durability.rs"],
+    compile_data = ["fixtures/store/durability-profile.json"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "tools_descriptors",
     package = "crates/hv-contracts",
     crate_name = "tools_descriptors",
