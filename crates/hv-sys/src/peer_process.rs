@@ -157,21 +157,14 @@ pub fn peer_pidfd(socket: RawFd) -> io::Result<OwnedFd> {
 }
 
 /// A pidfd for the process `pid` (`pidfd_open(2)`, Linux 5.3 and later).
+///
+/// This custody helper delegates to [`crate::process_handle::ProcessHandle`]'s
+/// single raw syscall. A numeric pid is never peer identity (L24 A06); this
+/// path is for a child we own or a pid already held by a kernel-bound handle.
 pub fn pidfd_open(pid: u32) -> io::Result<OwnedFd> {
     #[cfg(target_os = "linux")]
     {
-        use std::os::fd::FromRawFd as _;
-        let pid = libc::pid_t::try_from(pid)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "pid out of range"))?;
-        // SAFETY: pidfd_open takes a pid and a flags word and touches no
-        // memory of this process.
-        let rc = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0_u32) };
-        if rc < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let fd = RawFd::try_from(rc).map_err(|_| io::Error::other("pidfd out of range"))?;
-        // SAFETY: the kernel installed `fd` for this call alone.
-        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+        Ok(crate::process_handle::ProcessHandle::open(pid)?.into_owned_fd())
     }
     #[cfg(not(target_os = "linux"))]
     {
