@@ -212,6 +212,14 @@ pub const USAGE_FACT_COLUMNS: &[ColumnSpec] = &[
     col("service_tier", Text, true, 2),
     // This store's 0004: the per-organization watermark (team wave spec §4).
     col("fact_seq", Int64, false, 4),
+    // This store's 0006 (team wave PR 6): the cost basis, the turn key
+    // (display only), the commission and the R5 join keys.
+    col("basis", Text, true, 6),
+    col("turn_key", Text, true, 6),
+    col("commission", Text, true, 6),
+    col("request_id", Uuid, true, 6),
+    col("operation_id", Uuid, true, 6),
+    col("settlement_coverage", Text, true, 6),
 ];
 
 const FACT_SEQ_CURSOR_COLUMNS: &[ColumnSpec] = &[
@@ -301,10 +309,58 @@ const ADMISSION_COLUMNS: &[ColumnSpec] = &[
     col("scope", Text, true, 5),
     col("detail", Text, true, 5),
     col("retry_after_ms", Int64, true, 5),
+    col("budget_domain", Text, true, 6),
+    col("reserved_micros", Int64, true, 6),
+    col("burn_before_micros", Int64, true, 6),
+    col("operation_id", Uuid, true, 6),
+    col("catalog_revision", Text, true, 6),
 ];
 
+// This store's 0006 (team wave PR 6): the policy application record
+// (DM-HVI-POLICY-APPLICATION).
+const POLICY_APPLICATION_COLUMNS: &[ColumnSpec] = &[
+    col("organization_id", Uuid, false, 6),
+    col("settings_revision", Int64, false, 6),
+    col("observed_at", Timestamp, false, 6),
+    col("applied_at", Timestamp, true, 6),
+    col("default_model", Text, true, 6),
+    col("daily_budget_pool", Text, true, 6),
+    col("daily_budget_kind", Text, true, 6),
+    col("daily_budget_micros", Int64, true, 6),
+    col("per_person_concurrency", Int32, true, 6),
+    col("cap_source", Text, false, 6),
+    col("source", Text, false, 6),
+    col("default_model_refusal", Text, true, 6),
+    col("budget_valuation_basis", Text, true, 6),
+];
+
+// This store's 0006 (team wave PR 6): the team daily budget authority
+// (DM-HVI-TEAM-BURN), one row per money domain.
+const TEAM_BUDGET_BURN_COLUMNS: &[ColumnSpec] = &[
+    col("organization_id", Uuid, false, 6),
+    col("pool", Text, false, 6),
+    col("kind", Text, false, 6),
+    col("utc_day", Date, false, 6),
+    col("amount_micros", Int64, false, 6),
+    col("burn_micros", Int64, false, 6),
+    col("held_micros", Int64, false, 6),
+    col("settings_revision", Int64, false, 6),
+    col("updated_at", Timestamp, false, 6),
+    col("valuation_basis", Text, false, 6),
+    col("burn_known_micros", Int64, false, 6),
+    col("burn_unknown_micros", Int64, false, 6),
+    col("settled_calls", Int64, false, 6),
+    col("unknown_calls", Int64, false, 6),
+    col("pending_calls", Int64, false, 6),
+];
+
+/// The one table that holds a team's budget amount, and its domain key: the
+/// team daily budget is the overflow pool's cap, so no other table holds a
+/// cap row (team wave PR 6; `crate::team_budget::second_authority_findings`).
+pub const TEAM_BUDGET_TABLE: &str = "team_budget_burn";
+
 /// Every table of the store at [`super::WRITER_SCHEMA`].
-pub const TABLES: [TableSpec; 7] = [
+pub const TABLES: [TableSpec; 9] = [
     TableSpec {
         name: "schema_migrations",
         since: 1,
@@ -368,6 +424,9 @@ pub const TABLES: [TableSpec; 7] = [
             ("facts_client_class_check", 2),
             ("facts_service_tier_check", 2),
             ("facts_fact_seq_check", 4),
+            ("facts_basis_check", 6),
+            ("facts_commission_check", 6),
+            ("facts_settlement_coverage_check", 6),
         ],
     },
     TableSpec {
@@ -465,6 +524,61 @@ pub const TABLES: [TableSpec; 7] = [
             ("admissions_retry_after_ms_check", 5),
             ("admissions_refusal_check", 5),
             ("admissions_detail_pair_check", 5),
+            ("admissions_budget_domain_check", 6),
+            ("admissions_reserved_micros_check", 6),
+            ("admissions_burn_before_micros_check", 6),
+            ("admissions_operation_id_check", 6),
+            ("admissions_catalog_revision_check", 6),
+        ],
+    },
+    TableSpec {
+        name: "policy_applications",
+        since: 6,
+        columns: POLICY_APPLICATION_COLUMNS,
+        primary_key: Some((
+            "policy_applications_pkey",
+            &["organization_id", "settings_revision"],
+        )),
+        uniques: &[],
+        indexes: &[],
+        checks: &[
+            ("policy_applications_settings_revision_check", 6),
+            ("policy_applications_default_model_check", 6),
+            ("policy_applications_daily_budget_pool_check", 6),
+            ("policy_applications_daily_budget_kind_check", 6),
+            ("policy_applications_daily_budget_micros_check", 6),
+            ("policy_applications_per_person_concurrency_check", 6),
+            ("policy_applications_source_check", 6),
+            ("policy_applications_daily_budget_check", 6),
+            ("policy_applications_cap_source_check", 6),
+            ("policy_applications_applied_check", 6),
+            ("policy_applications_default_model_refusal_check", 6),
+            ("policy_applications_refused_model_check", 6),
+            ("policy_applications_budget_valuation_basis_check", 6),
+            ("policy_applications_budget_valuation_check", 6),
+        ],
+    },
+    TableSpec {
+        name: TEAM_BUDGET_TABLE,
+        since: 6,
+        columns: TEAM_BUDGET_BURN_COLUMNS,
+        primary_key: Some((
+            "team_budget_burn_pkey",
+            &["organization_id", "pool", "kind", "utc_day"],
+        )),
+        uniques: &[],
+        indexes: &[],
+        checks: &[
+            ("team_budget_burn_pool_check", 6),
+            ("team_budget_burn_kind_check", 6),
+            ("team_budget_burn_amount_micros_check", 6),
+            ("team_budget_burn_burn_micros_check", 6),
+            ("team_budget_burn_held_micros_check", 6),
+            ("team_budget_burn_settings_revision_check", 6),
+            ("team_budget_burn_valuation_basis_check", 6),
+            ("team_budget_burn_parts_check", 6),
+            ("team_budget_burn_calls_check", 6),
+            ("team_budget_burn_conservation_check", 6),
         ],
     },
 ];
@@ -724,6 +838,27 @@ mod tests {
             assert_eq!(five.tables["introspection_verdicts"].columns.len(), 4);
             assert_eq!(five.tables["introspection_verdicts"].checks.len(), 2);
             assert_eq!(five.tables["usage_facts"].columns.len(), 68);
+            // Team wave PR 6: 0006 adds six fact columns, five admission
+            // columns and their checks, and two tables.
+            let six = expected(dialect, 6);
+            assert_eq!(six.tables["usage_facts"].columns.len(), 74);
+            assert_eq!(six.tables["usage_facts"].checks.len(), 28);
+            assert_eq!(six.tables["admissions"].columns.len(), 16);
+            assert_eq!(six.tables["admissions"].checks.len(), 15);
+            assert_eq!(six.tables["policy_applications"].columns.len(), 13);
+            assert_eq!(six.tables["policy_applications"].checks.len(), 14);
+            assert_eq!(six.tables[TEAM_BUDGET_TABLE].columns.len(), 15);
+            assert_eq!(six.tables[TEAM_BUDGET_TABLE].checks.len(), 10);
+            assert_eq!(
+                six.tables[TEAM_BUDGET_TABLE].primary_key,
+                ["organization_id", "pool", "kind", "utc_day"]
+                    .iter()
+                    .map(|c| (*c).to_owned())
+                    .collect::<Vec<_>>()
+            );
+            assert!(!expected(dialect, 4)
+                .tables
+                .contains_key("policy_applications"));
         }
         assert_eq!(
             expected(Dialect::Postgres, crate::store::WRITER_SCHEMA)
@@ -751,6 +886,17 @@ mod tests {
         assert_eq!(
             key_columns("requests", "requests_pkey"),
             Some(vec!["request_id".to_owned()])
+        );
+        assert_eq!(
+            key_columns(TEAM_BUDGET_TABLE, "team_budget_burn_pkey").map(|c| c.len()),
+            Some(4)
+        );
+        assert_eq!(
+            key_columns("policy_applications", "policy_applications_pkey"),
+            Some(vec![
+                "organization_id".to_owned(),
+                "settings_revision".to_owned()
+            ])
         );
     }
 

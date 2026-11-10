@@ -86,6 +86,7 @@ pub mod remote;
 mod render;
 pub mod socket;
 mod stream;
+pub mod team_budget;
 mod validate;
 
 pub use render::{render, RenderError, Rendered};
@@ -448,8 +449,16 @@ pub fn serves_native_route(provider: &Provider) -> bool {
 pub struct NativePrincipal {
     /// The principal: `local:<uid>` for the Just-me person.
     pub principal: String,
+    /// The authenticated principal id, without the custody key's kind or
+    /// organization: the live introspection answer's `PrincipalRef.id`.
+    pub principal_id: String,
     /// The peer's user id.
     pub uid: u32,
+    /// The team the principal speaks for, as a canonical organization uuid:
+    /// the organization a team server's introspection named (team wave
+    /// PR 5), never a claim of the request. `None` for the Just-me person,
+    /// who passes no team budget (team wave PR 6, [`team_budget`]).
+    pub organization: Option<String>,
 }
 
 impl NativePrincipal {
@@ -458,7 +467,21 @@ impl NativePrincipal {
     pub fn local_person(uid: u32) -> Self {
         Self {
             principal: format!("local:{uid}"),
+            principal_id: format!("local:{uid}"),
             uid,
+            organization: None,
+        }
+    }
+
+    /// A team member admitted on a team server: `principal_id` speaks for
+    /// `organization`, whose daily budget the call passes before any
+    /// upstream byte.
+    pub fn team_person(principal_id: String, uid: u32, organization: String) -> Self {
+        Self {
+            principal: format!("person:{principal_id}@{organization}"),
+            principal_id,
+            uid,
+            organization: Some(organization),
         }
     }
 
@@ -473,7 +496,9 @@ impl NativePrincipal {
     ) -> Self {
         Self {
             principal: principal.to_string(),
+            principal_id: principal.id.as_str().to_owned(),
             uid: forwarder_uid,
+            organization: Some(principal.org.as_str().to_owned()),
         }
     }
 
@@ -491,6 +516,9 @@ pub struct NativeServices {
     /// Reasoning custody; `None` fails closed (no reference is issued and
     /// every reasoning part is refused).
     pub custody: Option<Arc<ReasoningCustody>>,
+    /// The team budget authority (team wave PR 6). A call of a team
+    /// principal is refused, fail closed, when the composition mounted none.
+    pub team_budget: Option<team_budget::TeamBudgetMount>,
     /// The operation index (L24 A02): one dispatch per operation while its
     /// original may run, identical repeats reconciled, conflicting payloads
     /// refused. One per daemon, shared by the local socket and the remote
@@ -506,6 +534,7 @@ impl NativeServices {
     ) -> Self {
         Self {
             custody,
+            team_budget: None,
             operations: Arc::new(operations::NativeOperations::new(
                 config.operations.settled_max,
             )),

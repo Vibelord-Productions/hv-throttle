@@ -86,7 +86,7 @@ impl Migration {
 }
 
 /// Every pair, in order.
-pub const MIGRATIONS: [Migration; 5] = [
+pub const MIGRATIONS: [Migration; 6] = [
     Migration {
         version: 1,
         slug: "usage_facts_baseline",
@@ -119,12 +119,20 @@ pub const MIGRATIONS: [Migration; 5] = [
         sqlite: include_str!("../../migrations/sqlite/0005_remote_requests.sql"),
         postgres: include_str!("../../migrations/postgres/0005_remote_requests.sql"),
     },
+    // Team wave PR 6 (the team daily budget, BEY-7684): 0006, the number the
+    // coordinator assigned across the team chain (PR 5 takes 0005).
+    Migration {
+        version: 6,
+        slug: "team_budget",
+        sqlite: include_str!("../../migrations/sqlite/0006_team_budget.sql"),
+        postgres: include_str!("../../migrations/postgres/0006_team_budget.sql"),
+    },
 ];
 
 /// The writer schema this build moves a store to: the highest pair.
 pub const WRITER_SCHEMA: u64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
-const _: () = assert!(WRITER_SCHEMA == 5, "0001..0005 set the writer schema to 5");
+const _: () = assert!(WRITER_SCHEMA == 6, "0001..0006 set the writer schema to 6");
 
 /// One journal row as an adapter read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,13 +272,13 @@ mod tests {
             let all = pending(dialect, &[], WRITER_SCHEMA).expect("plan");
             assert_eq!(
                 all.iter().map(|m| m.version).collect::<Vec<_>>(),
-                vec![1, 2, 3, 4, 5]
+                vec![1, 2, 3, 4, 5, 6]
             );
-            let journal: Vec<JournalRow> = (1..=5).map(|v| row(v, dialect)).collect();
+            let journal: Vec<JournalRow> = (1..=6).map(|v| row(v, dialect)).collect();
             assert!(pending(dialect, &journal, WRITER_SCHEMA)
                 .expect("plan")
                 .is_empty());
-            assert_eq!(writer_schema(&journal), 5);
+            assert_eq!(writer_schema(&journal), 6);
             let partial = pending(dialect, &journal[..1], 2).expect("plan");
             assert_eq!(
                 partial.iter().map(|m| m.version).collect::<Vec<_>>(),

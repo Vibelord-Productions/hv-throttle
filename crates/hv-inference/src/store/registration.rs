@@ -85,6 +85,9 @@ impl StoreRegistration {
     /// table, 0004 adds the store-assigned `fact_seq` and its cursor table,
     /// 0005 adds the remote path's request record, introspection verdict and
     /// per-person admission tables (team wave PR 5).
+    /// 0006 (team wave PR 6) adds nullable fact columns (the cost basis, the
+    /// turn key, the commission, the settlement coverage and the R5 join
+    /// keys), the policy application record and the team budget authority.
     /// None rewrites or removes what an older reader needs. 0004's column is
     /// NOT NULL, so a build older than 0004 cannot write a store at 0004; it
     /// already refuses a store ahead of its writer schema, and marking the
@@ -125,11 +128,11 @@ mod tests {
                 .map(|v| format!("{}@{v}", registration.store))
                 .collect();
             assert_eq!(steps, expected);
-            assert_eq!(registration.writer_schema(), 5);
+            assert_eq!(registration.writer_schema(), 6);
             assert_eq!(registration.step_kind(1), Some(StepKind::Expand));
-            assert_eq!(registration.step_kind(5), Some(StepKind::Expand));
+            assert_eq!(registration.step_kind(6), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(0), None);
-            assert_eq!(registration.step_kind(6), None);
+            assert_eq!(registration.step_kind(7), None);
             assert_eq!(registration.migration_digest().len(), 64);
         }
         assert_ne!(

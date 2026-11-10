@@ -27,6 +27,10 @@ use super::rollup::{
 };
 use super::{now_ms, require_uuid, MigrationRefusal, Refusal, StoreError};
 
+// The team daily budget's transactions (team wave PR 6): a child module, so
+// they share this adapter's error mapping and its one fact writer.
+mod team_budget;
+
 /// The fold of one organization-day: `?1` organization, `?2` the day
 /// (YYYY-MM-DD), `?3`/`?4` its `[start, end)` in microseconds. The class
 /// labels pass through `src` exactly as the facts store them.
@@ -204,42 +208,7 @@ impl SqliteStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_err)?;
-        let sequence: i64 = tx
-            .query_row(
-                "SELECT coalesce(max(ingest_xid8), 0) + 1 FROM hv_inference_usage_facts",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(map_err)?;
-        for fact in facts {
-            let columns = fact.columns();
-            tx.execute(SEED_FACT_SEQ, [&fact.organization_id])
-                .map_err(map_err)?;
-            let fact_seq: i64 = tx
-                .query_row(READ_FACT_SEQ, [&fact.organization_id], |row| row.get(0))
-                .map_err(map_err)?;
-            tx.execute(
-                ADVANCE_FACT_SEQ,
-                params![fact.organization_id, fact_seq + 1],
-            )
-            .map_err(map_err)?;
-            let mut names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
-            names.push("ingest_xid8");
-            names.push("fact_seq");
-            let placeholders: Vec<String> = (1..=names.len()).map(|i| format!("?{i}")).collect();
-            let sql = format!(
-                "INSERT INTO hv_inference_usage_facts ({}) VALUES ({})",
-                names.join(", "),
-                placeholders.join(", ")
-            );
-            let mut values: Vec<SqlValue> =
-                columns.iter().map(|(_, value)| sql_value(*value)).collect();
-            values.push(SqlValue::Integer(sequence));
-            values.push(SqlValue::Integer(fact_seq));
-            tx.prepare_cached(&sql)
-                .and_then(|mut statement| statement.execute(params_from_iter(values)))
-                .map_err(map_err)?;
-        }
+        insert_facts_in(&tx, facts)?;
         tx.commit().map_err(map_err)?;
         Ok(facts.len())
     }
@@ -461,7 +430,9 @@ impl SqliteStore {
         self.conn
             .query_row(
                 "SELECT request_id, organization_id, principal_id, in_flight_before, cap,
-                        cap_source, verdict, cause, scope, detail, retry_after_ms
+                        cap_source, verdict, cause, scope, detail, retry_after_ms,
+                        budget_domain, reserved_micros, burn_before_micros,
+                        operation_id, catalog_revision
                    FROM hv_inference_admissions
                   WHERE request_id = ?1 AND organization_id = ?2",
                 params![request_id, organization_id],
@@ -478,6 +449,11 @@ impl SqliteStore {
                         scope: row.get(8)?,
                         detail: row.get(9)?,
                         retry_after_ms: row.get(10)?,
+                        budget_domain: row.get(11)?,
+                        reserved_micros: row.get(12)?,
+                        burn_before_micros: row.get(13)?,
+                        operation_id: row.get(14)?,
+                        catalog_revision: row.get(15)?,
                     })
                 },
             )
@@ -655,6 +631,51 @@ impl SqliteStore {
         }
         Ok(catalogue)
     }
+}
+
+/// Write `facts` inside the caller's IMMEDIATE transaction: one commit
+/// sequence for the batch, and each fact's organization's next `fact_seq`
+/// from its cursor row, which the same transaction advances. The one fact
+/// writer of this adapter: [`SqliteStore::insert_facts`] and the team budget's
+/// settlement (team wave PR 6) both write through it.
+fn insert_facts_in(tx: &rusqlite::Transaction<'_>, facts: &[FactRow]) -> Result<(), StoreError> {
+    let sequence: i64 = tx
+        .query_row(
+            "SELECT coalesce(max(ingest_xid8), 0) + 1 FROM hv_inference_usage_facts",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(map_err)?;
+    for fact in facts {
+        let columns = fact.columns();
+        tx.execute(SEED_FACT_SEQ, [&fact.organization_id])
+            .map_err(map_err)?;
+        let fact_seq: i64 = tx
+            .query_row(READ_FACT_SEQ, [&fact.organization_id], |row| row.get(0))
+            .map_err(map_err)?;
+        tx.execute(
+            ADVANCE_FACT_SEQ,
+            params![fact.organization_id, fact_seq + 1],
+        )
+        .map_err(map_err)?;
+        let mut names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
+        names.push("ingest_xid8");
+        names.push("fact_seq");
+        let placeholders: Vec<String> = (1..=names.len()).map(|i| format!("?{i}")).collect();
+        let sql = format!(
+            "INSERT INTO hv_inference_usage_facts ({}) VALUES ({})",
+            names.join(", "),
+            placeholders.join(", ")
+        );
+        let mut values: Vec<SqlValue> =
+            columns.iter().map(|(_, value)| sql_value(*value)).collect();
+        values.push(SqlValue::Integer(sequence));
+        values.push(SqlValue::Integer(fact_seq));
+        tx.prepare_cached(&sql)
+            .and_then(|mut statement| statement.execute(params_from_iter(values)))
+            .map_err(map_err)?;
+    }
+    Ok(())
 }
 
 fn version_i64(version: u64) -> i64 {
