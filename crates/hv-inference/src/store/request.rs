@@ -219,6 +219,16 @@ pub struct AdmissionRow {
     pub detail: Option<String>,
     /// When to retry, milliseconds, only when known.
     pub retry_after_ms: Option<i64>,
+    /// The budget domain as a JSON object with pool, kind and UTC day (0006).
+    pub budget_domain: Option<String>,
+    /// The conservative reservation requested by this decision (0006).
+    pub reserved_micros: Option<i64>,
+    /// The domain's burn before this decision (0006).
+    pub burn_before_micros: Option<i64>,
+    /// The stable operation identity stamped by DR-20 (0006).
+    pub operation_id: Option<String>,
+    /// The admitted catalogue revision, when the decision has one (0006).
+    pub catalog_revision: Option<String>,
 }
 
 impl AdmissionRow {
@@ -245,6 +255,11 @@ impl AdmissionRow {
             ("scope", text(&self.scope)),
             ("detail", text(&self.detail)),
             ("retry_after_ms", Value::Int64(self.retry_after_ms)),
+            ("budget_domain", text(&self.budget_domain)),
+            ("reserved_micros", Value::Int64(self.reserved_micros)),
+            ("burn_before_micros", Value::Int64(self.burn_before_micros)),
+            ("operation_id", Value::Uuid(self.operation_id.as_deref())),
+            ("catalog_revision", text(&self.catalog_revision)),
         ]
     }
 
