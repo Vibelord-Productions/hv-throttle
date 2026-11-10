@@ -112,9 +112,17 @@ fn running(done: &Item) -> Item {
 
 /// The role of an item's status span when the colour tier is not plain. A
 /// completed item shows no status span, and a pending one is muted, so any
-/// role will do for them.
-fn status_role(status: ItemStatus) -> Option<Role> {
-    match status {
+/// role will do for them. An error item whose effect is unresolved
+/// (`effect_unknown`, `unresolved_effects`) reads "not confirmed yet" as a
+/// warning and is never painted as not done (design system `vocabulary.md`,
+/// "Status sets" and the refusal table), whatever its wire status.
+fn status_role(item: &Item) -> Option<Role> {
+    if let ItemBody::Error(error) = &item.body
+        && matches!(error.code.as_str(), "effect_unknown" | "unresolved_effects")
+    {
+        return Some(Role::Warning);
+    }
+    match item.status {
         ItemStatus::Running => Some(Role::StatusWorking),
         ItemStatus::Failed | ItemStatus::Refused => Some(Role::StatusError),
         ItemStatus::AwaitingApproval => Some(Role::StatusApproval),
@@ -140,7 +148,7 @@ fn expect_item(
         item: item.id.clone(),
         kind: item.body.kind(),
         status: item.status,
-        status_role: status_role(item.status),
+        status_role: status_role(item),
         must_show: labels(must_show),
         must_hide: labels(must_hide),
         collapsed_by_default: collapsed,
@@ -950,7 +958,7 @@ fn runtime_facts() -> Built {
             expect_item(
                 &unresolved,
                 &[
-                    "Effect unresolved",
+                    "not confirmed yet",
                     "owner: work",
                     "Retain the original effect",
                     "recovery: reconcile",
