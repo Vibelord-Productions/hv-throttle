@@ -15,7 +15,7 @@ use hv_contracts::contribution::{
     PanelContribution, PermissionRule, ProfileAgent, ROLES, RuleDecision, SelectorPreference, Tier,
     ToolContribution, check_contribution,
 };
-use hv_contracts::ident::{Generation, Name};
+use hv_contracts::ident::{Generation, Name, ShortText, TEXT_MAX_BYTES};
 use hv_contracts::model::{ModelRef, RequestClass};
 use hv_contracts::ports::capability::ToolDescriptor;
 
@@ -641,7 +641,7 @@ fn compaction_hooks_keep_their_bounds() {
 fn steer(text: &str) -> HookResult {
     HookResult::new(
         HookDecision::Steer {
-            instructions: text.to_owned(),
+            instructions: ShortText::new(text).unwrap(),
         },
         0,
     )
@@ -692,8 +692,8 @@ fn a_compaction_hook_continues_or_steers_only() {
         assert_eq!(block.check_at(event, BUDGET), Ok(()));
         assert_eq!(rewrite.check_at(event, BUDGET), Ok(()));
     }
-    // The budget is an input (a registered setting): a steer over it, or an
-    // empty one, contributes nothing.
+    // The budget is an input (a registered setting): a steer over it
+    // contributes nothing.
     let over = steer(&"k".repeat(BUDGET + 1));
     assert_eq!(
         over.check_at(pre, BUDGET),
@@ -703,10 +703,17 @@ fn a_compaction_hook_continues_or_steers_only() {
         })
     );
     assert_eq!(steer(&"k".repeat(BUDGET)).check_at(pre, BUDGET), Ok(()));
-    assert!(matches!(
-        steer("").check_at(pre, BUDGET),
-        Err(ContributionError::BadSteer { bytes: 0, .. })
-    ));
+    // A steer is short text: never empty, and never above the setting's
+    // ceiling, TEXT_MAX_BYTES, whatever the budget.
+    for instructions in [String::new(), "k".repeat(TEXT_MAX_BYTES + 1)] {
+        let wire = serde_json::json!({
+            "decision": { "steer": { "instructions": instructions } },
+            "exit_code": 0,
+        });
+        assert!(serde_json::from_value::<HookResult>(wire).is_err());
+    }
+    let ceiling = steer(&"k".repeat(TEXT_MAX_BYTES));
+    assert_eq!(ceiling.check_at(pre, TEXT_MAX_BYTES), Ok(()));
     assert!(keep.check_at(pre, 8).is_err());
 
     // The wire form: a steer is a decision with exit code 0, never 2.

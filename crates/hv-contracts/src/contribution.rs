@@ -32,13 +32,16 @@
 //! [`HookEvent::PostCompaction`], and nowhere else. A compaction hook observes,
 //! or before the summary call steers it with bounded instructions
 //! ([`HookDecision::Steer`]). It never blocks or rewrites, so a package cannot
-//! stop compaction. No hook runs in compaction until Rocket! builds the hook
-//! point (WP-145), which consumes these types.
+//! stop compaction. Its input carries references and counts only, never span
+//! or summary bytes (L17). All steers of one compaction share one budget, the
+//! registered setting [`STEER_BYTES_SETTING`]. No hook runs in compaction until
+//! Rocket! builds the hook point (RKT-CM-3, correction X9), which consumes
+//! these types.
 
 use serde::{Deserialize, Serialize};
 
 use crate::command;
-use crate::ident::{Generation, is_payload_digest};
+use crate::ident::{Generation, ShortText, is_payload_digest};
 use crate::model::{ModelRef, RequestClass};
 use crate::ports::capability::ToolDescriptor;
 
@@ -72,6 +75,18 @@ pub const ROLES: &[&str] = &[
 /// `hooks.block_exit_code`, from the Claude hook JSON contract (PRD
 /// RKT-PL-1, RKT-PL-7).
 pub const HOOK_BLOCK_EXIT_CODE: i32 = 2;
+
+/// The registered setting that bounds the steers of one compaction:
+/// `hooks.compaction.steer_bytes = 1024`, in bytes, owned by the plugins
+/// lane and stored at workspace scope or wider. Its range ends at
+/// [`crate::ident::TEXT_MAX_BYTES`], the bound of the [`ShortText`] a steer
+/// carries, so one ceiling holds. Its descriptor is in
+/// `docs/contracts/extension/settings-registry.json`, the plugins lane's
+/// descriptor document (HVS-FR-15). The budget is a total per compaction:
+/// steers are taken in contribution id order, and one that does not fit in
+/// what remains is dropped whole, never truncated, and the drop is journaled
+/// on the compaction record (correction X9).
+pub const STEER_BYTES_SETTING: &str = "hooks.compaction.steer_bytes";
 
 /// The slash words a package may not alias: the ones the Rocket! closure
 /// (`docs/implementation/closure/rocket.json`) maps to canonical rows,
@@ -274,8 +289,9 @@ pub enum ContributionError {
         /// The event.
         event: HookEvent,
     },
-    /// A steer that is empty or over its budget.
-    #[error("a steer of {bytes} B is empty or over the {budget} B budget")]
+    /// A steer over its budget. A steer is never empty: its instructions
+    /// are a [`ShortText`].
+    #[error("a steer of {bytes} B is over the {budget} B budget")]
     BadSteer {
         /// The steer's size in bytes.
         bytes: usize,
@@ -441,10 +457,15 @@ pub enum HookEvent {
     /// At a session boundary.
     Session,
     /// Before a compaction's summary call, once the pre-compaction branch is
-    /// journaled (PRD RKT-CM-3). A hook may steer the summary.
+    /// journaled (PRD RKT-CM-3). A hook may steer the summary. Its input
+    /// carries only references and counts: the pre-compaction branch's head
+    /// record id, item counts by kind, byte totals, the compaction reason
+    /// (`manual`, `auto` or `resume`) and the pinned constraints' ids. It
+    /// never carries span or summary bytes (L17).
     PreCompaction,
     /// After the validated summary is swapped in (PRD RKT-CM-3). A hook
-    /// observes only.
+    /// observes only. Its input carries references and counts, as at
+    /// [`HookEvent::PreCompaction`].
     PostCompaction,
     /// On a notification.
     Notification,
@@ -528,7 +549,8 @@ impl HookContribution {
     /// given its event, its class, whether it has a matcher and whether the
     /// call waits for it. A compaction event takes the compaction class, and
     /// that class runs at no other event. A compaction hook matches no tool
-    /// call, so it has no matcher. Nothing waits for a post-compaction hook,
+    /// call, so it has no matcher, by design: it decides from the compaction
+    /// reason in its input. Nothing waits for a post-compaction hook,
     /// because the summary is already in place. `hv-extension-sdk` checks a
     /// manifest's hooks with this function, so the rule is stated once.
     pub fn compaction_bounds_hold(
@@ -603,10 +625,15 @@ pub enum HookDecision {
     /// `/compact [instructions]` does (PRD RKT-CM-3). Only at
     /// [`HookEvent::PreCompaction`]. They steer what the summary keeps; they
     /// are never the summary, and the summary is still validated against the
-    /// pinned constraints before it is swapped in.
+    /// pinned constraints before it is swapped in. There is no veto: a
+    /// privacy hook expresses itself as a steer, and an unmet constraint
+    /// fails the compaction, not the hook (correction X9).
     Steer {
-        /// The instructions, within the steer budget.
-        instructions: String,
+        /// The instructions: non-empty text of at most
+        /// [`crate::ident::TEXT_MAX_BYTES`], the ceiling of
+        /// [`STEER_BYTES_SETTING`]. [`HookResult::check_at`] applies the
+        /// registered budget.
+        instructions: ShortText,
     },
 }
 
@@ -668,16 +695,19 @@ impl HookResult {
     }
 
     /// Check the result against the event it answers and the steer budget
-    /// in bytes. The budget is a registered setting (decision A33; one-bus
-    /// section 5), never a constant. A refused result contributes nothing:
-    /// the engine journals why and goes on.
+    /// in bytes. The budget is what remains of [`STEER_BYTES_SETTING`] for
+    /// this compaction once the steers before this one, in contribution id
+    /// order, are taken: a registered setting (decision A33; one-bus section
+    /// 5), never a constant. A refused result contributes nothing: a steer
+    /// that does not fit is dropped whole, never truncated, and the engine
+    /// journals the drop on the compaction record and goes on.
     pub fn check_at(&self, event: HookEvent, steer_budget: usize) -> Result<(), ContributionError> {
         if !self.decision.allowed_at(event) {
             return Err(ContributionError::HookDecisionRefused { event });
         }
         if let HookDecision::Steer { instructions } = &self.decision {
-            let bytes = instructions.len();
-            if bytes == 0 || bytes > steer_budget {
+            let bytes = instructions.as_str().len();
+            if bytes > steer_budget {
                 return Err(ContributionError::BadSteer {
                     bytes,
                     budget: steer_budget,
