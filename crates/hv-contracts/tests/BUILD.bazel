@@ -15,6 +15,8 @@ exports_files(
         "contract_values/mod.rs",
         "fixtures/lanes.settings.json",
         "fixtures/ports/inference/catalog.capabilities.json",
+        "fixtures/ports/work/commission/with_plan.json",
+        "fixtures/ports/work/commission/without_plan.json",
         "fixtures/rocket-contract-values.json",
         "fixtures/settings-registry.contract.json",
     ],
@@ -611,6 +613,27 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "ports_work_admission",
+    package = "crates/hv-contracts",
+    crate_name = "ports_work_admission",
+    crate_root = "ports_work_admission.rs",
+    srcs = [
+        "contract_values/mod.rs",
+        "ports_work_admission.rs",
+    ],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+        "contract_values/amendments.json",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "ports_work_ext",
     package = "crates/hv-contracts",
     crate_name = "ports_work_ext",
@@ -619,6 +642,7 @@ hv_integration_test(
         "contract_values/mod.rs",
         "ports_work_ext.rs",
     ],
+    compile_data = ["fixtures/ports/work/commission/with_plan.json"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
