@@ -211,6 +211,11 @@ required-features = ["sqlite"]
 name = "native_inference_remote"
 required-features = ["sqlite"]
 
+# Native team budget admission commits custody in the durable request store.
+[[test]]
+name = "native_team_budget"
+required-features = ["sqlite"]
+
 # lanes2 Round 1 D2 (INT-07): idempotent custody on the state engine.
 [[test]]
 name = "lane_bus_custody"
