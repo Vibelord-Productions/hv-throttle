@@ -205,6 +205,7 @@ fn status() -> StoreStatus {
         operation_id: op_id(),
         store: store(),
         writer_schema: Some(5),
+        owner_epoch: None,
         last_step: Some(step_result(
             "control-sqlite@5",
             StepOutcome::Applied { writer_schema: 5 },
@@ -1225,6 +1226,7 @@ fn every_document_fits_its_bound_at_its_worst() {
         operation_id: op_id(),
         store: long_id.clone(),
         writer_schema: Some(u64::MAX),
+        owner_epoch: Some(hv_contracts::ports::store::OwnerEpoch(u64::MAX)),
         last_step: Some(full_step.clone()),
         pending: full(token),
         restore_check: Some(full_restore_check()),
@@ -1337,5 +1339,45 @@ fn oversized_input_is_refused_before_parsing() {
     assert!(
         decode_result::<StoreStatus>(&serde_json::to_vec(&too_many).expect("encode")).is_err(),
         "a list past its bound is refused while decoding"
+    );
+}
+
+/// A migration file's digest is the SHA-256 of its text with every `\r\n`
+/// read as `\n`, bare lowercase hex: a CRLF checkout digests as an LF one, a
+/// lone `\r` is text, and the empty file is the empty string's SHA-256.
+#[test]
+fn a_migration_digest_reads_crlf_as_lf_in_bare_lowercase_hex() {
+    let lf = "CREATE TABLE a (id bigint);\nCREATE TABLE b (id bigint);\n";
+    let crlf = lf.replace('\n', "\r\n");
+    assert_eq!(migration_sha256(crlf.as_str()), migration_sha256(lf));
+    assert_eq!(migration_sha256(crlf.as_bytes()), migration_sha256(lf));
+    assert_eq!(
+        migration_sha256(""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    // The plain SHA-256 of the text the helper must hash.
+    let plain = |text: &str| hex::encode(<sha2::Sha256 as sha2::Digest>::digest(text.as_bytes()));
+    for (text, read_as) in [
+        ("a\r\nb", "a\nb"),
+        ("a\rb\r\n", "a\rb\n"),
+        ("\r\r\n", "\r\n"),
+        ("\r\n\r\n", "\n\n"),
+        ("a\r", "a\r"),
+        ("\n\r", "\n\r"),
+    ] {
+        assert_eq!(migration_sha256(text), plain(read_as), "{text:?}");
+        assert_eq!(
+            migration_sha256(text),
+            plain(text.replace("\r\n", "\n").as_str()),
+            "{text:?}: str::replace's normalisation"
+        );
+    }
+    assert_ne!(migration_sha256("a\rb"), migration_sha256("a\nb"));
+    let digest = migration_sha256(lf);
+    assert_eq!(digest.len(), 64);
+    assert!(
+        digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     );
 }
