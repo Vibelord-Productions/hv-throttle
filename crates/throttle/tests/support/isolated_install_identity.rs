@@ -64,6 +64,7 @@ fn tokens() -> &'static ManagedLocalClientTokens {
 
 /// `throttle::proxy::create_app_with_state` over this process's isolated
 /// identity: the production constructor minus its ambient identity read.
+#[allow(dead_code)] // includers that only need the reserved-capacity constructor (BEY-7913)
 pub fn create_app_with_state(
     config: Config,
     state: StateStore,
