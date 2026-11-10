@@ -112,7 +112,9 @@ async fn account_connect(request: Request) -> Response {
         };
     let response = session.0.handle(message).await;
     let status = match &response {
-        hv_contracts::ports::inference::AccountConnectResponse::Refused(row) => NativeRefusal::Inference(row.code).status(),
+        hv_contracts::ports::inference::AccountConnectResponse::Refused(row) => {
+            NativeRefusal::Inference(row.code).status()
+        }
         _ => axum::http::StatusCode::OK,
     };
     axum::response::IntoResponse::into_response((status, axum::Json(response)))
