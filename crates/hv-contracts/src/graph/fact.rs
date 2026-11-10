@@ -41,8 +41,11 @@
 //!
 //! **AR-3 homes.** The identities with an hv-contracts type travel typed in
 //! [`FactIds`]: [`OperationId`], [`RunAttemptId`], [`AttemptId`],
-//! [`PrincipalRef`], [`NativeSessionId`], [`CatalogRevision`] and
-//! [`JobId`]. The others
+//! [`PrincipalRef`], [`NativeSessionId`], the turn's bounded [`Id`],
+//! [`CatalogRevision`] and [`JobId`]. The emitter stamps the session from
+//! the session registry's id (the registered `rk_…` grammar that the
+//! registry and Lanes' `lane_runs_session` join use) and the turn from the
+//! engine's bounded turn id, with no conversion between them. The others
 //! have no hv-contracts home yet. This module does not invent one: each
 //! travels as a [`PendingId`] tagged with its [`RequiredId`] home and holding
 //! the owner's own spelling of the id as a bounded token. When an owner
@@ -176,6 +179,9 @@ pub struct FactIds {
     /// The Rocket! session.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub session: Option<NativeSessionId>,
+    /// The turn, as the engine's bounded id.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub turn: Option<Id>,
     /// The model catalogue revision a call was validated against.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub catalog_revision: Option<CatalogRevision>,
@@ -195,6 +201,7 @@ impl FactIds {
             RequiredId::Attempt => self.attempt.is_some(),
             RequiredId::Principal => self.principal.is_some(),
             RequiredId::Session => self.session.is_some(),
+            RequiredId::Turn => self.turn.is_some(),
             RequiredId::CatalogRevision => self.catalog_revision.is_some(),
             RequiredId::Job => self.job.is_some(),
             home => self.pending(home).is_some(),
@@ -537,17 +544,33 @@ pub struct InferenceCachePayload {
     pub write: BoundedVec<CacheWrite, CACHE_WRITES_MAX>,
 }
 
+wire_enum! {
+    /// Where on the native route a request was refused: exactly the route's
+    /// four stages. The `RefusalStage` of the Claim package (#541, package
+    /// 26) in `ports::inference` replaces this type when it lands, as a type
+    /// change on [`RequestRefusedPayload::stage`] with the same wire words,
+    /// not a rename.
+    pub enum RequestRefusalStage {
+        /// The local socket refused the connection or the caller.
+        Socket = "socket",
+        /// Admission refused the request.
+        Admission = "admission",
+        /// The request body was refused.
+        Body = "body",
+        /// Dispatch refused the request.
+        Dispatch = "dispatch",
+    }
+}
+
 /// A refused request: where on the native route it was refused, and why.
-/// Both words are the route's own. hv-contracts has no type for the route's
-/// refusal stages (socket, admission, body, dispatch) or reasons yet, so
-/// they travel as bounded words until throttle-runtime publishes the closed
-/// sets; this contract adds no vocabulary of its own.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RequestRefusedPayload {
-    /// The refusal stage, as the native route names it.
-    pub stage: Name,
-    /// The refusal reason, as the native route names it.
+    /// The refusal stage, a closed set.
+    pub stage: RequestRefusalStage,
+    /// The refusal reason, as the native route names it. Its closed set is
+    /// throttle-runtime's to publish, alongside `RefusalStage`; until then
+    /// it is a bounded word.
     pub reason: Name,
 }
 

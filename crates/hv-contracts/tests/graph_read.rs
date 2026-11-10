@@ -499,6 +499,13 @@ fn a_context_anchor_is_a_tagged_enum() {
             json!({"by": "session", "session": SESSION}),
         ),
         (
+            ContextAnchor::CommissionAndSession {
+                commission: id("cm-0001"),
+                session: session.clone(),
+            },
+            json!({"by": "commission_and_session", "commission": "cm-0001", "session": SESSION}),
+        ),
+        (
             ContextAnchor::SessionAndTurn {
                 session,
                 turn: id("turn-3"),
@@ -527,6 +534,8 @@ fn a_context_anchor_is_a_tagged_enum() {
         json!({"by": "turn", "turn": "turn-3"}),
         json!({}),
         json!({"by": "commission", "commission": "cm-0001", "session": SESSION}),
+        json!({"by": "commission_and_session", "commission": "cm-0001"}),
+        json!({"by": "commission_and_session", "session": SESSION}),
     ] {
         let value = json!({"product": "graph.context_refs", "anchor": anchor});
         assert!(

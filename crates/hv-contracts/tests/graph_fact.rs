@@ -146,7 +146,7 @@ fn the_canonical_wire_form_is_pinned() {
         r#""sequence":{"revision":1},"refs":[],"#,
         r#""ids":{"operation_id":"01890a5d-ac96-774b-bcce-b302099a8057","run_attempt":null,"#,
         r#""attempt":null,"principal":{"kind":"person","id":"u-1","org":"org-1"},"#,
-        r#""session":null,"catalog_revision":null,"job":null,"pending":[]},"#,
+        r#""session":null,"turn":null,"catalog_revision":null,"job":null,"pending":[]},"#,
         r#""source_at_unix_ms":1762610460000,"#,
         r#""domain":{"scope":"personal","id":"install-1"},"#,
         r#""payload":{"shape":"commission","task":null,"spec_digest":null,"base":null}}"#,
@@ -848,4 +848,74 @@ fn a_reasoning_fact_carries_the_replay_word_and_no_custody_handle() {
     let mut free_word = value;
     free_word["payload"]["disposition"] = json!("carried");
     assert!(from_value(free_word).is_err(), "a closed word");
+}
+
+#[test]
+fn a_refusal_stage_is_one_of_the_four_route_stages() {
+    assert_eq!(
+        RequestRefusalStage::ALL
+            .iter()
+            .map(|stage| stage.wire())
+            .collect::<Vec<_>>(),
+        ["socket", "admission", "body", "dispatch"]
+    );
+    let good = to_value(&fact(FactKind::InferenceRequestRefused));
+    for stage in ["socket", "admission", "body", "dispatch"] {
+        let mut value = good.clone();
+        value["payload"]["stage"] = json!(stage);
+        let decoded = from_value(value).unwrap();
+        assert_eq!(decoded.validate(), Validation::Valid, "{stage}");
+    }
+    for stage in ["handshake", "Admission", "", "dispatched"] {
+        let mut value = good.clone();
+        value["payload"]["stage"] = json!(stage);
+        assert!(from_value(value).is_err(), "{stage:?}");
+    }
+    // The reason stays a bounded word.
+    let mut value = good;
+    value["payload"]["reason"] = json!("any_route_word");
+    assert!(from_value(value).is_ok());
+}
+
+#[test]
+fn the_turn_is_the_engines_id_beside_the_registry_session() {
+    let fact = fact(FactKind::RocketContextInjected);
+    let ids = serde_json::to_value(&fact.ids).unwrap();
+    assert_eq!(ids["turn"], "turn-1");
+    assert_eq!(ids["session"], SESSION);
+    assert!(
+        fact.ids
+            .pending
+            .iter()
+            .all(|pending| pending.home != RequiredId::Turn)
+    );
+    // A turn under a pending home is refused: it has a typed field.
+    let mut pending_turn = fact.clone();
+    let mut pending = pending_turn.ids.pending.clone().into_inner();
+    pending.push(PendingId {
+        home: RequiredId::Turn,
+        id: id("turn-1"),
+    });
+    pending_turn.ids.pending = BoundedVec::new(pending).unwrap();
+    assert_eq!(
+        pending_turn.check(),
+        Err(FactError::TypedHome(RequiredId::Turn))
+    );
+    // Missing, it is quarantined like any required identity.
+    let mut no_turn = fact.clone();
+    no_turn.ids.turn = None;
+    assert_eq!(
+        no_turn.validate(),
+        quarantined(vec![RequiredId::Turn], QuarantineReason::MissingRequiredId)
+    );
+    // The session keeps the registry grammar; the turn is a bounded id.
+    let mut value = to_value(&fact);
+    value["ids"]["session"] = json!("turn-1");
+    assert!(
+        from_value(value).is_err(),
+        "a session is an rk_ registry id"
+    );
+    let mut value = to_value(&fact);
+    value["ids"]["turn"] = json!("t".repeat(129));
+    assert!(from_value(value).is_err(), "a turn is a bounded id");
 }

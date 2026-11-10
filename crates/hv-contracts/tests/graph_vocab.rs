@@ -198,6 +198,7 @@ fn every_node_edge_shape_and_home_is_used() {
             RequiredId::Principal,
             RequiredId::Session,
             RequiredId::CatalogRevision,
+            RequiredId::Turn,
             RequiredId::Job,
         ]
     );
@@ -481,4 +482,62 @@ fn throttle_coverage_is_not_claimed_and_its_cursor_is_a_commit_order() {
         assert!(kind.row().required.is_empty(), "{kind}");
         assert!(kind.row().edges.iter().all(|rule| !rule.required), "{kind}");
     }
+}
+
+#[test]
+fn one_admission_edge_serves_work_and_reactor() {
+    assert!(
+        EdgeKind::from_wire("admitted").is_none(),
+        "no second admission edge"
+    );
+    assert_eq!(
+        EdgeKind::AdmittedFor.endpoints(),
+        (NodeKind::Job, NodeKind::RunAttempt)
+    );
+    let work = FactKind::WorkJobAdmitted.row();
+    assert_eq!(
+        work.edges,
+        [EdgeRule {
+            edge: EdgeKind::AdmittedFor,
+            from: Endpoint::Id(RequiredId::Job),
+            to: Endpoint::Id(RequiredId::RunAttempt),
+            required: true,
+        }]
+    );
+    for kind in [FactKind::BuildJobAdmitted, FactKind::BuildJobEnded] {
+        assert!(
+            kind.row()
+                .edges
+                .iter()
+                .any(|rule| rule.edge == EdgeKind::AdmittedFor
+                    && rule.from == Endpoint::Subject
+                    && rule.to == Endpoint::Id(RequiredId::RunAttempt)),
+            "{kind}"
+        );
+    }
+    // Every admission is the one edge kind.
+    let admissions: Vec<FactKind> = FACT_KINDS
+        .iter()
+        .filter(|row| {
+            row.edges
+                .iter()
+                .any(|rule| rule.edge == EdgeKind::AdmittedFor)
+        })
+        .map(|row| row.kind)
+        .collect();
+    assert_eq!(
+        admissions,
+        [
+            FactKind::WorkJobAdmitted,
+            FactKind::BuildJobAdmitted,
+            FactKind::BuildJobEnded
+        ]
+    );
+}
+
+#[test]
+fn the_turn_is_typed_and_no_longer_a_pending_home() {
+    assert!(!RequiredId::Turn.is_pending_home());
+    assert!(!RequiredId::Session.is_pending_home());
+    assert_eq!(RequiredId::Turn.node(), Some(NodeKind::Turn));
 }

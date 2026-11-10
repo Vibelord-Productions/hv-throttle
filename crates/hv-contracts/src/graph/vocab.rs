@@ -691,8 +691,6 @@ wire_enum! {
         ExecutedBy = "executed_by",
         /// A run attempt made a model call (an operation).
         MadeCall = "made_call",
-        /// A run attempt had a job admitted.
-        Admitted = "admitted",
         /// A candidate was produced by a run attempt.
         ProducedBy = "produced_by",
         /// A verdict verifies a candidate.
@@ -759,7 +757,12 @@ wire_enum! {
         RunsSession = "runs_session",
         /// A lane runs a job.
         RunsJob = "runs_job",
-        /// A job was admitted for a run attempt.
+        /// A job was admitted for a run attempt: the one admission edge.
+        /// Two emitters assert it: Work, as the admission authority
+        /// (`work.job.admitted`), and Reactor, as the execution record
+        /// (`build.job.admitted` and `.ended`). They assert the identical
+        /// triple, which GraphLake deduplicates. If they disagree, the graph
+        /// holds two triples: a surfaced conflict it never resolves.
         AdmittedFor = "admitted_for",
         /// A job ran on an executor.
         RanOn = "ran_on",
@@ -800,7 +803,6 @@ impl EdgeKind {
             E::Invokes => (N::Attempt, N::Operation),
             E::ExecutedBy => (N::Attempt, N::Executor),
             E::MadeCall => (N::RunAttempt, N::Operation),
-            E::Admitted => (N::RunAttempt, N::Job),
             E::ProducedBy => (N::Candidate, N::RunAttempt),
             E::Verifies => (N::Verdict, N::Candidate),
             E::Decides => (N::Disposition, N::Candidate),
@@ -852,7 +854,7 @@ impl EdgeKind {
 
 wire_enum! {
     /// An identity a fact kind may require (the AR-3 identities). The first
-    /// six and `job` have a typed field in `fact::FactIds`; the rest have no
+    /// six, `turn` and `job` have a typed field in `fact::FactIds`; the rest have no
     /// hv-contracts type yet ("AR-3 home pending") and are carried as a
     /// `fact::PendingId` tagged with this home.
     pub enum RequiredId {
@@ -872,7 +874,7 @@ wire_enum! {
         CatalogRevision = "catalog_revision",
         /// The commission (CommissionId; AR-3 home pending, service).
         Commission = "commission",
-        /// The turn (TurnId; AR-3 home pending, Rocket!).
+        /// The turn: the engine's bounded [`crate::ident::Id`].
         Turn = "turn",
         /// The context manifest (ManifestDigest; AR-3 home pending,
         /// Rocket!).
@@ -909,6 +911,7 @@ impl RequiredId {
                 | RequiredId::Principal
                 | RequiredId::Session
                 | RequiredId::CatalogRevision
+                | RequiredId::Turn
                 | RequiredId::Job
         )
     }
@@ -1344,9 +1347,9 @@ const WORK_INFERENCE_RECORDED_EDGES: &[EdgeRule] = &[edge(
     true,
 )];
 const WORK_JOB_ADMITTED_EDGES: &[EdgeRule] = &[edge(
-    EdgeKind::Admitted,
-    ById(RequiredId::RunAttempt),
+    EdgeKind::AdmittedFor,
     ById(RequiredId::Job),
+    ById(RequiredId::RunAttempt),
     true,
 )];
 const WORK_CANDIDATE_PROPOSED_EDGES: &[EdgeRule] = &[edge(

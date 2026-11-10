@@ -340,7 +340,7 @@ fn a_seal_digest_is_deterministic_and_covers_every_member() {
     changes.push(changed);
     let mut changed = seal.clone();
     let mut marks = changed.watermarks.clone().into_inner();
-    marks[1].completeness = Completeness::TailThrough;
+    marks[2].completeness = Completeness::TailThrough;
     changed.watermarks = BoundedVec::new(marks).unwrap();
     changes.push(changed);
     let mut changed = seal.clone();

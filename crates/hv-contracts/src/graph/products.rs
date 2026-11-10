@@ -97,9 +97,12 @@ pub struct ExplainCostParams {
 }
 
 /// What `graph.context_refs` anchors on. The wire form is
-/// `{"by": "commission", "commission": …}`, `{"by": "session", "session": …}`
-/// or `{"by": "session_and_turn", "session": …, "turn": …}`: a turn never
-/// travels without its session.
+/// `{"by": "commission", "commission": …}`, `{"by": "session", "session": …}`,
+/// `{"by": "commission_and_session", "commission": …, "session": …}` or
+/// `{"by": "session_and_turn", "session": …, "turn": …}`. A session can serve
+/// several commissions and a commission can span sessions, so the
+/// commission-and-session anchor narrows either one; a turn never travels
+/// without its session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ContextAnchor {
@@ -113,11 +116,18 @@ pub enum ContextAnchor {
         /// The session.
         session: NativeSessionId,
     },
+    /// The references of one session within one commission.
+    CommissionAndSession {
+        /// The commission.
+        commission: Id,
+        /// The session.
+        session: NativeSessionId,
+    },
     /// The references of one turn of a session.
     SessionAndTurn {
         /// The session.
         session: NativeSessionId,
-        /// The turn (TurnId; AR-3 home pending).
+        /// The turn, as the engine's bounded id.
         turn: Id,
     },
 }

@@ -96,6 +96,7 @@ pub fn all_ids() -> FactIds {
         attempt: Some(AttemptId("at-0001".to_owned())),
         principal: Some(principal()),
         session: Some(NativeSessionId::parse(SESSION).expect("fixture session")),
+        turn: Some(id("turn-1")),
         catalog_revision: Some(CatalogRevision(7)),
         job: Some(JobId::new("job-0001").expect("fixture job id")),
         pending: BoundedVec::new(pending).expect("fixture pending ids"),
@@ -110,6 +111,7 @@ pub fn without(mut ids: FactIds, missing: RequiredId) -> FactIds {
         RequiredId::Attempt => ids.attempt = None,
         RequiredId::Principal => ids.principal = None,
         RequiredId::Session => ids.session = None,
+        RequiredId::Turn => ids.turn = None,
         RequiredId::CatalogRevision => ids.catalog_revision = None,
         RequiredId::Job => ids.job = None,
         home => {
@@ -216,7 +218,7 @@ pub fn payload(shape: PayloadShape) -> FactPayload {
             .expect("fixture cache writes"),
         }),
         PayloadShape::RequestRefused => FactPayload::RequestRefused(RequestRefusedPayload {
-            stage: name("admission"),
+            stage: RequestRefusalStage::Admission,
             reason: name("pool_refused"),
         }),
         PayloadShape::MoneyHold => FactPayload::MoneyHold(MoneyHoldPayload {
@@ -404,7 +406,19 @@ pub fn seal() -> ProjectionSeal {
                     incarnation: StoreGeneration(2),
                     owner_epoch: OwnerEpoch(1),
                 },
-                cursor: Some(cursor("fact_seq:9001")),
+                // No Throttle coverage is claimed: hv-inference has no
+                // outbox and no incarnation yet.
+                cursor: None,
+                completeness: Completeness::NotStarted,
+            },
+            Watermark {
+                authority: Authority::Reactor,
+                store: StoreIdentity {
+                    store_id: StoreId::new("reactor-jobs-1").expect("fixture store id"),
+                    incarnation: StoreGeneration(1),
+                    owner_epoch: OwnerEpoch(3),
+                },
+                cursor: Some(cursor("reactor-seq:77")),
                 completeness: Completeness::SnapshotComplete,
             },
         ])
