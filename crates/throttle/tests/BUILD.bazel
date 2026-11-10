@@ -80,6 +80,7 @@ filegroup(
             "**/.DS_Store/**",
             "**/.holders/**",
             "**/.oracle/**",
+            "**/__pycache__/**",
             "**/node_modules/**",
         ],
     ),
