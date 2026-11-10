@@ -315,7 +315,7 @@ pub async fn run_oauth_flow() -> Result<OAuthCredential> {
     let auth_url = flow.authorization_url();
     println!("\nConnect a Claude account: open this link in a browser (another device is fine):");
     println!("  {auth_url}\n");
-    if open_browser(&auth_url) {
+    if open_browser(auth_url) {
         println!("Asked your browser to open it…");
     }
 
