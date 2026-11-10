@@ -2552,13 +2552,34 @@ wire_enum! {
     }
 }
 
-/// A started model call. The engine pulls one event per step.
-pub trait InferenceStream {
-    /// The next event, or `None` when the stream ended. A stream that ends
-    /// without [`InferenceEvent::Completed`] was cut (PRD section 5B.17).
-    fn next_event(&mut self) -> Option<InferenceEvent>;
+/// The result of pulling a started model call. This is not a wire type.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StreamStep {
+    /// One complete decoded event.
+    Event(InferenceEvent),
+    /// Connected, but no complete frame is decoded yet. This carries no content.
+    /// It changes no stream or turn state, is never journaled, and never appears
+    /// in a conformance fixture. It is never an attempt or usage fact.
+    Pending,
+    /// The stream ended. Every later pull also returns `Ended`.
+    Ended,
+}
 
-    /// Close the call upstream. The engine pulls no event after this.
+/// A started model call. The engine pulls events until the host must wait.
+pub trait InferenceStream {
+    /// Pull an event, yield to the host, or report the fused end of the stream.
+    /// A stream holding a complete decoded event returns it, never `Pending`.
+    /// A stream that ends without [`InferenceEvent::Completed`] was cut
+    /// (PRD section 5B.17). `Ended` replaces the former `None` result.
+    ///
+    /// The transport controls the first-event and idle deadlines. `Pending`
+    /// never resets or extends either deadline. Expiry returns
+    /// `StreamStep::Event(InferenceEvent::Interrupted)`, independent of poll count.
+    /// After `cancel()`, the next call returns `Ended`, never `Pending`.
+    fn next_event(&mut self) -> StreamStep;
+
+    /// Close the call upstream. The engine never calls `next_event` after this.
     fn cancel(&mut self);
 }
 
