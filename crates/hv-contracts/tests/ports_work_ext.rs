@@ -2768,12 +2768,11 @@ fn commission_view_preserves_sealed_values_and_refuses_unknown_wire_members() {
             state
         );
     }
-    for path in [
-        vec![],
-        vec!["spec"],
-        vec!["acceptance"],
-        vec!["spec", "acceptance"],
-    ] {
+    assert!(
+        value.get("acceptance").is_none(),
+        "one copy: spec.acceptance"
+    );
+    for path in [vec![], vec!["spec"], vec!["spec", "acceptance"]] {
         let mut invalid = value.clone();
         let mut target = &mut invalid;
         for key in path {
@@ -2782,6 +2781,11 @@ fn commission_view_preserves_sealed_values_and_refuses_unknown_wire_members() {
         target["unknown"] = json!(true);
         assert!(serde_json::from_value::<CommissionView>(invalid).is_err());
     }
+    // The earlier shape, with a top-level copy of the acceptance contract,
+    // is refused.
+    let mut invalid = value.clone();
+    invalid["acceptance"] = value["spec"]["acceptance"].clone();
+    assert!(serde_json::from_value::<CommissionView>(invalid).is_err());
     let mut invalid = value.clone();
     invalid["state"] = json!("reserving");
     assert!(serde_json::from_value::<CommissionView>(invalid).is_err());
