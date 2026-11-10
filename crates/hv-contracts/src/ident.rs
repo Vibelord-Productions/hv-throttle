@@ -173,8 +173,8 @@ impl BoundError {
                 ALPHABET_PAYLOAD_DIGEST,
                 ALPHABET_OWNER_CODE,
             ]
-                .into_iter()
-                .find(|known| *known == alphabet)?;
+            .into_iter()
+            .find(|known| *known == alphabet)?;
             return Some(BoundError::Alphabet {
                 alphabet,
                 byte_or_char: byte_or_char.to_owned(),

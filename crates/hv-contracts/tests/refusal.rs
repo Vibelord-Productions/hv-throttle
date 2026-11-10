@@ -24,7 +24,10 @@ fn a_refusal_with_an_owner_code_round_trips_as_a_golden() {
         doc.owner_code.as_ref().map(OwnerCode::as_str),
         Some("production_unreserved")
     );
-    assert_eq!(serde_json::to_value(doc).expect("the document encodes"), value);
+    assert_eq!(
+        serde_json::to_value(doc).expect("the document encodes"),
+        value
+    );
 }
 
 #[test]
@@ -33,10 +36,12 @@ fn an_absent_owner_code_is_none_and_stays_absent_on_serialize() {
     let doc: RefusalDoc = serde_json::from_value(value).expect("the golden decodes");
     assert_eq!(doc.owner_code, None);
     let encoded = serde_json::to_value(doc).expect("the document encodes");
-    assert!(!encoded
-        .as_object()
-        .expect("the document is an object")
-        .contains_key("owner_code"));
+    assert!(
+        !encoded
+            .as_object()
+            .expect("the document is an object")
+            .contains_key("owner_code")
+    );
 }
 
 #[test]
