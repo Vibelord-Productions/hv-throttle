@@ -35,7 +35,7 @@ pub const ROCKET_ERROR: i64 = -32000;
 /// refuses an operation id another scope holds and carries nothing of it
 /// (BEY-7551; hypervibe #135, "Retry means the same request").
 /// `queue_full` refuses a `turn/queue` when the thread already holds the
-/// most follow-ups the setting `engine.queue.max_per_thread` allows.
+/// most follow-ups the setting `engine.queue_max_per_thread` allows.
 pub const ERROR_REASONS: &[&str] = &[
     "agent_not_found",
     "body_too_large",
