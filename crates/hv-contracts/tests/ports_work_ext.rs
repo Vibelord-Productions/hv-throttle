@@ -16,10 +16,11 @@
 //! another scope reads as not found.
 //!
 //! The same ledger holds commissions (E1b, agreed with hypervibe-service):
-//! the verdict read and the four disposition refusals, `not_receiver`,
-//! `candidate_mismatch`, `not_verified` and `already_decided`, one test
-//! each, plus the identical repeat and the scope rule. Each contract probe
-//! runs twice: against the reference ledger, where it holds, and against a
+//! the verdict read and the five disposition refusals, `not_receiver`,
+//! `candidate_mismatch`, `not_passed`, `decision_expired` and
+//! `already_decided`, one test each, plus the identical repeat and the scope
+//! rule. Each contract probe runs twice: against the reference ledger,
+//! where it holds, and against a
 //! ledger that drops the rule it names, where it must go red.
 //!
 //! The ledger also holds each commission's run attempts (the E1b follow-up
@@ -720,6 +721,7 @@ struct Held {
     /// reason it is unverified.
     candidates: Vec<(GitObjectId, Option<Verdict>, Option<ShortText>)>,
     disposition: Option<Disposition>,
+    decision_expired: bool,
     revision_of: Option<CommissionId>,
     /// Whether Work admitted it.
     admitted: bool,
@@ -736,6 +738,7 @@ impl Held {
             receiver,
             candidates: Vec::new(),
             disposition: None,
+            decision_expired: false,
             revision_of: None,
             admitted: true,
             runs: vec![Run::default()],
@@ -828,6 +831,15 @@ impl Ledger {
             .unwrap()
             .check()
             .expect("a well-formed record");
+    }
+
+    /// Observe the decision request's expiry; no verdict or disposition is
+    /// written by a timeout.
+    fn expire_decision(&mut self, id: &CommissionId) {
+        self.commissions
+            .get_mut(id)
+            .expect("an open commission")
+            .decision_expired = true;
     }
 
     /// Open the rework of `of` under the new id `id`, after a rejection
@@ -996,6 +1008,7 @@ impl WorkPort for Ledger {
             &held.receiver,
             &scope.principal,
             &disposition,
+            held.decision_expired,
         );
         let admission = match judged {
             Ok(DispositionAdmission::Repeat) if broken == Some(Broken::Repeat) => {
@@ -1405,10 +1418,10 @@ fn probe_candidate_mismatch(work: &mut Ledger) -> Result<(), String> {
     )
 }
 
-/// `not_verified`: an acceptance without a pass, whether the check has not
+/// `not_passed`: an acceptance without a pass, whether the check has not
 /// run, failed, was inconclusive or erred; a rejection is allowed whatever
 /// the verdict. Beside them, a pass accepts.
-fn probe_not_verified(work: &mut Ledger) -> Result<(), String> {
+fn probe_not_passed(work: &mut Ledger) -> Result<(), String> {
     let unverified = [
         (None, Some("the check has not run")),
         (Some(Outcome::Fail), None),
@@ -1426,7 +1439,7 @@ fn probe_not_verified(work: &mut Ledger) -> Result<(), String> {
         same(
             &format!("an acceptance on {verdict:?}"),
             record(work, &id, accepted(CANDIDATE)),
-            refused(DispositionRefusal::NotVerified),
+            refused(DispositionRefusal::NotPassed),
         )?;
         let rejection = rejected(CANDIDATE, RejectCategory::InsufficientEvidence);
         same(
@@ -1446,6 +1459,110 @@ fn probe_not_verified(work: &mut Ledger) -> Result<(), String> {
         "an acceptance on a pass",
         record(work, &id, accepted(CANDIDATE)),
         Ok(accepted(CANDIDATE)),
+    )
+}
+
+/// `decision_expired`: a timeout records no decision and changes no
+/// verdict. A new answer is stale even on a pass, or when already decided;
+/// scope, receiver and candidate checks still come first. A repeat only
+/// reads the disposition already committed.
+fn probe_decision_expired(work: &mut Ledger) -> Result<(), String> {
+    for (n, outcome) in [
+        None,
+        Some(Outcome::Pass),
+        Some(Outcome::Fail),
+        Some(Outcome::Inconclusive),
+        Some(Outcome::Error),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = work.open(&format!("c-expired-{n}"), receiver());
+        work.propose(&id, CANDIDATE, outcome, None);
+        let before = read(work, &id)?;
+        work.expire_decision(&id);
+        same(
+            "a timeout leaves the record unchanged",
+            read(work, &id)?,
+            before.clone(),
+        )?;
+        let elsewhere = WorkScope {
+            principal: "someone-else".to_owned(),
+            ..scope()
+        };
+        same(
+            "expiry does not reveal another scope's commission",
+            work.record_disposition(&elsewhere, &id, accepted(CANDIDATE)),
+            Err(WorkError::NotFound),
+        )?;
+        let impostor = principal(PrincipalKind::Person, "someone-else", "personal");
+        same(
+            "receiver check precedes expiry",
+            record(work, &id, accepted_by(&impostor, CANDIDATE)),
+            refused(DispositionRefusal::NotReceiver),
+        )?;
+        same(
+            "candidate check precedes expiry",
+            record(work, &id, accepted(OLDER)),
+            refused(DispositionRefusal::CandidateMismatch),
+        )?;
+        for disposition in [
+            accepted(CANDIDATE),
+            rejected(CANDIDATE, RejectCategory::Incorrect),
+        ] {
+            same(
+                "a new answer after expiry",
+                record(work, &id, disposition),
+                refused(DispositionRefusal::DecisionExpired),
+            )?;
+            same(
+                "a late answer changes nothing",
+                read(work, &id)?,
+                before.clone(),
+            )?;
+        }
+    }
+    same("dispositions recorded after timeouts", work.recorded, 0)?;
+    let empty = work.open("c-expired-empty", receiver());
+    work.expire_decision(&empty);
+    same(
+        "no candidate precedes expiry",
+        record(work, &empty, accepted(CANDIDATE)),
+        refused(DispositionRefusal::CandidateMismatch),
+    )?;
+    let decided = work.open("c-expired-decided", receiver());
+    work.propose(&decided, CANDIDATE, Some(Outcome::Pass), None);
+    let decision = accepted(CANDIDATE);
+    same(
+        "an answer before expiry",
+        record(work, &decided, decision.clone()),
+        Ok(decision.clone()),
+    )?;
+    let before = read(work, &decided)?;
+    work.expire_decision(&decided);
+    same(
+        "expiry precedes already_decided",
+        record(
+            work,
+            &decided,
+            rejected(CANDIDATE, RejectCategory::Incorrect),
+        ),
+        refused(DispositionRefusal::DecisionExpired),
+    )?;
+    same(
+        "a repeat after expiry reads the committed answer",
+        record(work, &decided, decision.clone()),
+        Ok(decision),
+    )?;
+    same(
+        "the committed record is unchanged",
+        read(work, &decided)?,
+        before,
+    )?;
+    same(
+        "only the answer before expiry was recorded",
+        work.recorded,
+        1,
     )
 }
 
@@ -1587,10 +1704,18 @@ fn a_disposition_of_any_but_the_current_candidate_is_candidate_mismatch() {
 }
 
 #[test]
-fn an_acceptance_without_a_pass_is_not_verified_and_a_rejection_is_not() {
+fn an_acceptance_without_a_pass_is_not_passed_and_a_rejection_is_not() {
     proves(
-        probe_not_verified,
-        Broken::Refusal(DispositionRefusal::NotVerified),
+        probe_not_passed,
+        Broken::Refusal(DispositionRefusal::NotPassed),
+    );
+}
+
+#[test]
+fn a_late_disposition_is_decision_expired_and_changes_no_verdict() {
+    proves(
+        probe_decision_expired,
+        Broken::Refusal(DispositionRefusal::DecisionExpired),
     );
 }
 
@@ -1718,7 +1843,7 @@ fn a_candidate_verdict_keeps_its_field_rules() {
     }
     // A pass bound to an older candidate, beside a newer current one,
     // admits no acceptance: `admit_disposition` refuses one as
-    // `not_verified` on such a record, so a Work owner whose record drifted
+    // `not_passed` on such a record, so a Work owner whose record drifted
     // from the field rules still cannot accept without a pass on that
     // candidate. A rejection stays open on it. Beside it, the same record
     // with the pass bound to the current candidate admits the acceptance.
@@ -1733,7 +1858,8 @@ fn a_candidate_verdict_keeps_its_field_rules() {
             Some(&undecided),
             &receiver(),
             &principal,
-            &accepted(CANDIDATE)
+            &accepted(CANDIDATE),
+            false,
         ),
         Ok(DispositionAdmission::Record)
     );
@@ -1751,13 +1877,14 @@ fn a_candidate_verdict_keeps_its_field_rules() {
             Some(&drifted),
             &receiver(),
             &principal,
-            &accepted(CANDIDATE)
+            &accepted(CANDIDATE),
+            false,
         ),
-        Err(DispositionRefusal::NotVerified)
+        Err(DispositionRefusal::NotPassed)
     );
     let rejection = rejected(CANDIDATE, RejectCategory::Incorrect);
     assert_eq!(
-        admit_disposition(Some(&drifted), &receiver(), &principal, &rejection),
+        admit_disposition(Some(&drifted), &receiver(), &principal, &rejection, false),
         Ok(DispositionAdmission::Record)
     );
 }
@@ -1781,7 +1908,7 @@ fn the_commission_wire_and_the_refusal_words() {
             "{bad:?}"
         );
     }
-    // The four refusal words, frozen, and their place in WorkError.
+    // The five refusal words, frozen, and their place in WorkError.
     let words: Vec<&str> = DispositionRefusal::ALL
         .iter()
         .map(|refusal| refusal.wire())
@@ -1791,7 +1918,8 @@ fn the_commission_wire_and_the_refusal_words() {
         [
             "candidate_mismatch",
             "not_receiver",
-            "not_verified",
+            "not_passed",
+            "decision_expired",
             "already_decided"
         ]
     );
@@ -1806,6 +1934,7 @@ fn the_commission_wire_and_the_refusal_words() {
         );
     }
     assert!(serde_json::from_value::<WorkError>(json!({ "disposition": "rework" })).is_err());
+    assert!(serde_json::from_value::<DispositionRefusal>(json!("not_verified")).is_err());
     // The record: every member present, "not run" spelled by absence and
     // never by a word, and unknown members refused.
     let unrun = CandidateVerdict {

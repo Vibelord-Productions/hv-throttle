@@ -13,6 +13,8 @@
 //! The release job always sets it, and a release probe refuses `null`.
 //! `command_registry` is the command registry version a client and `hyper`
 //! must agree on; only `hyper` carries it.
+//! `supervisor`, when present, identifies the installation status incarnation
+//! read by `hyper` and whether that incarnation still holds its liveness lock.
 //!
 //! Pure: the binary fills the report from its own constants, and nothing
 //! here reads the environment, a clock or a file.
@@ -55,6 +57,18 @@ pub struct VersionReport {
     /// The command registry version; only `hyper` carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_registry: Option<VersionText>,
+    /// The supervisor status incarnation read on this machine, when any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervisor: Option<SupervisorObservation>,
+}
+
+/// The incarnation read by a version command. A stale observation retains
+/// the id it read and sets `current` to false.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupervisorObservation {
+    pub incarnation: Name,
+    pub current: bool,
 }
 
 /// Why a report is refused.
@@ -131,6 +145,7 @@ impl VersionReport {
                 .map(str::to_owned),
             features,
             command_registry: command_registry.map(VersionText::new).transpose()?,
+            supervisor: None,
         };
         report.check()?;
         Ok(report)
