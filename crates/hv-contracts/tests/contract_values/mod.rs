@@ -155,7 +155,7 @@ pub const AMENDMENT_KEYS: [&str; 7] = [
 ];
 
 /// The keys of the overlay document.
-const OVERLAY_KEYS: [&str; 3] = ["note", "amendments", "registrations"];
+const OVERLAY_KEYS: [&str; 4] = ["note", "amendments", "registrations", "rocket_app_words"];
 
 /// A new contract value absent from the pinned registry. Every member is a
 /// closed vocabulary; provenance applies to the complete registration.

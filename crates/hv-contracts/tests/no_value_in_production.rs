@@ -28,8 +28,24 @@ const EXEMPT: &[(&str, &str)] = &[
         "decision R10: the read port returns the resolved JSON value",
     ),
     (
+        "crates/hv-contracts/src/control.rs",
+        "control wire contract: resolved setting values and retained operation answers carry their owner's JSON payload",
+    ),
+    (
+        "crates/hv-contracts/src/control/schema.rs",
+        "the control command schema export builds JSON Schema documents",
+    ),
+    (
+        "crates/hv-contracts/src/schema.rs",
+        "the shared schema helpers moved from rocket.app build JSON Schema documents",
+    ),
+    (
         "crates/hv-contracts/src/conversation/rocket_app/schema.rs",
         "the rocket.app/1 schema export builds JSON Schema documents",
+    ),
+    (
+        "crates/hv-contracts/src/conversation/schema.rs",
+        "LNS-FR-15 and LNS-FR-16, Lanes': the decision documents' schema export builds JSON Schema documents",
     ),
     (
         "crates/hv-contracts/src/installation/mod.rs",

@@ -45,7 +45,9 @@
                             "basis": {
                               "enum": [
                                 "list_price",
-                                "resource_rate"
+                                "resource_rate",
+                                "conservative",
+                                "held"
                               ],
                               "type": "string"
                             },
@@ -74,7 +76,8 @@
                                 "not_priced",
                                 "no_job_receipt",
                                 "not_rated",
-                                "pending"
+                                "pending",
+                                "pending_settlement"
                               ],
                               "type": "string"
                             },
@@ -300,7 +303,9 @@
                             "basis": {
                               "enum": [
                                 "list_price",
-                                "resource_rate"
+                                "resource_rate",
+                                "conservative",
+                                "held"
                               ],
                               "type": "string"
                             },
@@ -329,7 +334,8 @@
                                 "not_priced",
                                 "no_job_receipt",
                                 "not_rated",
-                                "pending"
+                                "pending",
+                                "pending_settlement"
                               ],
                               "type": "string"
                             },
@@ -893,7 +899,9 @@
                       "basis": {
                         "enum": [
                           "list_price",
-                          "resource_rate"
+                          "resource_rate",
+                          "conservative",
+                          "held"
                         ],
                         "type": "string"
                       },
@@ -922,7 +930,8 @@
                           "not_priced",
                           "no_job_receipt",
                           "not_rated",
-                          "pending"
+                          "pending",
+                          "pending_settlement"
                         ],
                         "type": "string"
                       },
@@ -1148,7 +1157,9 @@
                       "basis": {
                         "enum": [
                           "list_price",
-                          "resource_rate"
+                          "resource_rate",
+                          "conservative",
+                          "held"
                         ],
                         "type": "string"
                       },
@@ -1177,7 +1188,8 @@
                           "not_priced",
                           "no_job_receipt",
                           "not_rated",
-                          "pending"
+                          "pending",
+                          "pending_settlement"
                         ],
                         "type": "string"
                       },

@@ -1,0 +1,25 @@
+{
+  "schema": "lanes.routing/1",
+  "prompt_id": "req-7",
+  "revision": 1,
+  "routing": {
+    "audience": {
+      "subject": {
+        "kind": "person",
+        "id": "christian",
+        "org": "acme"
+      }
+    },
+    "deadline_unix_ms": null,
+    "escalation": [],
+    "escalation_cap_s": null,
+    "fallback": "keep_waiting",
+    "authority": {
+      "engine": "sess-01"
+    },
+    "link": {
+      "route": "/w/hypervibe/rocket"
+    },
+    "mirror": null
+  }
+}
