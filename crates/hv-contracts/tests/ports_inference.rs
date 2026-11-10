@@ -602,6 +602,63 @@ fn request_refusal_fixtures_carry_typed_rows_and_bounded_detail() {
 }
 
 #[test]
+fn request_refused_errors_preserve_the_typed_row_and_detail() {
+    let unknown = refused::<InferenceError>("error.request_refused.unknown_row.json");
+    assert!(
+        unknown.contains("unknown variant `unregistered`"),
+        "{unknown}"
+    );
+    for (file, row, detail) in [
+        (
+            "error.request_refused.request_invalid.json",
+            InferenceRefusal::RequestInvalid,
+            "tool `read` input schema is not a JSON object",
+        ),
+        (
+            "error.request_refused.operation_conflict.json",
+            InferenceRefusal::OperationConflict,
+            "operation 01932384-7190-7000-8000-000000000001 is held by request req-original with another payload digest",
+        ),
+        (
+            "error.request_refused.operation_in_custody.json",
+            InferenceRefusal::OperationInCustody,
+            "operation 01932384-7190-7000-8000-000000000001 is still running as request req-running; it is not dispatched again",
+        ),
+    ] {
+        let error: InferenceError = round_trip(file);
+        assert_eq!(
+            error,
+            InferenceError::RequestRefused(InferenceRequestRefusal {
+                refusal: row,
+                detail: ShortText::new(detail).unwrap(),
+            })
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("inference request refused: {row}: {detail}")
+        );
+        let json = serde_json::to_value(&error).unwrap();
+        let mut unknown_field = json.clone();
+        unknown_field["request_refused"]["extra"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<InferenceError>(unknown_field).is_err());
+        for field in ["refusal", "detail"] {
+            let mut missing = json.clone();
+            missing["request_refused"]
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            assert!(serde_json::from_value::<InferenceError>(missing).is_err());
+        }
+        let mut max = json;
+        max["request_refused"]["detail"] = serde_json::json!("x".repeat(TEXT_MAX_BYTES));
+        let accepted: InferenceError = serde_json::from_value(max.clone()).unwrap();
+        assert!(serde_json::to_vec(&accepted).unwrap().len() < BODY_MAX);
+        max["request_refused"]["detail"] = serde_json::json!("x".repeat(TEXT_MAX_BYTES + 1));
+        assert!(serde_json::from_value::<InferenceError>(max).is_err());
+    }
+}
+
+#[test]
 fn no_capacity_is_its_own_error() {
     let error: InferenceError = round_trip("error.capacity.json");
     assert_eq!(

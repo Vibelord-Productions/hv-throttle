@@ -2267,8 +2267,9 @@ pub struct Usage {
     pub reasoning_tokens: Option<u64>,
 }
 
-/// Why a call could not start (PRD section 5B.17). The first four map to a
-/// reason of the contract value `exec.exit_reasons`: `throttle_unreachable`;
+/// Why a call could not start (PRD section 5B.17). Unreachable, Capacity,
+/// Refused and NotAdmitted map to a reason of the contract value
+/// `exec.exit_reasons`: `throttle_unreachable`;
 /// `pool_refused` or `budget_refused`, by the capacity refusal's
 /// [`CapacityCause`]; `inference_refused`; and `client_not_admitted`. The last
 /// three each map to an error item code of their own snake_case name;
@@ -2321,6 +2322,12 @@ pub enum InferenceError {
         #[serde(deserialize_with = "crate::ident::nullable")]
         part_index: Option<u32>,
     },
+    /// A request-level refusal with its bounded detail preserved. The engine
+    /// reports `request_invalid` and `operation_conflict` with their row and
+    /// detail. `operation_in_custody` means effect unknown and is never
+    /// auto-resubmitted. Rocket! owns the engine mapping in WP-323.
+    #[error("inference request refused: {}: {}", .0.refusal, .0.detail)]
+    RequestRefused(InferenceRequestRefusal),
     /// Throttle does not admit this client for the call's class (T9).
     #[error("client not admitted: {reason}")]
     NotAdmitted {
