@@ -276,7 +276,7 @@ impl From<BuildProtocol> for u64 {
     }
 }
 
-/// Every job state the BuildCTL owner writes at the source pin.
+/// The shared job states, using the BuildCTL wire spellings.
 ///
 /// Each state is its own variant; none collapses into a generic finished
 /// flag. The worker writes `starting`, `preparing`, `running` and the
@@ -285,10 +285,15 @@ impl From<BuildProtocol> for u64 {
 /// `cancelling`, `draining` and `integrity-error`. `rejected` is in the
 /// oracle's terminal set though no writer at the pin produces it. An
 /// unknown state is refused: the M1 adapter in `hv-node-runtime` keeps its
-/// own tolerant reader for a newer owner.
+/// own tolerant wrapper for a newer owner. `pending` preserves coarse older
+/// receipts; `reconciling` preserves the held outcome added after the pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum JobState {
+    /// An older receipt has no more precise state before completion.
+    Pending,
+    /// Held while the executor reconciles an unresolved outcome.
+    Reconciling,
     /// Admitted; no source transfer yet.
     Queued,
     /// The owner is transferring source to a worker.
@@ -329,7 +334,9 @@ pub enum JobState {
 
 impl JobState {
     /// Every state, in declaration order.
-    pub const ALL: [JobState; 17] = [
+    pub const ALL: [JobState; 19] = [
+        JobState::Pending,
+        JobState::Reconciling,
         JobState::Queued,
         JobState::Staging,
         JobState::Ready,
@@ -352,6 +359,8 @@ impl JobState {
     /// The wire spelling.
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Pending => "pending",
+            Self::Reconciling => "reconciling",
             Self::Queued => "queued",
             Self::Staging => "staging",
             Self::Ready => "ready",
@@ -404,6 +413,14 @@ impl JobState {
     /// Only `passed` is a pass. `inspected` is a completed browser session.
     pub fn is_pass(self) -> bool {
         matches!(self, Self::Passed)
+    }
+}
+
+impl crate::model::WireEnum for JobState {
+    const ALL: &'static [Self] = &JobState::ALL;
+
+    fn wire(self) -> &'static str {
+        self.as_str()
     }
 }
 
