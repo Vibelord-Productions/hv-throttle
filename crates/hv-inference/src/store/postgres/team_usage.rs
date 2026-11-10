@@ -502,7 +502,7 @@ impl PgStore {
     /// Read the fee period that covers `[from_us, to_us)` and the allocation
     /// meter's calibration segments over it, from Throttle's economics
     /// ledger, as [`ECONOMICS_READER_ROLE`] (`SET LOCAL ROLE`) under the
-    /// organization's row-level security: the views of migration 0008, never
+    /// organization's row-level security: the views of migration 0010, never
     /// the base tables. No period, or more than one, is no period: the
     /// allocated fee then reads unknown. A period whose currency is not USD,
     /// or that has no fee component, has no fee.

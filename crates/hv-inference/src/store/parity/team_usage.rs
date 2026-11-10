@@ -86,7 +86,7 @@ fn sqlite() -> Result<UsageSnapshot, StoreError> {
     let mut store = SqliteStore::open_in_memory()?;
     store.migrate()?;
     for n in [9001, 9002] {
-        store.insert_request(&served_request(n), None)?;
+        store.insert_request(&served_request(n), None, None)?;
     }
     store.insert_facts(&facts())?;
     store.record_quota_observation(&observation())?;
@@ -139,7 +139,7 @@ fn parity_postgres_team_usage_matches_the_sqlite_read() {
         store.migrate().await.unwrap();
         for n in [9001, 9002] {
             store
-                .insert_request(&served_request(n), None)
+                .insert_request(&served_request(n), None, None)
                 .await
                 .unwrap();
         }

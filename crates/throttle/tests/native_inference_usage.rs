@@ -137,10 +137,7 @@ struct Forwarder;
 
 impl NativeAdmission for Forwarder {
     fn admit(&self, _peer: std::os::fd::RawFd) -> Result<NativePrincipal, String> {
-        Ok(NativePrincipal {
-            principal: format!("forwarder:{FORWARDER_UID}"),
-            uid: FORWARDER_UID,
-        })
+        Ok(NativePrincipal::local_person(FORWARDER_UID))
     }
 }
 
@@ -223,7 +220,7 @@ fn seed(store: &mut SqliteStore) {
         record(5, None, BEN, false, None),
         record(6, Some(O3), BEN, true, Some("turn-6")),
     ] {
-        store.insert_request(&row, None).unwrap();
+        store.insert_request(&row, None, None).unwrap();
     }
     store
         .insert_facts(&[

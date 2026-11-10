@@ -90,6 +90,8 @@ impl StoreRegistration {
     /// keys), the policy application record and the team budget authority.
     /// 0008 removes the provider CHECK and adds a required catalogue revision
     /// with a sentinel for existing rows. It preserves old readers' columns.
+    /// 0009 adds quota observations, usage-read audit rows and R5 indexes;
+    /// 0010 adds the restricted economics role and views outside the pinned schema.
     /// None removes what an older reader needs. 0004's column is
     /// NOT NULL, so a build older than 0004 cannot write a store at 0004; it
     /// already refuses a store ahead of its writer schema, and marking the

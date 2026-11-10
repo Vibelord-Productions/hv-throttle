@@ -28,12 +28,13 @@
 //! from the team settings revision, refused as the port's `Capacity` with
 //! cause `budget` and scope `team`. Its rows are the store's 0006.
 //!
-//! Three modules here read `hv-contracts`: [`catalog::controls`],
+//! Modules here read `hv-contracts`: [`catalog::controls`],
 //! [`store::registration`] (the owner migration contract's ids, step ids and
-//! compositions) and [`team_budget`] (the `Capacity` refusal it answers).
+//! compositions), [`team_budget`] (the `Capacity` refusal it answers) and
+//! [`usage`] (identity, inference usage and run receipt contracts).
 
 pub mod admission;
 pub mod catalog;
 pub mod store;
-pub mod usage;
 pub mod team_budget;
+pub mod usage;
