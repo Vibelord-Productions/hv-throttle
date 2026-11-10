@@ -29,7 +29,9 @@
 //!     outside the replaced generation;
 //!   - no upgrade of unrequested roles (A18);
 //!   - disconnection never creates authority (A02);
-//!   - local desired state is written only by `hyper setup` (D4).
+//!   - local desired state is written only by `hyper setup` (D4);
+//!   - artifact state declarations use the installed path vocabulary (L24 A01);
+//!     gate 3 checks them against the set's state owners.
 //!
 //! Signing format and canonicalization are open (decision D1); the types hold
 //! the fields, not the cryptography. Until D1, an internal release set is
@@ -349,6 +351,20 @@ pub enum ArtifactState {
     Stateless,
 }
 
+crate::model::wire_enum! {
+    /// How rollback treats a store. Unknown wire values are refused.
+    #[derive(Default)]
+    pub enum StoreClass {
+        /// Ask the owner's compatibility contract and fence its writer.
+        #[default]
+        Authoritative = "authoritative",
+        /// Discard the projection. The owner rebuilds it within its bound.
+        Derived = "derived",
+        /// Discard the store. The owner records the loss on next use.
+        Disposable = "disposable",
+    }
+}
+
 /// A store and the migration that moves it to this release. Only the owning
 /// role mutates its store; the installer never writes owner SQL.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,6 +386,17 @@ pub struct StateOwner {
     pub preconditions: String,
     pub recovery_reader: String,
     pub rollback_contract: String,
+    /// Absent declarations keep the authoritative compatibility and fencing rules.
+    #[serde(default)]
+    pub store_class: StoreClass,
+    /// The migration introducing the owner's epoch record. Additive to /1.
+    /// Absence means unknown. A present null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub owner_epoch_schema: Option<u64>,
 }
 
 impl ReleaseSet {
@@ -521,7 +548,8 @@ impl Document for ReleaseSet {
             .iter()
             .map(|s| format!("{}/{}", s.owner, s.store))
             .collect();
-        unique(Self::NAME, "state owner", stores.iter().map(String::as_str))
+        unique(Self::NAME, "state owner", stores.iter().map(String::as_str))?;
+        Ok(())
     }
 }
 

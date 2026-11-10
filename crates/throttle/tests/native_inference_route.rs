@@ -495,6 +495,7 @@ async fn start_daemon_full(
         Arc::new(LocalPerson),
         Arc::new(NativeServices {
             custody: Some(custody.clone()),
+            team_budget: None,
             operations: operations.clone(),
         }),
         shutdown.clone(),
