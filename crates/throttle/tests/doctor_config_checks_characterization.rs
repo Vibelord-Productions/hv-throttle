@@ -1,7 +1,6 @@
 #![cfg(target_os = "linux")]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::Value;
 
@@ -76,7 +75,7 @@ credential_id = "none:fixture"
 
 fn doctor_json(fixture: &Fixture) -> Value {
     let root = fixture.root.path();
-    let output = Command::new(cargo_bin_exe_throttle())
+    let output = throttle::throttle_base::ordinary_child_command(cargo_bin_exe_throttle())
         .env_clear()
         .args(["doctor", "--json", "--config"])
         .arg(&fixture.config)
