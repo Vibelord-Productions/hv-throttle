@@ -6704,7 +6704,7 @@ impl StateStore {
     /// admission, durability and conservative-settlement contract is
     /// identical; a replay of the same request is a new attempt and needs
     /// its own hold from what is left of the budget.
-    #[cfg(test)]
+    #[cfg(all(test, not(feature = "redb")))]
     pub(crate) fn reserve_budget_for_attempt(
         &self,
         account: &str,

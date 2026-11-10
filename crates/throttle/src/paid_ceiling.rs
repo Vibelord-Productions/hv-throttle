@@ -269,8 +269,8 @@ fn exact_usd_micros(usd: f64, upward: bool) -> Result<ConvertedMicros, MicrosCon
 /// The strict integer hold an overflow attempt must draw before a project
 /// ceiling can be enforced exactly: one prompt token per request-body byte,
 /// every prompt token at the most expensive prompt class, and the full output
-/// cap the overflow lane clamps the forwarded request to. The same contract as
-/// Reserved's `pricing::reserved_request_hold_micros`; an unpriced model has no
+/// cap the overflow lane clamps the forwarded request to. Overflow also covers
+/// one-hour cache writes, which Reserved refuses. An unpriced model has no
 /// strict hold and must never draw.
 pub fn strict_overflow_hold_micros(
     model: &str,

@@ -8352,6 +8352,24 @@ fn codex_paid_tier_decision(is_post: bool, body: &[u8], model: &str) -> CodexPai
     }
 }
 
+fn overflow_output_maximum(s: &AppState, model: &str) -> Option<u64> {
+    s.runtime
+        .model_catalog
+        .cached_snapshot(&s.config)
+        .ok()
+        .and_then(|catalog| {
+            catalog
+                .snapshot()
+                .models
+                .iter()
+                .filter(|row| row.pool == s.pool_name && row.request_model == model)
+                .map(|row| row.limits.output)
+                .max()
+                .filter(|maximum| *maximum > 0)
+        })
+        .or_else(|| crate::pricing::bundled_overflow_output_maximum(model))
+}
+
 /// Reserve both liabilities from the exact body before either serve loop dispatches.
 #[allow(clippy::too_many_arguments)]
 fn reserve_overflow_budget_for_attempt(
@@ -8378,24 +8396,23 @@ fn reserve_overflow_budget_for_attempt(
         return OverflowBudget::Unpriced;
     };
     let max_output_tokens = match requested_output {
-        Some(tokens) if tokens > 0 => tokens.min(ov.max_output_tokens),
-        Some(_) => return OverflowBudget::Unpriced,
+        Some(tokens) => tokens.min(ov.max_output_tokens),
         None => {
-            let Ok(catalog) = s.runtime.model_catalog.cached_snapshot(&s.config) else {
+            let Some(maximum) = overflow_output_maximum(s, model) else {
                 return OverflowBudget::Unpriced;
             };
-            let Some(maximum) = catalog
-                .snapshot()
-                .models
-                .iter()
-                .filter(|row| row.pool == s.pool_name && row.request_model == model)
-                .map(|row| row.limits.output)
-                .max()
-                .filter(|maximum| *maximum > 0)
-            else {
-                return OverflowBudget::Unpriced;
-            };
-            maximum
+            // A catalogue refresh between the clamp and admission cannot lower
+            // the hold below the output cap already written into the exact body.
+            let forwarded = serde_json::from_slice::<serde_json::Value>(body)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("max_output_tokens")
+                        .or_else(|| value.get("max_tokens"))
+                        .and_then(|v| v.as_u64())
+                })
+                .unwrap_or(ov.max_output_tokens);
+            maximum.max(forwarded)
         }
     };
     let strict = crate::paid_ceiling::StrictHoldInputs {
@@ -12700,7 +12717,13 @@ impl Dialect for CodexDialect {
                         let requested = value
                             .get("max_output_tokens")
                             .and_then(|v| v.as_u64())
-                            .unwrap_or(cap);
+                            .unwrap_or_else(|| {
+                                overflow_output_maximum(
+                                    &s,
+                                    value.get("model").and_then(|v| v.as_str()).unwrap_or(""),
+                                )
+                                .unwrap_or(cap)
+                            });
                         value["max_output_tokens"] = serde_json::Value::from(requested.min(cap));
                         model = value
                             .get("model")
@@ -15360,7 +15383,10 @@ impl Dialect for AnthropicDialect {
                         let requested = value
                             .get(output_field)
                             .and_then(|v| v.as_u64())
-                            .unwrap_or(ov.max_output_tokens);
+                            .unwrap_or_else(|| {
+                                overflow_output_maximum(&s, &log_model)
+                                    .unwrap_or(ov.max_output_tokens)
+                            });
                         value[output_field] =
                             serde_json::Value::from(requested.min(ov.max_output_tokens));
                         fwd_body = Bytes::from(

@@ -565,6 +565,42 @@ pub fn reserved_request_hold_micros(
     )
 }
 
+/// Read the output maximum from the same bundled catalogue used by discovery.
+/// This remains available before a listener has a fixed port or live inventory.
+pub(crate) fn bundled_overflow_output_maximum(model: &str) -> Option<u64> {
+    use std::collections::BTreeMap;
+    use std::sync::OnceLock;
+    static LIMITS: OnceLock<Option<BTreeMap<String, u64>>> = OnceLock::new();
+    LIMITS
+        .get_or_init(|| {
+            let registry: serde_json::Value =
+                serde_json::from_str(include_str!("model_catalog/metadata.json")).ok()?;
+            if registry.get("schema")?.as_str()? != "throttle.model-metadata.v1" {
+                return None;
+            }
+            let mut limits = BTreeMap::<String, u64>::new();
+            for row in registry.get("models")?.as_array()? {
+                if !matches!(
+                    row.get("surface")?.as_str()?,
+                    "claude" | "codex" | "openai-api"
+                ) {
+                    continue;
+                }
+                let model = row.get("id")?.as_str()?;
+                let output = row.get("limits")?.get("output")?.as_u64()?;
+                if output == 0 {
+                    return None;
+                }
+                let maximum = limits.entry(model.to_owned()).or_default();
+                *maximum = (*maximum).max(output);
+            }
+            Some(limits)
+        })
+        .as_ref()?
+        .get(model)
+        .copied()
+}
+
 /// Strict overflow hold, including the most expensive supported cache-write TTL.
 /// Integer arithmetic rounds each priced class upward (A15).
 pub fn strict_overflow_request_hold_micros(
@@ -594,6 +630,24 @@ pub fn strict_overflow_request_hold_micros(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overflow_without_an_output_limit_uses_the_catalogue_maximum() {
+        assert_eq!(bundled_overflow_output_maximum("gpt-5.4"), Some(128_000));
+        assert_eq!(
+            bundled_overflow_output_maximum("claude-sonnet-5"),
+            Some(128_000)
+        );
+        assert_eq!(
+            bundled_overflow_output_maximum("not-in-the-catalogue"),
+            None
+        );
+        let maximum = bundled_overflow_output_maximum("gpt-5.4").unwrap();
+        let strict = strict_overflow_request_hold_micros("gpt-5.4", false, 0, maximum)
+            .unwrap()
+            .unwrap();
+        assert_eq!(strict.0, 1_920_000);
+    }
 
     #[test]
     fn overflow_strict_hold_never_under_reserves_any_prompt_class_or_output_tariff() {
