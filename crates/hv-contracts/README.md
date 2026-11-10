@@ -49,7 +49,7 @@ verdict or an inconclusive one, the `eval::Disposition` that stands and the
 commission it revises. `WorkPort::record_disposition` records the receiver's
 `eval::Disposition` or refuses it with `WorkError::Disposition` and one of
 four words (`DispositionRefusal`): `not_receiver`, `candidate_mismatch`,
-`already_decided` and `not_verified` (an acceptance without a `pass` on that
+`already_decided` and `not_passed` (an acceptance without a `pass` on that
 candidate, a `pass` bound to another candidate included; a rejection is
 allowed whatever the verdict). An identical repeat answers the
 original record, a timeout records nothing, another scope's commission is

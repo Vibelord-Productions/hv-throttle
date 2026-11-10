@@ -17,7 +17,7 @@
 //!
 //! The same ledger holds commissions (E1b, agreed with hypervibe-service):
 //! the verdict read and the four disposition refusals, `not_receiver`,
-//! `candidate_mismatch`, `not_verified` and `already_decided`, one test
+//! `candidate_mismatch`, `not_passed` and `already_decided`, one test
 //! each, plus the identical repeat and the scope rule. Each contract probe
 //! runs twice: against the reference ledger, where it holds, and against a
 //! ledger that drops the rule it names, where it must go red.
@@ -1183,10 +1183,10 @@ fn probe_candidate_mismatch(work: &mut Ledger) -> Result<(), String> {
     )
 }
 
-/// `not_verified`: an acceptance without a pass, whether the check has not
+/// `not_passed`: an acceptance without a pass, whether the check has not
 /// run, failed, was inconclusive or erred; a rejection is allowed whatever
 /// the verdict. Beside them, a pass accepts.
-fn probe_not_verified(work: &mut Ledger) -> Result<(), String> {
+fn probe_not_passed(work: &mut Ledger) -> Result<(), String> {
     let unverified = [
         (None, Some("the check has not run")),
         (Some(Outcome::Fail), None),
@@ -1204,7 +1204,7 @@ fn probe_not_verified(work: &mut Ledger) -> Result<(), String> {
         same(
             &format!("an acceptance on {verdict:?}"),
             record(work, &id, accepted(CANDIDATE)),
-            refused(DispositionRefusal::NotVerified),
+            refused(DispositionRefusal::NotPassed),
         )?;
         let rejection = rejected(CANDIDATE, RejectCategory::InsufficientEvidence);
         same(
@@ -1365,10 +1365,10 @@ fn a_disposition_of_any_but_the_current_candidate_is_candidate_mismatch() {
 }
 
 #[test]
-fn an_acceptance_without_a_pass_is_not_verified_and_a_rejection_is_not() {
+fn an_acceptance_without_a_pass_is_not_passed_and_a_rejection_is_not() {
     proves(
-        probe_not_verified,
-        Broken::Refusal(DispositionRefusal::NotVerified),
+        probe_not_passed,
+        Broken::Refusal(DispositionRefusal::NotPassed),
     );
 }
 
@@ -1496,7 +1496,7 @@ fn a_candidate_verdict_keeps_its_field_rules() {
     }
     // A pass bound to an older candidate, beside a newer current one,
     // admits no acceptance: `admit_disposition` refuses one as
-    // `not_verified` on such a record, so a Work owner whose record drifted
+    // `not_passed` on such a record, so a Work owner whose record drifted
     // from the field rules still cannot accept without a pass on that
     // candidate. A rejection stays open on it. Beside it, the same record
     // with the pass bound to the current candidate admits the acceptance.
@@ -1531,7 +1531,7 @@ fn a_candidate_verdict_keeps_its_field_rules() {
             &principal,
             &accepted(CANDIDATE)
         ),
-        Err(DispositionRefusal::NotVerified)
+        Err(DispositionRefusal::NotPassed)
     );
     let rejection = rejected(CANDIDATE, RejectCategory::Incorrect);
     assert_eq!(
@@ -1569,7 +1569,7 @@ fn the_commission_wire_and_the_refusal_words() {
         [
             "candidate_mismatch",
             "not_receiver",
-            "not_verified",
+            "not_passed",
             "already_decided"
         ]
     );

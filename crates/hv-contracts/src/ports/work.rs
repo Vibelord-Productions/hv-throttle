@@ -932,7 +932,7 @@ impl CandidateVerdict {
 ///    one, an older one included; before the first candidate, every
 ///    disposition.
 /// 4. `already_decided`: another disposition already stands.
-/// 5. `not_verified`: an `Accepted` without a `pass` on the current
+/// 5. `not_passed`: an `Accepted` without a `pass` on the current
 ///    candidate ([`CandidateVerdict::admits_acceptance`]): a `pass` bound to
 ///    another candidate, as a record that breaks the field rules would
 ///    hold, is not one. A rejection is allowed whatever the verdict.
@@ -958,7 +958,7 @@ pub fn admit_disposition(
         return Err(DispositionRefusal::AlreadyDecided);
     }
     if disposition.is_accepted() && !current.admits_acceptance() {
-        return Err(DispositionRefusal::NotVerified);
+        return Err(DispositionRefusal::NotPassed);
     }
     Ok(DispositionAdmission::Record)
 }
@@ -976,7 +976,7 @@ wire_enum! {
         /// principal is not that receiver.
         NotReceiver = "not_receiver",
         /// An `Accepted` disposition without a `pass` on that candidate.
-        NotVerified = "not_verified",
+        NotPassed = "not_passed",
         /// Another disposition already stands.
         AlreadyDecided = "already_decided",
     }
@@ -1045,7 +1045,7 @@ pub trait WorkPort {
     ///   proposed, included. Before the first candidate, every disposition
     ///   is refused so.
     /// * `already_decided`: a different disposition already stands.
-    /// * `not_verified`: applies to `Accepted` only, without a `pass` on
+    /// * `not_passed`: applies to `Accepted` only, without a `pass` on
     ///   that candidate. A rejection is allowed whatever the verdict.
     ///
     /// Each refusal is [`WorkError::Disposition`], names the first rule
