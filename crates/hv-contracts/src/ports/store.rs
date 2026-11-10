@@ -105,9 +105,13 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use serde::de::{self, Deserializer, SeqAccess, Visitor};
+use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
-use crate::ident::{BoundError, Digest, ID_MAX_BYTES, OperationId, Token};
+use crate::ident::{
+    BoundError, BoundedVec, Digest, ID_MAX_BYTES, OperationId, PAGE_MAX_ITEMS, Token,
+};
 
 /// The setting key of [`StoreBounds::record_max_bytes`].
 pub const RECORD_MAX_BYTES_KEY: &str = "store.record_max_bytes";
@@ -130,6 +134,14 @@ pub const PAGE_MAX_BYTES_DEFAULT: usize = 16_777_216;
 pub const FACT_MAX_BYTES_KEY: &str = "store.outbox.fact_max_bytes";
 /// `store.outbox.fact_max_bytes = 65536`.
 pub const FACT_MAX_BYTES_DEFAULT: usize = 65_536;
+/// The largest number of facts in one outbox page on the wire.
+pub const OUTBOX_PAGE_MAX_FACTS: usize = PAGE_MAX_ITEMS;
+/// The hard wire ceiling for one opaque outbox fact body.
+///
+/// The managed setting may lower this value, but a decoder cannot read the
+/// setting before it has a body, so the wire contract keeps this structural
+/// ceiling as well.
+pub const FACT_MAX_BYTES_CEILING: usize = FACT_MAX_BYTES_DEFAULT;
 /// The longest [`OutboxCursor`], in bytes.
 pub const OUTBOX_CURSOR_MAX_BYTES: usize = 1024;
 
@@ -374,6 +386,60 @@ impl fmt::Display for OutboxCursor {
     }
 }
 
+fn serialize_outbox_body<S>(body: &Vec<u8>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    if body.len() > FACT_MAX_BYTES_CEILING {
+        return Err(serde::ser::Error::custom(format!(
+            "outbox fact body exceeds {FACT_MAX_BYTES_CEILING} bytes"
+        )));
+    }
+    body.serialize(serializer)
+}
+
+struct OutboxBodyVisitor;
+
+impl<'de> Visitor<'de> for OutboxBodyVisitor {
+    type Value = Vec<u8>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "an array of at most {FACT_MAX_BYTES_CEILING} bytes"
+        )
+    }
+
+    fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let hint = sequence.size_hint().unwrap_or(0);
+        if hint > FACT_MAX_BYTES_CEILING {
+            return Err(de::Error::custom(format!(
+                "outbox fact body exceeds {FACT_MAX_BYTES_CEILING} bytes"
+            )));
+        }
+        let mut body = Vec::with_capacity(hint);
+        while let Some(byte) = sequence.next_element::<u8>()? {
+            if body.len() == FACT_MAX_BYTES_CEILING {
+                return Err(de::Error::custom(format!(
+                    "outbox fact body exceeds {FACT_MAX_BYTES_CEILING} bytes"
+                )));
+            }
+            body.push(byte);
+        }
+        Ok(body)
+    }
+}
+
+fn deserialize_outbox_body<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    deserializer.deserialize_seq(OutboxBodyVisitor)
+}
+
 /// One fact of the outbox feed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -386,6 +452,10 @@ pub struct OutboxFact {
     /// The commit that wrote it.
     pub commit: Revision,
     /// The opaque body, as written.
+    #[serde(
+        serialize_with = "serialize_outbox_body",
+        deserialize_with = "deserialize_outbox_body"
+    )]
     pub body: Vec<u8>,
 }
 
@@ -395,7 +465,7 @@ pub struct OutboxFact {
 pub struct OutboxPage {
     /// The facts after the cursor, in order. Empty when the reader is at
     /// the head, and when `resync_required`.
-    pub facts: Vec<OutboxFact>,
+    pub facts: BoundedVec<OutboxFact, OUTBOX_PAGE_MAX_FACTS>,
     /// Where the next read starts: the last fact's cursor, the cursor read
     /// after when there is none, or, when `resync_required`, the oldest
     /// position the store still holds every fact after.
