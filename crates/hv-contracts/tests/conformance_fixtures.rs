@@ -116,12 +116,11 @@ fn running(done: &Item) -> Item {
 fn status_role(status: ItemStatus) -> Option<Role> {
     match status {
         ItemStatus::Running => Some(Role::StatusWorking),
-        ItemStatus::Failed | ItemStatus::Interrupted | ItemStatus::Refused => {
-            Some(Role::StatusError)
-        }
+        ItemStatus::Failed | ItemStatus::Refused => Some(Role::StatusError),
         ItemStatus::AwaitingApproval => Some(Role::StatusApproval),
         ItemStatus::AwaitingInput => Some(Role::StatusInput),
-        ItemStatus::Substituted => Some(Role::Warning),
+        ItemStatus::Substituted | ItemStatus::Interrupted => Some(Role::Warning),
+        ItemStatus::Cancelled | ItemStatus::Denied => Some(Role::Muted),
         ItemStatus::Completed | ItemStatus::Pending => None,
     }
 }
@@ -193,6 +192,8 @@ fn transcript() -> Built {
         ItemStatus::Failed,
         ItemBody::Error(ErrorBody {
             unresolved: None,
+            inference_refusal: None,
+            effect_change: None,
             code: name("stream_interrupted"),
             message: short("The stream was cut mid-response; the partial item is kept."),
         }),

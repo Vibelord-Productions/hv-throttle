@@ -241,6 +241,10 @@ wire_enum_schemas!(
     ContextEditOp,
     ContextEditor,
     OmissionReason,
+    crate::ports::inference::InferenceRefusal,
+    crate::ports::inference::Control,
+    crate::ports::inference::StripReason,
+    crate::tools::effect::IsolationMechanism,
     ArtifactState,
     WorkflowRunState,
     UsageView,
@@ -362,8 +366,42 @@ impl WireSchema for MessageBody {
     fn schema() -> Value {
         object(vec![
             required::<super::item::MessageRole>("role"),
+            required_nullable::<super::item::ReplyControls>("controls"),
             required_nullable::<Content>("text"),
             required::<bool>("truncated"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::ReplyControls {
+    fn schema() -> Value {
+        use crate::ports::inference::{CONTROLS_MAX, Control, RefusedControl, StrippedControl};
+        object(vec![
+            required::<BoundedVec<Control, CONTROLS_MAX>>("forwarded"),
+            required::<BoundedVec<RefusedControl, CONTROLS_MAX>>("refused"),
+            required::<BoundedVec<StrippedControl, CONTROLS_MAX>>("stripped"),
+            required::<BoundedVec<Control, CONTROLS_MAX>>("unknown"),
+        ])
+    }
+}
+
+impl WireSchema for crate::ports::inference::RefusedControl {
+    fn schema() -> Value {
+        object(vec![
+            required::<crate::ports::inference::Control>("control"),
+            required_nullable::<Name>("item"),
+            required::<crate::ports::inference::InferenceRefusal>("reason"),
+        ])
+    }
+}
+
+impl WireSchema for crate::ports::inference::StrippedControl {
+    fn schema() -> Value {
+        object(vec![
+            required::<crate::ports::inference::Control>("control"),
+            required_nullable::<Name>("item"),
+            required::<crate::ports::inference::StripReason>("reason"),
+            required::<Name>("policy"),
         ])
     }
 }
@@ -475,6 +513,12 @@ impl WireSchema for ApprovalBody {
             required::<Generation>("generation"),
             required::<super::item::ApprovalKind>("kind"),
             required::<Label>("summary"),
+            required_nullable::<Label>("cwd"),
+            required_nullable::<Label>("worktree"),
+            required_nullable::<crate::tools::effect::IsolationMechanism>("sandbox"),
+            required_nullable::<super::item::ApprovalPolicy>("policy"),
+            required_nullable::<Digest>("effect_digest"),
+            required_nullable::<super::item::GrantCeiling>("always"),
             required::<BoundedVec<crate::model::RiskFlag, LIST_MAX>>("risk_flags"),
             required_nullable::<super::item::ApprovalDecision>("decision"),
         ])
@@ -494,12 +538,53 @@ impl WireSchema for ResultCard {
     }
 }
 
+impl WireSchema for super::item::ApprovalPolicy {
+    fn schema() -> Value {
+        object(vec![
+            required::<Name>("rule"),
+            required::<ShortText>("words"),
+            required::<Revision>("revision"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::GrantCeiling {
+    fn schema() -> Value {
+        object(vec![
+            required::<Name>("tool"),
+            required_nullable::<Content>("specifier"),
+            required::<u64>("expires_at_unix_ms"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::InferenceRefusalDetail {
+    fn schema() -> Value {
+        object(vec![
+            required::<crate::ports::inference::InferenceRefusal>("refusal"),
+            required_nullable::<crate::ports::inference::Control>("control"),
+            required_nullable::<u32>("part_index"),
+        ])
+    }
+}
+
+impl WireSchema for super::item::EffectChange {
+    fn schema() -> Value {
+        object(vec![
+            required::<Digest>("allowed"),
+            required::<Digest>("current"),
+        ])
+    }
+}
+
 impl WireSchema for ErrorBody {
     fn schema() -> Value {
         object(vec![
             required::<Name>("code"),
             required::<ShortText>("message"),
             required_nullable::<UnresolvedState>("unresolved"),
+            required_nullable::<super::item::InferenceRefusalDetail>("inference_refusal"),
+            required_nullable::<super::item::EffectChange>("effect_change"),
         ])
     }
 }
@@ -2138,6 +2223,7 @@ impl WireSchema for ExecResult {
     fn schema() -> Value {
         object(vec![
             required::<TurnOutcome>("outcome"),
+            required_nullable::<super::item::InferenceRefusalDetail>("inference_refusal"),
             required_schema(
                 "exit_code",
                 json!({ "type": "integer", "minimum": 0, "maximum": 255 }),
