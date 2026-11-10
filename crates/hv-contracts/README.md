@@ -51,7 +51,9 @@ projection over every class and that every effect word in
 arguments and answer, plus the `command.operation.show` arguments and status.
 It is separate from `command`, which holds command descriptors and dispatch
 ports. The team-layer configuration request remains a separate library contract.
-`command.operation.show` has types and schemas only; this slice adds no handler.
+This crate holds no handler. The `command.operation.show` handler is in
+`apps/hv-service` (`command::operation_show`), and its host half is a seam not
+yet wired.
 
 The four checked-in documents live under `schema/control/`. The shared `schema`
 module holds `WireSchema`, `WireDocument`, and the export helpers. Rocket! keeps
