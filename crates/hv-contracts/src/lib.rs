@@ -91,6 +91,11 @@
 //!   outbox carries, the `FactFeed` port, the `ProjectionSeal`, and the
 //!   derived-read envelope with the v1 products `graph.explain_work`,
 //!   `graph.explain_cost` and `graph.context_refs`;
+//! * [`env_scrub`], the fixed contract default `tools.env.scrub_keys`:
+//!   the variable names (provider and Throttle credentials, socket paths,
+//!   device-pairing material, grant tokens and other secrets) no process an
+//!   agent starts may receive, with the one matcher every executor shares
+//!   (PRD RKT-SF-8, RKT-SF-2; BEY-7555);
 //! * [`conversation`]: the Lanes-owned decision members that grow outside
 //!   the frozen `lanes-protocol::envelope` (the routing block and its
 //!   `lanes.routing/1` sibling, the `command.inbox.reassign` payload and
@@ -114,6 +119,7 @@ pub mod contribution;
 pub mod control;
 pub mod conversation;
 pub mod effect;
+pub mod env_scrub;
 pub mod eval;
 pub mod graph;
 pub mod ident;
