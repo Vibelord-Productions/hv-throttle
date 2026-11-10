@@ -64,6 +64,18 @@ filegroup(
         ["**"],
         exclude = [
             "BUILD.bazel",
+            "**/*.db-journal",
+            "**/*.db-journal/**",
+            "**/*.db-shm",
+            "**/*.db-shm/**",
+            "**/*.db-wal",
+            "**/*.db-wal/**",
+            "**/*.sqlite-journal",
+            "**/*.sqlite-journal/**",
+            "**/*.sqlite-shm",
+            "**/*.sqlite-shm/**",
+            "**/*.sqlite-wal",
+            "**/*.sqlite-wal/**",
             "**/.DS_Store",
             "**/.DS_Store/**",
             "**/.holders/**",
@@ -1268,6 +1280,35 @@ hv_integration_test(
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_build_script",
     size = "medium",
+)
+
+hv_integration_test(
+    name = "native_inference_remote",
+    package = "crates/throttle",
+    crate_name = "native_inference_remote",
+    crate_root = "native_inference_remote.rs",
+    srcs = ["native_inference_remote.rs"],
+    features = [
+        "default",
+        "full",
+        "monitor",
+        "sqlite",
+        "swarm",
+    ],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_rc",
+        "//crates/hv-inference:hv-inference_rc",
+        "//crates/throttle-base:throttle-base",
+        "//crates/throttle-providers:throttle-providers",
+        "//crates/throttle:throttle_lib_throttle_sqlite",
+    ],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
+    build_script = "//crates/throttle:throttle_lib_throttle_sqlite_build_script",
+    tags = ["manual"],
+    size = "large",
 )
 
 hv_integration_test(

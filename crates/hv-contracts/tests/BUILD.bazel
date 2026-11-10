@@ -13,6 +13,7 @@ exports_files(
     [
         "contract_values/amendments.json",
         "contract_values/mod.rs",
+        "fixtures/lanes.settings.json",
         "fixtures/rocket-contract-values.json",
         "fixtures/settings-registry.contract.json",
     ],
@@ -26,6 +27,18 @@ filegroup(
         ["**"],
         exclude = [
             "BUILD.bazel",
+            "**/*.db-journal",
+            "**/*.db-journal/**",
+            "**/*.db-shm",
+            "**/*.db-shm/**",
+            "**/*.db-wal",
+            "**/*.db-wal/**",
+            "**/*.sqlite-journal",
+            "**/*.sqlite-journal/**",
+            "**/*.sqlite-shm",
+            "**/*.sqlite-shm/**",
+            "**/*.sqlite-wal",
+            "**/*.sqlite-wal/**",
             "**/.DS_Store",
             "**/.DS_Store/**",
             "**/.holders/**",
@@ -69,11 +82,41 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "build_contracts",
+    package = "crates/hv-contracts",
+    crate_name = "build_contracts",
+    crate_root = "build_contracts.rs",
+    srcs = ["build_contracts.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "checkout",
     package = "crates/hv-contracts",
     crate_name = "checkout",
     crate_root = "checkout.rs",
     srcs = ["checkout.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "cli_output",
+    package = "crates/hv-contracts",
+    crate_name = "cli_output",
+    crate_root = "cli_output.rs",
+    srcs = ["cli_output.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
@@ -142,11 +185,13 @@ hv_integration_test(
         "//crates/hv-contracts:package_files",
         "//crates/hv-control:Cargo.toml",
         "//crates/hv-engine:Cargo.toml",
+        "//crates/hv-extension-sdk:Cargo.toml",
         "//crates/hv-inference:Cargo.toml",
         "//crates/hv-node-runtime:Cargo.toml",
         "//crates/hv-policy:Cargo.toml",
         "//crates/hv-sys:Cargo.toml",
         "//crates/hv-terminal:Cargo.toml",
+        "//crates/hv-work:Cargo.toml",
         "//crates/lanes-client:Cargo.toml",
         "//crates/lanes-core:Cargo.toml",
         "//crates/lanes-hook:Cargo.toml",
@@ -218,6 +263,21 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "identity_introspection",
+    package = "crates/hv-contracts",
+    crate_name = "identity_introspection",
+    crate_root = "identity_introspection.rs",
+    srcs = ["identity_introspection.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "installation",
     package = "crates/hv-contracts",
     crate_name = "installation",
@@ -238,6 +298,7 @@ hv_integration_test(
         "//:docs/operations/examples/release-set.toml.example",
         "//:docs/operations/examples/service-bootstrap-personal.json.example",
         "//:docs/operations/examples/service-bootstrap.json.example",
+        "//:docs/operations/examples/service-local.json.example",
         "//:docs/operations/examples/workspace.toml.example",
         "//crates/hv-contracts:package_files",
         ":all_files",
@@ -285,6 +346,7 @@ hv_integration_test(
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
         "//crates/hv-contracts:package_files",
+        "//crates/hv-engine:src/admission.rs",
         "//crates/hv-engine:src/commands.rs",
         "//crates/hv-engine:src/config.rs",
         "//crates/hv-engine:src/context_log.rs",
@@ -307,6 +369,21 @@ hv_integration_test(
         "//crates/hv-engine:src/store.rs",
         "//crates/hv-engine:src/store_port.rs",
         "//crates/hv-engine:src/turn.rs",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "operation_id",
+    package = "crates/hv-contracts",
+    crate_name = "operation_id",
+    crate_root = "operation_id.rs",
+    srcs = ["operation_id.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
         ":all_files",
     ],
     size = "medium",
@@ -432,7 +509,10 @@ hv_integration_test(
     crate_name = "ports_inference",
     crate_root = "ports_inference.rs",
     srcs = ["ports_inference.rs"],
-    compile_data = ["//crates/hv-contracts:src/ports/inference.rs"],
+    compile_data = [
+        "//crates/hv-contracts:src/ports/inference.rs",
+        "//crates/hv-contracts:src/ports/inference/artefact.rs",
+    ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
