@@ -624,6 +624,45 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "node_enrollment",
+    package = "crates/hv-contracts",
+    crate_name = "node_enrollment",
+    crate_root = "node_enrollment.rs",
+    srcs = ["node_enrollment.rs"],
+    compile_data = [
+        "fixtures/node_enrollment/code.json",
+        "fixtures/node_enrollment/envelope.duplicate.json",
+        "fixtures/node_enrollment/envelope.json",
+        "fixtures/node_enrollment/limits.json",
+        "fixtures/node_enrollment/limits_absent.json",
+        "fixtures/node_enrollment/limits_max.json",
+        "fixtures/node_enrollment/membership.json",
+        "fixtures/node_enrollment/origin.json",
+        "fixtures/node_enrollment/preview.json",
+        "fixtures/node_enrollment/preview_request.duplicate.json",
+        "fixtures/node_enrollment/preview_request.json",
+        "fixtures/node_enrollment/redeem_request.duplicate.json",
+        "fixtures/node_enrollment/redeem_request.json",
+        "fixtures/node_enrollment/redemption.json",
+        "fixtures/node_enrollment/refusal_enrollment_expired.json",
+        "fixtures/node_enrollment/refusal_enrollment_redeemed.json",
+        "fixtures/node_enrollment/refusal_enrollment_revoked.json",
+        "fixtures/node_enrollment/refusal_enrollment_unknown.json",
+        "fixtures/node_enrollment/refusal_limits_exceeded.json",
+        "fixtures/node_enrollment/refused.json",
+        "fixtures/node_enrollment/server.json",
+        "fixtures/node_enrollment/worker_host.json",
+    ],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "operation_id",
     package = "crates/hv-contracts",
     crate_name = "operation_id",
