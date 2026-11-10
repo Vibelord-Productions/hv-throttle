@@ -1,0 +1,15 @@
+{
+  "organization": "org-1",
+  "human_team": "human-team-1",
+  "machine_team": "machine-team-1",
+  "server": {
+    "audience": "service-1",
+    "public_base_url": "https://control.example:443"
+  },
+  "permitted_limits": {
+    "max_slots": 8,
+    "disk_limit_bytes": 1073741824,
+    "memory_limit_bytes": 536870912
+  },
+  "expires_at_unix_ms": 123456789
+}

@@ -1,0 +1,23 @@
+{
+  "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+  "standing_id": "standing-1",
+  "machine_principal": {
+    "kind": "machine",
+    "id": "machine-1",
+    "org": "org-1"
+  },
+  "machine_team": {
+    "machine_team_id": "machine-team-1",
+    "revision": 3
+  },
+  "worker_host": {
+    "host_id": "worker-host-1",
+    "limits": {
+      "max_slots": 8,
+      "disk_limit_bytes": 1073741824,
+      "memory_limit_bytes": 536870912
+    }
+  },
+  "executor_id": "executor-1",
+  "owner_epoch": 1
+}

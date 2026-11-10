@@ -1,0 +1,9 @@
+{
+  "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+  "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "proposed_limits": {
+    "max_slots": 8,
+    "disk_limit_bytes": 1073741824,
+    "memory_limit_bytes": 536870912
+  }
+}
