@@ -43,6 +43,7 @@ filegroup(
             "**/.DS_Store/**",
             "**/.holders/**",
             "**/.oracle/**",
+            "**/__pycache__/**",
             "**/node_modules/**",
         ],
     ),
@@ -638,6 +639,21 @@ hv_integration_test(
         "common/mod.rs",
         "presentation.rs",
     ],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "refusal",
+    package = "crates/hv-contracts",
+    crate_name = "refusal",
+    crate_root = "refusal.rs",
+    srcs = ["refusal.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [

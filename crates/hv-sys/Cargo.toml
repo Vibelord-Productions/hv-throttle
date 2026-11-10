@@ -3,17 +3,22 @@ name = "hv-sys"
 version.workspace = true
 edition = "2021"
 authors = ["Beyond Work"]
-description = "Hypervibe OS-primitive leaf: child pre-exec primitives (new session, parent-death signal, liveness-descriptor inheritance), process-group kill and terminate, process-state hardening, system clock readings, a poll(2) wait for an input descriptor or an eventfd/pipe wake, and a private local socket bind with peer credentials (no policy, no async runtime, no workspace dependency)"
+description = "Hypervibe OS-primitive leaf: scrubbed child commands, child pre-exec primitives, process-group signals, process-state hardening, clocks, poll and wake, and private local sockets (no domain policy or workspace dependency)"
 license = "MIT"
 publish = false
 
 [lints]
 workspace = true
 
-# OS primitives only (docs/implementation/port-architecture/throttle-base.md,
-# section 4.1): no workspace crate, no async runtime and no policy. The libc
-# version is the one the committed Cargo.lock already pins
-# (closure-and-import.md, "Workspace-level inputs"); `npm run check:cargo`
-# refuses any other.
+[features]
+tokio = ["dep:tokio"]
+
+# OS primitives only, with no workspace dependency or domain policy (A25).
+# Tokio is optional and off by default. Both versions are already pinned.
 [dependencies]
 libc = "0.2.185"
+tokio = { version = "1.52.1", default-features = false, features = ["process"], optional = true }
+
+[dev-dependencies]
+# Only tests create a runtime for the optional async constructor.
+tokio = { version = "1.52.1", default-features = false, features = ["rt"] }
