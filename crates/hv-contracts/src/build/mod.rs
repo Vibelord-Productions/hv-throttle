@@ -12,7 +12,8 @@
 //!   sequence cursor and the `buildctl.events/1` event page with its
 //!   subscribe-time observation;
 //! * [`receipt`] holds the cancel receipt, the priority receipt and the
-//!   worker's pre-execution admission refusal with its saved fence.
+//!   worker's pre-execution admission refusal with its saved fence;
+//! * [`recipe`] holds the recipe contract the affected-target decision reads.
 //!
 //! Every wire struct here refuses unknown fields, except the worker receipt,
 //! whose additive keys are preserved. The types are pure data: the module
@@ -24,6 +25,7 @@
 pub mod cursor;
 pub mod job;
 pub mod receipt;
+pub mod recipe;
 
 pub use cursor::{
     EventCursor, EventKind, EventPage, JobEvent, PriorityChange, ReconcileObservation, StoreToken,

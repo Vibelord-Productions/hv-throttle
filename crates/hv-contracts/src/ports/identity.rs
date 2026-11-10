@@ -12,12 +12,20 @@
 //!
 //! Observations are metadata only (DM-SESSION-OBSERVATION, T10): no
 //! [`SessionObservation`] field can carry content.
+//!
+//! [`SessionIntrospectionPort`] is a second, separate question, asked on a
+//! team server: who is the platform session a client presented. The caller
+//! (the inference daemon, `hv-inferenced`) asks it; the service answers it
+//! over its session-introspection socket. Its documents are
+//! [`crate::identity::introspection`]'s (Integration ruling, 9 November
+//! 2026: the types beside `PrincipalRef` and `GrantSubject`, the port here).
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
 use crate::ident::Generation;
+use crate::identity::introspection::{IntrospectionAnswer, IntrospectionRequest};
 use crate::ports::GrammarError;
 use crate::ports::messaging::LaneAddress;
 
@@ -281,4 +289,43 @@ pub trait SessionRegistryPort {
 
     /// Resolve a reference to a session.
     fn resolve(&self, reference: &SessionRef) -> Result<ResolvedSession, IdentityError>;
+}
+
+/// Why a caller got no session-introspection answer at all. An answer that
+/// came back, live or refused, is never one of these: a refusal is an
+/// [`IntrospectionAnswer::Refused`], with its reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum IntrospectionError {
+    /// No answer: the answerer is absent, refused the connection, closed
+    /// before answering or did not answer in time. Says nothing about the
+    /// bearer, and the caller may try again.
+    #[error("the session introspection did not answer")]
+    Unreachable,
+    /// Something came back that is not one answer document: longer than
+    /// [`crate::identity::introspection::MAX_ANSWER_BYTES`], not JSON, or
+    /// breaking a rule of the schema (a live answer for a machine actor's
+    /// session among them).
+    #[error("the session introspection answer is not a valid answer")]
+    InvalidAnswer,
+}
+
+/// The session-introspection port, from the caller's side: who is the
+/// platform session a client presented, under the key that signed the
+/// client's proof.
+///
+/// The caller verifies the client's DPoP proof against its own request
+/// before it asks, and passes the RFC 7638 thumbprint of the signing key in
+/// the request; an answer is live only for a session bound to that key. A
+/// live answer names a person session only in v1 (a machine standing or a
+/// device token is refused `scoped_session`), and the caller takes its
+/// principal, role and session method from the answer, never from a field
+/// its own client chose. The answerer on a team server is `hv-service`'s
+/// socket (`apps/hv-service`, `introspection`); a caller's implementation
+/// carries the request there and decodes the one answer.
+pub trait SessionIntrospectionPort {
+    /// Ask who `request`'s session is.
+    fn introspect(
+        &self,
+        request: &IntrospectionRequest,
+    ) -> Result<IntrospectionAnswer, IntrospectionError>;
 }
