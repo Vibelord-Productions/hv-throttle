@@ -194,11 +194,9 @@ impl JobRecord {
                 micros,
                 basis: EstimateBasis::ResourceRate,
             },
-            (None, None) if matches!(self.state, JobState::Pending | JobState::Reconciling) => {
-                LineCost::Unknown {
-                    reason: UnknownReason::Pending,
-                }
-            }
+            (None, None) if !self.state.is_terminal() => LineCost::Unknown {
+                reason: UnknownReason::Pending,
+            },
             (None, None) => LineCost::Unknown {
                 reason: UnknownReason::NotRated,
             },
@@ -241,7 +239,7 @@ impl JobRecord {
 /// reports none (one written before `error_cause` existed). Conservative: it
 /// names only what the fields show.
 ///
-/// - Pending, passed, cancelled and rejected jobs have no error (a
+/// - Nonterminal, passed, inspected, cancelled and rejected jobs have no error (a
 ///   cancellation is not an error).
 /// - A timeout is class `timeout` and a lost job class `lost`; these fields
 ///   cannot tell a prepare timeout from an execution timeout.
@@ -259,6 +257,17 @@ pub fn derive_error(
     match state {
         JobState::Pending
         | JobState::Reconciling
+        | JobState::Queued
+        | JobState::Staging
+        | JobState::Ready
+        | JobState::Dispatching
+        | JobState::Starting
+        | JobState::Preparing
+        | JobState::Running
+        | JobState::Cancelling
+        | JobState::Draining
+        | JobState::IntegrityError
+        | JobState::Inspected
         | JobState::Passed
         | JobState::Cancelled
         | JobState::Rejected => (None, None),

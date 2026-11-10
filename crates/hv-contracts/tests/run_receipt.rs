@@ -170,6 +170,21 @@ fn each_record_maps_to_exactly_one_cost() {
     }
 }
 
+#[test]
+fn every_nonterminal_job_keeps_unpriced_cost_unknown_without_inventing_an_error() {
+    for state in JobState::ALL {
+        if state.is_terminal() {
+            continue;
+        }
+        let record = job("held-job", state, Some(137), None, None);
+        assert_eq!(record.cost(), unknown(UnknownReason::Pending), "{state}");
+        assert_eq!(
+            derive_error(state, Some(137), Some(true), None),
+            (None, None)
+        );
+    }
+}
+
 /// A settled zero is a reported zero and the only way a sum reads zero.
 #[test]
 fn a_settled_zero_is_a_reported_zero() {

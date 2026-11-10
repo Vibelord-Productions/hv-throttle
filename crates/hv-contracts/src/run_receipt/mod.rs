@@ -83,6 +83,8 @@ use crate::ports::work::{AttemptStatus, RunAttemptId};
 pub mod join;
 pub mod schema;
 
+pub use crate::build::JobState;
+
 pub use join::{
     AttemptRecord, JobRecord, JobRef, JournalRecord, RunRecord, UsageRead, UsageRecord, assemble,
     derive_error,
@@ -501,29 +503,6 @@ impl JobOutcome {
             }
             _ => Ok(()),
         }
-    }
-}
-
-wire_enum! {
-    /// A job's state, as its receipt reports it. `pending` covers ordinary
-    /// states before the end (queued, staging, preparing, running).
-    pub enum JobState {
-        /// Not ended yet.
-        Pending = "pending",
-        /// Held while the executor reconciles an unresolved outcome (N12).
-        Reconciling = "reconciling",
-        /// Ended with a passing command.
-        Passed = "passed",
-        /// Ended with a failing command, or failed to run it.
-        Failed = "failed",
-        /// Stopped at its deadline.
-        Timeout = "timeout",
-        /// Cancelled. A cancellation is not an error.
-        Cancelled = "cancelled",
-        /// The worker lost it; the outcome is unknown.
-        Lost = "lost",
-        /// Refused before it ran.
-        Rejected = "rejected",
     }
 }
 
