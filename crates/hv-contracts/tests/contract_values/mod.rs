@@ -232,8 +232,10 @@ pub fn amendments() -> Vec<Amendment> {
 }
 
 /// Apply `amendments` in order to `values`, a copy of the registry's
-/// `values` member. Refused when a list already carries a new word (the copy
-/// caught up: retire the amendment) or does not carry the word it follows.
+/// `values` member. A row may follow a word the copy carries or a word an
+/// earlier row added, never a later row's. Refused when a list already
+/// carries a new word (the copy caught up: retire the amendment) or does not
+/// carry the word it follows.
 pub fn try_amend_with(values: &mut Value, amendments: &[Amendment]) -> Result<(), String> {
     for amendment in amendments {
         let at = format!("{}.{}", amendment.value, amendment.member);
