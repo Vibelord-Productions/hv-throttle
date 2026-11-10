@@ -1,10 +1,11 @@
 //! The installation contracts (HV-INST-01) against the examples under
 //! `docs/operations/examples/`, plus the safety rules each document carries.
 
+use hv_contracts::identity::SigningPurpose;
 use hv_contracts::installation::{
-    ActivationReceipt, Bootstrap, Change, ChangeKind, ContractError, DoctorReport, DoctorState,
-    Document, InstallationPolicy, LocalInstallation, NodeBootstrap, Publication, ReleaseSet,
-    ReleaseSigning, SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED,
+    ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, ContractError, DoctorReport,
+    DoctorState, Document, InstallationPolicy, LocalInstallation, NodeBootstrap, Publication,
+    ReleaseSet, ReleaseSigning, SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED,
 };
 use serde::de::DeserializeOwned;
 
@@ -164,6 +165,72 @@ fn a_release_set_names_artifacts_once() {
     let mut empty: ReleaseSet = parse(&text);
     empty.artifacts.clear();
     assert!(invalid(empty.check()).contains("no artifact"));
+}
+
+/// A48: Throttle's local signer admits a purpose only for an executable whose
+/// artifact lists it; each purpose once, only on an executable, and an
+/// artifact is at most one kind of executable.
+#[test]
+fn an_executable_lists_each_signer_purpose_once() {
+    let text = resolve_all(&example("release-set"));
+    let release: ReleaseSet = parse(&text);
+    let find = |pick: &dyn Fn(&Artifact) -> bool| {
+        release
+            .artifacts
+            .iter()
+            .position(pick)
+            .expect("the example artifact")
+    };
+    let hyper = find(&|a| a.public_executable.as_deref() == Some("hyper"));
+    assert_eq!(
+        release.artifacts[hyper].signer_purposes,
+        [SigningPurpose::AttachRemote, SigningPurpose::Usage]
+    );
+    let helper = find(&|a| a.helper.as_deref() == Some("throttle-rc"));
+    assert_eq!(
+        release.artifacts[helper].signer_purposes,
+        [SigningPurpose::PlatformAdmin, SigningPurpose::Session]
+    );
+    let node = find(&|a| a.role.as_deref() == Some("hv-node"));
+    assert!(
+        release.artifacts[node].signer_purposes.is_empty(),
+        "absent is none"
+    );
+
+    let mut twice = release.clone();
+    twice.artifacts[hyper].signer_purposes = vec![SigningPurpose::Usage, SigningPurpose::Usage];
+    assert!(invalid(twice.check()).contains("appears twice"));
+    let mut not_executable = release.clone();
+    not_executable.artifacts[helper].helper = None;
+    assert!(invalid(not_executable.check()).contains("is no executable"));
+    let mut two_kinds = release.clone();
+    two_kinds.artifacts[helper].role = Some("hv-node".into());
+    assert!(invalid(two_kinds.check()).contains("more than one of"));
+
+    let unknown = edit(
+        &text,
+        r#"signer_purposes = ["attach-remote", "usage"]"#,
+        r#"signer_purposes = ["helper"]"#,
+    );
+    assert!(
+        toml::from_str::<ReleaseSet>(&unknown).is_err(),
+        "an unknown purpose"
+    );
+    let wire = [
+        (SigningPurpose::Inference, "inference"),
+        (SigningPurpose::AttachRemote, "attach-remote"),
+        (SigningPurpose::Usage, "usage"),
+        (SigningPurpose::PlatformAdmin, "platform-admin"),
+        (SigningPurpose::Session, "session"),
+    ];
+    for (purpose, word) in wire {
+        let json = serde_json::to_string(&purpose).expect("serialize");
+        assert_eq!(json, format!("\"{word}\""));
+        assert_eq!(
+            serde_json::from_str::<SigningPurpose>(&json).expect("round trip"),
+            purpose
+        );
+    }
 }
 
 /// The internal (unsigned) release-set example with its build-time values
