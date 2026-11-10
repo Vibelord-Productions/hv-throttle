@@ -610,6 +610,21 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "ports_store",
+    package = "crates/hv-contracts",
+    crate_name = "ports_store",
+    crate_root = "ports_store.rs",
+    srcs = ["ports_store.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "ports_work_ext",
     package = "crates/hv-contracts",
     crate_name = "ports_work_ext",
