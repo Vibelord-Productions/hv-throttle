@@ -22,7 +22,8 @@ Rocket! conversation body protocol `rocket.app/1`
 (`conversation::rocket_app`), the small ports the Rocket! engine drives
 (`ports`), the native tool set's typed arguments, schemas, descriptors,
 footprint, resolved effect, secret references and results (`tools`), the
-types an extension package may contribute to the engine (`contribution`), and
+types an extension package may contribute to the engine (`contribution`), the
+package identities: the package id and the pin a run holds (`package`), and
 the one effect and exposure vocabulary (`effect`).
 
 ## Effects and exposure
@@ -138,6 +139,28 @@ An agent definition names actions, never MCP servers: its MCP subset is the
 `external.mcp` ActionIds in its tools (RKT-CF-6).
 `docs/architecture/rocket-interfaces.md` indexes every Rocket! interface, its
 owner and its state.
+
+## Package identities and the run pin
+
+`package::RunPin` is the one identity of what a run pins (AR-3): one
+package generation for one run, `{run, package, generation}`. `run` is the
+run as Work names it, the same `Id` that `ports::work::RunAttemptId` holds.
+`package` is a `package::PackageId`: the manifest's reverse-domain id under
+the `hypervibe.extension/1` `package_id` pattern, at most 128 bytes.
+`generation` is the package revision digest, an `ident::Digest`. The pin is
+keyed by the run, not an attempt, and covers every attempt of the run
+(plugins Q4, the R5 grain); `RunPin::covers` answers for a run attempt.
+Pins order by run, then package, then generation, so a pin can key a row.
+
+Rocket!'s journal record `AdoptionRecorded` is the source fact: one fact per
+adoption of a dependency-closed revision vector (RKT-PL-8), carrying every
+pin of the vector. The engine does not record it yet, and its type will be
+the engine's. The registry's `registry.adoptions` row is a projection of
+that fact, one row per pin keyed by the `RunPin`, and never a second pin. A
+Work-only job adopts nothing. The pure state machine around a pin belongs
+to the lifecycle in `hv-extension-sdk`. `tests/run_pin.rs` round-trips the
+golden `tests/fixtures/package/run-pin.json` byte for byte and checks the
+refusals, the order and the attempt grain.
 
 ## Tools
 

@@ -15,6 +15,12 @@
 //!   (A47), with their projections to the engine's effect and visibility
 //!   classes, the gateway's effect word and the command registry's effect
 //!   words;
+//! * [`package`], the package identities: the [`package::PackageId`] a
+//!   manifest declares, and [`package::RunPin`], the one identity of the
+//!   package generation a run pins for every attempt of the run (AR-3,
+//!   plugins Q4). Rocket!'s adoption journal record is its source fact, and
+//!   the registry's `registry.adoptions` row is a projection of it, never a
+//!   second pin;
 //! * [`money`], the money types and arithmetic over supplied integer rates
 //!   (HVT-EDGE-03), whose rate source is the inference domain's price table;
 //! * [`usage`], the `QuotaObservation` v1 usage observation types: the raw
@@ -104,6 +110,7 @@ pub mod installation;
 pub mod mention;
 pub mod model;
 pub mod money;
+pub mod package;
 pub mod ports;
 pub mod refusal;
 pub mod run_receipt;
