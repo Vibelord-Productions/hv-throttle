@@ -278,7 +278,6 @@ impl AdmissionRow {
             ("burn_before_micros", Value::Int64(self.burn_before_micros)),
             ("operation_id", Value::Uuid(self.operation_id.as_deref())),
             ("catalog_revision", text(&self.catalog_revision)),
-            ("outcome", text(&self.outcome)),
         ]
     }
 
