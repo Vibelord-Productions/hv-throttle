@@ -99,6 +99,7 @@ const fn site(status: u16, code: &'static str) -> NativeRefusalRow {
         status,
         code,
         file: REMOTE_REFUSAL_FILE,
+        retryability: super::NativeRetryability::Final,
     }
 }
 
@@ -192,6 +193,7 @@ impl RemoteRefusal {
                 status: 500,
                 code,
                 file: REMOTE_REFUSAL_FILE,
+                retryability: super::NativeRetryability::Final,
             })
     }
 

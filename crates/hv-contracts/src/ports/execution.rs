@@ -36,13 +36,17 @@
 //!   session the attempt acts for from the spec, for its own guard and its
 //!   receipts. The trait takes no second scope that could disagree.
 //!
+//! An executor ledger is named by an [`ExecutorId`]. Work records it with
+//! the hand-off intent, before it calls the executor, and hands an attempt
+//! over again only to the ledger it recorded.
+//!
 //! Implementations are internally synchronized (`&self`, `Send + Sync`), so
 //! `hv-agent` can share one executor behind an `Arc`.
 
 use serde::{Deserialize, Serialize};
 
 use super::work::{AttemptControl, AttemptId, AttemptSpec, AttemptStatus};
-use crate::ident::{Generation, OperationId};
+use crate::ident::{BoundError, Generation, Name, OperationId};
 use crate::model::wire_enum;
 use crate::tools::effect::IsolationMechanism;
 
@@ -87,6 +91,39 @@ pub struct ExecutionFact {
     pub generation: Generation,
     /// What the producer observed or requested.
     pub kind: ExecutionFactKind,
+}
+
+/// The id of the executor ledger a Work owner hands attempts to, for
+/// example the node executor's `Executor::ledger_id()`: a random 128-bit
+/// hex id written once when the ledger root is created, so a wiped ledger
+/// has a new one. The executor's idempotency by attempt id holds per
+/// ledger, so Work hands an attempt over again only to the ledger it
+/// recorded for the attempt.
+///
+/// A short token: 1 to [`NAME_MAX_BYTES`](crate::ident::NAME_MAX_BYTES)
+/// (64) bytes of printable ASCII with no space, `"` or `\`. The 32 hex
+/// characters of a ledger id fit.
+///
+/// This is the one executor ledger id (AR-3). Work (`hv-control::work`)
+/// defined it first; it moved here unchanged in meaning.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ExecutorId(Name);
+
+impl ExecutorId {
+    /// The id `text`, refusing an empty, over-long or non-token one.
+    ///
+    /// # Errors
+    ///
+    /// A [`BoundError`].
+    pub fn new(text: &str) -> Result<Self, BoundError> {
+        Name::new(text).map(Self)
+    }
+
+    /// The id.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
 }
 
 /// The executor's answer to a successful hand-off.
