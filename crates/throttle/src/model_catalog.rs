@@ -980,6 +980,17 @@ pub fn catalog_document(snapshot: &ModelCatalogSnapshot) -> Result<port::Catalog
                 output_reserve: None,
                 admitted: dispatch_admits_client(row),
                 controls,
+                replay_rule: None,
+                binding_scope: None,
+                cache_mechanism: None,
+                thinking_modes: None,
+                tool_choice_under_thinking: None,
+                tariff: None,
+                interleaved_field: None,
+                reasoning_mode: None,
+                tool_style: None,
+                strict_schema: None,
+                parallel_tools: None,
             })
         })
         .collect();
