@@ -203,10 +203,9 @@ impl DurabilityProfile {
 
 impl fmt::Display for DurabilityProfile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Serialize closed words to keep the receipt and wire spelling equal.
         writeln!(f, "store: {}", self.store)?;
-        writeln!(f, "synchronous: {}", wire_word(&self.synchronous))?;
-        writeln!(f, "backup: {}", wire_word(&self.backup))?;
+        writeln!(f, "synchronous: {}", self.synchronous)?;
+        writeln!(f, "backup: {}", self.backup)?;
         writeln!(f, "process_loss: {}", self.covers.process_loss)?;
         writeln!(f, "power_loss: {}", self.covers.power_loss)?;
         write!(f, "storage_loss: {}", self.covers.storage_loss)?;
@@ -214,23 +213,48 @@ impl fmt::Display for DurabilityProfile {
             write!(f, "\n{}: {}", setting.setting, setting.required)?;
         }
         for effect in self.effects.iter() {
-            write!(
-                f,
-                "\n{}: {}",
-                effect.class,
-                wire_word(&effect.commit_before_effect)
-            )?;
+            write!(f, "\n{}: {}", effect.class, effect.commit_before_effect)?;
         }
         Ok(())
     }
 }
 
-fn wire_word(value: &impl Serialize) -> String {
-    // These receipt words are unit enums with snake_case wire spelling.
-    serde_json::to_value(value)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "unknown".to_owned())
+impl fmt::Display for SyncLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::None => "none",
+            Self::Off => "off",
+            Self::Normal => "normal",
+            Self::Full => "full",
+            Self::Extra => "extra",
+            Self::Local => "local",
+            Self::RemoteWrite => "remote_write",
+            Self::On => "on",
+            Self::RemoteApply => "remote_apply",
+            Self::Unknown => "unknown",
+        })
+    }
+}
+
+impl fmt::Display for BackupMethod {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::None => "none",
+            Self::OnlineChecked => "online_checked",
+            Self::Unknown => "unknown",
+        })
+    }
+}
+
+impl fmt::Display for CommitBeforeEffect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Committed => "committed",
+            Self::WriteBehind => "write_behind",
+            Self::Memory => "memory",
+            Self::Unknown => "unknown",
+        })
+    }
 }
 
 /// Check release registrations in one direction: every owner needs a profile.
