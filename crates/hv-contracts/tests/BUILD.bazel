@@ -10,7 +10,12 @@ package(default_visibility = ["//visibility:public"])
 
 # Files other packages' generated targets name by label.
 exports_files(
-    ["contract_values/mod.rs"],
+    [
+        "contract_values/amendments.json",
+        "contract_values/mod.rs",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
+    ],
 )
 
 # Every tracked file of this directory: libraries include fixtures from
@@ -110,6 +115,9 @@ hv_integration_test(
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
+        "contract_values/amendments.json",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
     ],
     size = "medium",
 )
@@ -187,6 +195,9 @@ hv_integration_test(
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
+        "contract_values/amendments.json",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
     ],
     size = "medium",
 )
@@ -315,6 +326,9 @@ hv_integration_test(
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
+        "contract_values/amendments.json",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
     ],
     size = "medium",
 )
@@ -333,6 +347,9 @@ hv_integration_test(
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
+        "contract_values/amendments.json",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
     ],
     size = "medium",
 )
@@ -381,6 +398,9 @@ hv_integration_test(
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
+        "contract_values/amendments.json",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
     ],
     size = "medium",
 )
@@ -399,6 +419,9 @@ hv_integration_test(
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
+        "contract_values/amendments.json",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
     ],
     size = "medium",
 )
@@ -433,6 +456,9 @@ hv_integration_test(
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
+        "contract_values/amendments.json",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
     ],
     size = "medium",
 )
@@ -451,6 +477,9 @@ hv_integration_test(
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
+        "contract_values/amendments.json",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
     ],
     size = "medium",
 )
@@ -469,6 +498,9 @@ hv_integration_test(
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
+        "contract_values/amendments.json",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
     ],
     size = "medium",
 )
@@ -502,6 +534,9 @@ hv_integration_test(
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
+        "contract_values/amendments.json",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
     ],
     size = "medium",
 )
