@@ -334,6 +334,14 @@ pub enum IdentityError {
         /// Why, for a person.
         reason: String,
     },
+    /// The request is malformed: a page limit outside `1..=PAGE_MAX_ITEMS`,
+    /// or a cursor this registry did not issue for this scope. The same
+    /// request always gets the same answer, so a caller never retries it.
+    #[error("invalid registry request: {reason}")]
+    Invalid {
+        /// Why, for a person.
+        reason: String,
+    },
 }
 
 /// The session registry port. The registry mints ULIDs and aliases; the
@@ -358,8 +366,9 @@ pub trait SessionRegistryPort {
     /// Rows follow ascending registration mint time, then ULID. The cursor
     /// is exclusive and remains valid after restart and metadata updates.
     /// This is a live listing, not a snapshot: later registrations before
-    /// the cursor are outside its continuation. Limits outside
-    /// `1..=PAGE_MAX_ITEMS` and invalid cursors are refused as unavailable.
+    /// the cursor are outside its continuation. A limit outside
+    /// `1..=PAGE_MAX_ITEMS`, and a cursor this registry did not issue for
+    /// this scope, are refused [`IdentityError::Invalid`].
     /// A disabled registry answers [`IdentityError::RegistryDisabled`].
     fn list_own(
         &self,
