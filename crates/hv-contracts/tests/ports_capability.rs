@@ -1,17 +1,30 @@
-//! Spec B section 1.2 test 7: the tool descriptor and the capability port's
-//! values. The descriptor's field names are the contract value
-//! `tool_descriptor_fields` plus the identity fields (PRD RKT-TL-1, RKT-CF-4),
-//! the conservative default is the registry's, and the invocation outcomes
-//! are the contract value `mcp.call_outcome` without `tool_error_malformed`.
+//! Spec B section 1.2 test 7 and SPEC-TOOLS PR-T1: the tool descriptor and
+//! the capability port's values. The descriptor's field names are the
+//! contract value `tool_descriptor_fields` plus the identity fields (PRD
+//! RKT-TL-1, RKT-CF-4), with the three SPEC-TOOLS members written only when
+//! set; the conservative default is the registry's; the invocation outcomes
+//! are the contract value `mcp.call_outcome`; and a pack's empty reasons are
+//! the contract value `mcp.discovery_empty_reason`.
 
 mod contract_values;
 
 use contract_values::{keys_of, list, set, values, variant_name};
-use hv_contracts::ident::CONTENT_MAX_BYTES;
+use hv_contracts::ident::{CONTENT_MAX_BYTES, Generation, OperationId};
+use hv_contracts::identity::{PrincipalKind, PrincipalRef};
+use hv_contracts::model::WireEnum;
 use hv_contracts::ports::capability::{
-    CancellationPolicy, CapabilityError, DescriptorRef, EffectClass, Idempotency,
-    InvocationOutcome, OutputContract, ReconciliationMethod, ResourceFootprint, ToolDescriptor,
-    VisibilityClass,
+    CancellationPolicy, CapabilityError, DescriptorRef, DiscoveryEmptyReason, EffectClass,
+    Idempotency, Invocation, InvocationOutcome, OutputContract, PackState, Poll,
+    ReconciliationMethod, ResourceFootprint, ToolDescriptor, VisibilityClass,
+};
+use hv_contracts::ports::identity::NativeSessionId;
+use hv_contracts::ports::policy::Layer;
+use hv_contracts::ports::work::{ApprovalDecisionWord, ApprovalRef, AttemptSpec, WorkScope};
+use hv_contracts::tools::effect::{ExecutionContext, IsolationMechanism};
+use hv_contracts::tools::footprint::RequestFootprint;
+use hv_contracts::tools::result::{
+    ArtifactRef, ArtifactState, ElicitationField, McpCallOutcome, McpElicitationRequest,
+    StructuredResult,
 };
 
 fn read_tool() -> ToolDescriptor {
@@ -36,6 +49,161 @@ fn read_tool() -> ToolDescriptor {
         },
         reconciliation_method: ReconciliationMethod::None,
         exact_reuse_key_fields: vec!["path".to_owned()],
+        input_schema: None,
+        source_layer: None,
+        max_concurrent: None,
+    }
+}
+
+fn raw_artifact() -> ArtifactRef {
+    ArtifactRef {
+        id: "art-1".to_owned(),
+        bytes: 812,
+        digest: format!("sha256:{}", "ab".repeat(32)),
+        state: ArtifactState::Committed,
+        media_type: "application/octet-stream".to_owned(),
+    }
+}
+
+/// A read carrying the same attempt context that Work receives.
+fn invocation() -> Invocation {
+    Invocation {
+        operation_id: OperationId::new("018f6b1e-7c3a-7d4e-9f00-0000000000aa").unwrap(),
+        scope: WorkScope {
+            principal: "owner".to_owned(),
+            session: NativeSessionId::parse("rk_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
+        },
+        generation: Generation(7),
+        thread: "t-1".to_owned(),
+        turn: "turn-1".to_owned(),
+        descriptor: read_tool().reference(),
+        call_id: "call-1".to_owned(),
+        arguments: r#"{"path":"a"}"#.to_owned(),
+        cwd: None,
+        footprint: Some(RequestFootprint {
+            reads: vec!["a".to_owned()],
+            ..RequestFootprint::default()
+        }),
+        arguments_digest: None,
+        context: Some(ExecutionContext {
+            workspace_root: "/workspace".to_owned(),
+            isolation: IsolationMechanism::None,
+        }),
+        approval: None,
+        inline_output_max_bytes: None,
+    }
+}
+
+#[test]
+fn invocation_work_context_round_trips() {
+    let invocation = invocation();
+    let value = serde_json::to_value(&invocation).unwrap();
+    assert_eq!(
+        value["scope"],
+        serde_json::json!({
+            "principal": "owner",
+            "session": "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        })
+    );
+    assert_eq!(value["generation"], 7);
+    assert_eq!(value["thread"], "t-1");
+    assert_eq!(value["turn"], "turn-1");
+    assert_eq!(
+        value["context"],
+        serde_json::json!({"workspace_root": "/workspace", "isolation": "none"})
+    );
+    assert_eq!(
+        serde_json::from_value::<Invocation>(value).unwrap(),
+        invocation
+    );
+}
+
+#[test]
+fn invocation_requires_each_work_identity_member() {
+    let value = serde_json::to_value(invocation()).unwrap();
+    for member in ["scope", "generation", "thread", "turn"] {
+        let mut missing = value.clone();
+        missing.as_object_mut().unwrap().remove(member).unwrap();
+        let error = serde_json::from_value::<Invocation>(missing).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("missing field `{member}`")),
+            "{member}: {error}"
+        );
+    }
+}
+
+#[test]
+fn invocation_defaults_its_optional_context() {
+    let mut expected = invocation();
+    expected.context = None;
+    let value = serde_json::to_value(&expected).unwrap();
+    assert_eq!(value["context"], serde_json::Value::Null);
+    assert_eq!(
+        serde_json::from_value::<Invocation>(value.clone()).unwrap(),
+        expected
+    );
+    let mut missing = value;
+    missing.as_object_mut().unwrap().remove("context").unwrap();
+    assert_eq!(
+        serde_json::from_value::<Invocation>(missing).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn invocation_context_members_match_attempt_spec() {
+    let invocation = invocation();
+    let attempt = AttemptSpec {
+        operation_id: invocation.operation_id.clone(),
+        scope: invocation.scope.clone(),
+        generation: invocation.generation,
+        thread: invocation.thread.clone(),
+        turn: invocation.turn.clone(),
+        call_id: invocation.call_id.clone(),
+        tool: invocation.descriptor.name.clone(),
+        command: invocation.arguments.clone(),
+        cwd: invocation.cwd.clone(),
+        descriptor: Some(invocation.descriptor.clone()),
+        payload: None,
+        footprint: invocation.footprint.clone(),
+        arguments_digest: invocation.arguments_digest.clone(),
+        context: invocation.context.clone(),
+        env_refs: Vec::new(),
+        credential_refs: Vec::new(),
+        effect_digest: None,
+        approval: invocation.approval.clone(),
+        policy_revision: None,
+        inline_output_max_bytes: invocation.inline_output_max_bytes,
+    };
+    let invocation = serde_json::to_value(&invocation).unwrap();
+    let attempt = serde_json::to_value(&attempt).unwrap();
+    let members = ["scope", "generation", "thread", "turn", "context"];
+    let context_members = |value: &serde_json::Value| {
+        members
+            .iter()
+            .map(|member| value.get(*member).cloned())
+            .collect::<Option<Vec<_>>>()
+    };
+    let expected = context_members(&attempt).expect("every AttemptSpec context member");
+    assert_eq!(context_members(&invocation), Some(expected.clone()));
+
+    // Sabotage legs: renaming any mirrored wire member loses parity.
+    for member in members {
+        let mut renamed = invocation.clone();
+        let object = renamed.as_object_mut().unwrap();
+        let value = object.remove(member).unwrap();
+        object.insert("renamed".to_owned(), value);
+        assert_ne!(
+            context_members(&renamed),
+            Some(expected.clone()),
+            "{member}"
+        );
+        assert!(
+            serde_json::from_value::<Invocation>(renamed).is_err(),
+            "{member}"
+        );
     }
 }
 
@@ -81,6 +249,24 @@ fn descriptor_field_names_are_the_contract_value() {
     }
     assert_eq!(keys_of(&read_tool()), expected);
     assert_eq!(keys_of(&ToolDescriptor::conservative("x", "y")), expected);
+
+    // The SPEC-TOOLS members appear only when set, and then by these names.
+    let connector = ToolDescriptor {
+        input_schema: Some(r#"{"type":"object"}"#.to_owned()),
+        source_layer: Some(Layer::Repository),
+        max_concurrent: Some(4),
+        ..read_tool()
+    };
+    for added in ["input_schema", "source_layer", "max_concurrent"] {
+        expected.insert(added.to_owned());
+    }
+    assert_eq!(keys_of(&connector), expected);
+    let json = serde_json::to_value(&connector).unwrap();
+    assert_eq!(json["source_layer"], "repository");
+    assert_eq!(
+        serde_json::from_value::<ToolDescriptor>(json).unwrap(),
+        connector
+    );
 }
 
 #[test]
@@ -125,6 +311,16 @@ fn the_tool_spec_is_the_model_facing_shape() {
     let spec = tool.to_tool_spec();
     assert_eq!(spec.name, "read");
     assert_eq!(spec.description, "Read a file.");
+    assert_eq!(spec.input_schema, None);
+    let schema = r#"{"type":"object","properties":{}}"#;
+    let with_schema = ToolDescriptor {
+        input_schema: Some(schema.to_owned()),
+        ..read_tool()
+    };
+    assert_eq!(
+        with_schema.to_tool_spec().input_schema.as_deref(),
+        Some(schema)
+    );
 }
 
 #[test]
@@ -134,6 +330,10 @@ fn invocation_outcomes_are_the_mcp_call_outcomes() {
             output: "fn main".to_owned(),
             truncated: false,
             duration_ms: 3,
+            structured: Some(StructuredResult::Mcp {
+                outcome: McpCallOutcome::Result,
+            }),
+            artifact: None,
         },
         InvocationOutcome::ToolError {
             message: "no such file".to_owned(),
@@ -141,12 +341,16 @@ fn invocation_outcomes_are_the_mcp_call_outcomes() {
         InvocationOutcome::SchemaFailure {
             message: "missing field".to_owned(),
         },
+        InvocationOutcome::ToolErrorMalformed {
+            raw: raw_artifact(),
+        },
         InvocationOutcome::Unknown,
     ];
     let names: Vec<String> = outcomes.iter().map(variant_name).collect();
-    let mut expected = list("mcp.call_outcome", "values");
-    expected.retain(|name| name != "tool_error_malformed");
+    let expected = list("mcp.call_outcome", "values");
     assert_eq!(names, expected);
+    let words: Vec<&str> = McpCallOutcome::ALL.iter().map(|word| word.wire()).collect();
+    assert_eq!(words, expected);
     for outcome in outcomes {
         let json = serde_json::to_string(&outcome).unwrap();
         assert_eq!(
@@ -179,10 +383,156 @@ fn descriptor_spellings_round_trip_and_unknown_fields_are_refused() {
 }
 
 #[test]
+fn an_old_result_decodes_without_its_typed_head() {
+    let old = r#"{"result":{"output":"fn main","truncated":false,"duration_ms":3}}"#;
+    let outcome: InvocationOutcome = serde_json::from_str(old).unwrap();
+    assert_eq!(
+        outcome,
+        InvocationOutcome::Result {
+            output: "fn main".to_owned(),
+            truncated: false,
+            duration_ms: 3,
+            structured: None,
+            artifact: None,
+        }
+    );
+}
+
+#[test]
+fn polls_and_pack_states_round_trip() {
+    let polls = [
+        Poll::Running,
+        Poll::NeedsInput(McpElicitationRequest {
+            server: "issues".to_owned(),
+            message: "Which project?".to_owned(),
+            fields: vec![ElicitationField {
+                name: "project".to_owned(),
+                label: "Project".to_owned(),
+                required: true,
+                secret: false,
+            }],
+        }),
+        Poll::Done(InvocationOutcome::Unknown),
+    ];
+    for poll in polls {
+        let json = serde_json::to_string(&poll).unwrap();
+        assert_eq!(serde_json::from_str::<Poll>(&json).unwrap(), poll);
+    }
+    let reasons: Vec<&str> = DiscoveryEmptyReason::ALL
+        .iter()
+        .map(|reason| reason.wire())
+        .collect();
+    assert_eq!(reasons, list("mcp.discovery_empty_reason", "values"));
+    for state in [
+        PackState::Ready,
+        PackState::Empty {
+            reason: DiscoveryEmptyReason::PolicyBlocked,
+        },
+        PackState::Unavailable {
+            reason: "server restarting".to_owned(),
+        },
+    ] {
+        let json = serde_json::to_string(&state).unwrap();
+        assert_eq!(serde_json::from_str::<PackState>(&json).unwrap(), state);
+    }
+    assert_eq!(
+        serde_json::to_value(PackState::Empty {
+            reason: DiscoveryEmptyReason::Connecting
+        })
+        .unwrap(),
+        serde_json::json!({"empty": {"reason": "connecting"}})
+    );
+}
+
+#[test]
 fn errors_name_the_refusal() {
     let error = CapabilityError::NotPureRead {
         name: "shell".to_owned(),
     };
     assert_eq!(error.to_string(), "not a pure read: shell");
     assert_eq!(variant_name(&error), "not_pure_read");
+}
+
+#[test]
+fn a_cancel_and_an_unknown_handle_are_their_own_words() {
+    // A cancel is the port's own outcome beside the call outcomes, never a
+    // tool error with a prefix.
+    let cancelled = InvocationOutcome::Cancelled;
+    assert_eq!(variant_name(&cancelled), "cancelled");
+    assert!(!list("mcp.call_outcome", "values").contains(&"cancelled".to_owned()));
+    let done = Poll::Done(cancelled);
+    let json = serde_json::to_string(&done).unwrap();
+    assert_eq!(json, r#"{"done":"cancelled"}"#);
+    assert_eq!(serde_json::from_str::<Poll>(&json).unwrap(), done);
+    // An unknown handle is not a refusal of a call.
+    let unknown = CapabilityError::UnknownHandle {
+        handle: "inv-9".to_owned(),
+    };
+    assert_eq!(variant_name(&unknown), "unknown_handle");
+    assert_eq!(unknown.to_string(), "unknown invocation handle: inv-9");
+    let json = serde_json::to_string(&unknown).unwrap();
+    assert_eq!(
+        serde_json::from_str::<CapabilityError>(&json).unwrap(),
+        unknown
+    );
+}
+
+#[test]
+fn an_invocation_carries_its_admission_and_an_older_one_still_decodes() {
+    // The required Work identity is present, but admission members written
+    // before footprints still decode with none; an adapter refuses them.
+    let old = serde_json::json!({
+        "operation_id": "018f6b1e-7c3a-7d4e-9f00-0000000000aa",
+        "scope": {"principal": "owner", "session": "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"},
+        "generation": 7,
+        "thread": "t-1",
+        "turn": "turn-1",
+        "descriptor": {"name": "read", "version": 1},
+        "call_id": "call-1",
+        "arguments": "{\"path\":\"a\"}",
+        "cwd": null
+    });
+    let old: Invocation = serde_json::from_value(old).unwrap();
+    assert_eq!(old.footprint, None);
+    assert_eq!(old.arguments_digest, None);
+    assert_eq!(old.approval, None);
+    assert_eq!(old.context, None);
+
+    // An approved read outside the workspace root carries its approval in
+    // the shape an attempt carries it.
+    let approved = Invocation {
+        footprint: Some(RequestFootprint {
+            reads: vec!["/etc/hosts".to_owned()],
+            ..RequestFootprint::default()
+        }),
+        arguments_digest: Some(format!("sha256:{}", "ef".repeat(32))),
+        approval: Some(ApprovalRef {
+            request: "req-1".to_owned(),
+            revision: 1,
+            decision: ApprovalDecisionWord::AllowOnce,
+            answered_via: Some("terminal".to_owned()),
+            principal: Some("owner".to_owned()),
+            approver: Some(PrincipalRef::new(PrincipalKind::Person, "owner", "org-1").unwrap()),
+            effect_digest: None,
+            policy_revision: Some(4),
+            expires_at_unix_ms: Some(1_762_611_060_000),
+        }),
+        ..old
+    };
+    let value = serde_json::to_value(&approved).unwrap();
+    let keys: Vec<&str> = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert!(keys.contains(&"approval"), "{keys:?}");
+    assert_eq!(value["approval"]["decision"], "allow_once");
+    assert_eq!(
+        serde_json::from_value::<Invocation>(value.clone()).unwrap(),
+        approved
+    );
+    let mut planted = value;
+    planted["credential"] = serde_json::Value::from("planted");
+    assert!(serde_json::from_value::<Invocation>(planted).is_err());
 }

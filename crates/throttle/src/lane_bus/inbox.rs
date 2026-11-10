@@ -3967,7 +3967,8 @@ mod tests {
             use std::sync::atomic::AtomicBool;
 
             use crate::lane_bus::lookup::{
-                OperationId, OperationOutcome, OperationRequest, OperationScope, PayloadDigest,
+                OperationId, OperationIdExt, OperationOutcome, OperationRequest, OperationScope,
+                PayloadDigest,
             };
 
             let dir = tempfile::tempdir().unwrap();

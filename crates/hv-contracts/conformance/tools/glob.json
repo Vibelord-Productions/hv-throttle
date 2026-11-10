@@ -1,0 +1,85 @@
+{
+  "spec": {
+    "operation_id": "018f6b1e-7c3a-7d4e-9f00-00000000000c",
+    "scope": {
+      "principal": "owner",
+      "session": "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    },
+    "generation": 1,
+    "thread": "t-1",
+    "turn": "turn-1",
+    "call_id": "call-12",
+    "tool": "glob",
+    "command": "glob src/**/*.rs",
+    "cwd": null,
+    "descriptor": {
+      "name": "glob",
+      "version": 1
+    },
+    "payload": {
+      "kind": "glob",
+      "body": {
+        "pattern": "src/**/*.rs",
+        "path": null
+      }
+    },
+    "footprint": {
+      "reads": [
+        ".",
+        "src"
+      ],
+      "writes": [],
+      "network": [],
+      "programs": [],
+      "sudo": false,
+      "pipe_download_to_shell": false,
+      "stream": false,
+      "opaque": false
+    },
+    "arguments_digest": "sha256:7c608958a09f83bf30b15eeae74550151a69e38fede73004fbd78eb9550f8844",
+    "context": {
+      "workspace_root": "/work/repo",
+      "isolation": "none"
+    },
+    "env_refs": [],
+    "credential_refs": [],
+    "effect_digest": "sha256:c399936154555bf7873494a4740625b8f15a1af318587a34907e7b24e914afc0",
+    "approval": null,
+    "policy_revision": 1,
+    "inline_output_max_bytes": 65536
+  },
+  "statuses": [
+    {
+      "completed": {
+        "exit_code": 0,
+        "output": "src/main.rs",
+        "truncated": false,
+        "duration_ms": 2,
+        "structured": {
+          "kind": "glob",
+          "body": {
+            "paths": [
+              "src/main.rs"
+            ],
+            "total": 1
+          }
+        },
+        "artifact": null,
+        "preimage": null,
+        "postimage": null
+      }
+    },
+    {
+      "failed": {
+        "reason": "src does not exist",
+        "code": "path_not_found"
+      }
+    },
+    {
+      "failed": {
+        "reason": "the file operation failed: I/O error",
+        "code": "io_failed"
+      }
+    }
+  ]
+}

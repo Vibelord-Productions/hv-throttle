@@ -1,0 +1,113 @@
+{
+  "spec": {
+    "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000004",
+    "scope": {
+      "principal": "owner",
+      "session": "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    },
+    "generation": 1,
+    "thread": "t-1",
+    "turn": "turn-1",
+    "call_id": "call-4",
+    "tool": "shell",
+    "command": "cargo test",
+    "cwd": "crates/hv-engine",
+    "descriptor": {
+      "name": "shell",
+      "version": 1
+    },
+    "payload": {
+      "kind": "shell",
+      "body": {
+        "command": "cargo test",
+        "cwd": "crates/hv-engine",
+        "timeout_ms": 600000,
+        "background": false,
+        "description": "Run the engine tests"
+      }
+    },
+    "footprint": {
+      "reads": [],
+      "writes": [],
+      "network": [],
+      "programs": [],
+      "sudo": false,
+      "pipe_download_to_shell": false,
+      "stream": false,
+      "opaque": true
+    },
+    "arguments_digest": "sha256:c047c90dff6e6d47276713f2a715c9c681c7b91851a163e2d6d284f1a1564d49",
+    "context": {
+      "workspace_root": "/work/repo",
+      "isolation": "none"
+    },
+    "env_refs": [
+      {
+        "scope": "workspace",
+        "workspace": "ws-1",
+        "name": "cargo.registry"
+      }
+    ],
+    "credential_refs": [],
+    "effect_digest": "sha256:84e64afd198d9ea1267ceedaffc25d06644ecbbfd133f009e0f93b918c0d959a",
+    "approval": {
+      "request": "req-1",
+      "revision": 1,
+      "decision": "allow_once",
+      "answered_via": "desk",
+      "principal": null,
+      "approver": {
+        "kind": "person",
+        "id": "owner",
+        "org": "org-1"
+      },
+      "effect_digest": "sha256:84e64afd198d9ea1267ceedaffc25d06644ecbbfd133f009e0f93b918c0d959a",
+      "policy_revision": 1,
+      "expires_at_unix_ms": 1762611060000
+    },
+    "policy_revision": 1,
+    "inline_output_max_bytes": 30000
+  },
+  "statuses": [
+    "queued",
+    "running",
+    {
+      "completed": {
+        "exit_code": 101,
+        "output": "error[E0308]: mismatched types\n --> src/main.rs:4:9",
+        "truncated": true,
+        "duration_ms": 4200,
+        "structured": {
+          "kind": "shell",
+          "body": {
+            "session": null,
+            "owner_state": null,
+            "exit_code": 101
+          }
+        },
+        "artifact": {
+          "id": "art-7",
+          "bytes": 200000,
+          "digest": "sha256:ecd02877148f0d811dfdd3553d5c294e5e6dd444b8de5cdb014bcd332724ed9c",
+          "state": "committed",
+          "media_type": "text/plain"
+        },
+        "preimage": null,
+        "postimage": null
+      }
+    },
+    {
+      "failed": {
+        "reason": "ran past 600000 ms",
+        "code": "timeout"
+      }
+    },
+    "unknown",
+    {
+      "failed": {
+        "reason": "the working directory could not be checked: I/O error",
+        "code": "io_failed"
+      }
+    }
+  ]
+}

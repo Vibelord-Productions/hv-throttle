@@ -1,0 +1,86 @@
+{
+  "spec": {
+    "operation_id": "018f6b1e-7c3a-7d4e-9f00-00000000000a",
+    "scope": {
+      "principal": "owner",
+      "session": "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    },
+    "generation": 1,
+    "thread": "t-1",
+    "turn": "turn-1",
+    "call_id": "call-10",
+    "tool": "read",
+    "command": "read src/main.rs",
+    "cwd": null,
+    "descriptor": {
+      "name": "read",
+      "version": 1
+    },
+    "payload": {
+      "kind": "read",
+      "body": {
+        "path": "src/main.rs",
+        "offset": 1,
+        "limit": 40
+      }
+    },
+    "footprint": {
+      "reads": [
+        "src/main.rs"
+      ],
+      "writes": [],
+      "network": [],
+      "programs": [],
+      "sudo": false,
+      "pipe_download_to_shell": false,
+      "stream": false,
+      "opaque": false
+    },
+    "arguments_digest": "sha256:8497f8c8bc09b18df76b931f86e14fd4ebc19083953c69af4bc92236aaceae42",
+    "context": {
+      "workspace_root": "/work/repo",
+      "isolation": "none"
+    },
+    "env_refs": [],
+    "credential_refs": [],
+    "effect_digest": "sha256:228a53027df33beccc52295c1752a582dfa03e99b9616fe5661210941d21eed7",
+    "approval": null,
+    "policy_revision": 1,
+    "inline_output_max_bytes": 65536
+  },
+  "statuses": [
+    {
+      "completed": {
+        "exit_code": 0,
+        "output": "     1\tfn main() {}",
+        "truncated": false,
+        "duration_ms": 1,
+        "structured": {
+          "kind": "read",
+          "body": {
+            "lines": 1,
+            "total_lines": 1,
+            "size": 13,
+            "digest": "sha256:536e506bb90914c243a12b397b9a998f85ae2cbd9ba02dfd03a9e155ca5ca0f4",
+            "binary": false
+          }
+        },
+        "artifact": null,
+        "preimage": null,
+        "postimage": null
+      }
+    },
+    {
+      "failed": {
+        "reason": "src/main.rs does not exist",
+        "code": "path_not_found"
+      }
+    },
+    {
+      "failed": {
+        "reason": "the file operation failed: I/O error",
+        "code": "io_failed"
+      }
+    }
+  ]
+}

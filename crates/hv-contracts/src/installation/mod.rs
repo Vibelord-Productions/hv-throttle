@@ -42,10 +42,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod home;
 pub mod migration;
 pub mod version;
 
 use migration::MigrationResultKind;
+
+use crate::identity::SigningPurpose;
+use crate::model::WireEnum as _;
 
 /// The marker every open proposal value contains.
 pub const UNRESOLVED: &str = "UNRESOLVED";
@@ -305,6 +309,11 @@ pub struct Artifact {
     /// The runtime role the artifact serves (`hv-node`), when it serves one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// A helper executable a root runs from `$HYPER_HOME/libexec/`, such as
+    /// `throttle-rc` (A43), when the artifact is one. An artifact names at
+    /// most one of `public_executable`, `role` and `helper`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper: Option<String>,
     pub target: String,
     pub digest: String,
     pub source_revision: String,
@@ -312,6 +321,32 @@ pub struct Artifact {
     pub build_features: Vec<String>,
     pub platform_requirements: String,
     pub provenance: String,
+    /// The purposes Throttle's local signer admits this executable for
+    /// (decision A48): the signer identifies a caller by its executable's
+    /// digest and admits a purpose only when the artifact with that digest
+    /// lists it. Empty, the default, admits the artifact for none. Each
+    /// purpose appears once, and only an executable (one with a
+    /// `public_executable`, a `role` or a `helper`) may list any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signer_purposes: Vec<SigningPurpose>,
+    /// Whether the artifact keeps state of its own. A stateful artifact's
+    /// stores are named in the set's `state_owners`; an empty `state_owners`
+    /// list is valid only when every artifact is stateless (L24 A01). The
+    /// release job (J13) declares it. Absent on sets built before the
+    /// declaration: a rollback refuses them, as it refuses a stateful
+    /// artifact that no `state_owners` entry names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ArtifactState>,
+}
+
+/// Whether an artifact keeps state of its own ([`Artifact::state`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArtifactState {
+    /// It owns a store, which a `state_owners` entry names.
+    Stateful,
+    /// It keeps no state across runs.
+    Stateless,
 }
 
 /// A store and the migration that moves it to this release. Only the owning
@@ -327,6 +362,8 @@ pub struct StateOwner {
     /// `migration compat` (`ReaderRange`). Absent is false.
     #[serde(default)]
     pub reader_tolerates_expand_ahead: bool,
+    /// The highest migration version of this store's chain that this
+    /// release's writer applies, as a decimal number.
     pub writer_schema: String,
     pub migration: String,
     pub migration_digest: String,
@@ -438,6 +475,47 @@ impl Document for ReleaseSet {
             "artifact id",
             self.artifacts.iter().map(|a| a.id.as_str()),
         )?;
+        for artifact in &self.artifacts {
+            let kinds = [
+                artifact.public_executable.is_some(),
+                artifact.role.is_some(),
+                artifact.helper.is_some(),
+            ]
+            .into_iter()
+            .filter(|named| *named)
+            .count();
+            if kinds > 1 {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "artifact {} names more than one of public_executable, role and helper",
+                        artifact.id
+                    ),
+                ));
+            }
+            if artifact.signer_purposes.is_empty() {
+                continue;
+            }
+            if kinds == 0 {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "artifact {} lists signer purposes but is no executable (no public_executable, role or helper)",
+                        artifact.id
+                    ),
+                ));
+            }
+            let words: Vec<&str> = artifact
+                .signer_purposes
+                .iter()
+                .map(|purpose| purpose.wire())
+                .collect();
+            unique(
+                Self::NAME,
+                &format!("signer purpose of artifact {}", artifact.id),
+                words,
+            )?;
+        }
         let stores: Vec<String> = self
             .state_owners
             .iter()

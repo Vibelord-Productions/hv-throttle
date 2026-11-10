@@ -39,16 +39,68 @@
 //! Implementations are internally synchronized (`&self`, `Send + Sync`), so
 //! `hv-agent` can share one executor behind an `Arc`.
 
+use serde::{Deserialize, Serialize};
+
 use super::work::{AttemptControl, AttemptId, AttemptSpec, AttemptStatus};
+use crate::ident::{Generation, OperationId};
+use crate::model::wire_enum;
+use crate::tools::effect::IsolationMechanism;
+
+wire_enum! {
+    /// A closed execution fact kind for the L20 cancellation lifecycle.
+    pub enum ExecutionFactKind {
+        /// The engine issued a cancellation request.
+        CancellationRequested = "cancellation_requested",
+        /// The executor reported interruption after a cancellation request.
+        InterruptionReported = "interruption_reported",
+        /// The executor reported that execution stopped.
+        ExecutionStopped = "execution_stopped",
+        /// The executor reported that its resources were released.
+        ResourcesReleased = "resources_released",
+    }
+}
+
+/// One execution fact for a tool attempt and its dispatch generation.
+///
+/// Each kind occurs at most once per `(attempt_id, generation, kind)`. An
+/// identical repeat is idempotent. The order is `cancellation_requested` <=
+/// `interruption_reported` <= `execution_stopped` <= `resources_released`.
+/// Execution stopped and resources released also occur at a natural end,
+/// without cancellation. Interruption reported only follows a request.
+///
+/// Cancellation requested is the engine's own fact. The engine journals it
+/// when it issues the cancel, with the requesting principal. An executor's
+/// report of that kind is an audit echo, never the source. The executor
+/// supplies the other three kinds. The engine stamps facts with the time it
+/// is given, so this contract carries no wall clock field.
+///
+/// These are contract rules for producers and consumers. The type does not
+/// enforce order, deduplication or provenance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionFact {
+    /// The logical operation, preserved across retries.
+    pub operation_id: OperationId,
+    /// The tool attempt handed to the executor, not a numbered run attempt.
+    pub attempt_id: AttemptId,
+    /// The generation in the dispatched [`AttemptSpec`].
+    pub generation: Generation,
+    /// What the producer observed or requested.
+    pub kind: ExecutionFactKind,
+}
 
 /// The executor's answer to a successful hand-off.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Taken {
     /// The isolation the executor runs this attempt under, which Work
-    /// records in the attempt's receipt: `none` on v1 "Just me", a container
-    /// when policy asks for one, the node's containment on a team node. Only
-    /// the executor knows it, and it can differ per attempt.
-    pub isolation: String,
+    /// records in the attempt's receipt (`AttemptReceipt::isolation`). Only
+    /// the executor knows it, and it can differ per attempt. It is the
+    /// typed word the declared context and the receipt use, so the
+    /// executor, Work and the engine's resolver spell it one way: `none` on
+    /// v1 "Just me"; a container when policy asks for one and the node's
+    /// containment on a team node join [`IsolationMechanism`] as new words
+    /// when they land.
+    pub isolation: IsolationMechanism,
 }
 
 /// Why a hand-off did not end with the executor holding the attempt.
@@ -130,4 +182,17 @@ where
     ///
     /// [`ExecutionError::Unavailable`] when the executor cannot be reached.
     fn observe(&self, attempt: &AttemptId) -> Result<Observation, ExecutionError>;
+
+    /// Read execution facts for an attempt. Executors that do not expose
+    /// facts yet return an empty list by default. Empty means no facts were
+    /// reported, and proves neither that execution stopped nor that resources
+    /// were released. A cancellation request reported here is only an audit
+    /// echo of the engine's journaled request.
+    ///
+    /// # Errors
+    ///
+    /// [`ExecutionError::Unavailable`] when the executor cannot be reached.
+    fn facts(&self, _attempt: &AttemptId) -> Result<Vec<ExecutionFact>, ExecutionError> {
+        Ok(Vec::new())
+    }
 }

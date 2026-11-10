@@ -13925,6 +13925,7 @@
                             "pool_refused",
                             "budget_refused",
                             "inference_refused",
+                            "tool_call_too_large",
                             "client_not_admitted",
                             "composition_refused",
                             "pinned_route_unavailable",

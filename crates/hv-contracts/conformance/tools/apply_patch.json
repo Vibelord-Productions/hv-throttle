@@ -1,0 +1,110 @@
+{
+  "spec": {
+    "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000003",
+    "scope": {
+      "principal": "owner",
+      "session": "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    },
+    "generation": 1,
+    "thread": "t-1",
+    "turn": "turn-1",
+    "call_id": "call-3",
+    "tool": "apply_patch",
+    "command": "apply_patch src/main.rs",
+    "cwd": null,
+    "descriptor": {
+      "name": "apply_patch",
+      "version": 1
+    },
+    "payload": {
+      "kind": "apply_patch",
+      "body": {
+        "patch": "--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-fn main() {}\n+fn main() { run() }\n"
+      }
+    },
+    "footprint": {
+      "reads": [
+        "src/main.rs"
+      ],
+      "writes": [
+        "src/main.rs"
+      ],
+      "network": [],
+      "programs": [],
+      "sudo": false,
+      "pipe_download_to_shell": false,
+      "stream": false,
+      "opaque": false
+    },
+    "arguments_digest": "sha256:65f57e0381b7ecd207e80a51ed0a83c02b343bb0cfb404f2631fdc3a9fa8d94d",
+    "context": {
+      "workspace_root": "/work/repo",
+      "isolation": "none"
+    },
+    "env_refs": [],
+    "credential_refs": [],
+    "effect_digest": "sha256:7758e7276f30921b30b29c1513acf806f907605da38da8c75f95e36295855f73",
+    "approval": null,
+    "policy_revision": 1,
+    "inline_output_max_bytes": 65536
+  },
+  "statuses": [
+    {
+      "completed": {
+        "exit_code": 0,
+        "output": "",
+        "truncated": false,
+        "duration_ms": 5,
+        "structured": {
+          "kind": "patch",
+          "body": {
+            "files": [
+              {
+                "path": "src/main.rs",
+                "added": 1,
+                "removed": 1,
+                "preimage": "sha256:536e506bb90914c243a12b397b9a998f85ae2cbd9ba02dfd03a9e155ca5ca0f4",
+                "postimage": "sha256:813a76fe4ee50d8afd99a5a53c803f9a4e92b8b379fef670e504be8d8fabc4ef"
+              }
+            ]
+          }
+        },
+        "artifact": null,
+        "preimage": {
+          "files": [
+            {
+              "path": "src/main.rs",
+              "digest": "sha256:536e506bb90914c243a12b397b9a998f85ae2cbd9ba02dfd03a9e155ca5ca0f4"
+            }
+          ]
+        },
+        "postimage": {
+          "files": [
+            {
+              "path": "src/main.rs",
+              "digest": "sha256:813a76fe4ee50d8afd99a5a53c803f9a4e92b8b379fef670e504be8d8fabc4ef"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "failed": {
+        "reason": "hunk 1 did not apply",
+        "code": "patch_failed"
+      }
+    },
+    {
+      "failed": {
+        "reason": "src/main.rs is not UTF-8 text",
+        "code": "not_text"
+      }
+    },
+    {
+      "failed": {
+        "reason": "the file operation failed: I/O error",
+        "code": "io_failed"
+      }
+    }
+  ]
+}

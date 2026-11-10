@@ -1,0 +1,112 @@
+{
+  "spec": {
+    "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000002",
+    "scope": {
+      "principal": "owner",
+      "session": "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    },
+    "generation": 1,
+    "thread": "t-1",
+    "turn": "turn-1",
+    "call_id": "call-2",
+    "tool": "edit",
+    "command": "edit src/main.rs",
+    "cwd": null,
+    "descriptor": {
+      "name": "edit",
+      "version": 1
+    },
+    "payload": {
+      "kind": "edit",
+      "body": {
+        "path": "src/main.rs",
+        "old": "fn main() {}",
+        "new": "fn main() { run() }",
+        "replace_all": null
+      }
+    },
+    "footprint": {
+      "reads": [
+        "src/main.rs"
+      ],
+      "writes": [
+        "src/main.rs"
+      ],
+      "network": [],
+      "programs": [],
+      "sudo": false,
+      "pipe_download_to_shell": false,
+      "stream": false,
+      "opaque": false
+    },
+    "arguments_digest": "sha256:db9b84b621a328dbe068b260d81041eeb6b1c88201dbe2a4498846b1c11e5c4f",
+    "context": {
+      "workspace_root": "/work/repo",
+      "isolation": "none"
+    },
+    "env_refs": [],
+    "credential_refs": [],
+    "effect_digest": "sha256:d73695850d2ad2e911ad1c5b6da1bde4c9d12852c4444f65314fd53b33b3d205",
+    "approval": null,
+    "policy_revision": 1,
+    "inline_output_max_bytes": 65536
+  },
+  "statuses": [
+    {
+      "completed": {
+        "exit_code": 0,
+        "output": "replaced 1 (exact)",
+        "truncated": false,
+        "duration_ms": 2,
+        "structured": {
+          "kind": "edit",
+          "body": {
+            "strategy": "exact",
+            "replacements": 1
+          }
+        },
+        "artifact": null,
+        "preimage": {
+          "files": [
+            {
+              "path": "src/main.rs",
+              "digest": "sha256:536e506bb90914c243a12b397b9a998f85ae2cbd9ba02dfd03a9e155ca5ca0f4"
+            }
+          ]
+        },
+        "postimage": {
+          "files": [
+            {
+              "path": "src/main.rs",
+              "digest": "sha256:813a76fe4ee50d8afd99a5a53c803f9a4e92b8b379fef670e504be8d8fabc4ef"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "failed": {
+        "reason": "the old text was not found",
+        "code": "edit_no_match"
+      }
+    },
+    {
+      "failed": {
+        "reason": "src/main.rs changed after it was read",
+        "code": "preimage_mismatch"
+      }
+    },
+    {
+      "failed": {
+        "reason": "src/main.rs is not UTF-8 text",
+        "code": "not_text"
+      }
+    },
+    {
+      "failed": {
+        "reason": "the file operation failed: I/O error",
+        "code": "io_failed"
+      }
+    }
+  ]
+}
