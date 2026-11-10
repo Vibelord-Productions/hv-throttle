@@ -87,7 +87,6 @@ hv_library(
         "build_support/build_commit.rs",
     ],
     compile_data = [
-        "//:docs/contracts/throttle/settings-registry.json",
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
@@ -241,7 +240,6 @@ hv_library(
         "build_support/build_commit.rs",
     ],
     compile_data = [
-        "//:docs/contracts/throttle/settings-registry.json",
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
@@ -374,7 +372,6 @@ hv_library(
         "build_support/build_commit.rs",
     ],
     compile_data = [
-        "//:docs/contracts/throttle/settings-registry.json",
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
@@ -508,7 +505,6 @@ hv_library(
         "build_support/build_commit.rs",
     ],
     compile_data = [
-        "//:docs/contracts/throttle/settings-registry.json",
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
@@ -640,7 +636,6 @@ hv_library(
         "build_support/build_commit.rs",
     ],
     compile_data = [
-        "//:docs/contracts/throttle/settings-registry.json",
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
@@ -772,7 +767,6 @@ hv_library(
         "build_support/build_commit.rs",
     ],
     compile_data = [
-        "//:docs/contracts/throttle/settings-registry.json",
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
@@ -905,7 +899,6 @@ hv_library(
         "build_support/build_commit.rs",
     ],
     compile_data = [
-        "//:docs/contracts/throttle/settings-registry.json",
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
@@ -1037,7 +1030,6 @@ hv_library(
         "build_support/build_commit.rs",
     ],
     compile_data = [
-        "//:docs/contracts/throttle/settings-registry.json",
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
@@ -1208,7 +1200,6 @@ hv_unit_test(
         "swarm",
     ],
     compile_data = [
-        "//:docs/contracts/throttle/settings-registry.json",
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
