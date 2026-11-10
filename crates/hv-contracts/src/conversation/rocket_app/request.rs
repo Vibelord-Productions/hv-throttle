@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use super::ids::{ItemId, RequestId, ThreadId, TurnId};
 use super::item::{ApprovalBody, ApprovalDecision, Item};
 use super::result::{ResultCard, ResultError, ResultRequest};
+pub use crate::conversation::index::{DecisionKind, OptionRole};
 use crate::ident::{
     BoundedVec, Generation, LIST_MAX, Label, Name, OperationId, PROMPT_OPTIONS_MAX, Revision,
     ShortText,
@@ -176,38 +177,6 @@ impl TryFrom<ServerRequestWire> for ServerRequest {
         };
         request.check()?;
         Ok(request)
-    }
-}
-
-wire_enum! {
-    /// The kind of a decision (final decision field list, 8 November): an
-    /// approval of a command, file change or permission is `permission`, an
-    /// input request is `question`, an MCP elicitation is `input`, and a
-    /// Work result is `result` (J8, agreed with Lanes on 8 November).
-    pub enum DecisionKind {
-        /// A question with options.
-        Question = "question",
-        /// A permission to run an effect.
-        Permission = "permission",
-        /// A form to fill in.
-        Input = "input",
-        /// A Work result to accept or reject.
-        Result = "result",
-    }
-}
-
-wire_enum! {
-    /// The role of a decision option (final decision field list, 8
-    /// November): `allow_once` and `allow_always` approve, `deny` rejects,
-    /// `edit` is custom. A single key binds to an option by its id, never by
-    /// its role.
-    pub enum OptionRole {
-        /// Lets the effect run.
-        Approve = "approve",
-        /// Refuses it.
-        Reject = "reject",
-        /// Something else, such as editing the request.
-        Custom = "custom",
     }
 }
 

@@ -140,7 +140,7 @@ use crate::ident::{
     BoundError, BoundedVec, Digest, Id, LABEL_MAX_BYTES, Label, Limit, Name, PROMPT_OPTIONS_MAX,
     PROMPT_QUESTIONS_MAX, TEXT_MAX_BYTES, Text,
 };
-use crate::model::WireEnum;
+use crate::model::{WireEnum, wire_enum};
 
 /// The index's refusal a publisher retries with backoff from its outbox.
 pub const INDEX_UNAVAILABLE: &str = "index_unavailable";
@@ -260,58 +260,33 @@ impl IndexKey {
     }
 }
 
-/// What a decision item asks for: the `prompt_opened` kinds of pull request
-/// 149, and a Work result.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DecisionKind {
-    /// A question with options.
-    Question,
-    /// A permission (approve or reject).
-    Permission,
-    /// Free input: the owner's list never answers it inline; it shows
-    /// "answer in the lane" and Jump.
-    Input,
-    /// A Work result to accept or reject (engine rows only).
-    Result,
-}
-
-impl WireEnum for DecisionKind {
-    const ALL: &'static [Self] = &[Self::Question, Self::Permission, Self::Input, Self::Result];
-
-    fn wire(self) -> &'static str {
-        match self {
-            Self::Question => "question",
-            Self::Permission => "permission",
-            Self::Input => "input",
-            Self::Result => "result",
-        }
+wire_enum! {
+    /// What a decision item asks for: the `prompt_opened` kinds of pull request
+    /// 149 and a Work result, shared by the index and engine requests.
+    pub enum DecisionKind {
+        /// A question with options.
+        Question = "question",
+        /// A permission (approve or reject).
+        Permission = "permission",
+        /// Free input: the owner's list never answers it inline; it shows
+        /// "answer in the lane" and Jump.
+        Input = "input",
+        /// A Work result to accept or reject (engine rows only).
+        Result = "result",
     }
 }
 
-/// Which answer an option is, when the source says (pull request 149's
-/// `OptionRole`). A client binds a key to an option by its id, never by its
-/// role.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OptionRole {
-    /// The option approves.
-    Approve,
-    /// The option rejects.
-    Reject,
-    /// The option takes the person's own words.
-    Custom,
-}
-
-impl WireEnum for OptionRole {
-    const ALL: &'static [Self] = &[Self::Approve, Self::Reject, Self::Custom];
-
-    fn wire(self) -> &'static str {
-        match self {
-            Self::Approve => "approve",
-            Self::Reject => "reject",
-            Self::Custom => "custom",
-        }
+wire_enum! {
+    /// Which answer an option is, when the source says (pull request 149's
+    /// `OptionRole`), shared by the index and engine requests. A client
+    /// binds a key to an option by its id, never by its role.
+    pub enum OptionRole {
+        /// The option approves.
+        Approve = "approve",
+        /// The option rejects.
+        Reject = "reject",
+        /// The option takes the person's own words.
+        Custom = "custom",
     }
 }
 
