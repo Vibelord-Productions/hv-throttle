@@ -189,7 +189,10 @@ impl DurabilityProfile {
     /// Print a receipt with qualification words and migration registration.
     /// Missing registration is informational and never refuses a profile.
     pub fn report(&self, state_owners: &[crate::installation::StateOwner]) -> String {
-        let migration = if state_owners.iter().any(|owner| owner.store == self.store.as_str()) {
+        let migration = if state_owners
+            .iter()
+            .any(|owner| owner.store == self.store.as_str())
+        {
             "migration contract declared"
         } else {
             "no migration contract yet"
@@ -211,7 +214,12 @@ impl fmt::Display for DurabilityProfile {
             write!(f, "\n{}: {}", setting.setting, setting.required)?;
         }
         for effect in self.effects.iter() {
-            write!(f, "\n{}: {}", effect.class, wire_word(&effect.commit_before_effect))?;
+            write!(
+                f,
+                "\n{}: {}",
+                effect.class,
+                wire_word(&effect.commit_before_effect)
+            )?;
         }
         Ok(())
     }
@@ -231,11 +239,20 @@ pub fn check_state_owner_profiles(
     state_owners: &[crate::installation::StateOwner],
     profiles: &[DurabilityProfile],
 ) -> Result<(), Vec<String>> {
-    let missing: Vec<_> = state_owners.iter()
-        .filter(|owner| !profiles.iter().any(|profile| profile.store.as_str() == owner.store))
+    let missing: Vec<_> = state_owners
+        .iter()
+        .filter(|owner| {
+            !profiles
+                .iter()
+                .any(|profile| profile.store.as_str() == owner.store)
+        })
         .map(|owner| owner.store.clone())
         .collect();
-    if missing.is_empty() { Ok(()) } else { Err(missing) }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(missing)
+    }
 }
 
 /// Construct a bounded typed refusal without copying arbitrary connection text.
