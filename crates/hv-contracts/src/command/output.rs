@@ -16,6 +16,11 @@
 //! [`CliEnvelope::from_json`] preserves typed validation errors; serde decoding
 //! reports the same validation through the deserializer's error type.
 //!
+//! When the failure is a refusal, `error.kind` is the [`RefusalCode`] wire
+//! spelling ([`CliError::refusal`]), and the typed refusal body may ride in
+//! `data`. Other kinds stay free snake_case words until the CLI exit-reason
+//! table exists.
+//!
 //! Metadata uses the shared name, id, text, and list bounds from [`crate::ident`].
 //! The caller supplies a bounded contract for `T` and fills the identity.
 //! This module reads no build environment and changes no parser or exit status.
@@ -26,6 +31,7 @@ use std::io::Write;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 use crate::ident::{BoundError, BoundedVec, Id, LIST_MAX, Name, ShortText};
+use crate::refusal::RefusalCode;
 
 /// Schema id of the command output envelope.
 pub const CLI_SCHEMA: &str = "hyper.cli";
@@ -132,6 +138,12 @@ impl CliError {
             kind: kind.to_owned(),
             message: ShortText::new(message)?.into_string(),
         })
+    }
+
+    /// A refusal: `kind` is the code's one wire spelling (AR-3), so a refusal
+    /// never gets a second CLI-local word.
+    pub fn refusal(code: RefusalCode, message: &str) -> Result<Self, CliOutputError> {
+        Self::new(code.as_str(), message)
     }
 
     /// Stable snake_case failure kind.

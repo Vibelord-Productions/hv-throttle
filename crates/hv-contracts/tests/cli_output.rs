@@ -1,8 +1,8 @@
 use std::io::{self, Write};
 
 use hv_contracts::command::{
-    CLI_SCHEMA, CLI_VERSION, CliEnvelope, CliError, CliIdentity, CliOutputError, CliWarning,
-    ConflictingOutputFlags, OutputMode,
+    CLI_SCHEMA, CLI_VERSION, COMMANDS, CliEnvelope, CliError, CliIdentity, CliOutputError,
+    CliWarning, ConflictingOutputFlags, OutputMode,
 };
 use hv_contracts::ident::{ID_MAX_BYTES, LIST_MAX, NAME_MAX_BYTES, TEXT_MAX_BYTES};
 use serde::{Deserialize, Serialize};
@@ -354,4 +354,48 @@ fn write_line_returns_writer_errors() {
     let error = ok().write_line(&mut RefusingWriter).unwrap_err();
     assert!(error.is_io());
     assert!(error.to_string().contains("write refused"));
+}
+
+#[test]
+fn every_registered_command_round_trips_through_both_decoders() {
+    // A registry id the decoder's ActionId shape refused would fail here.
+    assert!(!COMMANDS.is_empty());
+    for descriptor in COMMANDS {
+        let envelope =
+            CliEnvelope::<Data>::ok(descriptor.id, None, identity()).expect(descriptor.id);
+        let bytes = serde_json::to_vec(&envelope).unwrap();
+        let typed = CliEnvelope::<Data>::from_json(&bytes).expect(descriptor.id);
+        let serde: CliEnvelope<Data> = serde_json::from_slice(&bytes).expect(descriptor.id);
+        for decoded in [typed, serde] {
+            assert_eq!(decoded, envelope, "{}", descriptor.id);
+            assert!(decoded.is_registered(), "{}", descriptor.id);
+        }
+    }
+}
+
+#[test]
+fn a_refusal_kind_is_the_refusal_code_spelling() {
+    use hv_contracts::refusal::RefusalCode;
+    for code in [
+        RefusalCode::Unauthenticated,
+        RefusalCode::AuthorityForbidden,
+        RefusalCode::ProfileUnqualified,
+        RefusalCode::RevisionConflict,
+        RefusalCode::StaleEpoch,
+        RefusalCode::GrantExpired,
+        RefusalCode::GrantRevoked,
+        RefusalCode::CapacityWait,
+        RefusalCode::BudgetExhausted,
+        RefusalCode::AuthorityUnavailable,
+        RefusalCode::OutcomeUnknown,
+        RefusalCode::ReceiptConflict,
+    ] {
+        let error = CliError::refusal(code, "Nothing was changed.").unwrap();
+        assert_eq!(error.kind(), code.as_str());
+        assert_eq!(serde_json::to_value(code).unwrap(), json!(error.kind()));
+        let envelope = CliEnvelope::<Data>::error("action.setup", error, identity()).unwrap();
+        let wire = serde_json::to_value(&envelope).unwrap();
+        assert_eq!(wire["error"]["kind"], json!(code.as_str()));
+        assert_eq!(wire["ok"], json!(false));
+    }
 }
