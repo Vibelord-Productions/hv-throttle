@@ -6,11 +6,10 @@
 //! they observed.  A lease record carries a zero-sized [`Redacted`] marker;
 //! credential material never crosses this contract.
 //!
-//! The imported Google integration path has one policy horizon,
-//! `LEASE_CLAIMS_TTL_SECS = 600`, rather than separate 15-minute and 8-hour
-//! settings.  That established behaviour is retained, so the typed default
-//! and maximum below are both 600 seconds.  A future provider may choose a
-//! wider range in a new contract version; it must not silently widen this one.
+//! Requests have an absolute eight-hour ceiling. Each implementation declares
+//! its own default and maximum through [`LeaseLimits`], within that ceiling.
+//! An undeclared default is fifteen minutes. The Google integration declares
+//! 600 seconds for both limits, retaining its established horizon.
 
 use std::fmt;
 
@@ -21,10 +20,10 @@ use crate::identity::PrincipalRef;
 use crate::model::wire_enum;
 use crate::tools::secret::LeaseId;
 
-/// The default lifetime used when a caller does not provide one.
-pub const LEASE_DEFAULT_TTL_SECS: u64 = 600;
-/// The largest lifetime accepted by this port.
-pub const LEASE_MAX_TTL_SECS: u64 = 600;
+/// The default lifetime when an implementation declares none (fifteen minutes).
+pub const LEASE_DEFAULT_TTL: LeaseTtl = LeaseTtl::seconds(15 * 60);
+/// The absolute lifetime ceiling for every implementation (eight hours).
+pub const LEASE_TTL_CEILING: LeaseTtl = LeaseTtl::seconds(8 * 60 * 60);
 
 /// A typed lease lifetime in seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -32,10 +31,10 @@ pub const LEASE_MAX_TTL_SECS: u64 = 600;
 pub struct LeaseTtl(u64);
 
 impl LeaseTtl {
-    /// The established platform default (ten minutes).
-    pub const DEFAULT: Self = Self(LEASE_DEFAULT_TTL_SECS);
-    /// The established platform maximum (ten minutes).
-    pub const MAX: Self = Self(LEASE_MAX_TTL_SECS);
+    /// The fallback default when an implementation declares none.
+    pub const DEFAULT: Self = LEASE_DEFAULT_TTL;
+    /// The absolute ceiling, independent of an implementation's maximum.
+    pub const MAX: Self = LEASE_TTL_CEILING;
 
     /// Construct a lifetime. Zero is accepted so callers can use it as the
     /// explicit "use the default" request; values are checked by
@@ -49,20 +48,15 @@ impl LeaseTtl {
         self.0
     }
 
-    /// Apply the default and maximum rules. An over-maximum request is a
-    /// typed refusal rather than a silent extension or truncation.
+    /// Apply the contract fallback and absolute ceiling. An over-ceiling
+    /// request is a typed refusal. Implementations use [`LeaseLimits::resolve`]
+    /// to apply their declared default and maximum as well.
     pub fn resolve(requested: Option<Self>) -> Result<Self, LeaseRefusal> {
-        let requested = requested.unwrap_or(Self::DEFAULT);
-        if requested.0 == 0 {
-            return Ok(Self::DEFAULT);
+        LeaseLimits {
+            default: Self::DEFAULT,
+            max: Self::MAX,
         }
-        if requested > Self::MAX {
-            return Err(LeaseRefusal::TtlOverMaximum {
-                requested,
-                maximum: Self::MAX,
-            });
-        }
-        Ok(requested)
+        .resolve(requested)
     }
 
     /// Clamp an observed provider lifetime to the requested lease lifetime.
@@ -75,9 +69,51 @@ impl LeaseTtl {
     }
 }
 
+/// An implementation's lifetime policy, bounded by [`LEASE_TTL_CEILING`].
+/// This is an implementation-supplied value, not a wire document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeaseLimits {
+    /// The lifetime used for an absent or zero request.
+    pub default: LeaseTtl,
+    /// The implementation's maximum lifetime.
+    pub max: LeaseTtl,
+}
+
+impl LeaseLimits {
+    /// Construct limits, using [`LEASE_DEFAULT_TTL`] for an undeclared default.
+    /// Refuse unless `default <= max <= LEASE_TTL_CEILING`.
+    pub fn new(default: Option<LeaseTtl>, max: LeaseTtl) -> Result<Self, LeaseRefusal> {
+        let default = default.unwrap_or(LEASE_DEFAULT_TTL);
+        if default > max || max > LEASE_TTL_CEILING {
+            return Err(LeaseRefusal::InvalidLimits { default, max });
+        }
+        Ok(Self { default, max })
+    }
+
+    /// Validate the declared limits, refuse requests above the absolute
+    /// ceiling, then clamp to this implementation's maximum. Zero and absent
+    /// requests use the implementation's default.
+    pub fn resolve(self, requested: Option<LeaseTtl>) -> Result<LeaseTtl, LeaseRefusal> {
+        Self::new(Some(self.default), self.max)?;
+        let requested = match requested {
+            None | Some(LeaseTtl(0)) => self.default,
+            Some(ttl) => ttl,
+        };
+        if requested > LEASE_TTL_CEILING {
+            return Err(LeaseRefusal::TtlOverMaximum {
+                requested,
+                maximum: LEASE_TTL_CEILING,
+            });
+        }
+        Ok(LeaseTtl::seconds(self.max.clamp(requested.as_secs())))
+    }
+}
+
 /// A timestamp supplied by the implementation, measured in Unix seconds.
 /// Constructing one reads no clock; the caller supplies the value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(transparent)]
 pub struct LeaseTimestamp(u64);
 
@@ -197,13 +233,21 @@ pub struct LeasePage {
 /// Why a lease operation was refused.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LeaseRefusal {
-    /// The requested lifetime exceeds [`LeaseTtl::MAX`].
+    /// The requested lifetime exceeds [`LEASE_TTL_CEILING`].
     #[error("requested lease ttl {requested:?} exceeds maximum {maximum:?}")]
     TtlOverMaximum {
         /// The refused request.
         requested: LeaseTtl,
         /// The maximum accepted lifetime.
         maximum: LeaseTtl,
+    },
+    /// The implementation's limits violate `default <= max <= LEASE_TTL_CEILING`.
+    #[error("invalid lease limits: default {default:?}, maximum {max:?}")]
+    InvalidLimits {
+        /// The declared or fallback default.
+        default: LeaseTtl,
+        /// The declared maximum.
+        max: LeaseTtl,
     },
     /// The authority is not allowed to operate on the record.
     #[error("lease authority is not allowed")]
@@ -221,6 +265,10 @@ pub enum LeaseRefusal {
 
 /// Throttle's owner-facing credential lease port.
 pub trait LeasePort {
+    /// The implementation's declared default and maximum. Mint and renewal
+    /// validate and apply these through [`LeaseLimits::resolve`].
+    fn limits(&self) -> LeaseLimits;
+
     /// Mint a lease for `authority` and `scope`.
     fn mint(
         &self,
@@ -251,4 +299,3 @@ pub trait LeasePort {
         page: LeasePageBound,
     ) -> Result<LeasePage, LeaseRefusal>;
 }
-
