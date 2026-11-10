@@ -15,8 +15,6 @@ exports_files(
         "contract_values/mod.rs",
         "fixtures/lanes.settings.json",
         "fixtures/ports/inference/catalog.capabilities.json",
-        "fixtures/ports/work/commission/with_plan.json",
-        "fixtures/ports/work/commission/without_plan.json",
         "fixtures/rocket-contract-values.json",
         "fixtures/settings-registry.contract.json",
     ],
@@ -613,22 +611,16 @@ hv_integration_test(
 )
 
 hv_integration_test(
-    name = "ports_work_admission",
+    name = "ports_store",
     package = "crates/hv-contracts",
-    crate_name = "ports_work_admission",
-    crate_root = "ports_work_admission.rs",
-    srcs = [
-        "contract_values/mod.rs",
-        "ports_work_admission.rs",
-    ],
+    crate_name = "ports_store",
+    crate_root = "ports_store.rs",
+    srcs = ["ports_store.rs"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
-        "contract_values/amendments.json",
-        "fixtures/rocket-contract-values.json",
-        "fixtures/settings-registry.contract.json",
     ],
     size = "medium",
 )
@@ -642,7 +634,6 @@ hv_integration_test(
         "contract_values/mod.rs",
         "ports_work_ext.rs",
     ],
-    compile_data = ["fixtures/ports/work/commission/with_plan.json"],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
@@ -696,6 +687,32 @@ hv_integration_test(
     srcs = [
         "common/mod.rs",
         "result_card.rs",
+    ],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "rollback_contract",
+    package = "crates/hv-contracts",
+    crate_name = "rollback_contract",
+    crate_root = "rollback_contract.rs",
+    srcs = ["rollback_contract.rs"],
+    compile_data = [
+        "fixtures/installation/rollback/owner.authoritative.json",
+        "fixtures/installation/rollback/owner.derived.json",
+        "fixtures/installation/rollback/owner.disposable.json",
+        "fixtures/installation/rollback/owner.epoch-schema.json",
+        "fixtures/installation/rollback/refused/owner.null-epoch-schema.json",
+        "fixtures/installation/rollback/refused/owner.unknown-class.json",
+        "fixtures/installation/rollback/refused/status.null-epoch.json",
+        "fixtures/installation/rollback/status.with-epoch.json",
+        "fixtures/installation/rollback/status.without-epoch.json",
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],

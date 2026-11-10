@@ -1,0 +1,10 @@
+{
+  "schema": "hypervibe.migration/1",
+  "operation_id": "018f6b1e-7c3a-7d4e-9f00-0123456789ab",
+  "store": "control-sqlite",
+  "writer_schema": 88,
+  "last_step": null,
+  "pending": [],
+  "restore_check": null,
+  "owner_epoch": 7
+}
