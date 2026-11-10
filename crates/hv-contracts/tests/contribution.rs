@@ -264,7 +264,9 @@ fn script_tier_allows_only_the_adapter_kinds() {
             .filter(|tier| tier.allows(kind))
             .collect();
         assert!(
-            tiers.iter().any(|t| matches!(t, Tier::Declarative | Tier::Process)),
+            tiers
+                .iter()
+                .any(|t| matches!(t, Tier::Declarative | Tier::Process)),
             "{kind:?}: {tiers:?}"
         );
         assert!(!tiers.contains(&Tier::Wasm), "{kind:?}: {tiers:?}");
