@@ -1607,6 +1607,7 @@ mod tests {
             status: 403,
             code: "remote_planted",
             file: "src/native_inference/remote.rs",
+            retryability: crate::native_inference::NativeRetryability::Final,
         });
         let findings = native_registry_diff(&planted, REGISTERED_NATIVE_INFERENCE_REMOTE_REFUSALS);
         assert!(
