@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::fmt::Debug;
 
 use hv_contracts::ports::store::{OutboxPage, FACT_MAX_BYTES_CEILING, OUTBOX_PAGE_MAX_FACTS};
 use serde::de::DeserializeOwned;
@@ -14,7 +15,7 @@ fn fixture(name: &str) -> String {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-fn refused<T: DeserializeOwned>(name: &str) -> String {
+fn refused<T: DeserializeOwned + Debug>(name: &str) -> String {
     serde_json::from_str::<T>(&fixture(name))
         .expect_err("the over-bound store fixture must be refused")
         .to_string()
