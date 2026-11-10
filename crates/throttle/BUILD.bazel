@@ -86,6 +86,7 @@ hv_library(
         "build_support/build_commit.rs",
     ],
     compile_data = [
+        "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -238,6 +239,7 @@ hv_library(
         "build_support/build_commit.rs",
     ],
     compile_data = [
+        "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -369,6 +371,7 @@ hv_library(
         "build_support/build_commit.rs",
     ],
     compile_data = [
+        "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -501,6 +504,7 @@ hv_library(
         "build_support/build_commit.rs",
     ],
     compile_data = [
+        "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -631,6 +635,7 @@ hv_library(
         "build_support/build_commit.rs",
     ],
     compile_data = [
+        "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -761,6 +766,7 @@ hv_library(
         "build_support/build_commit.rs",
     ],
     compile_data = [
+        "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -892,6 +898,7 @@ hv_library(
         "build_support/build_commit.rs",
     ],
     compile_data = [
+        "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -1022,6 +1029,7 @@ hv_library(
         "build_support/build_commit.rs",
     ],
     compile_data = [
+        "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -1191,6 +1199,7 @@ hv_unit_test(
         "swarm",
     ],
     compile_data = [
+        "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -1284,12 +1293,16 @@ hv_unit_test(
         "//crates/hv-inference:src/store/migrations.rs",
         "//crates/hv-inference:src/store/mod.rs",
         "//crates/hv-inference:src/store/parity.rs",
+        "//crates/hv-inference:src/store/parity/team_budget.rs",
         "//crates/hv-inference:src/store/postgres.rs",
+        "//crates/hv-inference:src/store/postgres/team_budget.rs",
         "//crates/hv-inference:src/store/registration.rs",
         "//crates/hv-inference:src/store/request.rs",
         "//crates/hv-inference:src/store/rollup.rs",
         "//crates/hv-inference:src/store/sqlite.rs",
+        "//crates/hv-inference:src/store/sqlite/team_budget.rs",
         "//crates/hv-inference:src/store/vocab.rs",
+        "//crates/hv-inference:src/team_budget.rs",
         "//crates/throttle/tests:all_files",
         ":package_files",
     ],
