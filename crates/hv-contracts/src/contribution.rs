@@ -146,7 +146,8 @@ impl Tier {
     /// registration, never ignored. A selector preference is data, a reorder
     /// or narrowing inside the effective policy, so it is declarative. The
     /// script tier allows the kinds the QuickJS compatibility adapter hosts,
-    /// tools and hooks (A45). The WASM tier allows no kind until its decision
+    /// tools and hooks (A45); [`check_contribution`] still refuses a
+    /// compaction-class hook there (correction X9). The WASM tier allows no kind until its decision
     /// row exists (RKT-PL-4).
     pub fn allows(self, kind: ContributionKind) -> bool {
         use ContributionKind as K;
@@ -1041,6 +1042,19 @@ pub fn check_contribution(contribution: &Contribution) -> Result<(), Contributio
     header.check()?;
     let kind = contribution.kind();
     if !header.tier.allows(kind) {
+        return Err(ContributionError::TierForbids {
+            tier: header.tier,
+            kind,
+        });
+    }
+    // The script tier hosts the compatibility adapter's own hook classes,
+    // never the native compaction class (correction X9): foreign script does
+    // not steer a compaction until a hooks profile qualifies it with its own
+    // decision row.
+    if let Contribution::Hook(hook) = contribution
+        && header.tier == Tier::Script
+        && hook.class == HookClass::Compaction
+    {
         return Err(ContributionError::TierForbids {
             tier: header.tier,
             kind,
