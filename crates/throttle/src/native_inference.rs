@@ -17,7 +17,7 @@
 //!
 //! and, once the request is admitted, reads `200` with
 //! `Content-Type: application/x-ndjson`: one compact `InferenceEvent` per
-//! line, in stream order. `ServedModel` comes first; `TextDelta`,
+//! line, in stream order. On a first serve `ServedModel` comes first; `TextDelta`,
 //! `ReasoningDelta`, `ToolCall` and `OpaqueReasoning { block_ref }` follow as
 //! the provider streams them (an opaque block's reference is issued the
 //! moment custody stores it). `Attempt(AttemptFact)` reports each attempt
@@ -33,11 +33,23 @@
 //! status (not a capacity refusal) reads its attempts' lines and one
 //! `Failed`.
 //!
-//! A request refused before dispatch answers its registered status with a
-//! body that **is** the port's `InferenceError` (the client decodes it as
-//! one): `refused` for the five `InferenceRefusal` rows (with the control or
-//! part), `not_admitted` (reason `<code>: <detail>`) for a refused peer, a
-//! presented credential or an invalid request, `unreachable` for a request
+//! An identical settled repeat opens with exactly one `Redelivered` naming
+//! the original terminal's request id, this delivery's own request id and
+//! the operation, with `content = metadata_only`. Only recorded
+//! `ServedModel`, `Attempt` and terminal lines follow; no text, reasoning,
+//! opaque reasoning or tool-call content is replayed. Its `redelivered`
+//! request row is an arrival audit, with no usage fact or physical attempt.
+//! The original request id remains the usage dedupe key.
+//!
+//! A request refused before dispatch answers its registered status with the
+//! port's `InferenceError`: `refused` for a control or part refusal.
+//! Request-level 400/409
+//! responses carry `InferenceRequestRefusal { refusal, detail }` instead:
+//! `request_invalid`, `operation_conflict` or `operation_in_custody`, with
+//! the original/running request id in a 409 detail. The registered native
+//! invalid-request code stays `native_request_invalid`. `not_admitted`
+//! (reason `<code>: <detail>`) covers a refused peer or presented credential;
+//! `unreachable` covers a request
 //! that is not on the socket's routes or a disabled route, and `capacity` for
 //! a pool with no capacity: status [`CAPACITY_STATUS`] (`503`, never `429`;
 //! coordinator ruling XC-01, THR-FR-31) with the serve loop's `Retry-After`.
@@ -69,6 +81,7 @@
 //! by [`stream::SseDecoder`].
 
 pub mod catalog;
+pub mod operations;
 pub mod remote;
 mod render;
 pub mod socket;
@@ -94,9 +107,10 @@ use hv_contracts::model::{Engine, ModelRef};
 use hv_contracts::ports::inference::{
     AttemptCostBasis, AttemptFact, AttemptOwner, CapacityCause, CapacityClass, CapacityScope,
     Control, ControlsReceipt, CostBasisKind, InferenceError, InferenceEvent, InferenceOutcome,
-    InferenceRefusal, InferenceRequest, NativeCounters, QuotaMovement, QuotaMovements, QuotaWindow,
-    ReasoningDisposition, RefusedControl, ServedRoute, Settlement, SettlementStatus, Usage,
-    CONTROLS_MAX, INFERENCE_EVENT_LINE_MAX_BYTES, REASONING_DISPOSITIONS_MAX,
+    InferenceRefusal, InferenceRequest, InferenceRequestRefusal, NativeCounters, QuotaMovement,
+    QuotaMovements, QuotaWindow, ReasoningDisposition, RedeliveredContent, RefusedControl,
+    ServedRoute, Settlement, SettlementStatus, Usage, CONTROLS_MAX, INFERENCE_EVENT_LINE_MAX_BYTES,
+    REASONING_DISPOSITIONS_MAX,
 };
 use parking_lot::Mutex;
 use sha2::Digest as _;
@@ -157,8 +171,8 @@ const fn site(status: u16, code: &'static str) -> NativeRefusalRow {
     }
 }
 
-/// Every refusal the native route emits, one status per code. The five
-/// `InferenceRefusal` rows come first; a pool with no capacity is not a row:
+/// Every refusal the native route registers, one status per code. The control
+/// and part refusal rows come first; a pool with no capacity is not a row:
 /// Capacity is 503 on the native route, never 429 ([`capacity_response`]);
 /// the classic edge keeps its 429.
 pub const REFUSALS: &[NativeRefusalRow] = &[
@@ -173,15 +187,18 @@ pub const REFUSALS: &[NativeRefusalRow] = &[
     site(400, "native_credential_presented"),
     site(415, "native_media_type_required"),
     site(400, "native_request_invalid"),
+    site(400, "request_invalid"),
     site(413, "native_request_too_large"),
     site(503, "native_route_disabled"),
     site(503, "native_catalog_unavailable"),
+    site(409, "operation_conflict"),
+    site(409, "operation_in_custody"),
 ];
 
 /// A refusal of the native route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeRefusal {
-    /// One of the port's five rows.
+    /// One of the port's typed rows.
     Inference(InferenceRefusal),
     /// The request did not arrive on the native socket.
     SocketOnly,
@@ -201,12 +218,20 @@ pub enum NativeRefusal {
     Disabled,
     /// The model catalogue cannot be projected into a catalogue document.
     CatalogUnavailable,
+    /// The request's `operation_id` is held by a request with another
+    /// payload digest (L24 A02, DR-19): the dedupe word `operation_conflict`.
+    OperationConflict,
+    /// An identical repeat whose original is in custody: running, ended with
+    /// its effect unknown, or on the durable record only. No second dispatch
+    /// (L24 A02, DUR-14).
+    OperationInCustody,
 }
 
 impl NativeRefusal {
     /// The machine code.
     pub fn code(self) -> &'static str {
         match self {
+            Self::Inference(InferenceRefusal::RequestInvalid) => "native_request_invalid",
             Self::Inference(refusal) => hv_contracts::model::WireEnum::wire(refusal),
             Self::SocketOnly => "native_route_socket_only",
             Self::UnknownPath => "native_route_unknown_path",
@@ -217,6 +242,8 @@ impl NativeRefusal {
             Self::RequestTooLarge => "native_request_too_large",
             Self::Disabled => "native_route_disabled",
             Self::CatalogUnavailable => "native_catalog_unavailable",
+            Self::OperationConflict => "operation_conflict",
+            Self::OperationInCustody => "operation_in_custody",
         }
     }
 
@@ -253,6 +280,17 @@ pub fn refusal_error(
             control,
             part_index,
         },
+        NativeRefusal::RequestInvalid
+        | NativeRefusal::OperationConflict
+        | NativeRefusal::OperationInCustody => InferenceError::Refused {
+            refusal: match refusal {
+                NativeRefusal::RequestInvalid => InferenceRefusal::RequestInvalid,
+                NativeRefusal::OperationConflict => InferenceRefusal::OperationConflict,
+                _ => InferenceRefusal::OperationInCustody,
+            },
+            control,
+            part_index,
+        },
         NativeRefusal::SocketOnly
         | NativeRefusal::UnknownPath
         | NativeRefusal::Disabled
@@ -260,20 +298,36 @@ pub fn refusal_error(
         NativeRefusal::PeerNotAdmitted
         | NativeRefusal::CredentialPresented
         | NativeRefusal::MediaTypeRequired
-        | NativeRefusal::RequestInvalid
         | NativeRefusal::RequestTooLarge => InferenceError::NotAdmitted {
             reason: format!("{}: {detail}", refusal.code()),
         },
     }
 }
 
-/// The body of a refusal: the port's `InferenceError`, as JSON.
+/// The body of a refusal: `InferenceRequestRefusal` for request-level
+/// 400/409 rows, otherwise the port's `InferenceError`, as JSON.
 pub fn refusal_body(
     refusal: NativeRefusal,
     control: Option<Control>,
     part_index: Option<u32>,
     detail: &str,
 ) -> Vec<u8> {
+    if let InferenceError::Refused {
+        refusal:
+            row @ (InferenceRefusal::RequestInvalid
+            | InferenceRefusal::OperationConflict
+            | InferenceRefusal::OperationInCustody),
+        ..
+    } = refusal_error(refusal, control, part_index, detail)
+    {
+        return serde_json::to_vec(&InferenceRequestRefusal {
+            refusal: row,
+            detail: ShortText::new(detail).unwrap_or_else(|_| {
+                ShortText::new(refusal.code()).expect("registered refusal code is short text")
+            }),
+        })
+        .unwrap_or_default();
+    }
     serde_json::to_vec(&refusal_error(refusal, control, part_index, detail)).unwrap_or_default()
 }
 
@@ -445,6 +499,27 @@ pub struct NativeServices {
     /// The team budget authority (team wave PR 6). A call of a team
     /// principal is refused, fail closed, when the composition mounted none.
     pub team_budget: Option<team_budget::TeamBudgetMount>,
+    /// The operation index (L24 A02): one dispatch per operation while its
+    /// original may run, identical repeats reconciled, conflicting payloads
+    /// refused. One per daemon, shared by the local socket and the remote
+    /// listener.
+    pub operations: Arc<operations::NativeOperations>,
+}
+
+impl NativeServices {
+    /// Build the shared index from the machine's registered setting.
+    pub fn new(
+        config: &crate::config::InferenceConfig,
+        custody: Option<Arc<ReasoningCustody>>,
+    ) -> Self {
+        Self {
+            custody,
+            team_budget: None,
+            operations: Arc::new(operations::NativeOperations::new(
+                config.operations.settled_max,
+            )),
+        }
+    }
 }
 
 /// The extension every request of an admitted socket connection carries.
@@ -488,6 +563,11 @@ impl std::fmt::Debug for NativeInferenceMount {
 pub struct NativeAttempt {
     /// The serve loop's request id.
     pub request_id: String,
+    /// The call's `operation_id`: with `request_id`, the request record this
+    /// physical attempt is bound to (L24 A02). A body-stage attempt takes it
+    /// from the row the serve loop wrote; a header-stage one from the
+    /// route's context.
+    pub operation_id: String,
     /// The upstream attempt number, from 1 (0 unknown).
     pub upstream_attempt: u16,
     /// The account's name (never on the wire: only its capacity class is).
@@ -554,6 +634,270 @@ pub struct HeaderStageEnd<'a> {
     pub started_ms: u64,
 }
 
+/// `sha256:<hex>` over a request frame's bytes exactly as the route
+/// received them: the immutable payload digest of L24 A02. Canonical means
+/// the frame as received, excluding nothing; the route computes it once,
+/// before the request is decoded or anything of it is changed.
+pub fn payload_digest(frame: &[u8]) -> String {
+    format!("sha256:{}", hex::encode(sha2::Sha256::digest(frame)))
+}
+
+/// The ingress identity of one native-route call (L24 A02, DUR-14, DR-20):
+/// the request's `operation_id`, the serve loop's request id (minted once,
+/// before dispatch, or the remote listener's), the request class, the
+/// principal and attribution, and the immutable payload digest. It rides
+/// the route's context into the serve loop and is stamped on every row of
+/// the call ([`Self::stamp`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeIdentity {
+    /// The request's `operation_id`.
+    pub operation_id: String,
+    /// The serve loop's request id for this call.
+    pub request_id: String,
+    /// The request's `request_class`, its wire spelling.
+    pub request_class: String,
+    /// The principal the admitted connection speaks for.
+    pub principal: String,
+    /// The request's unsigned attribution members.
+    pub attribution: hv_contracts::ports::inference::Attribution,
+    /// [`payload_digest`] of the request frame.
+    pub payload_digest: String,
+}
+
+impl NativeIdentity {
+    /// The identity of `request`, received as a frame whose digest is
+    /// `payload_digest` from `principal`, served under `request_id`.
+    pub fn of(
+        request: &InferenceRequest,
+        principal: &NativePrincipal,
+        request_id: String,
+        payload_digest: String,
+    ) -> Self {
+        Self {
+            operation_id: request.operation_id.as_str().to_owned(),
+            request_id,
+            request_class: hv_contracts::model::WireEnum::wire(request.request_class).to_owned(),
+            principal: principal.principal.clone(),
+            attribution: request.attribution.clone(),
+            payload_digest,
+        }
+    }
+
+    /// The operation this call claims: its `operation_id` under its
+    /// principal.
+    pub fn operation_key(&self) -> operations::OperationKey {
+        operations::OperationKey {
+            principal: self.principal.clone(),
+            operation_id: self.operation_id.clone(),
+        }
+    }
+
+    /// The row's ingress value; `holds_operation` says whether the row's
+    /// call holds its operation.
+    pub fn ingress(&self, holds_operation: bool) -> crate::inference_outcome::NativeIngress {
+        crate::inference_outcome::NativeIngress {
+            request_class: self.request_class.clone(),
+            principal: self.principal.clone(),
+            attribution: self.attribution.clone(),
+            payload_digest: self.payload_digest.clone(),
+            holds_operation,
+        }
+    }
+
+    /// Stamp a row of this call: its `operation_id` and ingress. The row's
+    /// `request_id` is the writer's own (the serve loop's, which is this
+    /// identity's), never rewritten here, so a row that did not take the
+    /// call's id stays visibly unbound.
+    pub fn stamp(
+        &self,
+        lineage: &mut crate::inference_outcome::RequestLineage,
+        holds_operation: bool,
+    ) {
+        lineage.operation_id = Some(self.operation_id.clone());
+        lineage.ingress = Some(self.ingress(holds_operation));
+    }
+}
+
+/// The newest row of the durable request record that holds `key`: the
+/// operation index's fallback when its in-memory entry is gone (L24 rule
+/// 2). A read of the request log only: no external effect, no model call
+/// (L24 rule 3). A row refused before dispatch, or answered without a
+/// stream, never holds its operation.
+pub fn durable_match(
+    state: &crate::state::StateStore,
+    key: &operations::OperationKey,
+) -> Option<operations::DurableMatch> {
+    state.latest_request_where(|log| {
+        log.lineage.as_ref().and_then(|lineage| {
+            let ingress = lineage.ingress.as_ref()?;
+            (ingress.holds_operation
+                && ingress.principal == key.principal
+                && lineage.operation_id.as_deref() == Some(key.operation_id.as_str()))
+            .then(|| operations::DurableMatch {
+                request_id: lineage.request_id.clone(),
+                payload_digest: ingress.payload_digest.clone(),
+            })
+        })
+    })
+}
+
+/// The row a native-route request refused before dispatch leaves: route
+/// `refused`, `status`, the receipt, and the call's identity (never holding
+/// its operation). A request-log row only: nothing was dispatched, so no
+/// usage fact is delivered for it.
+pub fn refused_row(
+    request: &InferenceRequest,
+    identity: &NativeIdentity,
+    status: u16,
+    controls: ControlsReceipt,
+    now_ms: u64,
+) -> crate::state::RequestLog {
+    let model = request.model.model.as_str().to_owned();
+    let mut lineage = crate::inference_outcome::RequestLineage {
+        version: crate::inference_outcome::REQUEST_LINEAGE_VERSION,
+        request_id: identity.request_id.clone(),
+        route: crate::inference_outcome::RouteReason::Refused,
+        controls: Some(controls),
+        ..Default::default()
+    };
+    identity.stamp(&mut lineage, false);
+    crate::state::RequestLog {
+        ts_ms: now_ms,
+        model: model.clone(),
+        requested_model: model,
+        status,
+        session_id: request
+            .session
+            .as_ref()
+            .map(|session| session.as_str().to_owned())
+            .unwrap_or_default(),
+        lineage: Some(lineage),
+        ..Default::default()
+    }
+}
+
+/// The row a dispatched native-route call leaves when the serve loop
+/// answered it without a stream (a non-2xx status before any body, or a
+/// capacity refusal): route `unserved`, the status, the receipt as far as
+/// it got and the call's identity. Nothing was generated, so the row does
+/// not hold the operation, and no usage fact is minted for it here.
+pub fn unserved_row(
+    request: &InferenceRequest,
+    context: &NativeRouteContext,
+    status: u16,
+    started_ms: u64,
+    now_ms: u64,
+) -> crate::state::RequestLog {
+    let model = request.model.model.as_str().to_owned();
+    let mut lineage = crate::inference_outcome::RequestLineage {
+        version: crate::inference_outcome::REQUEST_LINEAGE_VERSION,
+        request_id: context.request_id().to_owned(),
+        route: crate::inference_outcome::RouteReason::Unserved,
+        controls: Some(context.receipt()),
+        ..Default::default()
+    };
+    context.identity().stamp(&mut lineage, false);
+    crate::state::RequestLog {
+        ts_ms: started_ms,
+        model: model.clone(),
+        requested_model: model,
+        status,
+        duration_ms: now_ms.saturating_sub(started_ms),
+        session_id: request
+            .session
+            .as_ref()
+            .map(|session| session.as_str().to_owned())
+            .unwrap_or_default(),
+        lineage: Some(lineage),
+        ..Default::default()
+    }
+}
+
+/// The response header an answer re-served from the operation index
+/// carries: the original's request id.
+pub const RECONCILED_HEADER: &str = "hv-inference-reconciled";
+
+/// The answer to a repeat of an operation the route holds (L24 A02): a
+/// conflict or an operation in custody is refused before dispatch, typed,
+/// naming the original, and leaves a `refused` row with the call's identity;
+/// a settled original opens with `Redelivered` and its metadata lines are
+/// re-served, `200`, under the [`RECONCILED_HEADER`], with one arrival audit.
+/// No path here reaches the serve loop or a provider.
+pub fn operation_response(
+    state: &crate::state::StateStore,
+    request: &InferenceRequest,
+    identity: &NativeIdentity,
+    decision: operations::Decision,
+    now_ms: u64,
+) -> Response {
+    use operations::Decision;
+    let (refusal, detail) = match decision {
+        Decision::Reconcile { request_id, lines } => {
+            let mut row = refused_row(request, identity, 200, ControlsReceipt::default(), now_ms);
+            if let Some(lineage) = row.lineage.as_mut() {
+                lineage.route = crate::inference_outcome::RouteReason::Redelivered;
+                lineage.original_request_id = Some(request_id.clone());
+            }
+            state.record_request(row);
+            return reconciled_response(request, identity, &request_id, &lines);
+        }
+        Decision::Conflict { request_id } => (
+            NativeRefusal::OperationConflict,
+            format!(
+                "operation {} is held by request {request_id} with another payload digest",
+                identity.operation_id
+            ),
+        ),
+        Decision::InCustody {
+            request_id,
+            custody,
+        } => (
+            NativeRefusal::OperationInCustody,
+            format!(
+                "operation {} {} as request {request_id}; it is not dispatched again",
+                identity.operation_id,
+                custody.describe()
+            ),
+        ),
+    };
+    state.record_request(refused_row(
+        request,
+        identity,
+        refusal.site().status,
+        ControlsReceipt::default(),
+        now_ms,
+    ));
+    refusal_response(refusal, None, None, &detail)
+}
+
+/// A settled original's recorded lines, re-served after one `Redelivered`
+/// marker: `200` NDJSON whose head names the original's request id. Zero
+/// upstream calls, no content replay and no fresh usage or attempt fact.
+pub fn reconciled_response(
+    request: &InferenceRequest,
+    identity: &NativeIdentity,
+    original_request_id: &str,
+    recorded: &[u8],
+) -> Response {
+    let marker = InferenceEvent::Redelivered {
+        original_request_id: Id::new(original_request_id).expect("serve-loop request id"),
+        request_id: Id::new(&identity.request_id).expect("serve-loop request id"),
+        operation_id: request.operation_id.clone(),
+        content: RedeliveredContent::MetadataOnly,
+    };
+    let mut bytes = line(&marker);
+    bytes.extend_from_slice(recorded);
+    let mut response = Response::new(Body::from(bytes));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static(EVENT_STREAM_MEDIA_TYPE),
+    );
+    if let Ok(value) = axum::http::HeaderValue::from_str(original_request_id) {
+        response.headers_mut().insert(RECONCILED_HEADER, value);
+    }
+    response
+}
+
 /// The request-scoped context of one native-route request, carried into the
 /// serve loop as a request extension.
 #[derive(Debug)]
@@ -564,21 +908,22 @@ pub struct NativeRouteContext {
     before: HashMap<String, (Option<f64>, Option<f64>)>,
     attempts: Mutex<Vec<NativeAttempt>>,
     recorded: tokio::sync::Notify,
-    /// The request id the remote listener already recorded the call under
-    /// (team wave PR 5): the serve loop takes it, so the outcome's
-    /// `request_id` is the request record's.
-    request_id: Option<String>,
+    /// The call's ingress identity: the serve loop takes its request id, so
+    /// the outcome's `request_id` is the request record's, and stamps it on
+    /// every row it writes for the call.
+    identity: NativeIdentity,
 }
 
 impl NativeRouteContext {
     /// A context whose pre-dispatch receipt is `base`, whose accounts'
-    /// utilisation before dispatch is `before`, and whose catalogue revision
+    /// utilisation before dispatch is `before`, whose catalogue revision
     /// (the T2 capability epoch the controls were validated under) is
-    /// `capability_epoch`.
+    /// `capability_epoch`, and whose call is `identity`.
     pub fn new(
         base: ControlsReceipt,
         before: HashMap<String, (Option<f64>, Option<f64>)>,
         capability_epoch: Option<u64>,
+        identity: NativeIdentity,
     ) -> Self {
         Self {
             ledger: StripLedger::new(),
@@ -587,22 +932,26 @@ impl NativeRouteContext {
             before,
             attempts: Mutex::new(Vec::new()),
             recorded: tokio::sync::Notify::new(),
-            request_id: None,
+            identity,
         }
     }
 
-    /// This context with the request id the remote listener recorded the
-    /// call under, when it did.
-    #[must_use]
-    pub fn with_request_id(mut self, request_id: Option<String>) -> Self {
-        self.request_id = request_id;
-        self
+    /// The request id the serve loop takes for this call: minted once by
+    /// the route before dispatch, or the remote listener's.
+    pub fn request_id(&self) -> &str {
+        &self.identity.request_id
     }
 
-    /// The request id the serve loop takes for this call, when the remote
-    /// listener assigned one.
-    pub fn request_id(&self) -> Option<&str> {
-        self.request_id.as_deref()
+    /// The call's ingress identity.
+    pub fn identity(&self) -> &NativeIdentity {
+        &self.identity
+    }
+
+    /// Stamp a row the serve loop wrote for this call: the controls receipt
+    /// and the call's identity.
+    pub fn stamp(&self, lineage: &mut crate::inference_outcome::RequestLineage) {
+        lineage.controls = Some(self.receipt());
+        self.identity.stamp(lineage, true);
     }
 
     /// The strip ledger the serve loop writes.
@@ -630,6 +979,7 @@ impl NativeRouteContext {
         let lineage = log.lineage.clone().unwrap_or_default();
         let attempt = NativeAttempt {
             request_id: lineage.request_id.clone(),
+            operation_id: lineage.operation_id.clone().unwrap_or_default(),
             upstream_attempt: lineage.upstream_attempt,
             account: log.account.clone(),
             paid: log.paid,
@@ -662,6 +1012,7 @@ impl NativeRouteContext {
         };
         self.push(NativeAttempt {
             request_id: end.request_id.to_owned(),
+            operation_id: self.identity.operation_id.clone(),
             upstream_attempt: u16::try_from(end.attempt_ordinal.saturating_add(1))
                 .unwrap_or(u16::MAX),
             account: end.account.to_owned(),
@@ -999,13 +1350,14 @@ pub const CLIENT_CLOSED_STATUS: u16 = 499;
 /// never completed, usage dropped and effect unknown (the provider may have
 /// started), the receipt as far as it got. No usage fact is minted: the
 /// cost is unknown, never free (Rocket! wire review (a), BEY-7522 wave 1 PR 3).
-/// The row carries the serve loop's request id (the route assigns it before
-/// dispatch, [`NativeRouteContext::request_id`]) and the caller's operation
-/// id, so it joins the abandoned attempt's records by key.
+/// The row carries the serve loop's request id (the route assigns it once,
+/// before dispatch, [`NativeRouteContext::request_id`]; the guard never
+/// mints one) and the call's identity (operation id, request class,
+/// attribution, payload digest), so it joins the abandoned attempt's
+/// records by key (L24 A02).
 pub struct HeadGuard {
     state: crate::state::StateStore,
     model: String,
-    operation_id: String,
     session: String,
     context: Arc<NativeRouteContext>,
     started_ms: u64,
@@ -1023,7 +1375,6 @@ impl HeadGuard {
         Self {
             state,
             model: request.model.model.as_str().to_owned(),
-            operation_id: request.operation_id.as_str().to_owned(),
             session: request
                 .session
                 .as_ref()
@@ -1050,6 +1401,16 @@ impl Drop for HeadGuard {
             AttemptOutcome, EffectEvidence, FailureKind, FailureStage, RecoveryAction,
         };
         let now = crate::state::now_ms_pub();
+        let mut lineage = crate::inference_outcome::RequestLineage {
+            version: crate::inference_outcome::REQUEST_LINEAGE_VERSION,
+            request_id: self.context.request_id().to_owned(),
+            route: crate::inference_outcome::RouteReason::Interrupted,
+            controls: Some(self.context.receipt()),
+            ..Default::default()
+        };
+        // The call's identity, so the row joins its attempt records by key
+        // and holds the operation (it was handed to the serve loop).
+        self.context.identity().stamp(&mut lineage, true);
         self.state.record_request(crate::state::RequestLog {
             ts_ms: self.started_ms,
             model: self.model.clone(),
@@ -1070,19 +1431,7 @@ impl Drop for HeadGuard {
             cancellation_origin: Some(crate::request_timing::CancellationOrigin::Consumer),
             duration_ms: now.saturating_sub(self.started_ms),
             session_id: self.session.clone(),
-            lineage: Some(crate::inference_outcome::RequestLineage {
-                version: crate::inference_outcome::REQUEST_LINEAGE_VERSION,
-                request_id: self
-                    .context
-                    .request_id()
-                    .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned),
-                route: crate::inference_outcome::RouteReason::Interrupted,
-                controls: Some(self.context.receipt()),
-                // The caller's operation, so the row joins its attempt
-                // records by key (team wave PR 5).
-                operation_id: Some(self.operation_id.clone()),
-                ..Default::default()
-            }),
+            lineage: Some(lineage),
             ..Default::default()
         });
     }
@@ -1232,13 +1581,18 @@ fn report_settled(
 
 /// The `200` NDJSON response for a dispatched request: the provider's SSE
 /// stream decoded event by event, each attempt's fact as it settles, then
-/// the terminal line.
+/// the terminal line. When the stream ends, `claim` settles the call's
+/// operation with the stream's metadata lines (`ServedModel`, every
+/// `Attempt`, the terminal), which an identical repeat is answered with; the
+/// content lines are not kept. A stream dropped before its end leaves the
+/// operation's effect unknown.
 pub fn stream_response(
     upstream: Response,
     request: InferenceRequest,
     context: Arc<NativeRouteContext>,
     custody: Option<Arc<ReasoningCustody>>,
     principal: String,
+    claim: operations::OperationClaim,
 ) -> Response {
     let mut emitter = Emitter {
         custody,
@@ -1260,6 +1614,8 @@ pub fn stream_response(
         let mut decoder = SseDecoder::new(&request.model);
         // How many of the context's attempts the stream has reported.
         let mut reported = 0usize;
+        // The metadata lines the operation settles with.
+        let mut record: Vec<u8> = Vec::new();
         let mut open = true;
         while open && !emitter.cut {
             let steps = match data.next().await {
@@ -1274,6 +1630,9 @@ pub fn stream_response(
                 let head = matches!(step, Step::Event(InferenceEvent::ServedModel(_)));
                 let served = decoder.served_model().map(str::to_owned);
                 if let Some(bytes) = emitter.emit(step, served.as_deref()) {
+                    if head {
+                        record.extend_from_slice(&bytes);
+                    }
                     yield Ok::<Bytes, std::convert::Infallible>(Bytes::from(bytes));
                 }
                 if head && !emitter.cut {
@@ -1281,6 +1640,7 @@ pub fn stream_response(
                     // follow `ServedModel`, which stays first.
                     let bytes = report_settled(&mut emitter, &context, &request.model, &mut reported);
                     if !bytes.is_empty() {
+                        record.extend_from_slice(&bytes);
                         yield Ok(Bytes::from(bytes));
                     }
                 }
@@ -1297,6 +1657,7 @@ pub fn stream_response(
         let facts = attempt_facts(&attempts, &request.model, &decoder.usage());
         let bytes = emitter.report(&facts[reported.min(facts.len())..]);
         if !bytes.is_empty() {
+            record.extend_from_slice(&bytes);
             yield Ok(Bytes::from(bytes));
         }
         let terminal = match emitter.failed.take() {
@@ -1315,6 +1676,10 @@ pub fn stream_response(
             // A `Completed` no line can carry: the bound's `Failed` instead.
             None => line(emitter.failed.as_ref().unwrap_or(&terminal)),
         };
+        // The outcome is recorded before its line is sent: a caller that
+        // hangs up now is answered with it on an identical repeat.
+        record.extend_from_slice(&last);
+        claim.settle(record);
         yield Ok(Bytes::from(last));
     };
     let mut response = Response::new(Body::from_stream(stream));
@@ -1390,6 +1755,7 @@ mod tests {
     fn attempt(paid: bool, status: u16) -> NativeAttempt {
         NativeAttempt {
             request_id: "0b9d1c2e-5a6f-4c3d-9e8f-001122334455".to_owned(),
+            operation_id: "018f6b1e-7c3a-7d4e-9f00-0123456789ab".to_owned(),
             upstream_attempt: 1,
             account: "acct-1".to_owned(),
             paid,
@@ -1403,6 +1769,17 @@ mod tests {
             after: (Some(0.12), None),
             parked: false,
             header_stage: None,
+        }
+    }
+
+    fn identity() -> NativeIdentity {
+        NativeIdentity {
+            operation_id: "018f6b1e-7c3a-7d4e-9f00-0123456789ab".to_owned(),
+            request_id: "0b9d1c2e-5a6f-4c3d-9e8f-001122334455".to_owned(),
+            request_class: "main".to_owned(),
+            principal: "local:1000".to_owned(),
+            attribution: hv_contracts::ports::inference::Attribution::default(),
+            payload_digest: payload_digest(b"{}"),
         }
     }
 
@@ -1430,6 +1807,26 @@ mod tests {
         ] {
             assert_eq!(NativeRefusal::Inference(refusal).site().status, 422);
         }
+        for (row, status, code) in [
+            (
+                InferenceRefusal::RequestInvalid,
+                400,
+                "native_request_invalid",
+            ),
+            (
+                InferenceRefusal::OperationConflict,
+                409,
+                "operation_conflict",
+            ),
+            (
+                InferenceRefusal::OperationInCustody,
+                409,
+                "operation_in_custody",
+            ),
+        ] {
+            assert_eq!(NativeRefusal::Inference(row).site().status, status);
+            assert_eq!(NativeRefusal::Inference(row).code(), code);
+        }
         for refusal in [
             NativeRefusal::SocketOnly,
             NativeRefusal::UnknownPath,
@@ -1440,8 +1837,57 @@ mod tests {
             NativeRefusal::RequestTooLarge,
             NativeRefusal::Disabled,
             NativeRefusal::CatalogUnavailable,
+            NativeRefusal::OperationConflict,
+            NativeRefusal::OperationInCustody,
         ] {
             assert_ne!(refusal.site().status, 500, "{refusal:?} is not registered");
+        }
+    }
+
+    #[test]
+    fn native_inference_identity_stamps_every_row_and_never_rewrites_its_request_id() {
+        // The digest is over the frame as received: one byte changes it.
+        assert_eq!(payload_digest(b"{}"), payload_digest(b"{}"));
+        assert_ne!(payload_digest(b"{}"), payload_digest(b"{} "));
+        assert!(payload_digest(b"{}").starts_with("sha256:"));
+        assert_eq!(payload_digest(b"{}").len(), "sha256:".len() + 64);
+        let identity = identity();
+        let mut lineage = crate::inference_outcome::RequestLineage {
+            request_id: "another-writer's-id".to_owned(),
+            ..Default::default()
+        };
+        identity.stamp(&mut lineage, true);
+        assert_eq!(
+            lineage.operation_id.as_deref(),
+            Some(identity.operation_id.as_str())
+        );
+        assert_eq!(lineage.request_id, "another-writer's-id", "never rewritten");
+        let ingress = lineage.ingress.unwrap();
+        assert_eq!(ingress.request_class, "main");
+        assert_eq!(ingress.principal, "local:1000");
+        assert_eq!(ingress.payload_digest, identity.payload_digest);
+        assert!(ingress.holds_operation);
+        // A conflict and an operation in custody are typed refusals.
+        for (refusal, row) in [
+            (
+                NativeRefusal::OperationConflict,
+                InferenceRefusal::OperationConflict,
+            ),
+            (
+                NativeRefusal::OperationInCustody,
+                InferenceRefusal::OperationInCustody,
+            ),
+        ] {
+            assert_eq!(refusal.site().status, 409);
+            let error: InferenceRequestRefusal =
+                serde_json::from_slice(&refusal_body(refusal, None, None, "names req-1")).unwrap();
+            assert_eq!(
+                error,
+                InferenceRequestRefusal {
+                    refusal: row,
+                    detail: ShortText::new("names req-1").unwrap(),
+                }
+            );
         }
     }
 
@@ -1595,7 +2041,7 @@ mod tests {
             forwarded: BoundedVec::new(vec![Control::MaxOutputTokens, Control::Betas]).unwrap(),
             ..ControlsReceipt::default()
         };
-        let context = NativeRouteContext::new(base, HashMap::new(), None);
+        let context = NativeRouteContext::new(base, HashMap::new(), None, identity());
         crate::strip_ledger::record(
             Some(context.ledger()),
             crate::strip_ledger::StripSite::LongContextBeta,
@@ -1613,6 +2059,7 @@ mod tests {
             ControlsReceipt::default(),
             HashMap::new(),
             None,
+            identity(),
         ));
         // Nothing recorded: the bounded wait returns empty.
         let none = context.attempts_after(Duration::from_millis(20)).await;
@@ -1642,8 +2089,8 @@ mod tests {
         // PR 3's six, the three team keys, `inference.team.*`, that
         // hv-control's team layer stores and its tests pin (HVS-FR-16;
         // published by #334, which PR 5's limiter and settings read consume),
-        // and PR 5's eleven `inference.remote.*` keys.
-        assert_eq!(registry.len(), 20);
+        // PR 5's eleven `inference.remote.*` keys, and the machine operation bound.
+        assert_eq!(registry.len(), 21);
         let defaults = crate::config::InferenceConfig::default();
         let descriptor = |key: &str| {
             registry
@@ -1672,6 +2119,22 @@ mod tests {
         };
         let widen =
             |(min, max): (u64, u64)| (i64::try_from(min).unwrap(), i64::try_from(max).unwrap());
+        let operations = descriptor("inference.operations.settled_max");
+        assert_eq!(
+            operations.default,
+            serde_json::json!(defaults.operations.settled_max)
+        );
+        assert_eq!(integer("inference.operations.settled_max"), (256, 65_536));
+        assert_eq!(
+            crate::config::InferenceOperationsConfig::SETTLED_MAX_RANGE,
+            (256, 65_536)
+        );
+        assert_eq!(operations.unit, hv_contracts::settings::Unit::Operations);
+        assert_eq!(operations.owner, "throttle");
+        assert_eq!(
+            operations.scopes,
+            vec![hv_contracts::settings::Scope::Machine]
+        );
         for (key, default, range) in [
             (
                 "inference.reasoning_block_retention",

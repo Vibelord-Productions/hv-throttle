@@ -1470,9 +1470,14 @@ mod tests {
         ),
         (415, "native_media_type_required", "src/native_inference.rs"),
         (400, "native_request_invalid", "src/native_inference.rs"),
+        (400, "request_invalid", "src/native_inference.rs"),
         (413, "native_request_too_large", "src/native_inference.rs"),
         (503, "native_route_disabled", "src/native_inference.rs"),
         (503, "native_catalog_unavailable", "src/native_inference.rs"),
+        // L24 A02: one dispatch per operation; the dedupe word of the #320
+        // ruling (item 5) and the in-custody refusal of a repeat.
+        (409, "operation_conflict", "src/native_inference.rs"),
+        (409, "operation_in_custody", "src/native_inference.rs"),
     ];
 
     fn native_registry_diff(

@@ -551,7 +551,9 @@ mod request_tests {
     fn context(id: &str) -> AdmissionContext {
         AdmissionContext {
             request_id: id.to_owned(),
+            operation_id: id.to_owned(),
             principal_id: "oidc-person".to_owned(),
+            catalog_revision: Some("7".to_owned()),
         }
     }
 
@@ -570,6 +572,8 @@ mod request_tests {
             serde_json::json!({"pool": "overflow", "kind": "daily", "utc_day": "1970-01-01"})
         );
         assert_eq!(row.principal_id, "oidc-person");
+        assert_eq!(row.operation_id.as_deref(), Some(id));
+        assert_eq!(row.catalog_revision.as_deref(), Some("7"));
     }
 
     #[test]

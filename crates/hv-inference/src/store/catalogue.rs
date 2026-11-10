@@ -312,6 +312,8 @@ const ADMISSION_COLUMNS: &[ColumnSpec] = &[
     col("budget_domain", Text, true, 6),
     col("reserved_micros", Int64, true, 6),
     col("burn_before_micros", Int64, true, 6),
+    col("operation_id", Uuid, true, 6),
+    col("catalog_revision", Text, true, 6),
 ];
 
 // This store's 0006 (team wave PR 6): the policy application record
@@ -525,6 +527,8 @@ pub const TABLES: [TableSpec; 9] = [
             ("admissions_budget_domain_check", 6),
             ("admissions_reserved_micros_check", 6),
             ("admissions_burn_before_micros_check", 6),
+            ("admissions_operation_id_check", 6),
+            ("admissions_catalog_revision_check", 6),
         ],
     },
     TableSpec {
@@ -834,11 +838,13 @@ mod tests {
             assert_eq!(five.tables["introspection_verdicts"].columns.len(), 4);
             assert_eq!(five.tables["introspection_verdicts"].checks.len(), 2);
             assert_eq!(five.tables["usage_facts"].columns.len(), 68);
-            // Team wave PR 6: 0006 adds six fact columns and three CHECKs,
-            // and two tables.
+            // Team wave PR 6: 0006 adds six fact columns, five admission
+            // columns and their checks, and two tables.
             let six = expected(dialect, 6);
             assert_eq!(six.tables["usage_facts"].columns.len(), 74);
             assert_eq!(six.tables["usage_facts"].checks.len(), 28);
+            assert_eq!(six.tables["admissions"].columns.len(), 16);
+            assert_eq!(six.tables["admissions"].checks.len(), 15);
             assert_eq!(six.tables["policy_applications"].columns.len(), 13);
             assert_eq!(six.tables["policy_applications"].checks.len(), 14);
             assert_eq!(six.tables[TEAM_BUDGET_TABLE].columns.len(), 15);

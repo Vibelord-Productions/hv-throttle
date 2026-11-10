@@ -227,3 +227,7 @@ ALTER TABLE hv_inference.admissions ADD COLUMN reserved_micros bigint
   CONSTRAINT admissions_reserved_micros_check CHECK (reserved_micros >= 0);
 ALTER TABLE hv_inference.admissions ADD COLUMN burn_before_micros bigint
   CONSTRAINT admissions_burn_before_micros_check CHECK (burn_before_micros >= 0);
+ALTER TABLE hv_inference.admissions ADD COLUMN operation_id uuid
+  CONSTRAINT admissions_operation_id_check CHECK (operation_id IS NULL OR operation_id::text <> '');
+ALTER TABLE hv_inference.admissions ADD COLUMN catalog_revision text
+  CONSTRAINT admissions_catalog_revision_check CHECK (length(catalog_revision) >= 1);
