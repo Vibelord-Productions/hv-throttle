@@ -2992,13 +2992,17 @@ mod connect_refusal_fixture {
 
     #[test]
     fn no_account_connected_is_a_closed_refusal_fixture() {
-        let fixture = r#"{"refused":{"refusal":"no_account_connected","control":null,"part_index":null}}"#;
+        let fixture =
+            r#"{"refused":{"refusal":"no_account_connected","control":null,"part_index":null}}"#;
         let error: InferenceError = serde_json::from_str(fixture).unwrap();
-        assert_eq!(error, InferenceError::Refused {
-            refusal: InferenceRefusal::NoAccountConnected,
-            control: None,
-            part_index: None,
-        });
+        assert_eq!(
+            error,
+            InferenceError::Refused {
+                refusal: InferenceRefusal::NoAccountConnected,
+                control: None,
+                part_index: None,
+            }
+        );
         assert_eq!(serde_json::to_string(&error).unwrap(), fixture);
         assert!(serde_json::from_str::<InferenceRefusal>(r#""no_account""#).is_err());
     }

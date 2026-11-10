@@ -325,8 +325,8 @@ pub async fn run_oauth_flow() -> Result<OAuthCredential> {
     print!("Paste code: ");
     io::stdout().flush()?;
 
-    let pasted = rpassword::read_password()
-        .context("cannot read the authorization code without echo")?;
+    let pasted =
+        rpassword::read_password().context("cannot read the authorization code without echo")?;
     let pasted = pasted.trim();
 
     // The callback page renders "code#state"; a bare paste keeps the local state.
@@ -389,7 +389,9 @@ impl PasteBackFlow {
         };
         !code.is_empty()
             && pasted.len() <= 8192
-            && code.bytes().all(|byte| byte.is_ascii_graphic() && byte != b'#')
+            && code
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && byte != b'#')
             && state == self.state
     }
 
