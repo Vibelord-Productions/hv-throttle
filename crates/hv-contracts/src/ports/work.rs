@@ -843,6 +843,13 @@ pub struct CandidateVerdict {
     /// acceptance"; a decision timeout leaves it `None` and the verdict
     /// unchanged. It never records an inconclusive verdict.
     pub disposition: Option<Disposition>,
+    /// The decision request's expiry: the recorded `proposed_at_unix_ms`
+    /// plus the `AcceptanceContract::decision_timeout_ms` sealed at admission.
+    /// Work derives this value; it never stores a second expiry. The engine
+    /// uses this same value for its decision request. `None` means the sealed
+    /// contract has no decision timeout.
+    #[serde(default)]
+    pub decision_deadline_unix_ms: Option<u64>,
     /// The commission this one revises, for a rework.
     pub revision_of: Option<CommissionId>,
 }
@@ -922,18 +929,25 @@ impl CandidateVerdict {
 }
 
 /// Judge a disposition Work was asked to record for a commission: the
-/// rules of [`WorkPort::record_disposition`] after its scope check, in
-/// their order. `current` is the commission's current candidate (`None`
+/// rules of [`WorkPort::record_disposition`] in their order. The owner
+/// first checks its scoped operation record for a replay, then checks the
+/// commission's scope before calling this function. `current` is the
+/// commission's current candidate (`None`
 /// before the first one), `receiver` the receiver the commission names and
 /// `principal` the caller's [`WorkScope::principal`]. `decision_expired` is
-/// the owner's observation that the decision request expired; this pure
-/// function reads no clock. A Work owner may call it, so its rules cannot
-/// drift from the port's.
+/// the owner's observation that the decision request expired. Work reads
+/// its own clock once at first live execution and records that observation
+/// with the operation. It never trusts a caller's time. Replay reads the
+/// original operation, and recovery never evaluates a disposition (L24
+/// rule 3). This pure function reads no clock.
 ///
-/// 1. `not_receiver`: `disposition.receiver()` is not `receiver` exactly
-///    (kind, id and organization), or `principal` is not `receiver`'s id.
-/// 2. The disposition that already stands, sent again:
+/// 1. Operation replay answers the original scoped record without reading
+///    the clock. This helper also recognizes the identical committed
+///    disposition for the bound receiver and candidate as
 ///    [`DispositionAdmission::Repeat`].
+/// 2. Scope and receiver: the owner refuses another scope as not found;
+///    `not_receiver` means `disposition.receiver()` is not `receiver` exactly
+///    (kind, id and organization), or `principal` is not `receiver`'s id.
 /// 3. `candidate_mismatch`: it names another candidate than the current
 ///    one, an older one included; before the first candidate, every
 ///    disposition.
@@ -956,15 +970,20 @@ pub fn admit_disposition(
     disposition: &Disposition,
     decision_expired: bool,
 ) -> Result<DispositionAdmission, DispositionRefusal> {
+    if current.is_some_and(|current| {
+        current.disposition.as_ref() == Some(disposition)
+            && *disposition.candidate() == current.candidate
+            && disposition.receiver() == receiver
+            && principal == receiver.id.as_str()
+    }) {
+        return Ok(DispositionAdmission::Repeat);
+    }
     if disposition.receiver() != receiver || principal != receiver.id.as_str() {
         return Err(DispositionRefusal::NotReceiver);
     }
     let Some(current) = current else {
         return Err(DispositionRefusal::CandidateMismatch);
     };
-    if current.disposition.as_ref() == Some(disposition) {
-        return Ok(DispositionAdmission::Repeat);
-    }
     if *disposition.candidate() != current.candidate {
         return Err(DispositionRefusal::CandidateMismatch);
     }
@@ -1053,22 +1072,26 @@ pub trait WorkPort {
     /// Record the receiver's disposition of `commission`'s current
     /// candidate, and answer the record that stands.
     ///
-    /// * An unknown commission, and one another scope holds, are
-    ///   [`WorkError::NotFound`], before any other rule.
+    /// * Operation replay answers the original scoped record without a
+    ///   clock read or a new evaluation.
+    /// * Scope and receiver: an unknown commission, and one another scope
+    ///   holds, are [`WorkError::NotFound`].
     /// * `not_receiver`: `disposition.receiver()` must equal the
     ///   commission's named receiver exactly (kind, id and organization),
     ///   AND `scope.principal` must equal that receiver's id.
-    /// * An identical repeat answers `Ok` with the original record and
-    ///   records nothing new, so a caller whose call timed out sends the
-    ///   same disposition again.
     /// * `candidate_mismatch`: the disposition names another candidate than
     ///   the current one; an older candidate, after a newer one was
     ///   proposed, included. Before the first candidate, every disposition
     ///   is refused so.
     /// * `decision_expired`: the decision request expired, so a new answer
     ///   is stale (RKT-LN-12), after the scope and candidate checks and
-    ///   before `already_decided`. An identical repeat above reads the
-    ///   original record without making a new decision.
+    ///   before `already_decided` and `not_passed`. Work compares its own
+    ///   clock with [`CandidateVerdict::decision_deadline_unix_ms`], derived
+    ///   from the recorded proposal time and the sealed acceptance timeout.
+    ///   No sealed timeout means no expiry. Work reads its clock once at
+    ///   first live execution and records the observation with the operation.
+    ///   A caller's time is never trusted. An identical repeat reads the
+    ///   original record; recovery never evaluates a disposition (L24 rule 3).
     /// * `already_decided`: a different disposition already stands.
     /// * `not_passed`: applies to `Accepted` only, without a `pass` on
     ///   that candidate. A rejection is allowed whatever the verdict.

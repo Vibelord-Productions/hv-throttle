@@ -46,7 +46,11 @@ answers a commission's current candidate, the latest proposed, as a
 `CandidateVerdict`: the candidate's digest, an optional `eval::Verdict`
 (absent reads "not run", never a word), an unverified reason only beside no
 verdict or an inconclusive one, the `eval::Disposition` that stands and the
-commission it revises. `WorkPort::record_disposition` records the receiver's
+commission it revises. Its `decision_deadline_unix_ms` derives from the
+recorded proposal time plus the acceptance timeout sealed at admission.
+It is `None` when the sealed contract has no decision timeout. Work stores
+no second expiry, and the engine uses this value for its decision request.
+`WorkPort::record_disposition` records the receiver's
 `eval::Disposition` or refuses it with `WorkError::Disposition` and one of
 five words (`DispositionRefusal`): `not_receiver`, `candidate_mismatch`,
 `decision_expired`, `already_decided` and `not_passed` (an acceptance without
@@ -57,8 +61,12 @@ verdict unchanged, another scope's commission is `NotFound` from both
 methods, and a rework is a new `CommissionId`.
 `admit_disposition` takes the owner's observation that the decision request
 expired and holds the rules in their order, so a Work owner cannot drift
-from them. A new answer after expiry is `decision_expired`, after the scope
-and candidate checks and before `already_decided` (RKT-LN-12). A decision
+from them. Work answers operation replay first, without reading a clock.
+For a live operation, Work reads its own clock once and records the
+observation with the operation. It never trusts a caller's time, and
+recovery never evaluates a disposition (L24 rule 3).
+A new answer after expiry is `decision_expired`, after the scope
+and candidate checks and before `already_decided` and `not_passed` (RKT-LN-12). A decision
 timeout never records an inconclusive verdict (RCT-FR-68).
 `tests/ports_work_ext.rs` proves each refusal and the repeat on a reference
 ledger and shows each probe going red on a ledger that drops its rule.
