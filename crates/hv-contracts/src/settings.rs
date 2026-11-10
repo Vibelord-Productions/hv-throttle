@@ -735,12 +735,16 @@ pub enum Kind {
     /// A value that overrides by layer, under the descriptor's [`Merge`].
     #[default]
     Preference,
-    /// An upper bound: the smallest value of any layer decides.
+    /// An upper bound: the broadest layer that sets it establishes the bound;
+    /// narrower layers may only tighten it. The default is the fallback when
+    /// no layer sets a value.
     Ceiling,
     /// A choice bound: the narrowest value by the descriptor's `order`
     /// decides.
     Restriction,
-    /// A lower bound: the largest value of any layer decides.
+    /// A lower bound: the broadest layer that sets it establishes the bound;
+    /// narrower layers may only tighten it. The default is the fallback when
+    /// no layer sets a value.
     Floor,
 }
 

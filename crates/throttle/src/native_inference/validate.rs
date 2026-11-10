@@ -692,6 +692,41 @@ mod tests {
     }
 
     #[test]
+    fn native_inference_hyperthink_forwards_the_catalogue_family_max_at_the_request_revision() {
+        use hv_contracts::ports::inference::EffortLevel;
+
+        let mut request = request(vec![text(PromptRole::User, "go")]);
+        request.controls.effort = Some(Effort::Hyperthink);
+        let mut entry = entry_for(&request);
+        // This snapshot declares high as its maximum, rather than max.
+        entry.controls.effort_levels = BoundedVec::new(vec![
+            EffortLevel {
+                level: Effort::Low,
+                family_max: false,
+            },
+            EffortLevel {
+                level: Effort::High,
+                family_max: true,
+            },
+        ])
+        .unwrap();
+        let plan = plan(&request, &env(), Some(&entry), &mut |_, _| None).unwrap();
+        assert_eq!(plan.effort, Some(Effort::High));
+        assert_eq!(plan.forwarded, vec![Control::Effort]);
+        let rendered = super::super::render::render(&request, &plan).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&rendered.body).unwrap();
+        assert_eq!(body["output_config"]["effort"], "high");
+
+        let stale = Env {
+            revision: Err(InferenceRefusal::ControlUnsupportedByModel),
+            ..env()
+        };
+        let refused = super::plan(&request, &stale, Some(&entry), &mut |_, _| None).unwrap_err();
+        assert_eq!(refused.refusal, InferenceRefusal::ControlUnsupportedByModel);
+        assert_eq!(refused.control, Some(Control::Effort));
+    }
+
+    #[test]
     fn native_inference_validator_checks_family_options_against_the_declared_list() {
         // Sonnet 4.6 declares no family option.
         let mut options = request(vec![text(PromptRole::User, "go")]);
