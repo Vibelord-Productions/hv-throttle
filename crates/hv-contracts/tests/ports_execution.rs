@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use hv_contracts::ident::{Generation, OperationId};
+use hv_contracts::ident::{Generation, Id, OperationId};
 use hv_contracts::model::WireEnum;
 use hv_contracts::ports::execution::{ExecutionFact, ExecutionFactKind};
 use hv_contracts::ports::identity::NativeSessionId;
@@ -90,8 +90,8 @@ fn spec(command: &str) -> AttemptSpec {
             session: NativeSessionId::parse("rk_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("session"),
         },
         generation: Generation(1),
-        thread: "t-1".into(),
-        turn: "u-1".into(),
+        thread: Id::new("t-1").unwrap(),
+        turn: Id::new("u-1").unwrap(),
         call_id: "c-1".into(),
         tool: "shell".into(),
         command: command.into(),
