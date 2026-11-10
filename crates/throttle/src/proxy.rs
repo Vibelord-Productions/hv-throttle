@@ -1320,9 +1320,8 @@ fn emit_settlement(
     ));
 }
 
-/// The two USD figures paid settlement reports against: the cap actually
-/// used for soft admission (`daily_budget_usd`) and the
-/// advisory `normal_target_usd`. A struct so the two can never be swapped.
+/// Alert thresholds: the lower configured daily budget or emergency ceiling,
+/// plus the advisory target. Admission checks the two liabilities separately.
 #[derive(Clone, Copy, Debug)]
 struct OverflowBudgetView {
     enforced_usd: f64,
@@ -1332,7 +1331,8 @@ struct OverflowBudgetView {
 impl From<&crate::config::ApiOverflowConfig> for OverflowBudgetView {
     fn from(config: &crate::config::ApiOverflowConfig) -> Self {
         Self {
-            enforced_usd: config.daily_budget_usd,
+            enforced_usd: config.emergency_ceiling_usd
+                .map_or(config.daily_budget_usd, |cap| cap.min(config.daily_budget_usd)),
             soft_target_usd: config.normal_target_usd,
         }
     }
@@ -8164,6 +8164,7 @@ enum OverflowBudget {
     UnpricedCacheTtl,
     /// A capped request has liability outside the inline token bound.
     UnsupportedStrictInput(String),
+    StrictAdmissionRefused(crate::state::CeilingBudgetRefusal),
     /// Today's per-account budget is already committed; carries the estimate that
     /// would have been reserved, for the caller's rejection log.
     OverBudget { estimated_usd: f64 },
@@ -8450,7 +8451,10 @@ fn reserve_overflow_budget_for_attempt(
         },
     ) {
         Ok(id) => OverflowBudget::Reserved { id, cache_ttl },
-        Err(_) => OverflowBudget::OverBudget { estimated_usd },
+        Err(crate::state::CeilingBudgetRefusal::OverBudget) => {
+            OverflowBudget::OverBudget { estimated_usd }
+        }
+        Err(error) => OverflowBudget::StrictAdmissionRefused(error),
     }
 }
 
@@ -12838,6 +12842,11 @@ impl Dialect for CodexDialect {
                                 60,
                             ));
                         }
+                        OverflowBudget::StrictAdmissionRefused(error) => {
+                            warn!(account = %account_name, ?error, "strict overflow admission refused");
+                            return Ok(crate::paid_ceiling::OverflowRefusal::AdmissionRefused
+                                .response(&format!("strict overflow admission refused: {error:?}")));
+                        }
                         OverflowBudget::UnsupportedStrictInput(detail) => {
                             return Ok(crate::paid_ceiling::OverflowRefusal::UnsupportedInput
                                 .response(&detail));
@@ -15505,6 +15514,11 @@ impl Dialect for AnthropicDialect {
                             tried.insert(account_name);
                             continue;
                         }
+                        OverflowBudget::StrictAdmissionRefused(error) => {
+                            warn!(account = %account_name, ?error, "strict overflow admission refused");
+                            return Ok(crate::paid_ceiling::OverflowRefusal::AdmissionRefused
+                                .response(&format!("strict overflow admission refused: {error:?}")));
+                        }
                         OverflowBudget::UnsupportedStrictInput(detail) => {
                             return Ok(crate::paid_ceiling::OverflowRefusal::UnsupportedInput
                                 .response(&detail));
@@ -17006,13 +17020,8 @@ async fn complete_request(
         s.usage_sink.as_ref(),
         meta,
         reservation,
-        // The ENFORCED overflow daily budget (0.0 = lane disabled/unbudgeted) —
-        // the denominator for the 50/80/100% alerts — plus the advisory soft
-        // target so a crossing is visible before the hard cap binds.
-        OverflowBudgetView {
-            enforced_usd: s.config.api_overflow.daily_budget_usd,
-            soft_target_usd: s.config.api_overflow.normal_target_usd,
-        },
+        // Alert against the lower configured threshold; admission remains separate.
+        (&s.config.api_overflow).into(),
         deferred_success,
         CompletionGuard {
             _pool: pool_permit

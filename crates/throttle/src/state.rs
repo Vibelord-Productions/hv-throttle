@@ -1377,11 +1377,25 @@ pub struct DailyBucket {
     /// Absent in predecessor buckets; admission seeds it from their actual spend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ceiling_committed_micros: Option<u64>,
+    /// Settled daily-budget charges in integer micros, including realistic held charges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_committed_micros: Option<u64>,
 }
 
 impl DailyBucket {
     /// Fold one attempt's five token classes and its priced cost into the day.
     fn absorb(&mut self, spend: crate::pricing::TokenSpend, cost: f64) {
+        let charge = crate::paid_ceiling::usd_charge_to_micros(cost)
+            .map_or(u64::MAX, |amount| amount.micros);
+        self.absorb_micros(spend, cost, charge);
+    }
+
+    fn absorb_micros(&mut self, spend: crate::pricing::TokenSpend, cost: f64, charge: u64) {
+        let previous = self.budget_committed_micros.unwrap_or_else(|| {
+            crate::paid_ceiling::usd_charge_to_micros(self.api_cost_usd)
+                .map_or(u64::MAX, |amount| amount.micros)
+        });
+        self.budget_committed_micros = Some(previous.saturating_add(charge));
         self.input_tokens = self.input_tokens.saturating_add(spend.input);
         self.output_tokens = self.output_tokens.saturating_add(spend.output);
         self.cache_read_tokens = self.cache_read_tokens.saturating_add(spend.cache_read);
@@ -1389,8 +1403,6 @@ impl DailyBucket {
             .cache_creation_tokens
             .saturating_add(spend.cache_creation_total());
         if let Some(committed) = &mut self.ceiling_committed_micros {
-            let charge = crate::paid_ceiling::usd_charge_to_micros(cost)
-                .map_or(u64::MAX, |amount| amount.micros);
             *committed = committed.saturating_add(charge);
         }
         self.api_cost_usd += cost;
@@ -1422,6 +1434,14 @@ fn merge_daily_bucket(target: &mut DailyBucket, source: DailyBucket) {
         target.ceiling_committed_micros =
             Some(committed(target).saturating_add(committed(&source)));
     }
+    let budget_committed = |bucket: &DailyBucket| {
+        bucket.budget_committed_micros.unwrap_or_else(|| {
+            crate::paid_ceiling::usd_charge_to_micros(bucket.api_cost_usd)
+                .map_or(u64::MAX, |amount| amount.micros)
+        })
+    };
+    target.budget_committed_micros =
+        Some(budget_committed(target).saturating_add(budget_committed(&source)));
     target.api_cost_usd += source.api_cost_usd;
 }
 
@@ -1583,8 +1603,9 @@ pub struct BudgetSettlement {
     /// request may reserve immediately before a budget-day rollover and settle
     /// immediately after it.
     pub account_day_spend_usd: f64,
-    /// Actual charge above the soft daily budget's remaining settled allowance.
-    /// Absent for holds, non-overflow settlements, and charges within the budget.
+    /// Increment of booked charge above the soft daily budget's remaining allowance.
+    /// Sum amounts, not events. Held charges remain marked held and conservative.
+    /// Absent for non-overflow settlements and charges within the budget.
     pub soft_budget_overshoot_micros: Option<u64>,
     pub input_tokens: u64,
     pub cache_read_tokens: u64,
@@ -1635,6 +1656,10 @@ pub enum CeilingBudgetRefusal {
     /// The overflow owner refused its own daily budget; the ceiling was not
     /// touched.
     OverBudget,
+    /// The strict sum, a predecessor hold, or checked arithmetic refuses the cap.
+    HardCap,
+    /// The admission or its recovery could not be made durable.
+    StoreUnavailable,
     /// The legacy floating-point estimate cannot become integer micros.
     Amount(crate::paid_ceiling::MicrosConversionError),
     /// The project ceiling refused; the owner's reservation was removed
@@ -1707,25 +1732,28 @@ fn apply_budget_settlement(
             )
         };
 
-    // Compute under the settlement lock, before adding this charge. Other
-    // in-flight holds do not spend the soft budget; their strict sum still
-    // binds admission against the ceiling. Use the reservation's own day.
+    // Price once in integer micros. Held daily charges keep the realistic amount;
+    // the hard-cap ledger consumes the strict amount instead.
+    let charge_micros = (!held).then(|| strict_actual_micros(actual)).flatten().unwrap_or_else(|| {
+        crate::paid_ceiling::usd_charge_to_micros(cost_usd)
+            .map_or(u64::MAX, |amount| amount.micros)
+    });
+    // Each fact records the increment above the budget, not a crossing count.
+    // Sum these amounts; a held increment remains explicitly conservative.
     let soft_budget_overshoot_micros = reservation.strict.as_ref().and_then(|limits| {
-        if held {
-            return None;
-        }
-        let budget = crate::pricing::usd_to_micros(limits.daily_budget_usd)
-            .ok()?
-            .0;
-        let spent = data
-            .per_account_daily
-            .get(&reservation.account)
-            .map_or(0.0, |days| account_cost_for_day(days, &reservation.day));
-        let spent = crate::pricing::usd_to_micros(spent).ok()?.0;
-        let amount = crate::pricing::usd_to_micros(cost_usd).ok()?.0;
-        amount
-            .checked_sub(budget.saturating_sub(spent))
-            .filter(|over| *over > 0)
+        let budget = crate::paid_ceiling::usd_cap_to_micros(limits.daily_budget_usd).ok()?.micros;
+        let spent = data.per_account_daily.get(&reservation.account).map_or(0, |days| {
+            [reservation.day.as_str(), CLOCKLESS_BUDGET_DAY].into_iter().fold(0_u64, |sum, day| {
+                let amount = days.get(day).map_or(0, |bucket| {
+                    bucket.budget_committed_micros.unwrap_or_else(|| {
+                        crate::paid_ceiling::usd_charge_to_micros(bucket.api_cost_usd)
+                            .map_or(u64::MAX, |amount| amount.micros)
+                    })
+                });
+                sum.saturating_add(amount)
+            })
+        });
+        charge_micros.checked_sub(budget.saturating_sub(spent)).filter(|over| *over > 0)
     });
 
     if spend != crate::pricing::TokenSpend::default() || cost_usd > 0.0 {
@@ -1740,19 +1768,15 @@ fn apply_budget_settlement(
                     .map_or(u64::MAX, |amount| amount.micros)
             });
             let consumed = if held {
-                reservation.strict.as_ref().map(|hold| hold.micros)
+                reservation.strict.as_ref().map_or(charge_micros, |hold| hold.micros)
             } else {
-                strict_actual_micros(actual)
-            }
-            .unwrap_or_else(|| {
-                crate::paid_ceiling::usd_charge_to_micros(cost_usd)
-                    .map_or(u64::MAX, |amount| amount.micros)
-            });
+                charge_micros
+            };
             Some(previous.saturating_add(consumed))
         } else {
             None
         };
-        bucket.absorb(spend, cost_usd);
+        bucket.absorb_micros(spend, cost_usd, charge_micros);
         if strict_committed.is_some() {
             bucket.ceiling_committed_micros = strict_committed;
         }
@@ -6793,7 +6817,7 @@ impl StateStore {
             attempt,
             None,
             None,
-        )
+        ).ok()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6806,16 +6830,16 @@ impl StateStore {
         attempt: Option<ReservationAttempt>,
         strict: Option<StrictBudgetHold>,
         ceiling_micros: Option<u64>,
-    ) -> Option<String> {
+    ) -> Result<String, CeilingBudgetRefusal> {
         if !estimated_usd.is_finite()
             || estimated_usd <= 0.0
             || !daily_budget_usd.is_finite()
             || daily_budget_usd <= 0.0
         {
-            return None;
+            return Err(CeilingBudgetRefusal::OverBudget);
         }
-        let now_ms = sampled_now_ms.filter(|&now_ms| now_ms != u64::MAX)?;
-        let today = self.budget_day_key_from_millis(Some(now_ms))?;
+        let now_ms = sampled_now_ms.filter(|&now_ms| now_ms != u64::MAX).ok_or(CeilingBudgetRefusal::ClockUnavailable)?;
+        let today = self.budget_day_key_from_millis(Some(now_ms)).ok_or(CeilingBudgetRefusal::ClockUnavailable)?;
         let retention_cutoff = retention_cutoff_day_at(Some(now_ms), 90);
         let id = uuid::Uuid::new_v4().to_string();
         let _disk = (!self.durable.is_null()).then(|| self.disk_lock.lock());
@@ -6857,19 +6881,16 @@ impl StateStore {
                 .filter(|r| r.account == account && r.day == today)
                 .map(|r| r.usd)
                 .sum();
-            if spent + reserved + estimated_usd > daily_budget_usd + f64::EPSILON {
-                if recovered_expired || resolved_clockless {
-                    // Even a rejected next admission must not leave the TTL
-                    // settlement or liability assignment as an in-memory-only
-                    // transition.
-                    if !self.durable.is_null() {
-                        if let Err(error) = self.durable.persist(&data) {
-                            warn!("Failed to persist budget-accounting recovery: {error}");
-                            self.pending.store(true, Ordering::Release);
-                        }
-                    }
+            // Recovery is durable even when a later daily or hard-cap check refuses.
+            if (recovered_expired || resolved_clockless) && !self.durable.is_null() {
+                if let Err(error) = self.durable.persist(&data) {
+                    warn!("Failed to persist budget-accounting recovery: {error}");
+                    self.pending.store(true, Ordering::Release);
+                    return Err(CeilingBudgetRefusal::StoreUnavailable);
                 }
-                return None;
+            }
+            if spent + reserved + estimated_usd > daily_budget_usd + f64::EPSILON {
+                return Err(CeilingBudgetRefusal::OverBudget);
             }
             if let Some(cap) = ceiling_micros {
                 let committed = data.per_account_daily.get(account).map_or(0, |days| {
@@ -6892,13 +6913,13 @@ impl StateStore {
                     .try_fold(0_u64, |sum, hold| {
                         // A predecessor in-flight estimate has no proven worst case.
                         sum.checked_add(hold.strict.as_ref()?.micros)
-                    })?;
+                    }).ok_or(CeilingBudgetRefusal::HardCap)?;
                 if committed
                     .checked_add(pending)
                     .and_then(|sum| sum.checked_add(strict.as_ref()?.micros))
                     .is_none_or(|sum| sum > cap)
                 {
-                    return None;
+                    return Err(CeilingBudgetRefusal::HardCap);
                 }
             }
             data.budget_reservations.insert(
@@ -6921,11 +6942,11 @@ impl StateStore {
                     if recovered_expired || resolved_clockless {
                         self.pending.store(true, Ordering::Release);
                     }
-                    return None;
+                    return Err(CeilingBudgetRefusal::StoreUnavailable);
                 }
             }
         }
-        Some(id)
+        Ok(id)
     }
 
     /// Test-only seam: reserve as if the wall clock had read `sampled_now_ms`,
@@ -7020,6 +7041,22 @@ impl StateStore {
         daily_budget_usd: f64,
         limits: OverflowBudgetLimits<'_>,
     ) -> Result<String, CeilingBudgetRefusal> {
+        self.reserve_budget_within_ceiling_at(
+            account, estimated_usd, strict, daily_budget_usd, limits,
+            wall_millis_at(SystemTime::now()),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reserve_budget_within_ceiling_at(
+        &self,
+        account: &str,
+        estimated_usd: f64,
+        strict: crate::paid_ceiling::StrictHoldInputs<'_>,
+        daily_budget_usd: f64,
+        limits: OverflowBudgetLimits<'_>,
+        sampled_now_ms: Option<u64>,
+    ) -> Result<String, CeilingBudgetRefusal> {
         use crate::paid_ceiling::{AmountSource, ConvertedMicros};
         let micros = strict
             .strict_hold_micros()
@@ -7039,8 +7076,7 @@ impl StateStore {
                 .map(|_| project.clone()),
             _ => None,
         };
-        let now =
-            wall_millis_at(SystemTime::now()).ok_or(CeilingBudgetRefusal::ClockUnavailable)?;
+        let now = sampled_now_ms.ok_or(CeilingBudgetRefusal::ClockUnavailable)?;
         let id = self
             .reserve_attempt_budget_with_limits_at(
                 account,
@@ -7054,8 +7090,7 @@ impl StateStore {
                     project: project.clone(),
                 }),
                 cap.map(|amount| amount.micros),
-            )
-            .ok_or(CeilingBudgetRefusal::OverBudget)?;
+            )?;
         if let (Some(project), Some(ceiling)) = (project, self.paid_ceiling()) {
             let source = AmountSource::OverflowStrictHold {
                 strict_micros: micros,
@@ -11889,7 +11924,7 @@ mod tests {
         }
 
         #[test]
-        fn an_unknown_charge_never_reports_an_actual_soft_budget_overshoot() {
+        fn an_unknown_charge_reports_its_booked_soft_budget_overshoot_as_held() {
             let store = StateStore::new_empty();
             let first = reserve(&store, 0.25, 1.0).unwrap();
             let second = reserve(&store, 0.25, 1.0).unwrap();
@@ -11898,9 +11933,9 @@ mod tests {
                 .unwrap();
             let settled = store.complete_budget_reservation(&second, None).unwrap();
             assert!(settled.held);
-            assert_eq!(settled.soft_budget_overshoot_micros, None);
+            assert_eq!(settled.soft_budget_overshoot_micros, Some(125_000));
             let wire = serde_json::to_value(evidence(&second, &settled)).unwrap();
-            assert!(wire.get("soft_budget_overshoot_micros").is_none());
+            assert_eq!(wire["soft_budget_overshoot_micros"], 125_000);
             assert_eq!(committed(&store), 1_000_000);
         }
 
@@ -11909,8 +11944,9 @@ mod tests {
             let store = StateStore::new_empty();
             let mut admitted = 0;
             for _ in 0..8 {
-                // Planted old admission: realistic holds stand in for the hard cap.
-                admitted += usize::from(store.reserve_budget("cp16-api", 0.125, 1.0).is_some());
+                // Plant loss of the ceiling at the real strict entry point.
+                // The soft budget still permits eight realistic holds.
+                admitted += usize::from(reserve_at(&store, 1.0, None, CP16_NOW, None).is_ok());
             }
             let detector = std::panic::catch_unwind(|| {
                 assert_eq!(admitted, 2, "CP16 strict-sum detector");
@@ -11919,6 +11955,227 @@ mod tests {
                 detector.is_err(),
                 "the planted realistic-only admission must turn the detector red"
             );
+        }
+
+        const CP16_NOW: u64 = 1_793_000_000_000;
+
+        fn inputs() -> crate::paid_ceiling::StrictHoldInputs<'static> {
+            crate::paid_ceiling::StrictHoldInputs {
+                model: "claude-haiku-4-5",
+                fast: false,
+                body_bytes: 0,
+                max_output_tokens: 100_000,
+            }
+        }
+
+        fn reserve_at(
+            store: &StateStore,
+            daily: f64,
+            cap: Option<f64>,
+            now: u64,
+            project: Option<&crate::paid_ceiling::ProjectRef>,
+        ) -> Result<String, CeilingBudgetRefusal> {
+            store.reserve_budget_within_ceiling_at(
+                "cp16-api", 0.125, inputs(), daily,
+                OverflowBudgetLimits { emergency_ceiling_usd: cap, project, attempt: None },
+                Some(now),
+            )
+        }
+
+        #[test]
+        fn overflow_budget_rollover_keeps_the_in_flight_hold_in_its_own_day() {
+            let store = StateStore::new_empty();
+            store.set_budget_day_offset_secs(4 * 3_600);
+            // The production day key adds the configured offset.
+            let boundary = (CP16_NOW / 86_400_000) * 86_400_000 - 4 * 3_600_000;
+            let before = boundary - 1;
+            let after = boundary + 1;
+            let old_day = store.budget_day_key_from_millis(Some(before)).unwrap();
+            let new_day = store.budget_day_key_from_millis(Some(after)).unwrap();
+            assert_ne!(old_day, new_day);
+            let old = reserve_at(&store, 1.0, Some(0.5), before, None).unwrap();
+            let new = reserve_at(&store, 1.0, Some(0.5), after, None).unwrap();
+            assert!(matches!(reserve_at(&store, 1.0, Some(0.5), after, None), Err(CeilingBudgetRefusal::HardCap)));
+            assert_eq!(store.inner.lock().budget_reservations.len(), 2);
+            let settled = store.complete_budget_reservation(&old, Some(actual(25_000))).unwrap();
+            assert_eq!(settled.day, old_day);
+            let data = store.inner.lock();
+            assert_eq!(data.per_account_daily["cp16-api"][&old_day].ceiling_committed_micros, Some(125_000));
+            assert!(!data.per_account_daily["cp16-api"].contains_key(&new_day));
+            assert_eq!(data.budget_reservations[&new].day, new_day);
+        }
+
+        #[test]
+        fn overflow_legacy_in_flight_hold_refuses_strict_admission() {
+            let store = StateStore::new_empty();
+            let old = store.reserve_budget_at("cp16-api", 0.125, 10.0, Some(CP16_NOW)).unwrap();
+            assert!(matches!(reserve_at(&store, 10.0, Some(1.0), CP16_NOW, None), Err(CeilingBudgetRefusal::HardCap)));
+            assert_eq!(store.inner.lock().budget_reservations.len(), 1);
+            store.complete_budget_reservation(&old, Some(actual(0))).unwrap();
+            assert!(reserve_at(&store, 10.0, Some(1.0), CP16_NOW, None).is_ok());
+        }
+
+        #[test]
+        fn overflow_huge_strict_inputs_refuse_without_a_reservation() {
+            for (body_bytes, max_output_tokens) in [(u64::MAX, 1), (1, u64::MAX)] {
+                let store = StateStore::new_empty();
+                let result = store.reserve_budget_within_ceiling_at(
+                    "cp16-api", 0.125,
+                    crate::paid_ceiling::StrictHoldInputs { body_bytes, max_output_tokens, ..inputs() },
+                    10.0,
+                    OverflowBudgetLimits { emergency_ceiling_usd: Some(1.0), project: None, attempt: None },
+                    Some(CP16_NOW),
+                );
+                assert!(matches!(result, Err(CeilingBudgetRefusal::NoStrictHold)));
+                assert!(store.inner.lock().budget_reservations.is_empty());
+                assert!(store.inner.lock().per_account_daily.is_empty());
+            }
+        }
+
+        #[test]
+        fn overflow_pending_checked_add_overflow_refuses_without_mutation() {
+            let store = StateStore::new_empty();
+            for _ in 0..3 {
+                reserve_at(&store, 10.0, None, CP16_NOW, None).unwrap();
+            }
+            // Plant individually representable predecessor amounts whose SUM overflows u64.
+            for hold in store.inner.lock().budget_reservations.values_mut() {
+                hold.strict.as_mut().unwrap().micros = i64::MAX as u64;
+            }
+            assert!(matches!(reserve_at(&store, 10.0, Some(9e12), CP16_NOW, None), Err(CeilingBudgetRefusal::HardCap)));
+            assert_eq!(store.inner.lock().budget_reservations.len(), 3);
+        }
+
+        #[test]
+        fn overflow_committed_saturation_never_refills_the_cap() {
+            let store = StateStore::new_empty();
+            let id = reserve_at(&store, 10.0, Some(1.0), CP16_NOW, None).unwrap();
+            let day = store.budget_day_key_from_millis(Some(CP16_NOW)).unwrap();
+            store.inner.lock().per_account_daily.entry("cp16-api".to_owned()).or_default()
+                .entry(day.clone()).or_default().ceiling_committed_micros = Some(u64::MAX - 1);
+            store.complete_budget_reservation(&id, Some(actual(25_000))).unwrap();
+            assert_eq!(store.inner.lock().per_account_daily["cp16-api"][&day].ceiling_committed_micros, Some(u64::MAX));
+            assert!(matches!(reserve_at(&store, 10.0, Some(9e12), CP16_NOW, None), Err(CeilingBudgetRefusal::HardCap)));
+            assert!(store.inner.lock().budget_reservations.is_empty());
+        }
+
+        #[test]
+        fn overflow_ttl_sweep_persists_strict_liability_even_when_the_cap_refuses() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("state.json");
+            let store = StateStore::load(&path);
+            let id = reserve_at(&store, 10.0, Some(0.5), CP16_NOW, None).unwrap();
+            // Exactly 15 minutes is still held; one millisecond later it is swept.
+            assert!(reserve_at(&store, 10.0, Some(0.5), CP16_NOW + RESERVATION_TTL_MS, None).is_err());
+            assert!(store.inner.lock().budget_reservations.contains_key(&id));
+            assert!(matches!(reserve_at(&store, 10.0, Some(0.5), CP16_NOW + RESERVATION_TTL_MS + 1, None), Err(CeilingBudgetRefusal::HardCap)));
+            assert!(store.inner.lock().budget_reservations.is_empty());
+            let day = store.budget_day_key_from_millis(Some(CP16_NOW)).unwrap();
+            let persisted = store.durable.load();
+            assert!(persisted.budget_reservations.is_empty(), "a rejected draw must persist the sweep");
+            assert_eq!(persisted.per_account_daily["cp16-api"][&day].ceiling_committed_micros, Some(500_000));
+            assert_eq!(persisted.per_account_daily["cp16-api"][&day].api_cost_usd, 0.125);
+            assert!(store.complete_budget_reservation(&id, Some(actual(0))).is_none());
+        }
+
+        #[test]
+        fn overflow_overshoot_uses_integer_prices_for_fractional_micros() {
+            let store = StateStore::new_empty();
+            let id = reserve(&store, 0.125, 0.5).unwrap();
+            let usage = BudgetActualUsage {
+                cache_creation_tokens: 100_001,
+                ..actual(0)
+            };
+            // Haiku five-minute cache creation costs 1.25 micros per token.
+            let settled = store.complete_budget_reservation(&id, Some(usage)).unwrap();
+            assert_eq!(committed(&store), 125_002);
+            assert_eq!(settled.soft_budget_overshoot_micros, Some(2));
+            let day = store.today_key().unwrap();
+            assert_eq!(store.inner.lock().per_account_daily["cp16-api"][&day].budget_committed_micros, Some(125_002));
+        }
+
+        #[test]
+        fn overflow_actual_above_strict_hold_records_the_full_charge() {
+            let store = StateStore::new_empty();
+            let id = reserve(&store, 10.0, 0.5).unwrap();
+            let settled = store.complete_budget_reservation(&id, Some(actual(150_000))).unwrap();
+            assert_eq!(settled.cost_usd, 0.75);
+            assert_eq!(committed(&store), 750_000);
+            assert!(reserve(&store, 10.0, 1.0).is_none());
+            assert!(store.complete_budget_reservation(&id, Some(actual(0))).is_none());
+        }
+
+        #[test]
+        fn overflow_held_crossing_and_next_actual_record_each_increment_once() {
+            let store = StateStore::new_empty();
+            let first = reserve(&store, 0.375, 2.0).unwrap();
+            let held = reserve(&store, 0.375, 2.0).unwrap();
+            let next = reserve(&store, 0.375, 2.0).unwrap();
+            // Existing spend leaves only 0.0625 of the budget for the held charge.
+            let first = store.complete_budget_reservation(&first, Some(actual(62_500))).unwrap();
+            assert_eq!(first.soft_budget_overshoot_micros, None);
+            let held_settlement = store.complete_budget_reservation(&held, None).unwrap();
+            assert!(held_settlement.held && held_settlement.conservative);
+            assert_eq!(held_settlement.cost_usd, 0.125);
+            assert_eq!(held_settlement.soft_budget_overshoot_micros, Some(62_500));
+            assert_eq!(evidence(&held, &held_settlement).soft_budget_overshoot_micros, Some(62_500));
+            let next_settlement = store.complete_budget_reservation(&next, Some(actual(25_000))).unwrap();
+            assert_eq!(next_settlement.soft_budget_overshoot_micros, Some(125_000));
+            assert_eq!(held_settlement.soft_budget_overshoot_micros.unwrap() + next_settlement.soft_budget_overshoot_micros.unwrap(), 187_500);
+            assert_eq!(store.account_spend_today_usd("cp16-api"), 0.5625);
+            assert_eq!(committed(&store), 937_500);
+        }
+
+        #[test]
+        fn overflow_zero_cap_refuses_and_absent_cap_keeps_soft_admission() {
+            let store = StateStore::new_empty();
+            assert!(matches!(reserve_at(&store, 1.0, Some(0.0), CP16_NOW, None), Err(CeilingBudgetRefusal::HardCap)));
+            assert!(store.inner.lock().budget_reservations.is_empty());
+            for _ in 0..8 {
+                reserve_at(&store, 1.0, None, CP16_NOW, None).unwrap();
+            }
+            assert_eq!(store.inner.lock().budget_reservations.len(), 8);
+            assert!(matches!(reserve_at(&store, 1.0, None, CP16_NOW, None), Err(CeilingBudgetRefusal::OverBudget)));
+        }
+
+        #[test]
+        fn overflow_project_hold_survives_ttl_and_startup_recovery() {
+            use crate::paid_ceiling::{CeilingPolicy, Currency, PaidCeilingAuthority, ProjectRef};
+            for restart in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let state_path = dir.path().join("state.json");
+                let book_path = dir.path().join("book.json");
+                let project = ProjectRef::new("cp16-ws", "cp16-project");
+                let ceiling = Arc::new(PaidCeilingAuthority::open(&book_path).unwrap());
+                ceiling.apply_policy(CeilingPolicy {
+                    authority_ref: "cp16-authority".to_owned(), project: project.clone(), revision: 1,
+                    currency: Currency::Usd, ceiling_micros: 1_000_000,
+                    overflow_envelope_micros: 1_000_000, reserved_envelope_micros: 0,
+                }).unwrap();
+                let store = StateStore::load(&state_path);
+                assert!(store.attach_paid_ceiling(ceiling.clone()));
+                let id = reserve_at(&store, 10.0, None, CP16_NOW, Some(&project)).unwrap();
+                assert_eq!(ceiling.snapshot(&project).unwrap().unwrap().overflow.outstanding_micros, 500_000);
+                let (store, ceiling) = if restart {
+                    drop(store);
+                    drop(ceiling);
+                    let store = StateStore::load(&state_path);
+                    let ceiling = Arc::new(PaidCeilingAuthority::open(&book_path).unwrap());
+                    assert!(store.attach_paid_ceiling(ceiling.clone()));
+                    (store, ceiling)
+                } else {
+                    let second = reserve_at(&store, 10.0, None, CP16_NOW + RESERVATION_TTL_MS + 1, Some(&project)).unwrap();
+                    store.complete_budget_reservation(&second, Some(actual(0))).unwrap();
+                    (store, ceiling)
+                };
+                let snapshot = ceiling.snapshot(&project).unwrap().unwrap();
+                assert_eq!(snapshot.overflow.outstanding_micros, 0);
+                assert_eq!(snapshot.overflow.consumed_micros, 500_000);
+                let day = store.budget_day_key_from_millis(Some(CP16_NOW)).unwrap();
+                assert_eq!(store.inner.lock().per_account_daily["cp16-api"][&day].ceiling_committed_micros, Some(500_000));
+                assert!(store.complete_budget_reservation(&id, Some(actual(0))).is_none());
+                assert_eq!(ceiling.snapshot(&project).unwrap().unwrap().committed_micros, 500_000);
+            }
         }
 
         #[test]

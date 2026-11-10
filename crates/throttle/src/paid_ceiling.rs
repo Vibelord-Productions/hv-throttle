@@ -63,6 +63,8 @@
 //! daily-budget hold. The emergency ceiling sums strict in-flight liability;
 //! settlement releases both holds to actual cost, or keeps both for an unknown
 //! charge. The I4 pairing tests cover both loops and the project book.
+//! The emergency ceiling defaults to absent. Without it or a project ceiling,
+//! the soft daily budget supplies no hard bound on a settlement overshoot.
 //! A production run-policy feed for project ceilings remains uncomposed (E3).
 //! A commission's run ceiling (BEY-7850) and hv_inference reservation rows
 //! after migration 0010 remain separate work.
@@ -87,12 +89,19 @@ use crate::reserved_capacity::{
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum OverflowRefusal {
     UnsupportedInput,
+    AdmissionRefused,
 }
 
 pub(crate) const OVERFLOW_REFUSALS: &[crate::native_inference::NativeRefusalRow] = &[
     crate::native_inference::NativeRefusalRow {
         status: 400,
         code: "hard_cap_unsupported_input",
+        file: "src/paid_ceiling.rs",
+        retryability: crate::native_inference::NativeRetryability::Final,
+    },
+    crate::native_inference::NativeRefusalRow {
+        status: 403,
+        code: "hard_cap_admission_refused",
         file: "src/paid_ceiling.rs",
         retryability: crate::native_inference::NativeRetryability::Final,
     },
@@ -103,6 +112,7 @@ impl OverflowRefusal {
         use axum::response::IntoResponse;
         let row = match self {
             Self::UnsupportedInput => OVERFLOW_REFUSALS[0],
+            Self::AdmissionRefused => OVERFLOW_REFUSALS[1],
         };
         (
             axum::http::StatusCode::from_u16(row.status).expect("registered status"),
@@ -2880,6 +2890,31 @@ mod tests {
             500,
             "a forced hold survives"
         );
+    }
+
+    #[test]
+    fn paid_ceiling_actual_above_strict_hold_records_exceeded_hold_without_clamping() {
+        let dir = tempfile::tempdir().unwrap();
+        let authority = open_unit(dir.path());
+        let project = policy(1).project;
+        authority.reserve_overflow(
+            &project, "overflow-exceeded", ConvertedMicros::exact(500),
+            AmountSource::IntegerMicros, NOW,
+        ).unwrap();
+        let receipt = authority.settle_overflow(
+            &project, "overflow-exceeded", OverflowCharge::Priced {
+                amount: ConvertedMicros::exact(750), legacy_cost_usd: "0.00075".to_owned(),
+            },
+        ).unwrap().unwrap();
+        assert!(receipt.exceeded_hold);
+        assert!(!receipt.consumed_full_hold);
+        assert_eq!(receipt.consumed_micros, 750);
+        assert_eq!(receipt.released_micros, 0);
+        assert_eq!(committed(&authority, &project), 750);
+        assert!(authority.settle_overflow(&project, "overflow-exceeded", OverflowCharge::Unknown).unwrap().is_none());
+        assert!(matches!(authority.reserve_overflow(
+            &project, "overflow-next", ConvertedMicros::exact(1), AmountSource::IntegerMicros, NOW,
+        ), Err(CeilingError::EnvelopeExhausted { .. })));
     }
 
     #[test]

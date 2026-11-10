@@ -1648,8 +1648,10 @@ async fn i4_serve_loop_draws_strict_liability(claude: bool) {
     let response = app
         .post(path, large, Some(CLIENT_TOKEN), Some(&grant))
         .await;
-    assert_ne!(response.status().as_u16(), 200);
-    let _ = response.bytes().await;
+    assert_eq!(response.status().as_u16(), 403);
+    let refusal: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(refusal["error"]["code"], "hard_cap_admission_refused");
+    assert_eq!(refusal["retryability"], "final");
     assert_eq!(
         recorder.paid_hits(),
         0,

@@ -1103,7 +1103,7 @@ impl SettlementKey {
 /// | `account` | string | the budget key the reservation debited (the overflow account, or `@classifier/<account>`) |
 /// | `budget_day` | string | the reservation's own budget day, never re-read at settlement |
 /// | `amount_micros` | integer, or absent | `pricing::usd_to_micros` of the booked amount; ABSENT when unconvertible, never `0` |
-/// | `soft_budget_overshoot_micros` | integer, or absent | positive actual charge above the daily budget remaining at settlement; absent otherwise; additive and default-safe |
+/// | `soft_budget_overshoot_micros` | integer, or absent | increment of booked charge above the remaining daily budget; sum amounts; held charges retain held basis; additive and default-safe |
 /// | `currency` | string | `"USD"` |
 /// | `basis` | string | `observed`, `conservative` or `held` ([`SettlementBasis`]) |
 /// | `token_vector` | array of 4 | `[input, cache_read, cache_creation, output]`, each an integer or `null`; `null` for a class the provider did not report (unreported, invalid, or absent from its schema), never `0`; all four `null` when the settlement booked the hold |
@@ -1145,7 +1145,8 @@ pub struct SettlementEvidence {
     /// when `pricing::usd_to_micros` refused it — never `0`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub amount_micros: Option<u64>,
-    /// Actual settlement above the soft daily budget's remaining amount.
+    /// Increment of booked charge above the soft daily budget's remaining amount.
+    /// Sum amounts, not events; the basis distinguishes held from actual charges.
     /// Absent unless the settlement exceeds that amount; never a zero marker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soft_budget_overshoot_micros: Option<u64>,
