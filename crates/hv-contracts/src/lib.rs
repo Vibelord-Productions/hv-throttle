@@ -34,6 +34,7 @@
 //!   device, machine or lane agent acting inside one organization, as the
 //!   service's `identity` module records it, the [`identity::GrantSubject`]
 //!   a grant is for: a principal, a team or a workspace (hypervibe-service),
+//!   the [`identity::TeamRef`] a record names for its team scope,
 //!   the person's [`identity::MembershipRole`], and the session-introspection
 //!   documents `hypervibe.session-introspection/1` in
 //!   [`identity::introspection`] (S2, BEY-7637);
@@ -62,15 +63,29 @@
 //!   each a trait plus the plain values that cross it (A21, Rocket! plan
 //!   section 4): work, inference and the model catalog, policy,
 //!   capabilities, hooks, the generic inbox, session identity, the context
-//!   store, settings reads, instruction documents, the checkout owner and
-//!   the control store; the inference port carries message parts with
+//!   store, settings reads and writes, instruction documents, the checkout
+//!   owner and the control store; the inference port carries message parts with
 //!   inline attachments, opaque reasoning by reference, request controls
 //!   with their receipt and typed inference refusals, and its one catalogue
 //!   read port serves the catalogue document;
+//! * [`build`], the finite build job contracts (HV-REACTOR-03, BEY-7489):
+//!   validated ids, the full BuildCTL job state union, the custody identity,
+//!   the store/epoch/sequence cursor with the event page, the cancel and
+//!   priority receipts and the worker's admission refusal, where no state
+//!   collapses into a generic finished flag and the worker receipt keeps
+//!   unknown additive keys in an explicit `extra` map;
 //! * [`tools`], the native tool set's typed arguments, hand-written
 //!   schemas, native descriptors, request footprint, resolved effect,
 //!   secret references and typed results (PRD RKT-TL-1), feature-free so
 //!   the node executor and `hv-policy` read them without the body protocol;
+//! * [`graph`], the GraphLake contracts (L23, HV-47): the closed graph
+//!   vocabulary and its kind table, the `GraphFact` envelope every owner
+//!   outbox carries, the `FactFeed` port, the `ProjectionSeal`, and the
+//!   derived-read envelope with the v1 products `graph.explain_work`,
+//!   `graph.explain_cost` and `graph.context_refs`, and the observatory's
+//!   backend-neutral `GraphStore` protocol in [`graph::store`] (C2,
+//!   BEY-7715), whose 15-case conformance suite the cargo feature
+//!   `conformance` compiles;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
@@ -82,11 +97,13 @@
 
 pub mod account_identity;
 pub mod attempt;
+pub mod build;
 pub mod command;
 pub mod contribution;
 pub mod conversation;
 pub mod effect;
 pub mod eval;
+pub mod graph;
 pub mod ident;
 pub mod identity;
 pub mod installation;

@@ -19,9 +19,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hv_contracts::ident::is_token_byte;
+use hv_contracts::ident::{NAME_MAX_BYTES, is_token_byte};
 use hv_contracts::run_receipt::{RunReceipt, decode, schema};
-use run_receipt_fixtures::{complete_run, incomplete_run, rejected_run};
+use run_receipt_fixtures::{complete_run, incomplete_run, reconciling_run, rejected_run};
 use serde_json::{Value, json};
 
 const SUBDIR: &str = "run-receipt";
@@ -50,6 +50,7 @@ fn goldens() -> BTreeMap<String, (RunReceipt, String)> {
         ("complete.json", complete_run()),
         ("incomplete.json", incomplete_run()),
         ("rejected.json", rejected_run()),
+        ("reconciling.json", reconciling_run()),
     ]
     .into_iter()
     .map(|(name, records)| {
@@ -411,13 +412,14 @@ type Sabotage = (&'static str, &'static str, fn(&mut Value));
 
 /// The validator refuses what the decoder refuses: an amount on an unknown
 /// line, a missing verdict member, a spelling outside the vocabulary, an
-/// over-long id, an unknown member, and a rejection with an unknown category
-/// or an over-bound text.
+/// over-long id, an unknown member, a rejection with an unknown category or
+/// an over-bound text, a disposition tagged by the old `decision`, and a
+/// candidate shorter than a git object id.
 #[test]
 fn the_validator_refuses_what_the_decoder_refuses() {
     let schema = schema::document();
     let goldens = goldens();
-    let edits: [Sabotage; 9] = [
+    let edits: [Sabotage; 11] = [
         ("incomplete.json", "an amount on an unknown line", |v| {
             v["attempts"][1]["lines"][0]["cost"]["micros"] = json!(0);
         }),
@@ -444,10 +446,19 @@ fn the_validator_refuses_what_the_decoder_refuses() {
             v["facts_through"] = json!(-1);
         }),
         ("rejected.json", "an unknown rejection category", |v| {
-            v["disposition"]["reason"] = json!("too_slow");
+            v["disposition"]["reason"]["category"] = json!("too_slow");
         }),
         ("rejected.json", "an over-bound rejection text", |v| {
-            v["disposition"]["text"] = json!("a".repeat(4097));
+            v["disposition"]["reason"]["text"] = json!("a".repeat(4097));
+        }),
+        ("rejected.json", "a disposition tagged by decision", |v| {
+            let kind = v["disposition"]["kind"].take();
+            let object = v["disposition"].as_object_mut().expect("object");
+            object.remove("kind");
+            object.insert("decision".to_owned(), kind);
+        }),
+        ("complete.json", "a short candidate", |v| {
+            v["disposition"]["candidate"] = json!("9f3e5a1b");
         }),
     ];
     for (golden, case, edit) in edits {
@@ -460,4 +471,109 @@ fn the_validator_refuses_what_the_decoder_refuses() {
         let bytes = serde_json::to_vec(&value).expect("bytes");
         assert!(decode(&bytes).is_err(), "the decoder accepts {case}");
     }
+}
+
+/// BEY-7738: the export and the decoder agree on `error_cause`. A bounded
+/// word this reader does not know validates and decodes, since the reader
+/// keeps it and falls back to the class; a value that is not a bounded word
+/// is refused by both.
+#[test]
+fn the_export_and_the_decoder_keep_an_unknown_cause() {
+    let schema = schema::document();
+    let goldens = goldens();
+    let (receipt, _) = goldens.get("incomplete.json").expect("the golden");
+    let base = serde_json::to_value(receipt).expect("serialize");
+    let with_cause = |cause: Value| {
+        let mut value = base.clone();
+        value["attempts"][0]["lines"][2]["outcome"]["error_cause"] = cause;
+        value
+    };
+    let kept = with_cause(json!("segfault"));
+    assert!(valid(&schema, &kept), "the schema refuses an unknown word");
+    let bytes = serde_json::to_vec(&kept).expect("bytes");
+    assert!(
+        decode(&bytes).is_ok(),
+        "the decoder refuses an unknown word"
+    );
+    for cause in [
+        json!("seg fault"),
+        json!(""),
+        json!("x".repeat(NAME_MAX_BYTES + 1)),
+        json!(7),
+    ] {
+        let value = with_cause(cause.clone());
+        assert!(!valid(&schema, &value), "the schema accepts {cause}");
+        let bytes = serde_json::to_vec(&value).expect("bytes");
+        assert!(decode(&bytes).is_err(), "the decoder accepts {cause}");
+    }
+}
+
+/// The additive words of GraphLake's round 4 (`conservative`, `held`,
+/// `pending_settlement`) change no existing receipt: every golden is byte
+/// for byte what it was.
+#[test]
+fn every_golden_receipt_is_byte_unchanged() {
+    use sha2::{Digest as _, Sha256};
+    for (name, digest) in [
+        (
+            "complete.json",
+            "4738717f4973d21e4818d0e5b846ccbe65c813015199b1ab7aed2bfbbc50c543",
+        ),
+        (
+            "incomplete.json",
+            "2af9274616068c9fe08da41cdbee36d340ae796dfbb4942785fd91d048ff1542",
+        ),
+        (
+            "reconciling.json",
+            "fe79ad669b29d0b72f600222277d6e2e66a27ae6763cb495eef4bfbdbe1ac0d9",
+        ),
+        (
+            "rejected.json",
+            "88e70e6f5e3600f1743a7d246b48ef0fca384b934cb4f0fddeb88e7f53893d0f",
+        ),
+    ] {
+        let bytes = fs::read(golden_dir().join(name)).expect("a golden receipt");
+        assert_eq!(hex::encode(Sha256::digest(&bytes)), digest, "{name}");
+    }
+}
+
+/// A hold's reservation is never a receipt line's cost: `held` is refused on
+/// an inference line and on a job line with its typed error, while
+/// `conservative` is an inference estimate only.
+#[test]
+fn a_held_cost_is_refused_on_every_receipt_line() {
+    use hv_contracts::run_receipt::{EstimateBasis, ReceiptError};
+    let text = fs::read_to_string(golden_dir().join("complete.json")).expect("a golden");
+    assert!(decode(text.as_bytes()).is_ok());
+    let with = |from: &str, to: &str| {
+        let changed = text.replacen(
+            &format!("\"basis\": \"{from}\""),
+            &format!("\"basis\": \"{to}\""),
+            1,
+        );
+        assert_ne!(changed, text, "{from} is in the golden");
+        decode(changed.as_bytes())
+    };
+    for from in ["list_price", "resource_rate"] {
+        let refused = with(from, "held");
+        assert_eq!(
+            refused,
+            Err(ReceiptError::ReservationCost {
+                basis: EstimateBasis::Held
+            }),
+            "held on the {from} line"
+        );
+        assert!(refused.unwrap_err().to_string().contains("held"));
+    }
+    assert!(
+        with("list_price", "conservative").is_ok(),
+        "an inference estimate"
+    );
+    assert!(
+        matches!(
+            with("resource_rate", "conservative"),
+            Err(ReceiptError::Invalid { .. })
+        ),
+        "not a job estimate"
+    );
 }

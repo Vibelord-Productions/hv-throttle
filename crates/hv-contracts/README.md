@@ -6,10 +6,11 @@ command descriptors and handler port (`command`), the money types and
 arithmetic over supplied rates (`money`), the usage observation types and
 the physical-account keys they name (`usage`, `account_identity`), the
 refusal codes and document (`refusal`), the admitted-attempt carrier header
-(`attempt`), the run receipt and its pure join (`run_receipt`), the
+(`attempt`), the finite build job contracts (`build`), the run receipt
+and its pure join (`run_receipt`), the
 installation contracts, the machine folder's location rule and the version
 report every root prints (`installation`, `installation::home`,
-`installation::version`), bounded wire
+`installation::version`), the GraphLake contracts (`graph`), bounded wire
 values (`ident`), model references and contract enums (`model`), the
 evaluation contracts for one candidate (`eval`: `EvalCase`, `EvalRun` and
 `Verdict`, with pure checks that refuse a mismatched source revision, a
@@ -59,6 +60,59 @@ a read-protected floor entry refuses reads as well as writes, and a
 `allow_always`; a grant never satisfies it), refused
 `human_only_requires_person` otherwise (`PolicyRefusal`, the policy's
 typed refusal words).
+
+The Work port also reads and decides commissions (E1b). `WorkPort::verdict`
+answers a commission's current candidate, the latest proposed, as a
+`CandidateVerdict`: the candidate's digest, an optional `eval::Verdict`
+(absent reads "not run", never a word), an unverified reason only beside no
+verdict or an inconclusive one, the `eval::Disposition` that stands and the
+commission it revises. Its `decision_deadline_unix_ms` derives from the
+recorded proposal time plus the acceptance timeout sealed at admission.
+It is `None` when the sealed contract has no decision timeout. Work stores
+no second expiry, and the engine uses this value for its decision request.
+`WorkPort::record_disposition` records the receiver's
+`eval::Disposition` or refuses it with `WorkError::Disposition` and one of
+five words (`DispositionRefusal`): `not_receiver`, `candidate_mismatch`,
+`decision_expired`, `already_decided` and `not_passed` (an acceptance without
+a `pass` on that candidate, a `pass` bound to another candidate included; a rejection is
+allowed whatever the verdict). An identical repeat answers the
+original record, a decision timeout leaves the disposition `None` and the
+verdict unchanged, another scope's commission is `NotFound` from both
+methods, and a rework is a new `CommissionId`.
+`admit_disposition` takes the owner's observation that the decision request
+expired and holds the rules in their order, so a Work owner cannot drift
+from them. Work answers operation replay first, without reading a clock.
+For a live operation, Work reads its own clock once and records the
+observation with the operation. It never trusts a caller's time, and
+recovery never evaluates a disposition (L24 rule 3).
+A new answer after expiry is `decision_expired`, after the scope
+and candidate checks and before `already_decided` and `not_passed` (RKT-LN-12). A decision
+timeout never records an inconclusive verdict (RCT-FR-68).
+`tests/ports_work_ext.rs` proves each refusal and the repeat on a reference
+ledger and shows each probe going red on a ledger that drops its rule.
+
+An elicitation form with a `secret` field
+(`McpElicitationRequest::asks_for_secret`) is never shown: the engine
+answers it with `ElicitationAnswer::Cancel` and then stops the call, since
+an answer lets the executor continue the same call.
+
+Work also holds each commission's run attempts, numbered tries of its run
+whose number is Work's and crosses no port (the E1b follow-up).
+`WorkPort::record_inference` lists a model call's operation id on the
+current run attempt before the engine sends the call, and
+`WorkPort::begin_run_attempt` starts the next run attempt when the engine
+recovers under the commission, before any new model call. Both carry ids
+only and are idempotent by operation id: an identical repeat answers `Ok`
+and records nothing. Each operation id is listed in exactly one run attempt,
+so the same id under another commission, or one that names another Work
+operation, is `WorkError::Conflicting`, and re-recording a tool attempt's own
+id is a no-op. An unknown or foreign commission, and an operation id another
+scope holds, are `NotFound`. A commission that is not admitted, or is
+finished, is `WorkError::Commission` with `commission_not_admitted` or
+`commission_closed` (`CommissionRefusal`). Both FAIL CLOSED: the engine never
+sends a model call whose record failed. `tests/ports_work_ext.rs` proves each
+rule on the reference ledger and shows each probe going red on a ledger that
+drops it.
 
 The inference port's documents are the ones the Throttle adapter and the
 engine exchange. A message of one text part is spelled `{role, text,
@@ -147,6 +201,28 @@ hand-written, and the documents a decoder must refuse are in `refused/`.
   `session_method` keeps its bytes (hypervibe #226);
 - plants live answers for machine sessions and checks that they are refused.
 
+## Build contracts
+
+`build` holds BuildCTL's job values as the owner writes them at bw-tools
+`e39a0c18` (HV-REACTOR-03, BEY-7489): validated ids, the shared 19-state job
+union, the custody identity, the store/epoch/sequence cursor with the
+`buildctl.events/1` page and the subscribe-time observation, the cancel and
+priority receipts, and the worker's admission refusal with its saved fence.
+No state collapses into a generic finished flag; a derived `terminal` flag
+that disagrees with its state is refused. Every wire struct refuses unknown
+fields except the worker receipt, which keeps additive keys in `extra`. The
+pure rules over these values are in `hv-work::build`. `run_receipt` re-exports
+this one `JobState` definition. The pinned corpus stays verbatim; the explicit
+`job-state-amendments.json` rows add `pending` and `reconciling` under AR-3.
+Each state has an independent JSON golden in `tests/fixtures/build/job-state/`.
+
+`tests/build_contracts.rs` round-trips `tests/fixtures/build/corpus.jsonl`,
+which `tests/oracle/build_corpus.py` records from the oracle: a real
+coordinator on a temporary store answers priority, cancel, event and
+subscribe requests, and the oracle's own functions write the other receipt
+shapes and the refusals. The gate regenerates the corpus with `python3 -I`
+and passes it in `HV_CONTRACTS_BUILD_CORPUS`.
+
 ## The `conv-rocket-app` feature
 
 `conversation::rocket_app` compiles only with the cargo feature
@@ -197,9 +273,14 @@ through buildctl, then copy the fetched files into place and commit them.
 cost (BEY-7611, HV-06), and `run_receipt::assemble`, the pure join of the
 service store's run and attempts, hv-inference's usage facts and Reactor's
 job receipts. Every cost line is settled, estimated or unknown, and an
-unknown cost never reads as zero. Its verdict is `eval::Outcome`; its
-display maps for the verdict and the disposition are pinned to
-`tokens/glyphs.json`. `docs/architecture/run-receipt.md` states
+unknown cost never reads as zero. Its verdict is `eval::Outcome` and its
+disposition `eval::Disposition`, the one definitions (AR-3); its display
+maps for the verdict and the disposition are pinned to
+`tokens/glyphs.json`. Each attempt is keyed by `ports::work::RunAttemptId`,
+the one run-attempt type: the run and the attempt's number from 1, which
+Work stores as two parts. Its text form `<run>#<number>` exists only on the
+wire and in display; a repeated run and number is
+`ReceiptError::DuplicateAttemptNumber`. `docs/architecture/run-receipt.md` states
 the rules and what each store adapter must expose. The schema export is
 `schema/run-receipt/` and the golden receipts are
 `conformance/run-receipt/`; `tests/run_receipt_export.rs` regenerates both
@@ -207,3 +288,49 @@ and fails on any difference. To regenerate, run
 `HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR/schema HV_CONFORMANCE_BLESS=1 HV_CONFORMANCE_OUT=$BUILD_ARTIFACT_DIR/conformance cargo test -p hv-contracts --test run_receipt_export`
 through buildctl, then copy the fetched `run-receipt/` files into place and
 commit them.
+
+## The graph contracts
+
+`graph` holds the GraphLake contracts of L23 and HV-47 (SPEC-GL,
+`docs/architecture/graphlake.md`): types and pure checks only, with no
+engine client, transport or async runtime.
+
+- `graph::vocab` is the closed vocabulary. `FactKind` names every agreed
+  kind as `<domain>.<record>.<transition>` (for example
+  `work.commission.admitted`), plus Reactor's and throttle-platform's
+  proposed ones, and refuses any other spelling. `FACT_KINDS` gives each
+  kind its owner lane, record family and authority, revision or occurrence
+  rule, required identities, node and edge upserts (endpoints as data) and
+  payload shape. Extension namespaces are reserved under `x.` and none is
+  registered. Each kind has a `FactClass`, domain or projection
+  maintenance, and `triggers_projection` is the finite trigger rule (lock
+  A11, L24): maintenance facts (publications, seals, rebuilds and
+  graph-maintenance Work) are kept but never schedule a projection.
+- `graph::fact` is the `GraphFact` envelope. `fact_id` is the SHA-256 of a
+  six-line canonical identity (kind, authority, family, owner id, revision or
+  occurrence). `GraphFact::check` refuses a malformed fact, and
+  `GraphFact::validate` quarantines one that misses a required identity or
+  contradicts its row, naming what is missing. Identities without an
+  hv-contracts type yet travel as a `PendingId` under their AR-3 home.
+- `graph::feed` is the `FactFeed` port: the outbox tail by cursor, with a
+  resync that names the owner's retained floor, and a snapshot the owner
+  generates from its records at one read point, which the tail resumes
+  after.
+- `graph::seal` is the `ProjectionSeal`: the watermark vector
+  (`snapshot_complete` apart from `tail_through`), content versions,
+  revisions, read basis and digest.
+- `graph::read` and `graph::products` are the derived-read envelope and
+  the v1 products `graph.explain_work`, `graph.explain_cost` and
+  `graph.context_refs`, whose rows carry pointers and coverage, never
+  content. Money has one home: line costs are the run receipt's
+  `LineCost` (extended with the `conservative` and `held` estimate bases
+  and the `pending_settlement` unknown reason) and totals its `CostTotals`. A tool call (`ProductCall`) carries only parameters and a sealed
+  continuation token; the host fills the rest. The bounds are the
+  registered `graph.read.*` settings (5 s, 1,000 rows, 1 MiB for the whole
+  serialized result, 10,000 edges, each also the ceiling), in
+  `docs/contracts/graphlake/settings-registry.json`.
+
+`tests/graph_vocab.rs`, `tests/graph_fact.rs`, `tests/graph_feed_seal.rs`
+and `tests/graph_read.rs` hold the table completeness checks, the
+`fact_id` test vectors and the pinned wire form, the quarantine cases for
+every required identity of every kind, and the bound refusals.

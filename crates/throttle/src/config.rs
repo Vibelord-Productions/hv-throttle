@@ -1973,6 +1973,174 @@ struct RawInference {
     reasoning_block_max_bytes: Option<u64>,
     #[serde(default)]
     reasoning_blocks_max_count: Option<u64>,
+    /// `[inference.operations]`: bounded resolved operation metadata.
+    #[serde(default)]
+    operations: Option<RawInferenceOperations>,
+    /// `[inference.remote]` (team wave PR 5): the team server's remote
+    /// listener. Strict.
+    #[serde(default)]
+    remote: Option<RawInferenceRemote>,
+    /// `[inference.identity]` (team wave PR 7).
+    #[serde(default)]
+    identity: Option<RawInferenceIdentity>,
+    /// `[inference.client]` (team wave PR 7).
+    #[serde(default)]
+    client: Option<RawInferenceClient>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceOperations {
+    settled_max: Option<usize>,
+}
+
+/// Raw `[inference.remote]` table (team wave PR 5). Every key is refused
+/// unless named here; each is `inference.remote.<key>` in the descriptor
+/// document.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceRemote {
+    #[serde(default)]
+    server: Option<String>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    socket_path: Option<PathBuf>,
+    #[serde(default)]
+    forward_peer_uid: Option<u32>,
+    #[serde(default)]
+    public_base_url: Option<String>,
+    #[serde(default)]
+    introspection_socket: Option<PathBuf>,
+    #[serde(default)]
+    introspection_timeout: Option<u64>,
+    #[serde(default)]
+    service_socket: Option<PathBuf>,
+    #[serde(default)]
+    settings_poll_interval: Option<u64>,
+    #[serde(default)]
+    settings_timeout: Option<u64>,
+    #[serde(default)]
+    replay_keys_max: Option<u64>,
+    #[serde(default)]
+    replay_jtis_per_key_max: Option<u64>,
+}
+
+/// Raw `[inference.identity]`: the signer's session lease. Strict.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceIdentity {
+    #[serde(default)]
+    session_lease: Option<u64>,
+}
+
+/// Raw `[inference.client]`: the client journal's retention. Strict.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceClient {
+    #[serde(default)]
+    journal_retention: Option<u64>,
+}
+
+/// Whether `url` is a public origin the remote listener can bind its DPoP
+/// target to: `https://` and a host (an optional port), with no path,
+/// query, fragment or userinfo. The proof's `htu` is this origin plus the
+/// request path; it is never derived from a forwarded header.
+pub fn is_public_origin(url: &str) -> bool {
+    let Some(authority) = url.strip_prefix("https://") else {
+        return false;
+    };
+    !authority.is_empty()
+        && authority.len() <= 255
+        && authority
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
+        && !authority.starts_with(':')
+}
+
+/// Resolve `[inference.remote]` against the descriptor document's ranges:
+/// absence means every default (the listener off); a value outside its
+/// range is refused, never clamped; an enabled listener names its public
+/// origin and the forwarder's uid.
+fn resolve_inference_remote(raw: Option<&RawInferenceRemote>) -> Result<RemoteInferenceConfig> {
+    let defaults = RemoteInferenceConfig::default();
+    let Some(raw) = raw else {
+        return Ok(defaults);
+    };
+    let ranged = |key: &str, value: Option<u64>, default: u64, (min, max): (u64, u64)| {
+        let value = value.unwrap_or(default);
+        if value < min || value > max {
+            bail!("inference.remote.{key} = {value} is outside [{min}, {max}]");
+        }
+        Ok(value)
+    };
+    for (key, path) in [
+        ("socket_path", raw.socket_path.as_ref()),
+        ("introspection_socket", raw.introspection_socket.as_ref()),
+        ("service_socket", raw.service_socket.as_ref()),
+    ] {
+        if let Some(path) = path {
+            if !path.is_absolute() {
+                bail!(
+                    "inference.remote.{key} = {} must be an absolute path",
+                    path.display()
+                );
+            }
+        }
+    }
+    if let Some(url) = raw.public_base_url.as_deref() {
+        if !is_public_origin(url) {
+            bail!(
+                "inference.remote.public_base_url = {url:?} must be an https origin with no \
+                 path, query or fragment"
+            );
+        }
+    }
+    let enabled = raw.enabled.unwrap_or(defaults.enabled);
+    if enabled && raw.public_base_url.is_none() {
+        bail!("inference.remote.enabled = true needs inference.remote.public_base_url");
+    }
+    if enabled && raw.forward_peer_uid.is_none() {
+        bail!("inference.remote.enabled = true needs inference.remote.forward_peer_uid");
+    }
+    Ok(RemoteInferenceConfig {
+        enabled,
+        socket_path: raw.socket_path.clone(),
+        forward_peer_uid: raw.forward_peer_uid,
+        public_base_url: raw.public_base_url.clone(),
+        introspection_socket: raw.introspection_socket.clone(),
+        introspection_timeout_ms: ranged(
+            "introspection_timeout",
+            raw.introspection_timeout,
+            defaults.introspection_timeout_ms,
+            RemoteInferenceConfig::INTROSPECTION_TIMEOUT_MS_RANGE,
+        )?,
+        service_socket: raw.service_socket.clone(),
+        settings_poll_interval_secs: ranged(
+            "settings_poll_interval",
+            raw.settings_poll_interval,
+            defaults.settings_poll_interval_secs,
+            RemoteInferenceConfig::SETTINGS_POLL_INTERVAL_SECS_RANGE,
+        )?,
+        settings_timeout_ms: ranged(
+            "settings_timeout",
+            raw.settings_timeout,
+            defaults.settings_timeout_ms,
+            RemoteInferenceConfig::SETTINGS_TIMEOUT_MS_RANGE,
+        )?,
+        replay_keys_max: ranged(
+            "replay_keys_max",
+            raw.replay_keys_max,
+            defaults.replay_keys_max,
+            RemoteInferenceConfig::REPLAY_KEYS_MAX_RANGE,
+        )?,
+        replay_jtis_per_key_max: ranged(
+            "replay_jtis_per_key_max",
+            raw.replay_jtis_per_key_max,
+            defaults.replay_jtis_per_key_max,
+            RemoteInferenceConfig::REPLAY_JTIS_PER_KEY_MAX_RANGE,
+        )?,
+    })
 }
 
 /// Resolve `[inference]` against the descriptor document's ranges
@@ -2006,6 +2174,15 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
             );
         }
     }
+    let remote_server = raw.remote.as_ref().and_then(|remote| remote.server.clone());
+    if let Some(server) = remote_server.as_deref() {
+        if server.is_empty() || server.chars().count() > InferenceConfig::REMOTE_SERVER_MAX_CHARS {
+            bail!(
+                "inference.remote.server must hold 1 to {} characters",
+                InferenceConfig::REMOTE_SERVER_MAX_CHARS
+            );
+        }
+    }
     Ok(InferenceConfig {
         native_route: raw.native_route.unwrap_or(defaults.native_route),
         socket_path: raw.socket_path.clone(),
@@ -2028,6 +2205,36 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
             defaults.reasoning_blocks_max_count,
             InferenceConfig::MAX_COUNT_RANGE,
         )?,
+        operations: {
+            let settled_max = raw
+                .operations
+                .as_ref()
+                .and_then(|operations| operations.settled_max)
+                .unwrap_or(defaults.operations.settled_max);
+            let (min, max) = InferenceOperationsConfig::SETTLED_MAX_RANGE;
+            if !(min..=max).contains(&settled_max) {
+                bail!("inference.operations.settled_max = {settled_max} is outside [{min}, {max}]");
+            }
+            InferenceOperationsConfig { settled_max }
+        },
+        remote_server,
+        session_lease_secs: ranged(
+            "identity.session_lease",
+            raw.identity
+                .as_ref()
+                .and_then(|identity| identity.session_lease),
+            defaults.session_lease_secs,
+            InferenceConfig::SESSION_LEASE_SECS_RANGE,
+        )?,
+        client_journal_retention_secs: ranged(
+            "client.journal_retention",
+            raw.client
+                .as_ref()
+                .and_then(|client| client.journal_retention),
+            defaults.client_journal_retention_secs,
+            InferenceConfig::JOURNAL_RETENTION_SECS_RANGE,
+        )?,
+        remote: resolve_inference_remote(raw.remote.as_ref())?,
     })
 }
 
@@ -4654,6 +4861,121 @@ pub struct InferenceConfig {
     /// `inference.reasoning_blocks_max_count = 100000`: the most blocks
     /// custody keeps.
     pub reasoning_blocks_max_count: u64,
+    /// `[inference.operations]`: the operation index's machine settings.
+    pub operations: InferenceOperationsConfig,
+    /// `inference.remote.server` (no default; team wave PR 7): the team
+    /// origin `https://<host>` a `remote-client` hv-inferenced forwards
+    /// `hv.inference/1` to and signs for. `hyper setup --join` writes it from
+    /// the invite; unset means the machine is not a team member. The
+    /// composition root refuses a value that is not an `https` origin or
+    /// names a loopback host, at start.
+    pub remote_server: Option<String>,
+    /// `inference.identity.session_lease = 300` (seconds, 30 to 3600): how
+    /// long a session lease the signer hands out may be presented, bounded
+    /// again by the session's own expiry.
+    pub session_lease_secs: u64,
+    /// `inference.client.journal_retention = 604800` (seconds, 168 h; 24 h to
+    /// 720 h): how long a `remote-client` machine keeps its signer audit
+    /// (DM-HVI-SIGN) and client journal (DM-HVI-CLIENT-JOURNAL) rows.
+    pub client_journal_retention_secs: u64,
+    /// `[inference.remote]` (team wave PR 5): the team server's remote
+    /// listener, off by default.
+    pub remote: RemoteInferenceConfig,
+}
+
+/// Resolved machine settings for the native operation index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InferenceOperationsConfig {
+    /// `inference.operations.settled_max = 4096` operations.
+    pub settled_max: usize,
+}
+
+impl InferenceOperationsConfig {
+    /// The descriptor's qualified range, in operations.
+    pub const SETTLED_MAX_RANGE: (usize, usize) = (256, 65_536);
+}
+
+impl Default for InferenceOperationsConfig {
+    fn default() -> Self {
+        Self {
+            settled_max: crate::native_inference::operations::SETTLED_MAX,
+        }
+    }
+}
+
+/// Resolved `[inference.remote]` table (team wave PR 5): the remote listener
+/// a team server's `hv-inferenced` serves behind Caddy, its admission's
+/// sockets and its bounds. The defaults and ranges are the descriptor
+/// document's (`docs/contracts/throttle/settings-registry.json`, pinned by
+/// `native_inference` tests).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteInferenceConfig {
+    /// `inference.remote.enabled = false`: serve `hv.inference/1` on the
+    /// remote listener. Only a `team-server` build of `hv-inferenced` can.
+    pub enabled: bool,
+    /// `inference.remote.socket_path` (unset): the listener's absolute path;
+    /// unset, `$HYPER_HOME/run/hv-inferenced/remote.sock` (until Fleet
+    /// answers FLE-193).
+    pub socket_path: Option<PathBuf>,
+    /// `inference.remote.forward_peer_uid` (unset): the one uid the listener
+    /// admits, Caddy's; required when enabled.
+    pub forward_peer_uid: Option<u32>,
+    /// `inference.remote.public_base_url` (unset): the team origin the DPoP
+    /// target binds to; required when enabled.
+    pub public_base_url: Option<String>,
+    /// `inference.remote.introspection_socket` (unset): hv-service's
+    /// session-introspection socket; unset,
+    /// `$HYPER_HOME/run/hypervibe-service/session.sock`.
+    pub introspection_socket: Option<PathBuf>,
+    /// `inference.remote.introspection_timeout = 10000` (milliseconds): how
+    /// long one introspection may take before it is no answer.
+    pub introspection_timeout_ms: u64,
+    /// `inference.remote.service_socket` (unset): hv-service's local socket
+    /// for the team settings read; unset, `$HYPER_HOME/run/hv-service.sock`.
+    pub service_socket: Option<PathBuf>,
+    /// `inference.remote.settings_poll_interval = 30` (seconds): how often
+    /// the team settings revision is polled with `if_revision_after`.
+    pub settings_poll_interval_secs: u64,
+    /// `inference.remote.settings_timeout = 5000` (milliseconds): how long
+    /// one settings read may take.
+    pub settings_timeout_ms: u64,
+    /// `inference.remote.replay_keys_max = 65536`: the most proving keys the
+    /// `jti` replay cache tracks.
+    pub replay_keys_max: u64,
+    /// `inference.remote.replay_jtis_per_key_max = 4096`: the most unexpired
+    /// `jti`s one proving key may hold in the cache.
+    pub replay_jtis_per_key_max: u64,
+}
+
+impl RemoteInferenceConfig {
+    /// `inference.remote.introspection_timeout`'s range, milliseconds.
+    pub const INTROSPECTION_TIMEOUT_MS_RANGE: (u64, u64) = (1_000, 60_000);
+    /// `inference.remote.settings_poll_interval`'s range, seconds.
+    pub const SETTINGS_POLL_INTERVAL_SECS_RANGE: (u64, u64) = (1, 3_600);
+    /// `inference.remote.settings_timeout`'s range, milliseconds.
+    pub const SETTINGS_TIMEOUT_MS_RANGE: (u64, u64) = (500, 60_000);
+    /// `inference.remote.replay_keys_max`'s range.
+    pub const REPLAY_KEYS_MAX_RANGE: (u64, u64) = (16, 1_048_576);
+    /// `inference.remote.replay_jtis_per_key_max`'s range.
+    pub const REPLAY_JTIS_PER_KEY_MAX_RANGE: (u64, u64) = (16, 65_536);
+}
+
+impl Default for RemoteInferenceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            socket_path: None,
+            forward_peer_uid: None,
+            public_base_url: None,
+            introspection_socket: None,
+            introspection_timeout_ms: 10_000,
+            service_socket: None,
+            settings_poll_interval_secs: 30,
+            settings_timeout_ms: 5_000,
+            replay_keys_max: 65_536,
+            replay_jtis_per_key_max: 4_096,
+        }
+    }
 }
 
 impl InferenceConfig {
@@ -4665,6 +4987,12 @@ impl InferenceConfig {
     pub const MAX_COUNT_RANGE: (u64, u64) = (1, 10_000_000);
     /// The most uids `inference.allowed_peer_uids` may name.
     pub const ALLOWED_PEER_UIDS_MAX: usize = 64;
+    /// `inference.identity.session_lease`'s range, seconds (30 s to 1 h).
+    pub const SESSION_LEASE_SECS_RANGE: (u64, u64) = (30, 3_600);
+    /// `inference.client.journal_retention`'s range, seconds (24 h to 720 h).
+    pub const JOURNAL_RETENTION_SECS_RANGE: (u64, u64) = (86_400, 2_592_000);
+    /// The most characters `inference.remote.server` may hold.
+    pub const REMOTE_SERVER_MAX_CHARS: usize = 2_048;
 
     /// The custody bounds these settings give.
     pub fn custody_limits(&self) -> crate::reasoning_custody::CustodyLimits {
@@ -4685,6 +5013,11 @@ impl Default for InferenceConfig {
             reasoning_block_retention_secs: 604_800,
             reasoning_block_max_bytes: 268_435_456,
             reasoning_blocks_max_count: 100_000,
+            operations: InferenceOperationsConfig::default(),
+            remote_server: None,
+            session_lease_secs: 300,
+            client_journal_retention_secs: 604_800,
+            remote: RemoteInferenceConfig::default(),
         }
     }
 }
@@ -9130,6 +9463,48 @@ mod tests {
         assert_eq!(limits.retention_ms, 3_600_000);
         assert_eq!(limits.max_bytes, 1_048_576);
         assert_eq!(limits.max_count, 7);
+        // Team wave PR 7: unset means not a team member, and the signer's
+        // lease and the client journal take their descriptor defaults.
+        assert_eq!(inference.remote_server, None);
+        assert_eq!(inference.session_lease_secs, 300);
+        assert_eq!(inference.client_journal_retention_secs, 604_800);
+        let member = "[inference.remote]\nserver = \"https://team.example.test\"\n\
+                      [inference.identity]\nsession_lease = 30\n\
+                      [inference.client]\njournal_retention = 86400\n";
+        let joined =
+            load_config_text(&path, &format!("{base}{member}")).expect("the subtables resolve");
+        assert_eq!(
+            joined.inference().remote_server.as_deref(),
+            Some("https://team.example.test")
+        );
+        assert_eq!(joined.inference().session_lease_secs, 30);
+        assert_eq!(joined.inference().client_journal_retention_secs, 86_400);
+        // Team wave PR 5: `[inference.remote]` is off by default and parses.
+        assert_eq!(inference.remote, RemoteInferenceConfig::default());
+        assert!(!inference.remote.enabled);
+        let remote = "[inference.remote]\nenabled = true\nforward_peer_uid = 33\n\
+                      public_base_url = \"https://team.example\"\n\
+                      socket_path = \"/var/lib/hyper/run/hv-inferenced/remote.sock\"\n\
+                      introspection_timeout = 2000\nsettings_poll_interval = 5\n\
+                      settings_timeout = 1000\nreplay_keys_max = 16\n\
+                      replay_jtis_per_key_max = 16\n";
+        let set = load_config_text(&path, &format!("{base}{remote}")).expect("the table resolves");
+        let remote = &set.inference().remote;
+        assert!(remote.enabled);
+        assert_eq!(remote.forward_peer_uid, Some(33));
+        assert_eq!(
+            remote.public_base_url.as_deref(),
+            Some("https://team.example")
+        );
+        assert_eq!(remote.introspection_timeout_ms, 2_000);
+        assert_eq!(remote.settings_poll_interval_secs, 5);
+        assert_eq!(remote.settings_timeout_ms, 1_000);
+        assert_eq!(remote.replay_keys_max, 16);
+        assert_eq!(remote.replay_jtis_per_key_max, 16);
+        assert!(is_public_origin("https://team.example:8443"));
+        assert!(!is_public_origin("https://user@team.example"));
+        assert!(!is_public_origin("https://team.example?x=1"));
+        assert!(!is_public_origin("https://"));
 
         for (table, key) in [
             (
@@ -9149,6 +9524,49 @@ mod tests {
                 "socket_path",
             ),
             ("[inference]\nnative_routes = true\n", "native_routes"),
+            (
+                "[inference.identity]\nsession_lease = 29\n",
+                "identity.session_lease",
+            ),
+            (
+                "[inference.identity]\nsession_lease = 3601\n",
+                "identity.session_lease",
+            ),
+            (
+                "[inference.client]\njournal_retention = 86399\n",
+                "client.journal_retention",
+            ),
+            ("[inference.remote]\nserver = \"\"\n", "remote.server"),
+            ("[inference.remote]\nhost = \"x\"\n", "host"),
+            (
+                "[inference.remote]\nintrospection_timeout = 999\n",
+                "introspection_timeout",
+            ),
+            (
+                "[inference.remote]\nreplay_jtis_per_key_max = 70000\n",
+                "replay_jtis_per_key_max",
+            ),
+            (
+                "[inference.remote]\npublic_base_url = \"http://team.example\"\n",
+                "public_base_url",
+            ),
+            (
+                "[inference.remote]\npublic_base_url = \"https://team.example/hv\"\n",
+                "public_base_url",
+            ),
+            (
+                "[inference.remote]\nenabled = true\nforward_peer_uid = 33\n",
+                "public_base_url",
+            ),
+            (
+                "[inference.remote]\nenabled = true\npublic_base_url = \"https://team.example\"\n",
+                "forward_peer_uid",
+            ),
+            (
+                "[inference.remote]\nsocket_path = \"remote.sock\"\n",
+                "socket_path",
+            ),
+            ("[inference.remote]\nenable = true\n", "enable"),
         ] {
             let error = load_config_text(&path, &format!("{base}{table}"))
                 .expect_err("the loader refuses the value");

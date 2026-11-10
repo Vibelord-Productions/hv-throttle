@@ -10523,8 +10523,15 @@ async fn run_pipeline_charged<D: Dialect + Send>(
     }
 
     // Keep the full 122-bit UUID payload; an eight-hex display suffix has
-    // birthday collisions at ordinary daily request volumes.
-    let request_id = uuid::Uuid::new_v4().to_string();
+    // birthday collisions at ordinary daily request volumes. A native-route
+    // call keeps the id its route minted once before dispatch, or the team
+    // server's remote listener recorded it under (team wave PR 5), so the
+    // outcome's `request_id` and every row of the call join its request
+    // record (L24 A02).
+    let request_id = native.as_ref().map_or_else(
+        || uuid::Uuid::new_v4().to_string(),
+        |context| context.request_id().to_owned(),
+    );
     let hints = crate::inference_outcome::ClientHints::from_ingress(
         dialect.pool() == "codex",
         &headers,
@@ -17250,7 +17257,8 @@ enum FailedBodyEmission<'a> {
 /// lane's settlement when the request is over, or a `Refusal` under the
 /// attempt's own id when the request is going to be retried.
 /// The native route's half of a completion record (BEY-7522 wave 1 PR 3):
-/// the controls receipt rides the row's lineage, and the attempt, with its
+/// the controls receipt and the call's ingress identity (L24 A02) ride the
+/// row's lineage, and the attempt, with its
 /// account's utilisation after the response, reaches the route for the
 /// outcome's cost basis. A no-op on every other route.
 fn native_record(state: &StateStore, meta: &TapMeta, log: &mut crate::state::RequestLog) {
@@ -17258,7 +17266,7 @@ fn native_record(state: &StateStore, meta: &TapMeta, log: &mut crate::state::Req
         return;
     };
     if let Some(lineage) = log.lineage.as_mut() {
-        lineage.controls = Some(native.receipt());
+        native.stamp(lineage);
     }
     let after = state.with_rate_limit_info(&log.account, |info| {
         info.map_or((None, None), |info| {
@@ -21232,6 +21240,14 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             "hv.inference/1 is served only on the native local socket",
         );
     };
+    // The call's request id, assigned before dispatch: the remote listener's
+    // when it admitted the call (team wave PR 5), else a fresh one. The serve
+    // loop takes it, and every row of this call (its attempts, a refusal, a
+    // caller's hang-up before the head) carries it, so they join by key.
+    let request_id = req
+        .extensions()
+        .get::<native::remote::RemoteRequestId>()
+        .map_or_else(|| uuid::Uuid::new_v4().to_string(), |id| id.0.clone());
     if !s.config.inference().native_route {
         return native::refusal_response(
             NativeRefusal::Disabled,
@@ -21271,6 +21287,9 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             );
         }
     };
+    // The immutable payload digest (L24 A02): over the frame exactly as
+    // received, once, before the request is decoded or changed.
+    let digest = native::payload_digest(&body);
     let request: hv_contracts::ports::inference::InferenceRequest =
         match serde_json::from_slice(&body) {
             Ok(request) => request,
@@ -21287,6 +21306,20 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     let now = now_ms();
     let principal = connection.principal.clone();
     let custody = connection.services.custody.clone();
+    let identity = native::NativeIdentity::of(&request, &principal, request_id, digest);
+    // One dispatch per operation (L24 A02, DUR-14): a repeat of an operation
+    // the route holds is answered here, before validation and without the
+    // serve loop: re-served when its original settled, refused typed when
+    // the original is in custody or its payload differs. On an index miss
+    // the durable request record answers (a read only: no external effect,
+    // no model call).
+    let operations = connection.services.operations.clone();
+    let operation = identity.operation_key();
+    if let Some(decision) = operations.peek(&operation, &identity.payload_digest, || {
+        native::durable_match(&s.state, &operation)
+    }) {
+        return native::operation_response(&s.state, &request, &identity, decision, now);
+    }
     // The one catalogue (PR 2b): the projection `GET /hv.inference/1/catalog`
     // serves, its revision and each model's controls.
     let cached = match s.runtime.model_catalog.cached_snapshot(&s.config) {
@@ -21329,7 +21362,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     let plan = match planned {
         Ok(plan) => plan,
         Err(refusal) => {
-            record_native_refusal(&s, &request, &refusal, now);
+            record_native_refusal(&s, &request, &refusal, now, &identity);
             return native::refusal_response(
                 NativeRefusal::Inference(refusal.refusal),
                 refusal.control,
@@ -21354,7 +21387,55 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         native::base_receipt(&plan),
         before,
         capability_epoch,
+        identity.clone(),
     ));
+    // Team wave PR 6: a team principal's call passes its team's daily budget
+    // here, before any upstream byte; a local person has no team. No gate
+    // mounted for a team principal refuses, fail closed.
+    let mut team_hold = None;
+    if let Some(organization) = principal.organization.as_deref() {
+        let Some(native::team_budget::TeamBudgetMount(gate)) =
+            connection.services.team_budget.clone()
+        else {
+            return native::team_budget::refusal_response(
+                &hv_inference::team_budget::BudgetRefusal::unavailable(
+                    organization,
+                    now,
+                    native::team_budget::GATE_UNMOUNTED_DETAIL,
+                ),
+            );
+        };
+        let reserve =
+            native_team_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+        let lists_model: native::team_budget::ModelListing = {
+            let cached = cached.clone();
+            Arc::new(move |model: &str| native::team_budget::catalog_lists(&cached, model))
+        };
+        let admitted = gate
+            .admit_request(
+                organization,
+                reserve,
+                lists_model,
+                hv_inference::team_budget::AdmissionContext {
+                    request_id: identity.request_id.clone(),
+                    operation_id: identity.operation_id.clone(),
+                    principal_id: principal.principal_id.clone(),
+                    catalog_revision: Some(request.catalog_revision.0.to_string()),
+                },
+            )
+            .await;
+        match admitted {
+            Ok(hold) => {
+                team_hold = Some(native::team_budget::TeamHold::new(
+                    gate,
+                    hold,
+                    context.clone(),
+                    native::team_budget::SettledCall::of(&request),
+                ));
+            }
+            Err(refusal) => return native::team_budget::refusal_response(&refusal),
+        }
+    }
     let mut builder = axum::http::Request::builder()
         .method("POST")
         .uri("/v1/messages")
@@ -21392,10 +21473,28 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             );
         }
     };
+    // Claim the operation, in one step with the decision: two identical
+    // requests racing get one dispatch. The claim ends with the call: settled
+    // with the stream's outcome, released when the serve loop answers without
+    // a stream, and its effect unknown when the caller hangs up first.
+    let claim = match operations.claim(
+        operation.clone(),
+        &identity.payload_digest,
+        context.request_id(),
+        || native::durable_match(&s.state, &operation),
+    ) {
+        Ok(claim) => claim,
+        Err(decision) => {
+            return native::operation_response(&s.state, &request, &identity, decision, now);
+        }
+    };
     // Until the serve loop answers the head, a caller that hangs up leaves
     // one `interrupted` row (the guard); the serve loop's own guards release
     // its admission and concurrency slots as its future drops.
     let head = native::HeadGuard::arm(s.state.clone(), &request, context.clone(), now);
+    if let Some(hold) = team_hold.as_mut() {
+        hold.dispatching();
+    }
     let response = match run_pipeline(s.clone(), inner, AnthropicDialect::CLAUDE).await {
         Ok(response) => response,
         Err(error) => error.into_response(),
@@ -21406,50 +21505,80 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // carried as the port's `Capacity` start error with its Retry-After:
     // Capacity is 503 on the native route, never 429; the classic edge keeps
     // its 429.
-    if status == StatusCode::TOO_MANY_REQUESTS {
-        return native::capacity_response(
-            response.headers(),
-            "the pool has no capacity for this call now",
-        );
-    }
     if !status.is_success() {
+        // Answered without a stream: nothing was generated. The call's
+        // terminal row carries its identity, and its operation is released.
+        s.state.record_request(native::unserved_row(
+            &request,
+            &context,
+            status.as_u16(),
+            now,
+            now_ms(),
+        ));
+        if let Some(hold) = team_hold {
+            hold.settle(true).await;
+        }
+        claim.release();
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return native::capacity_response(
+                response.headers(),
+                "the pool has no capacity for this call now",
+            );
+        }
         return native::failed_response(status, &request, &context);
     }
-    native::stream_response(response, request, context, custody, principal.principal)
+    let streamed = native::stream_response(
+        response,
+        request,
+        context,
+        custody,
+        principal.principal,
+        claim,
+    );
+    match team_hold {
+        Some(hold) => native::team_budget::settle_when_body_ends(streamed, hold),
+        None => streamed,
+    }
+}
+
+/// The team budget's reservation for a native-route call (team wave PR 6):
+/// the overflow lane's own conservative hold for the rendered body, in
+/// micro-dollars, so the team's cap holds whatever lane serves the call. An
+/// unpriced model, or a cache TTL the overflow lane refuses, holds 0: the
+/// overflow lane never serves it, so it cannot spend the budget.
+fn native_team_reservation_micros(s: &AppState, model: &str, body: &[u8]) -> u64 {
+    let fast = serde_json::from_slice::<serde_json::Value>(body)
+        .map(|value| body_speed_is_fast(&value))
+        .unwrap_or(false);
+    let Some(cache_ttl) = overflow_cache_ttl(model, fast, body) else {
+        return 0;
+    };
+    overflow_reservation_usd_for_body(model, fast, cache_ttl, body, &s.config.api_overflow)
+        .and_then(|usd| hv_contracts::money::usd_to_micros(usd).ok())
+        .map_or(0, |micros| micros.0)
 }
 
 /// A refused native-route request's durable row (BEY-7522 wave 1 PR 3):
-/// lineage-bearing, route `refused`, with the receipt. It is a request-log
-/// row only: nothing was dispatched, so no usage fact is delivered for it.
+/// lineage-bearing, route `refused`, with the receipt and the call's
+/// identity (L24 A02), never holding its operation. It is a request-log row
+/// only: nothing was dispatched, so no usage fact is delivered for it.
 fn record_native_refusal(
     s: &AppState,
     request: &hv_contracts::ports::inference::InferenceRequest,
     refusal: &crate::native_inference::Refusal,
     now: u64,
+    identity: &crate::native_inference::NativeIdentity,
 ) {
     let status = crate::native_inference::NativeRefusal::Inference(refusal.refusal)
         .site()
         .status;
-    let model = request.model.model.as_str().to_owned();
-    s.state.record_request(crate::state::RequestLog {
-        ts_ms: now,
-        model: model.clone(),
-        requested_model: model,
+    s.state.record_request(crate::native_inference::refused_row(
+        request,
+        identity,
         status,
-        session_id: request
-            .session
-            .as_ref()
-            .map(|session| session.as_str().to_owned())
-            .unwrap_or_default(),
-        lineage: Some(crate::inference_outcome::RequestLineage {
-            version: crate::inference_outcome::REQUEST_LINEAGE_VERSION,
-            request_id: uuid::Uuid::new_v4().to_string(),
-            route: crate::inference_outcome::RouteReason::Refused,
-            controls: Some(crate::native_inference::refused_receipt(request, refusal)),
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
+        crate::native_inference::refused_receipt(request, refusal),
+        now,
+    ));
 }
 
 async fn openai_models_handler(
