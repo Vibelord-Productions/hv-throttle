@@ -8,26 +8,17 @@
 //! comparing the digest with the installed ReleaseSet and deciding a purpose
 //! belong to the owner (`hv-inferenced`).
 //!
-//! [`peer_executable`] identifies the connecting process in one of two ways,
-//! and refuses rather than guesses:
+//! Under architecture lock L24 A06, [`peer_executable`] identifies the peer
+//! only through **`SO_PEERPIDFD`** (Linux 6.5 and later), a kernel-bound handle
+//! to the connecting process. The pidfd's pid is read from
+//! `/proc/self/fdinfo/<pidfd>`, `/proc/<pid>/exe` is opened, and the open is
+//! kept only if the same pidfd still names a live process afterwards. A live
+//! process's pid cannot name another process ([`IdentifiedBy::Pidfd`]).
 //!
-//! 1. **`SO_PEERPIDFD`** (Linux 6.5 and later), which names the process that
-//!    connected. The pidfd's pid is read from `/proc/self/fdinfo/<pidfd>`,
-//!    `/proc/<pid>/exe` is opened, and the open is kept only if
-//!    `pidfd_send_signal(pidfd, 0)` afterwards finds the process alive. While
-//!    a process lives its pid cannot name another, so the file opened is that
-//!    process's executable ([`IdentifiedBy::Pidfd`]).
-//! 2. Only where the kernel does not offer `SO_PEERPIDFD` (it answers
-//!    `ENOPROTOOPT`): `SO_PEERCRED`'s pid, with the process start time of
-//!    `/proc/<pid>/stat` (field 22) read before and after `/proc/<pid>/exe`
-//!    is opened. Unequal times mean the pid was reused between the reads and
-//!    the open is refused ([`IdentifiedBy::StartTime`]). This path cannot see
-//!    a reuse that happened before its first read; the pidfd path can, which
-//!    is why it is preferred.
-//!
-//! Any other failure of `SO_PEERPIDFD` is refused, never answered through the
-//! fallback, so a peer that exited before it was identified is not looked up
-//! by a pid another process may now hold.
+//! Identification fails closed when that handle is unavailable, expired or
+//! reused. `ENOPROTOOPT` answers [`std::io::ErrorKind::Unsupported`]; every
+//! other error also refuses. There is no `SO_PEERCRED` or start-time fallback:
+//! two numeric-pid samples after connection never admit a peer (A06).
 //!
 //! The executable is opened through the `/proc/<pid>/exe` link (the kernel's
 //! own reference to the mapped file), never by a path this module resolved.
@@ -51,16 +42,13 @@ use std::path::PathBuf;
 pub enum IdentifiedBy {
     /// Through `SO_PEERPIDFD`: the connecting process itself.
     Pidfd,
-    /// Through `SO_PEERCRED`'s pid and a start-time check around the open.
-    StartTime,
 }
 
 impl IdentifiedBy {
-    /// The spelling an audit record stores: `pidfd` or `start_time`.
+    /// The spelling an audit record stores: `pidfd`.
     pub const fn wire(self) -> &'static str {
         match self {
             Self::Pidfd => "pidfd",
-            Self::StartTime => "start_time",
         }
     }
 }
@@ -84,6 +72,7 @@ pub struct PeerExecutable {
 pub trait ProcessProbe {
     /// The process's start time in clock ticks since boot (`/proc/<pid>/stat`
     /// field 22).
+    #[cfg(test)]
     fn start_time(&self, pid: u32) -> io::Result<u64>;
     /// Open the process's executable through `/proc/<pid>/exe`, read-only.
     fn open_executable(&self, pid: u32) -> io::Result<File>;
@@ -101,35 +90,32 @@ pub trait ProcessProbe {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct KernelProbe;
 
-/// The executable of the peer of the connected local stream socket `socket`
-/// (see the module documentation for the two ways and their refusals). The
-/// descriptor stays owned by the caller.
+/// The executable of the peer of the connected local stream socket `socket`.
+/// Only its kernel-bound pidfd may identify it (L24 A06). The descriptor
+/// stays owned by the caller; an unavailable handle fails closed.
 pub fn peer_executable(socket: RawFd) -> io::Result<PeerExecutable> {
-    #[cfg(target_os = "linux")]
-    {
-        match peer_pidfd(socket) {
-            Ok(pidfd) => {
-                use std::os::fd::AsFd as _;
-                executable_of_pidfd(pidfd.as_fd(), &KernelProbe)
-            }
-            Err(error) if error.raw_os_error() == Some(libc::ENOPROTOOPT) => {
-                let credential = crate::local_socket::peer_cred_fd(socket)?;
-                let pid = credential.pid.ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        "the peer's credentials carry no pid",
-                    )
-                })?;
-                executable_of_pid(pid, &KernelProbe)
-            }
-            Err(error) => Err(error),
+    executable_from_peer_pidfd(peer_pidfd(socket), &KernelProbe)
+}
+
+fn executable_from_peer_pidfd<P: ProcessProbe>(
+    pidfd: io::Result<OwnedFd>,
+    probe: &P,
+) -> io::Result<PeerExecutable> {
+    use std::os::fd::AsFd as _;
+    let pidfd = pidfd.map_err(|error| {
+        if error.raw_os_error() == Some(libc::ENOPROTOOPT) {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "A06: kernel-bound peer identity is unavailable; a pid sample never admits a peer",
+            )
+        } else {
+            io::Error::new(
+                error.kind(),
+                format!("A06: kernel-bound peer identity is unavailable; a pid sample never admits a peer: {error}"),
+            )
         }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = socket;
-        Err(unsupported())
-    }
+    })?;
+    executable_of_pidfd(pidfd.as_fd(), probe)
 }
 
 /// A pidfd for the peer of the connected local stream socket `socket`
@@ -201,13 +187,19 @@ pub fn executable_of_pidfd<P: ProcessProbe>(
     pidfd: BorrowedFd<'_>,
     probe: &P,
 ) -> io::Result<PeerExecutable> {
+    if !probe.pidfd_alive(pidfd)? {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "A06: the kernel-bound peer has exited; a pid sample never admits a peer",
+        ));
+    }
     let pid = probe.pidfd_pid(pidfd)?;
     let file = probe.open_executable(pid)?;
     let path = probe.executable_path(pid);
     if !probe.pidfd_alive(pidfd)? {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "the peer exited while it was identified; its pid may name another process",
+            "A06: the peer exited while it was identified; its pid may name another process",
         ));
     }
     Ok(PeerExecutable {
@@ -218,33 +210,20 @@ pub fn executable_of_pidfd<P: ProcessProbe>(
     })
 }
 
-/// The executable of the process `pid`, kept only if its start time is the
-/// same before and after the open (the `SO_PEERCRED` fallback).
-pub fn executable_of_pid<P: ProcessProbe>(pid: u32, probe: &P) -> io::Result<PeerExecutable> {
-    by_start_time(pid, probe, true)
-}
-
-fn by_start_time<P: ProcessProbe>(
-    pid: u32,
-    probe: &P,
-    compare_start_times: bool,
-) -> io::Result<PeerExecutable> {
+/// Sabotage only: two post-connect pid samples cannot establish which
+/// process connected, even when the sampled start time stays unchanged.
+#[cfg(test)]
+fn executable_of_pid<P: ProcessProbe>(pid: u32, probe: &P) -> io::Result<File> {
     let before = probe.start_time(pid)?;
     let file = probe.open_executable(pid)?;
-    let path = probe.executable_path(pid);
     let after = probe.start_time(pid)?;
-    if compare_start_times && before != after {
+    if before != after {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "the peer's pid was reused while it was identified",
         ));
     }
-    Ok(PeerExecutable {
-        file,
-        pid,
-        identified_by: IdentifiedBy::StartTime,
-        path,
-    })
+    Ok(file)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -256,6 +235,7 @@ fn unsupported() -> io::Error {
 }
 
 impl ProcessProbe for KernelProbe {
+    #[cfg(test)]
     fn start_time(&self, pid: u32) -> io::Result<u64> {
         #[cfg(target_os = "linux")]
         {
@@ -358,7 +338,8 @@ impl ProcessProbe for KernelProbe {
 /// Field 22 (`starttime`) of a `/proc/<pid>/stat` line. The command name
 /// (field 2) is parenthesised and may hold spaces and parentheses, so the
 /// fields are counted after its last `)`.
-pub fn parse_start_time(stat: &str) -> Option<u64> {
+#[cfg(test)]
+fn parse_start_time(stat: &str) -> Option<u64> {
     let (_, rest) = stat.rsplit_once(')')?;
     // `rest` starts at field 3 (state); field 22 is the 20th after it.
     rest.split_whitespace().nth(19)?.parse().ok()
@@ -383,6 +364,8 @@ mod tests {
         start_times: Vec<u64>,
         reads: Cell<usize>,
         alive: bool,
+        opens: Cell<usize>,
+        expires_on_open: bool,
     }
 
     impl Script {
@@ -391,6 +374,8 @@ mod tests {
                 start_times: start_times.to_vec(),
                 reads: Cell::new(0),
                 alive,
+                opens: Cell::new(0),
+                expires_on_open: false,
             }
         }
     }
@@ -402,6 +387,7 @@ mod tests {
             Ok(self.start_times[index.min(self.start_times.len() - 1)])
         }
         fn open_executable(&self, _pid: u32) -> io::Result<File> {
+            self.opens.set(self.opens.get() + 1);
             File::open(std::env::current_exe()?)
         }
         fn executable_path(&self, _pid: u32) -> Option<PathBuf> {
@@ -411,7 +397,7 @@ mod tests {
             Ok(4242)
         }
         fn pidfd_alive(&self, _pidfd: BorrowedFd<'_>) -> io::Result<bool> {
-            Ok(self.alive)
+            Ok(self.alive && !(self.expires_on_open && self.opens.get() > 0))
         }
     }
 
@@ -435,26 +421,51 @@ mod tests {
         assert_eq!(parse_fdinfo_pid("pos:\t0\n"), None);
     }
 
-    /// A48 condition 1 through the `SO_PEERCRED` fallback: a pid whose start
-    /// time differs before and after the open was reused, and is refused.
     #[test]
-    fn a_reused_pid_is_refused_by_the_start_time_check() {
-        let reused = executable_of_pid(4242, &Script::new(&[100, 200], true));
-        assert!(reused.is_err(), "a reused pid must be refused");
-        let same = executable_of_pid(4242, &Script::new(&[100, 100], true)).expect("stable");
-        assert_eq!(same.identified_by, IdentifiedBy::StartTime);
-        assert_eq!(same.pid, 4242);
+    fn a_peer_without_kernel_bound_identity_is_refused() {
+        for errno in [libc::ENOPROTOOPT, libc::EBADF] {
+            let probe = Script::new(&[100, 100], true);
+            let error =
+                executable_from_peer_pidfd(Err(io::Error::from_raw_os_error(errno)), &probe)
+                    .expect_err("an unavailable kernel-bound handle must refuse");
+            if errno == libc::ENOPROTOOPT {
+                assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            }
+            assert!(error.to_string().contains("A06"));
+            assert!(error
+                .to_string()
+                .contains("a pid sample never admits a peer"));
+            assert_eq!(probe.reads.get(), 0, "no start-time lookup");
+            assert_eq!(probe.opens.get(), 0, "no executable opened by pid");
+        }
+        let file = File::open(std::env::current_exe().expect("exe")).expect("open");
+        let probe = Script::new(&[100, 100], false);
+        let error = executable_of_pidfd(std::os::fd::AsFd::as_fd(&file), &probe)
+            .expect_err("an expired kernel-bound handle must refuse");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(error.to_string().contains("A06"));
+        assert_eq!(probe.reads.get(), 0);
+        assert_eq!(
+            probe.opens.get(),
+            0,
+            "an expired peer is never opened by pid"
+        );
     }
 
-    /// Sabotage twin: without the comparison, the reused pid of the test
-    /// above is admitted, so that test turns red when the check is skipped.
     #[test]
-    fn sabotage_skipping_the_start_time_check_turns_the_test_red() {
-        let skipped = by_start_time(4242, &Script::new(&[100, 200], true), false);
-        assert!(
-            skipped.is_ok(),
-            "with the check skipped the reused pid is identified: the guarded test sees this"
-        );
+    fn sabotage_falling_back_to_a_start_time_pid_check_turns_the_test_red() {
+        let probe = Script::new(&[100, 100], true);
+        assert!(executable_from_peer_pidfd(
+            Err(io::Error::from_raw_os_error(libc::ENOPROTOOPT)),
+            &probe,
+        )
+        .is_err());
+        assert_eq!(probe.opens.get(), 0);
+        // A reused numeric pid can have a stable start time at both reads
+        // after connection. The withdrawn fallback would admit that process.
+        assert!(executable_of_pid(4242, &probe).is_ok());
+        assert_eq!(probe.reads.get(), 2);
+        assert_eq!(probe.opens.get(), 1);
     }
 
     /// A48 condition 1 through a pidfd: a process that is gone after the open
@@ -464,6 +475,14 @@ mod tests {
         let file = File::open(std::env::current_exe().expect("exe")).expect("open");
         let fd = std::os::fd::AsFd::as_fd(&file);
         assert!(executable_of_pidfd(fd, &Script::new(&[1], false)).is_err());
+        let mut expires = Script::new(&[1], true);
+        expires.expires_on_open = true;
+        assert!(executable_of_pidfd(fd, &expires).is_err());
+        assert_eq!(
+            expires.opens.get(),
+            1,
+            "a peer exiting during the open is refused"
+        );
         let live = executable_of_pidfd(fd, &Script::new(&[1], true)).expect("live");
         assert_eq!(live.identified_by, IdentifiedBy::Pidfd);
     }
@@ -495,11 +514,20 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn this_process_is_identified_through_its_own_pidfd_or_start_time() {
+    fn this_process_is_identified_through_its_own_pidfd() {
         use std::io::Read as _;
         use std::os::fd::AsRawFd as _;
         let (client, server) = std::os::unix::net::UnixStream::pair().expect("pair");
-        let peer = peer_executable(server.as_raw_fd()).expect("identify this process");
+        if let Err(error) = peer_pidfd(server.as_raw_fd()) {
+            assert_eq!(error.raw_os_error(), Some(libc::ENOPROTOOPT));
+            let refused =
+                peer_executable(server.as_raw_fd()).expect_err("A06 refuses older kernels");
+            assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
+            assert!(refused.to_string().contains("A06"));
+            return;
+        }
+        let peer = peer_executable(server.as_raw_fd()).expect("identify this process by pidfd");
+        assert_eq!(peer.identified_by, IdentifiedBy::Pidfd);
         assert_eq!(peer.pid, std::process::id());
         let mut opened = Vec::new();
         let mut file = peer.file;
