@@ -77,6 +77,37 @@ use crate::tools::result::{
 };
 use crate::tools::secret::{LeaseId, SecretRef};
 
+/// Decode a read admission's bounded thread ID with Work's refusal word.
+///
+/// # Errors
+///
+/// Invalid IDs report `execution_context_invalid`, the field, and its bound.
+pub fn deserialize_read_thread<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Id, D::Error> {
+    deserialize_read_id(deserializer, "thread")
+}
+
+/// Decode a read admission's bounded turn ID with Work's refusal word.
+///
+/// # Errors
+///
+/// Invalid IDs report `execution_context_invalid`, the field, and its bound.
+pub fn deserialize_read_turn<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Id, D::Error> {
+    deserialize_read_id(deserializer, "turn")
+}
+
+fn deserialize_read_id<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    field: &str,
+) -> Result<Id, D::Error> {
+    Id::deserialize(deserializer).map_err(|error| {
+        serde::de::Error::custom(format!(
+            "execution_context_invalid ({}): {field} must be a nonempty token of at most {} bytes: {error}",
+            crate::refusal::RefusalCode::ProfileUnqualified.as_str(),
+            crate::ident::ID_MAX_BYTES,
+        ))
+    })
+}
+
 /// The executor port under Work, re-exported here (the one-bus design: one
 /// trait in `hv-contracts::ports::work`).
 pub use super::execution::{
