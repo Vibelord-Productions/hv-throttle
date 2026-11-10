@@ -848,8 +848,7 @@ mod tests {
         // in both directions.
         RegisteredSite {
             file: "src/execution_grant.rs",
-            line:
-                "Self::CapacityWait | Self::BudgetExhausted => http::StatusCode::TOO_MANY_REQUESTS,",
+            line: "Self::CapacityWait | Self::BudgetExhausted => http::StatusCode::TOO_MANY_REQUESTS,",
             count: 1,
             status: SiteStatus::Typed,
         },
@@ -1465,7 +1464,7 @@ mod tests {
         (403, "native_peer_not_admitted", "src/native_inference.rs"),
         (
             400,
-            "native_credential_presented",
+            "local_socket_credential_presented",
             "src/native_inference.rs",
         ),
         (415, "native_media_type_required", "src/native_inference.rs"),
@@ -1564,6 +1563,108 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
+    // hv-inferenced's `remote-client` composition (team wave PR 7,
+    // BEY-7685; decision A48): the signer socket's `session`, `sign` and
+    // `store-session` and the frames it forwards to the team server. The
+    // emitting sites live in the composition root, which links this crate
+    // and so cannot be linked from it: the root's own test
+    // (`the_refusals_are_registered_in_the_root_registry_one_status_per_code_never_429`,
+    // `apps/hv-inferenced/src/remote_client/tests.rs`) reads this table's
+    // text and holds it to `remote_client::REFUSALS` in both directions.
+    // `binary_not_admitted` (a wrong binary) and `purpose_mismatch` (a wrong
+    // route) are A48's two words; the transport rows reuse the native
+    // route's codes at this site; capacity is never a row.
+    // ------------------------------------------------------------------
+
+    /// Every refusal of the `remote-client` socket `(status, code, file)`.
+    const REGISTERED_REMOTE_CLIENT_REFUSALS: &[(u16, &str, &str)] = &[
+        (
+            401,
+            "binary_not_admitted",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            401,
+            "purpose_mismatch",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (401, "not_live", "apps/hv-inferenced/src/remote_client.rs"),
+        (
+            401,
+            "unauthenticated",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            403,
+            "native_peer_not_admitted",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            400,
+            "local_socket_credential_presented",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            400,
+            "native_request_invalid",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            413,
+            "native_request_too_large",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            415,
+            "native_media_type_required",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            404,
+            "native_route_unknown_path",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            503,
+            "authority_unavailable",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+        (
+            503,
+            "unreachable",
+            "apps/hv-inferenced/src/remote_client.rs",
+        ),
+    ];
+
+    #[test]
+    fn remote_client_refusals_are_one_status_per_code_never_429_and_name_a_wrong_binary_apart_from_a_wrong_route(
+    ) {
+        use std::collections::BTreeSet;
+        let codes: BTreeSet<&str> = REGISTERED_REMOTE_CLIENT_REFUSALS
+            .iter()
+            .map(|(_, code, _)| *code)
+            .collect();
+        assert_eq!(
+            codes.len(),
+            REGISTERED_REMOTE_CLIENT_REFUSALS.len(),
+            "a code is registered twice"
+        );
+        for (status, code, file) in REGISTERED_REMOTE_CLIENT_REFUSALS {
+            assert_ne!(*status, 429, "{code}: capacity is never a local 429");
+            assert_eq!(*file, "apps/hv-inferenced/src/remote_client.rs");
+        }
+        assert!(codes.contains("binary_not_admitted") && codes.contains("purpose_mismatch"));
+        // The transport rows keep the native route's status for its code.
+        for (status, code, _) in REGISTERED_REMOTE_CLIENT_REFUSALS {
+            if let Some((native, _, _)) = REGISTERED_NATIVE_INFERENCE_REFUSALS
+                .iter()
+                .find(|(_, native_code, _)| native_code == code)
+            {
+                assert_eq!(status, native, "{code}");
+            }
+        }
+    }
+
     // The native route's remote listener (team wave PR 5): the remote
     // admission's refusals, each `(status, code, file)`, one status per
     // code. A `401` is `InferenceError::NotAdmitted` (not retried), a `503`
@@ -2024,8 +2125,9 @@ mod tests {
                 .any(|finding| finding.contains("first argument")),
             "{local:?}"
         );
-        let unregistered =
-            scan("fn bad() { let _ = crate::lane_bus::refuse(crate::lane_bus::http::NOT_A_SITE, \"x\"); }\n");
+        let unregistered = scan(
+            "fn bad() { let _ = crate::lane_bus::refuse(crate::lane_bus::http::NOT_A_SITE, \"x\"); }\n",
+        );
         assert!(
             unregistered
                 .iter()

@@ -34,6 +34,21 @@
 //!   PR 5; [`request`]): one request row per request the team server's
 //!   remote listener received, keyed by Throttle's `request_id` and joined
 //!   by the engine's `operation_id`.
+//! - 0006 (team wave PR 6, the team daily budget; the number the coordinator
+//!   assigned across the team chain, after PR 5's 0005): six nullable fact
+//!   columns, the cost `basis` (`overflow_list_price` | `subscription`), the
+//!   `turn_key` (display only), the `commission`, the `settlement_coverage`
+//!   and the R5 join keys `request_id` and `operation_id`;
+//!   `hv_inference.policy_applications`, the proposal/apply record of each
+//!   team settings revision hv-inferenced applies; and
+//!   `hv_inference.team_budget_burn`, the team budget authority: one row per
+//!   `(organization_id, pool, kind, utc_day)` with its amount, burn and held
+//!   micros ([`crate::team_budget`]).
+//! - 0007: the two machine-local rows of a `remote-client` machine (the team
+//!   wave spec's PR 7): `hv_inference.sign_audit` (DM-HVI-SIGN), one row per
+//!   answer of hv-inferenced's signer and per refused forwarded frame, and
+//!   `hv_inference.request_journal` (DM-HVI-CLIENT-JOURNAL), one row per
+//!   forwarded `infer` frame ([`client`]). No money and no usage.
 //!
 //! The logical schema both dialects must produce is pinned once, in
 //! [`catalogue`]; [`parity`](self) (the test module) migrates both stores,
@@ -174,6 +189,7 @@ macro_rules! request_class_read_columns {
 }
 
 pub mod catalogue;
+pub mod client;
 pub mod fact;
 pub mod migrations;
 pub mod registration;
