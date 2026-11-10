@@ -415,7 +415,7 @@ const USAGE_READ_COLUMNS: &[ColumnSpec] = &[
 ];
 
 /// Every table of the store at [`super::WRITER_SCHEMA`].
-pub const TABLES: [TableSpec; 11] = [
+pub const TABLES: [TableSpec; 13] = [
     TableSpec {
         name: "schema_migrations",
         since: 1,
