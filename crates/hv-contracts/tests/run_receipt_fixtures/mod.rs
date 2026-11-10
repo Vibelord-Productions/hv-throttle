@@ -321,3 +321,15 @@ pub fn incomplete_run() -> Records {
         jobs,
     }
 }
+
+/// An unresolved verification job held for reconciliation, with no price.
+pub fn reconciling_run() -> Records {
+    let mut records = incomplete_run();
+    let held = records
+        .jobs
+        .iter_mut()
+        .find(|job| job.job.as_str() == "job-verify-3")
+        .expect("verification job");
+    held.state = JobState::Reconciling;
+    records
+}

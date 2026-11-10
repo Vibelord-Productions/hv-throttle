@@ -123,6 +123,12 @@ fn each_record_maps_to_exactly_one_cost() {
             unknown(UnknownReason::Pending),
         ),
         (
+            JobState::Reconciling,
+            None,
+            None,
+            unknown(UnknownReason::Pending),
+        ),
+        (
             JobState::Passed,
             None,
             None,
@@ -504,7 +510,12 @@ fn the_join_is_deterministic() {
 /// The receipt encodes and decodes to itself.
 #[test]
 fn a_receipt_round_trips() {
-    for records in [complete_run(), incomplete_run(), rejected_run()] {
+    for records in [
+        complete_run(),
+        incomplete_run(),
+        rejected_run(),
+        reconciling_run(),
+    ] {
         let receipt = built(records);
         let bytes = encode(&receipt).expect("encode");
         assert_eq!(decode(&bytes).expect("decode"), receipt);
@@ -1053,10 +1064,10 @@ fn with_cause(class: Value, cause: Value) -> Result<RunReceipt, ReceiptError> {
 }
 
 /// Every word of PR 984's `CAUSES` is a cause here, refines the class PR
-/// 984 gives it and no other, and decodes on a receipt as that cause; the
-/// vocabulary holds no other word.
+/// 984 gives it and no other, and round-trips on a receipt as the same wire
+/// word. The vocabulary holds no other word.
 #[test]
-fn every_pr_984_cause_decodes_to_its_class() {
+fn every_pr_984_cause_round_trips_with_its_class() {
     assert_eq!(
         ErrorCause::ALL
             .iter()
@@ -1086,6 +1097,14 @@ fn every_pr_984_cause_decodes_to_its_class() {
         );
         assert_eq!(outcome.error_cause, Some(cause), "{word}");
         assert_eq!(outcome.error_cause_raw, None, "{word}");
+        let encoded = encode(&receipt).expect("encode receipt");
+        let value: Value = serde_json::from_slice(&encoded).expect("JSON");
+        assert_eq!(
+            value["attempts"][0]["lines"][2]["outcome"]["error_cause"],
+            json!(word),
+            "{word} encodes to the same wire word"
+        );
+        assert_eq!(decode(&encoded).expect("decode again"), receipt, "{word}");
         for other in ErrorClass::ALL.iter().filter(|other| other.wire() != class) {
             assert_eq!(
                 with_cause(json!(other.wire()), json!(word)),
@@ -1384,6 +1403,7 @@ fn the_error_is_derived_conservatively() {
         (JobState::Cancelled, Some(143), None, None, (None, None)),
         (JobState::Rejected, None, None, None, (None, None)),
         (JobState::Pending, None, None, None, (None, None)),
+        (JobState::Reconciling, None, None, None, (None, None)),
     ];
     for (state, exit_code, oom_killed, memory_events, expected) in cases {
         assert_eq!(

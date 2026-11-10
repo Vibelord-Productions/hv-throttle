@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use hv_contracts::ident::{NAME_MAX_BYTES, is_token_byte};
 use hv_contracts::run_receipt::{RunReceipt, decode, schema};
-use run_receipt_fixtures::{complete_run, incomplete_run, rejected_run};
+use run_receipt_fixtures::{complete_run, incomplete_run, reconciling_run, rejected_run};
 use serde_json::{Value, json};
 
 const SUBDIR: &str = "run-receipt";
@@ -50,6 +50,7 @@ fn goldens() -> BTreeMap<String, (RunReceipt, String)> {
         ("complete.json", complete_run()),
         ("incomplete.json", incomplete_run()),
         ("rejected.json", rejected_run()),
+        ("reconciling.json", reconciling_run()),
     ]
     .into_iter()
     .map(|(name, records)| {

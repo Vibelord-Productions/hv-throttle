@@ -183,9 +183,11 @@ impl JobRecord {
                 micros,
                 basis: EstimateBasis::ResourceRate,
             },
-            (None, None) if self.state == JobState::Pending => LineCost::Unknown {
-                reason: UnknownReason::Pending,
-            },
+            (None, None) if matches!(self.state, JobState::Pending | JobState::Reconciling) => {
+                LineCost::Unknown {
+                    reason: UnknownReason::Pending,
+                }
+            }
             (None, None) => LineCost::Unknown {
                 reason: UnknownReason::NotRated,
             },
@@ -244,9 +246,11 @@ pub fn derive_error(
 ) -> (Option<ErrorClass>, Option<ErrorCause>) {
     let oom = oom_killed == Some(true) || memory_events.is_some_and(MemoryEvents::shows_oom_kill);
     match state {
-        JobState::Pending | JobState::Passed | JobState::Cancelled | JobState::Rejected => {
-            (None, None)
-        }
+        JobState::Pending
+        | JobState::Reconciling
+        | JobState::Passed
+        | JobState::Cancelled
+        | JobState::Rejected => (None, None),
         JobState::Timeout => (Some(ErrorClass::Timeout), None),
         JobState::Lost => (Some(ErrorClass::Lost), None),
         JobState::Failed if oom => (Some(ErrorClass::Exit), Some(ErrorCause::Oom)),

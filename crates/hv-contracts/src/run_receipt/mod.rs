@@ -444,11 +444,17 @@ pub struct JobOutcome {
     /// reader knows; `None` when it names none. A reader that does not know
     /// a cause falls back to the class: the word is then in
     /// [`JobOutcome::error_cause_raw`] and this is `None`.
+    /// Lenient decode is accepted for this field only because it is a
+    /// diagnostic observation from an external producer that grants nothing.
+    /// Nothing may admit or refuse on `error_cause` or `error_cause_raw`.
     pub error_cause: Option<ErrorCause>,
     /// A cause word this reader does not know, kept verbatim; `None` when
     /// the receipt names no cause or one this reader knows. It is written to
     /// the same `error_cause` member, so a reader that knows the word reads
     /// it as its cause.
+    /// Lenient decode is accepted for this field only because it is a
+    /// diagnostic observation from an external producer that grants nothing.
+    /// Nothing may admit or refuse on `error_cause` or `error_cause_raw`.
     pub error_cause_raw: Option<Name>,
 }
 
@@ -568,11 +574,13 @@ impl JobOutcome {
 }
 
 wire_enum! {
-    /// A job's state, as its receipt reports it. `pending` covers every state
-    /// before the end (queued, staging, preparing, running).
+    /// A job's state, as its receipt reports it. `pending` covers ordinary
+    /// states before the end (queued, staging, preparing, running).
     pub enum JobState {
         /// Not ended yet.
         Pending = "pending",
+        /// Held while the executor reconciles an unresolved outcome (N12).
+        Reconciling = "reconciling",
         /// Ended with a passing command.
         Passed = "passed",
         /// Ended with a failing command, or failed to run it.
