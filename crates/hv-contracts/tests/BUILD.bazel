@@ -225,6 +225,7 @@ hv_integration_test(
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
+        "//:docs/brand/command-registry.json",
         "//crates/hv-contracts:package_files",
         ":all_files",
     ],
