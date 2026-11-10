@@ -1,21 +1,24 @@
 //! Sealed commission values shared by Work and its readers.
 //!
 //! These are the existing record types moved from hv-control. Their member
-//! types and wire spellings stay unchanged, including the existing String
-//! and Vec fields. Validation, digesting, sealing, and state derivation
-//! remain in hv-control; this module adds no record writer.
+//! types and wire spellings stay unchanged. Validation, digesting, sealing,
+//! and state derivation remain in hv-control; this module adds no record
+//! writer. The commission is named by the port's bounded
+//! [`super::CommissionId`].
+//!
+//! **Transitional exception (AR-3):** the moved `String` and `Vec<String>`
+//! members (`outcome`, `description`, `allowed_effects`, the acceptance
+//! `criteria`), like hv-control's record `CommissionId(String)`, are not
+//! bounded yet. Bounding them changes stored and wire values, so it waits
+//! for a follow-up that first measures the values stored today.
 
 use serde::{Deserialize, Serialize};
+
+use crate::model::wire_enum;
 
 use crate::identity::PrincipalRef;
 
 use super::admission::AdmissionPlan;
-
-/// One admission of a sealed TaskSpec revision: the pinned intent that
-/// attempts run under (native-work's run of pinned intent).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct CommissionId(pub String);
 
 /// What decides whether a candidate is accepted (native-work's
 /// AcceptanceContract). It is part of the TaskSpec, so it is versioned with
@@ -67,27 +70,28 @@ pub struct TaskSpec {
     pub plan: Option<AdmissionPlan>,
 }
 
-/// The commission's Work state, derived from the existing record.
-/// Acceptance evidence stays separate; only receiver acceptance closes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CommissionState {
-    /// Admission sealed the spec and work remains open.
-    Admitted,
-    /// Work waits for a recorded blocker to clear.
-    Blocked,
-    /// The receiver accepted the latest candidate.
-    Closed,
+wire_enum! {
+    /// The commission's Work state, derived from the existing record.
+    /// Acceptance evidence stays separate; only receiver acceptance closes it.
+    pub enum CommissionState {
+        /// Admission sealed the spec and work remains open.
+        Admitted = "admitted",
+        /// Work waits for a recorded blocker to clear.
+        Blocked = "blocked",
+        /// The receiver accepted the latest candidate.
+        Closed = "closed",
+    }
 }
 
-/// The sealed intent, acceptance contract, and current Work state.
+/// The sealed intent and the current Work state. The acceptance contract is
+/// the spec's own (`view.spec.acceptance`): one copy, so it can never
+/// disagree with what was admitted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommissionView {
-    /// The TaskSpec sealed at admission, including its optional plan.
+    /// The TaskSpec sealed at admission, including its acceptance contract
+    /// and its optional plan.
     pub spec: TaskSpec,
-    /// The acceptance contract from the sealed spec.
-    pub acceptance: AcceptanceContract,
     /// The state derived from the commission record.
     pub state: CommissionState,
 }

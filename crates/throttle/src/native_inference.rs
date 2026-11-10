@@ -151,7 +151,19 @@ pub const REPLACED_BEFORE_CONTENT: &str = "replaced_before_content";
 /// The file every native-route refusal is registered against.
 pub const REFUSAL_FILE: &str = "src/native_inference.rs";
 
-/// One registered refusal of the native route: `(status, code)`.
+/// The engine's retry policy for a registered native-route refusal.
+/// This metadata does not change the refusal's wire representation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeRetryability {
+    /// The refusal is final.
+    Final,
+    /// The engine may retry once in the open turn.
+    EngineOnceInOpenTurn,
+}
+
+use NativeRetryability::{EngineOnceInOpenTurn, Final};
+
+/// One registered refusal of the native route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeRefusalRow {
     /// The HTTP status.
@@ -160,13 +172,20 @@ pub struct NativeRefusalRow {
     pub code: &'static str,
     /// The registering file.
     pub file: &'static str,
+    /// Whether the engine may retry this refusal.
+    pub retryability: NativeRetryability,
 }
 
-const fn site(status: u16, code: &'static str) -> NativeRefusalRow {
+const fn site(
+    status: u16,
+    code: &'static str,
+    retryability: NativeRetryability,
+) -> NativeRefusalRow {
     NativeRefusalRow {
         status,
         code,
         file: REFUSAL_FILE,
+        retryability,
     }
 }
 
@@ -175,23 +194,23 @@ const fn site(status: u16, code: &'static str) -> NativeRefusalRow {
 /// Capacity is 503 on the native route, never 429 ([`capacity_response`]);
 /// the classic edge keeps its 429.
 pub const REFUSALS: &[NativeRefusalRow] = &[
-    site(422, "reasoning_route_unavailable"),
-    site(422, "reasoning_block_unavailable"),
-    site(422, "control_unsupported_by_model"),
-    site(422, "control_unsupported_by_route"),
-    site(422, "family_options_invalid"),
-    site(404, "native_route_socket_only"),
-    site(404, "native_route_unknown_path"),
-    site(403, "native_peer_not_admitted"),
-    site(400, "native_credential_presented"),
-    site(415, "native_media_type_required"),
-    site(400, "native_request_invalid"),
-    site(400, "request_invalid"),
-    site(413, "native_request_too_large"),
-    site(503, "native_route_disabled"),
-    site(503, "native_catalog_unavailable"),
-    site(409, "operation_conflict"),
-    site(409, "operation_in_custody"),
+    site(422, "reasoning_route_unavailable", Final),
+    site(422, "reasoning_block_unavailable", EngineOnceInOpenTurn),
+    site(422, "control_unsupported_by_model", Final),
+    site(422, "control_unsupported_by_route", Final),
+    site(422, "family_options_invalid", Final),
+    site(404, "native_route_socket_only", Final),
+    site(404, "native_route_unknown_path", Final),
+    site(403, "native_peer_not_admitted", Final),
+    site(400, "native_credential_presented", Final),
+    site(415, "native_media_type_required", Final),
+    site(400, "native_request_invalid", Final),
+    site(400, "request_invalid", Final),
+    site(413, "native_request_too_large", Final),
+    site(503, "native_route_disabled", Final),
+    site(503, "native_catalog_unavailable", Final),
+    site(409, "operation_conflict", Final),
+    site(409, "operation_in_custody", Final),
 ];
 
 /// A refusal of the native route.
@@ -257,6 +276,7 @@ impl NativeRefusal {
                 status: 500,
                 code,
                 file: REFUSAL_FILE,
+                retryability: Final,
             })
     }
 
