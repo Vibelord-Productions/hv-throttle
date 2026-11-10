@@ -50,5 +50,7 @@ pub mod local_socket;
 #[cfg(unix)]
 pub mod poll_wake;
 pub mod process;
+#[cfg(target_os = "linux")]
+pub mod process_handle;
 #[cfg(unix)]
 pub mod tty;
