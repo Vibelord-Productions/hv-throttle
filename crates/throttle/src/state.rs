@@ -8329,10 +8329,7 @@ mod tests {
 
     async fn assert_status_body_cache_counter_fresh(sabotage_unstamped_wait: bool) {
         use crate::refusal_taxonomy::{local_429_reason_snapshot, Local429Reason};
-        use axum::body::Body;
-        use axum::http::Request;
         use throttle_base::product::{RuntimePaths, PRODUCTION_IDENTITY};
-        use tower::ServiceExt;
 
         // Keep the two twins from sharing their process-global counter changes.
         static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -8370,24 +8367,27 @@ mod tests {
         let app =
             crate::proxy::create_control_app_with_tokens(config, state.clone(), &runtime, &tokens)
                 .unwrap();
+        // Serve the real control app on a loopback listener, the same shape
+        // the crate's other in-process route tests use; the crate carries no
+        // tower test utilities.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = reqwest::Client::new();
         let poll = |path: &'static str| {
-            let app = app.clone();
+            let client = client.clone();
+            let base = base.clone();
             async move {
-                let response = app
-                    .oneshot(
-                        Request::builder()
-                            .uri(path)
-                            .header("authorization", "Bearer status-cache-test")
-                            .body(Body::empty())
-                            .unwrap(),
-                    )
+                let response = client
+                    .get(format!("{base}{path}"))
+                    .header("authorization", "Bearer status-cache-test")
+                    .send()
                     .await
                     .unwrap();
-                assert_eq!(response.status(), axum::http::StatusCode::OK);
-                let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-                    .await
-                    .unwrap();
-                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+                assert_eq!(response.status(), reqwest::StatusCode::OK);
+                response.json::<serde_json::Value>().await.unwrap()
             }
         };
         let counter = |body: &serde_json::Value| {
@@ -8434,6 +8434,7 @@ mod tests {
                 "the wait advances the stamp"
             );
         }
+        server.abort();
     }
 
     #[tokio::test]
