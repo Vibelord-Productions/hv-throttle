@@ -76,7 +76,10 @@ fn workspace_members(manifest: &str) -> Vec<String> {
 fn member_manifests(root: &Path) -> Vec<(String, String)> {
     let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("read the root manifest");
     let members = workspace_members(&manifest);
-    assert!(!members.is_empty(), "the root manifest lists no workspace members");
+    assert!(
+        !members.is_empty(),
+        "the root manifest lists no workspace members"
+    );
     let mut manifests = Vec::new();
     for member in members {
         assert!(
@@ -84,8 +87,8 @@ fn member_manifests(root: &Path) -> Vec<(String, String)> {
             "the root manifest lists the member glob {member}; members name each directory (AR-4)"
         );
         let path = root.join(&member).join("Cargo.toml");
-        let text = fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let text =
+            fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         let name =
             package_name(&text).unwrap_or_else(|| panic!("{}: no [package] name", path.display()));
         manifests.push((name, text));
@@ -346,7 +349,8 @@ fn package_names_come_from_the_package_table() {
 fn workspace_members_are_read_as_written() {
     let listed = "[workspace]\nmembers = [\n    \"apps/hv\", # the CLI\n    # \"crates/old\",\n    \"crates/hv-sys\",\n]\nexclude = [\"apps/throttle-ios\"]\n";
     assert_eq!(workspace_members(listed), ["apps/hv", "crates/hv-sys"]);
-    let globbed = "[package]\nmembers = [\"x\"]\n[workspace]\nmembers = [\"crates/*\", \"apps/*\"]\n";
+    let globbed =
+        "[package]\nmembers = [\"x\"]\n[workspace]\nmembers = [\"crates/*\", \"apps/*\"]\n";
     assert_eq!(workspace_members(globbed), ["crates/*", "apps/*"]);
     let root =
         fs::read_to_string(workspace_root().join("Cargo.toml")).expect("read the root manifest");
