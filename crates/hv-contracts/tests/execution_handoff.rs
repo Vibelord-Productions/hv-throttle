@@ -70,7 +70,7 @@ fn claim_refusal_codes_have_their_closed_wire_words() {
     }
     assert!(serde_json::from_str::<ClaimRefusalCode>("\"future\"").is_err());
     assert!(ClaimRefusal::new(ClaimRefusalCode::StaleFence, None).is_err());
-    assert!(ClaimRefusal::new(ClaimRefusalCode::ForeignExecutor, Some(8)).is_err());
+    assert!(ClaimRefusal::new(ClaimRefusalCode::ForeignExecutor, Some(OwnerEpoch(8))).is_err());
 }
 
 #[test]

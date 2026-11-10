@@ -261,14 +261,14 @@ pub struct ClaimRefusal {
     pub code: ClaimRefusalCode,
     /// The current epoch supplied for a stale fence, and absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub current_owner_epoch: Option<u64>,
+    pub current_owner_epoch: Option<OwnerEpoch>,
 }
 
 impl ClaimRefusal {
     /// Construct a claim refusal with the code-specific epoch rule applied.
     pub fn new(
         code: ClaimRefusalCode,
-        current_owner_epoch: Option<u64>,
+        current_owner_epoch: Option<OwnerEpoch>,
     ) -> Result<Self, ClaimRefusalError> {
         let refusal = Self {
             code,
@@ -308,7 +308,7 @@ pub enum ClaimRefusalError {
 struct ClaimRefusalWire {
     code: ClaimRefusalCode,
     #[serde(default, deserialize_with = "crate::ident::present")]
-    current_owner_epoch: Option<u64>,
+    current_owner_epoch: Option<OwnerEpoch>,
 }
 
 impl TryFrom<ClaimRefusalWire> for ClaimRefusal {
