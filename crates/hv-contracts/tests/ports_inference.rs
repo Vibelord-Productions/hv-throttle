@@ -1158,7 +1158,6 @@ fn every_new_wire_enum_has_its_frozen_table() {
             "no_code",
             "oauth_not_allowed_for_organization",
             "unreachable",
-
             "reasoning_route_unavailable",
             "reasoning_block_unavailable",
             "control_unsupported_by_model",
@@ -2575,7 +2574,10 @@ fn account_connect_wire_matches_the_ruled_shape_and_bounds() {
     let too_long = serde_json::to_string(&"x".repeat(ACCOUNT_CONNECT_CODE_MAX + 1)).unwrap();
     assert!(serde_json::from_str::<PastedCode>(&too_long).is_err());
     assert!(serde_json::from_str::<PastedCode>(r#"{"code":"secret"}"#).is_err());
-    assert!(serde_json::from_str::<AccountConnectStart>(r#"{"provider":"claude","confirmed":true}"#).is_err());
+    assert!(
+        serde_json::from_str::<AccountConnectStart>(r#"{"provider":"claude","confirmed":true}"#)
+            .is_err()
+    );
     assert!(serde_json::from_str::<AccountConnectStart>(r#"{"provider":"codex"}"#).is_err());
     let op = OperationId::from_fields(1_800_000_000_000, 7, 11);
     let finish = serde_json::json!({"operation_id":op,"paste":"code#state"});
@@ -2584,7 +2586,8 @@ fn account_connect_wire_matches_the_ruled_shape_and_bounds() {
     let mut with_confirmation = finish;
     with_confirmation["confirmed_unix_ms"] = serde_json::json!(1_800_000_000_001_u64);
     assert!(serde_json::from_value::<AccountConnectFinish>(with_confirmation).is_err());
-    let confirmation = serde_json::json!({"operation_id":op,"confirmed_unix_ms":1_800_000_000_001_u64});
+    let confirmation =
+        serde_json::json!({"operation_id":op,"confirmed_unix_ms":1_800_000_000_001_u64});
     let decoded: PersonPresentConfirmation = serde_json::from_value(confirmation.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), confirmation);
     let receipt = serde_json::json!({"provider":"claude","account_id":"acct-local-1","email_present":true,"connected_unix_ms":1_800_000_000_002_u64});

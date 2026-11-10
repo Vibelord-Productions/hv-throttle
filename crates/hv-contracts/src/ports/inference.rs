@@ -3080,7 +3080,9 @@ impl PastedCode {
     }
 
     /// Borrow only for exchange or transport. Never log or echo this value.
-    pub fn as_str(&self) -> &str { &self.0 }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl std::fmt::Debug for PastedCode {

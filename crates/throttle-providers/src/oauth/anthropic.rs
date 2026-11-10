@@ -420,12 +420,19 @@ impl PasteBackFlow {
     }
 
     /// Exchange one validated paste. Errors expose only the closed refusal code.
-    pub async fn finish(self, pasted: &str) -> std::result::Result<OAuthCredential, ConnectRefusal> {
+    pub async fn finish(
+        self,
+        pasted: &str,
+    ) -> std::result::Result<OAuthCredential, ConnectRefusal> {
         self.finish_at(pasted, OAUTH_TOKEN_URL).await
     }
 
     /// Explicit upstream seam for the same PKCE exchange. No automatic retry.
-    pub async fn finish_at(self, pasted: &str, token_url: &str) -> std::result::Result<OAuthCredential, ConnectRefusal> {
+    pub async fn finish_at(
+        self,
+        pasted: &str,
+        token_url: &str,
+    ) -> std::result::Result<OAuthCredential, ConnectRefusal> {
         if pasted.trim().is_empty() {
             return Err(ConnectRefusal::NoCode);
         }
@@ -478,7 +485,11 @@ async fn exchange_code(
 }
 
 async fn exchange_code_at(
-    code: &str, state: &str, redirect_uri: &str, verifier: &str, token_url: &str,
+    code: &str,
+    state: &str,
+    redirect_uri: &str,
+    verifier: &str,
+    token_url: &str,
 ) -> Result<OAuthCredential> {
     let resp = http_client()
         .post(token_url)
@@ -504,8 +515,12 @@ async fn exchange_code_at(
             Err(error) => format!("unreadable bounded error body: {error:#}"),
         };
         // Retain imported CLI diagnostics, but redact reflected exchange secrets.
-        let detail = [code, state, verifier].into_iter().filter(|value| !value.is_empty())
-            .fold(detail, |detail, secret| detail.replace(secret, "[REDACTED]"));
+        let detail = [code, state, verifier]
+            .into_iter()
+            .filter(|value| !value.is_empty())
+            .fold(detail, |detail, secret| {
+                detail.replace(secret, "[REDACTED]")
+            });
         let body = body.unwrap_or_default();
         let refusal = if parse_error_evidence(body.as_bytes()).organization_oauth_blocked() {
             ConnectRefusal::OauthNotAllowedForOrganization
@@ -514,7 +529,8 @@ async fn exchange_code_at(
         } else {
             ConnectRefusal::Unreachable
         };
-        return Err(anyhow::Error::new(refusal).context(format!("token exchange failed ({status}): {detail}")));
+        return Err(anyhow::Error::new(refusal)
+            .context(format!("token exchange failed ({status}): {detail}")));
     }
 
     let body: serde_json::Value = bounded_response_json(resp, "Anthropic token exchange").await?;
@@ -775,7 +791,13 @@ mod tests {
         assert!(!auth_url.contains(flow.verifier.as_str()));
         assert!(!auth_url.contains("code_verifier"));
         assert!(flow.accepts(&format!("test-code#{}", flow.state)));
-        for invalid in [String::new(), "bare-code".into(), "code#wrong-state".into(), format!("bad code#{}", flow.state), format!("{}#{}", "x".repeat(4096), flow.state)] {
+        for invalid in [
+            String::new(),
+            "bare-code".into(),
+            "code#wrong-state".into(),
+            format!("bad code#{}", flow.state),
+            format!("{}#{}", "x".repeat(4096), flow.state),
+        ] {
             assert!(!flow.accepts(&invalid));
         }
     }
@@ -783,10 +805,26 @@ mod tests {
     #[tokio::test]
     async fn real_pkce_exchange_classifies_provider_status_without_retry() {
         for (status, body, expected) in [
-            ("400 Bad Request", r#"{"error":"invalid_grant"}"#, ConnectRefusal::CodeNotAccepted),
-            ("403 Forbidden", r#"{"error":{"error_code":"oauth_not_allowed_for_organization","message":"blocked"}}"#, ConnectRefusal::OauthNotAllowedForOrganization),
-            ("429 Too Many Requests", r#"{"error":"rate_limited"}"#, ConnectRefusal::Unreachable),
-            ("500 Internal Server Error", r#"{"error":"upstream"}"#, ConnectRefusal::Unreachable),
+            (
+                "400 Bad Request",
+                r#"{"error":"invalid_grant"}"#,
+                ConnectRefusal::CodeNotAccepted,
+            ),
+            (
+                "403 Forbidden",
+                r#"{"error":{"error_code":"oauth_not_allowed_for_organization","message":"blocked"}}"#,
+                ConnectRefusal::OauthNotAllowedForOrganization,
+            ),
+            (
+                "429 Too Many Requests",
+                r#"{"error":"rate_limited"}"#,
+                ConnectRefusal::Unreachable,
+            ),
+            (
+                "500 Internal Server Error",
+                r#"{"error":"upstream"}"#,
+                ConnectRefusal::Unreachable,
+            ),
         ] {
             let capture = Arc::new(Mutex::new(String::new()));
             let endpoint = mock_token_endpoint(status, body, capture.clone()).await;
@@ -803,13 +841,30 @@ mod tests {
     #[tokio::test]
     async fn imported_login_keeps_status_and_body_detail_but_redacts_reflected_secrets() {
         let capture = Arc::new(Mutex::new(String::new()));
-        let endpoint = mock_token_endpoint("400 Bad Request", r#"{"error":{"message":"expired test-private-code"}}"#, capture).await;
-        let error = exchange_code_at("test-private-code", "test-state", OAUTH_REDIRECT_URI, "test-verifier", &endpoint).await.err().unwrap();
+        let endpoint = mock_token_endpoint(
+            "400 Bad Request",
+            r#"{"error":{"message":"expired test-private-code"}}"#,
+            capture,
+        )
+        .await;
+        let error = exchange_code_at(
+            "test-private-code",
+            "test-state",
+            OAUTH_REDIRECT_URI,
+            "test-verifier",
+            &endpoint,
+        )
+        .await
+        .err()
+        .unwrap();
         let detail = error.to_string();
         assert!(detail.contains("token exchange failed (400 Bad Request)"));
         assert!(detail.contains("expired [REDACTED]"));
         assert!(!detail.contains("test-private-code"));
-        assert_eq!(error.downcast_ref::<ConnectRefusal>(), Some(&ConnectRefusal::CodeNotAccepted));
+        assert_eq!(
+            error.downcast_ref::<ConnectRefusal>(),
+            Some(&ConnectRefusal::CodeNotAccepted)
+        );
     }
 
     fn cred() -> OAuthCredential {

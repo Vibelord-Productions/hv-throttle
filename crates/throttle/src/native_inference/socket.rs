@@ -56,7 +56,13 @@ pub trait AccountConnectSession: Send + Sync + 'static {
     fn handle(
         &self,
         message: hv_contracts::ports::inference::AccountConnectMessage,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = hv_contracts::ports::inference::AccountConnectResponse> + Send + '_>>;
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = hv_contracts::ports::inference::AccountConnectResponse>
+                + Send
+                + '_,
+        >,
+    >;
 }
 
 #[derive(Clone)]
@@ -64,21 +70,46 @@ struct AccountSession(Arc<dyn AccountConnectSession>);
 
 async fn account_connect(request: Request) -> Response {
     let Some(session) = request.extensions().get::<AccountSession>().cloned() else {
-        return refusal_response(NativeRefusal::PeerNotAdmitted, None, None, "account connect requires the daemon owner");
+        return refusal_response(
+            NativeRefusal::PeerNotAdmitted,
+            None,
+            None,
+            "account connect requires the daemon owner",
+        );
     };
     if !super::accepts_v1(request.headers()) {
-        return refusal_response(NativeRefusal::MediaTypeRequired, None, None, "account connect requires hv.inference/1");
+        return refusal_response(
+            NativeRefusal::MediaTypeRequired,
+            None,
+            None,
+            "account connect requires hv.inference/1",
+        );
     }
     // Bound the transport before decoding. Decoded paste buffers erase on drop.
     let bytes = match axum::body::to_bytes(request.into_body(), 32768).await {
         Ok(bytes) => bytes,
-        Err(_) => return refusal_response(NativeRefusal::RequestTooLarge, None, None, "account message exceeds its bound"),
+        Err(_) => {
+            return refusal_response(
+                NativeRefusal::RequestTooLarge,
+                None,
+                None,
+                "account message exceeds its bound",
+            )
+        }
     };
     let body = zeroize::Zeroizing::new(bytes.to_vec());
-    let message: hv_contracts::ports::inference::AccountConnectMessage = match serde_json::from_slice(&body) {
-        Ok(message) => message,
-        Err(_) => return refusal_response(NativeRefusal::RequestInvalid, None, None, "invalid account message"),
-    };
+    let message: hv_contracts::ports::inference::AccountConnectMessage =
+        match serde_json::from_slice(&body) {
+            Ok(message) => message,
+            Err(_) => {
+                return refusal_response(
+                    NativeRefusal::RequestInvalid,
+                    None,
+                    None,
+                    "invalid account message",
+                )
+            }
+        };
     use hv_contracts::ports::inference::{AccountConnectMessage, AccountConnectResponse};
     let operation_id = match &message {
         AccountConnectMessage::Start(_) => None,
@@ -90,9 +121,12 @@ async fn account_connect(request: Request) -> Response {
         let native = NativeRefusal::Inference(refusal);
         let row = native.site();
         // Final is the daemon's retry policy, independent of the registry class.
-        return axum::response::IntoResponse::into_response((native.status(), axum::Json(serde_json::json!({
-            "refused": { "code": refusal, "status": row.status, "retryability": "final", "operation_id": operation_id }
-        }))));
+        return axum::response::IntoResponse::into_response((
+            native.status(),
+            axum::Json(serde_json::json!({
+                "refused": { "code": refusal, "status": row.status, "retryability": "final", "operation_id": operation_id }
+            })),
+        ));
     }
     axum::response::IntoResponse::into_response(axum::Json(response))
 }

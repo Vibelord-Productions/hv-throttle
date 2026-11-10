@@ -203,7 +203,6 @@ pub const REFUSALS: &[NativeRefusalRow] = &[
     site(400, "no_code", Final),
     site(403, "oauth_not_allowed_for_organization", Final),
     site(503, "unreachable", Final),
-
     site(422, "reasoning_route_unavailable", Final),
     site(422, "reasoning_block_unavailable", EngineOnceInOpenTurn),
     site(422, "control_unsupported_by_model", Final),
@@ -2167,7 +2166,10 @@ mod tests {
         let confirmation = descriptor("inference.account.connect.confirmation_ttl_s");
         assert_eq!(confirmation.default, serde_json::json!(120));
         assert_eq!(confirmation.unit, hv_contracts::settings::Unit::Seconds);
-        assert_eq!(integer("inference.account.connect.confirmation_ttl_s"), (10, 600));
+        assert_eq!(
+            integer("inference.account.connect.confirmation_ttl_s"),
+            (10, 600)
+        );
         assert_eq!(defaults.account_connect_confirmation_ttl_s, 120);
         let operations = descriptor("inference.operations.settled_max");
         assert_eq!(
