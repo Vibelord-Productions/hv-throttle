@@ -28,6 +28,8 @@ pub struct CommandDescriptor {
     pub label: &'static str,
     pub summary: &'static str,
     pub family: &'static str,
+    /// Presenting product, for example `Rocket!` or `Reactor`.
+    pub product: &'static str,
     /// Registry effect class, for example `Inspect` or `Managed execution`.
     pub effect: &'static str,
     /// Owning authority, for example `hv-control.work` or `local-user`.
@@ -179,6 +181,7 @@ mod tests {
         let build = by_id("action.build").expect("action.build");
         assert_eq!(build.path, &["build", "recipe"]);
         assert_eq!(build.owner, "hv-control.work");
+        assert_eq!(build.product, "Reactor");
         assert_eq!(
             build.args,
             &[
