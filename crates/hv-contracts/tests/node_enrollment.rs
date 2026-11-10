@@ -164,7 +164,12 @@ fn largest_values_fit_without_truncation() -> TestResult {
         "memory_limit_bytes": HOST_BYTES_MAX,
     });
     let mut preview: Value = serde_json::from_str(PREVIEW)?;
-    for field in ["organization", "human_team", "machine_team"] {
+    for field in [
+        "enrollment_id",
+        "organization",
+        "human_team",
+        "machine_team",
+    ] {
         preview[field] = json!(max_id);
     }
     preview["server"]["audience"] = json!(max_id);
@@ -175,6 +180,7 @@ fn largest_values_fit_without_truncation() -> TestResult {
     assert_eq!(serde_json::to_value(decoded)?, preview);
 
     let mut redemption: Value = serde_json::from_str(REDEMPTION)?;
+    redemption["enrollment_id"] = json!(max_id);
     redemption["standing_id"] = json!(max_id);
     redemption["machine_principal"]["id"] = json!(max_id);
     redemption["machine_principal"]["org"] = json!(max_id);

@@ -415,6 +415,9 @@ pub struct ServerIdentity {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnrollmentPreview {
+    /// The code's non-secret id, minted by the server at issue. It joins this
+    /// node's records to the admin's issue receipt without anyone holding the code.
+    pub enrollment_id: Id,
     /// The bound organization id.
     pub organization: Id,
     /// The bound human team id.
@@ -474,6 +477,9 @@ pub struct WorkerHostFacts {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnrollmentRedemption {
+    /// The code's non-secret id, the same value the preview returned. The
+    /// node's installation receipt carries it for audit, never the code.
+    pub enrollment_id: Id,
     /// The logical invocation that redeemed the code.
     pub operation_id: OperationId,
     /// The worker standing id, never a session bearer.
