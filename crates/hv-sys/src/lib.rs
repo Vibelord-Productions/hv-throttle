@@ -14,6 +14,8 @@
 //! stream socket ([`local_socket`]), which decides no admission; and the
 //! terminal line-discipline calls a view's claim needs: the modes, a raw copy,
 //! the window size and a wake the `SIGWINCH` handler makes readable ([`tty`]).
+//! On Unix, [`nofile`] reads the descriptor limits and sets a child's soft
+//! limit before exec. The caller chooses the target.
 //! The poll and wake primitives are what the pausable terminal reader's input
 //! is built on (HVQ-145); hv-terminal's `PausableInput` and `InputWake` traits
 //! are implemented over them in hv-terminal's `input::sys`, behind its `sys`
@@ -49,6 +51,8 @@ pub mod clock;
 pub mod command;
 #[cfg(unix)]
 pub mod local_socket;
+#[cfg(unix)]
+pub mod nofile;
 #[cfg(unix)]
 pub mod poll_wake;
 pub mod process;
