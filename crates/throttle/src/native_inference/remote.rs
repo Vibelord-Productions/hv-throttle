@@ -382,6 +382,8 @@ pub struct RemoteInferenceMount {
     pub forwarder: Arc<dyn NativeAdmission>,
     /// The per-request admission and record writer.
     pub admission: Arc<dyn RemoteAdmission>,
+    /// The team daily budget authority (PR 6).
+    pub team_budget: Option<super::team_budget::TeamBudgetMount>,
     /// The directory that holds `reasoning-custody.sqlite`.
     pub store_root: std::path::PathBuf,
     /// What the binder holds for the socket's lifetime.
@@ -617,6 +619,7 @@ impl Pending {
             retry_after_ms: stamp
                 .retry_after_ms
                 .map(|ms| i64::try_from(ms).unwrap_or(i64::MAX)),
+            ..Default::default()
         })
     }
 }
