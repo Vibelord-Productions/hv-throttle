@@ -252,7 +252,9 @@ fn script_and_wasm_tiers_allow_nothing() {
             .collect();
         assert!(!tiers.is_empty(), "{kind:?} has no tier");
         assert!(
-            tiers.iter().all(|t| matches!(t, Tier::Declarative | Tier::Process)),
+            tiers
+                .iter()
+                .all(|t| matches!(t, Tier::Declarative | Tier::Process)),
             "{kind:?}: {tiers:?}"
         );
     }
