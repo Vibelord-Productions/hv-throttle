@@ -52,10 +52,11 @@ pub enum Arg {
         required: bool,
         text: bool,
     },
-    /// `--flag value`: the pattern fixes the value.
+    /// `--flag value` or `[--flag value]`: the pattern fixes the value.
     Fixed {
         flag: &'static str,
         value: &'static str,
+        required: bool,
     },
     /// `--flag` or `[--flag]`.
     Flag { flag: &'static str, required: bool },
@@ -83,7 +84,18 @@ impl Arg {
         }
     }
     pub const fn fixed(flag: &'static str, value: &'static str) -> Self {
-        Arg::Fixed { flag, value }
+        Arg::Fixed {
+            flag,
+            value,
+            required: true,
+        }
+    }
+    pub const fn optional_fixed(flag: &'static str, value: &'static str) -> Self {
+        Arg::Fixed {
+            flag,
+            value,
+            required: false,
+        }
     }
     pub const fn flag(flag: &'static str, required: bool) -> Self {
         Arg::Flag { flag, required }
