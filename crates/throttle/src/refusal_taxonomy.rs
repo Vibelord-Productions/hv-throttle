@@ -1539,6 +1539,16 @@ mod tests {
     }
 
     #[test]
+    fn paid_ceiling_overflow_refusals_are_registered_and_final() {
+        let registered = [
+            (400, "hard_cap_unsupported_input", "src/paid_ceiling.rs"),
+            (403, "hard_cap_admission_refused", "src/paid_ceiling.rs"),
+        ];
+        let problems = native_registry_diff(crate::paid_ceiling::OVERFLOW_REFUSALS, &registered);
+        assert!(problems.is_empty(), "{problems:#?}");
+    }
+
+    #[test]
     fn native_inference_refusals_are_registered_in_the_root_registry_and_never_429() {
         let problems = native_registry_diff(
             crate::native_inference::REFUSALS,
