@@ -24,7 +24,7 @@ mod openai;
 mod pkce;
 
 pub use anthropic::{
-    bounded_plan_token, fetch_account_email, fetch_oauth_profile, fetch_oauth_profile_at,
+    bounded_plan_token, fetch_account_email, fetch_account_email_at, fetch_oauth_profile, fetch_oauth_profile_at,
     parse_error_evidence, refresh_scope_request, refresh_token, refresh_token_at, revoke_token,
     run_oauth_flow, AnthropicErrorEvidence, AnthropicProfile, AnthropicProfileError,
     AnthropicSubscriptionStatus, ConnectRefusal, PasteBackFlow, OAUTH_AUTHORIZE_URL,
