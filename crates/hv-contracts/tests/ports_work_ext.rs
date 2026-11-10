@@ -263,13 +263,16 @@ fn fixture_statuses_use_only_the_listed_failure_codes_and_one_settles() {
     unique.dedup();
     assert_eq!(unique.len(), FAILURE_CODES.len());
     // SPEC-TOOLS section 4.4's seventeen, then the E1 failure-code
-    // decision's two, in that order.
-    assert_eq!(FAILURE_CODES.len(), 19);
-    assert_eq!(&FAILURE_CODES[17..], ["preimage_mismatch", "not_text"]);
+    // decision's two, then Reactor's ops-economics-10 decision.
+    assert_eq!(FAILURE_CODES.len(), 20);
+    assert_eq!(
+        &FAILURE_CODES[17..],
+        ["preimage_mismatch", "not_text", "io_failed"]
+    );
 }
 
 #[test]
-fn the_goldens_show_the_two_added_failure_codes() {
+fn the_goldens_show_the_added_failure_codes() {
     let shown = |code: &str| -> Vec<String> {
         fixtures()
             .into_iter()
@@ -284,6 +287,19 @@ fn the_goldens_show_the_two_added_failure_codes() {
     };
     assert_eq!(shown("preimage_mismatch"), ["edit", "write"]);
     assert_eq!(shown("not_text"), ["apply_patch", "edit"]);
+    assert_eq!(
+        shown("io_failed"),
+        [
+            "apply_patch",
+            "edit",
+            "glob",
+            "grep",
+            "ls",
+            "read",
+            "shell",
+            "write"
+        ]
+    );
     // Each pure read shows a missing path.
     assert_eq!(shown("path_not_found"), ["glob", "grep", "ls", "read"]);
 }
