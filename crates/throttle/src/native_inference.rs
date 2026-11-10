@@ -2335,6 +2335,10 @@ mod connect_refusal_tests {
     fn connect_refusals_have_registered_final_statuses() {
         for (refusal, status) in [
             (InferenceRefusal::NoAccountConnected, 409),
+            (InferenceRefusal::CustodyUnavailable, 503),
+            (InferenceRefusal::ProviderUnreachable, 503),
+            (InferenceRefusal::ConfirmationRequired, 403),
+            (InferenceRefusal::ConfirmationExpired, 403),
             (InferenceRefusal::CodeNotAccepted, 400),
             (InferenceRefusal::NoCode, 400),
             (InferenceRefusal::OauthNotAllowedForOrganization, 403),
