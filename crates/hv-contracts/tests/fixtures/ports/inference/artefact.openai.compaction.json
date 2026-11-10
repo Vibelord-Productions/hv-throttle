@@ -1,0 +1,1 @@
+{"kind":"openai.compaction","payload":"art_oai_cmp_01","provenance":{"provider":"openai","api":"openai.responses","served_model":{"pool":"codex","model":"gpt-codex","effort":null},"account_ref":"acct-hk-91c04e7a","prefix_digest":"sha256:7447c6a17d2c3fa132569d90c22a60f15b3f956748e5362b6fb5432f8f7674ee","catalog_revision":7,"produced_at_unix_ms":1762560000000}}
