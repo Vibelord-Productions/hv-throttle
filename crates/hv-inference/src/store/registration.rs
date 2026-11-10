@@ -56,7 +56,17 @@ pub const INFERENCE_POSTGRES: StoreRegistration = StoreRegistration {
     compositions: &[Composition::TeamServer, Composition::HostedServer],
 };
 
-/// Both stores.
+/// Metadata-only member store, separate from both inference money adapters.
+/// Release packaging registers this owner/store as `hv-inferenced:client-journal`.
+pub const CLIENT_JOURNAL: StoreRegistration = StoreRegistration {
+    store: "client-journal",
+    dialect: Dialect::Sqlite,
+    compositions: &[Composition::RemoteClient],
+};
+
+const CLIENT_SQL: &str = include_str!("../../migrations/client-journal/0001_metadata.sql");
+
+/// The two money stores. The member-only `CLIENT_JOURNAL` has its own chain.
 pub const STORES: [StoreRegistration; 2] = [INFERENCE_SQLITE, INFERENCE_POSTGRES];
 
 impl StoreRegistration {
@@ -66,7 +76,10 @@ impl StoreRegistration {
     }
 
     /// The writer schema this build moves the store to.
-    pub const fn writer_schema(&self) -> u64 {
+    pub fn writer_schema(&self) -> u64 {
+        if self.store == CLIENT_JOURNAL.store {
+            return 1;
+        }
         WRITER_SCHEMA
     }
 
@@ -74,6 +87,9 @@ impl StoreRegistration {
     /// (schema 0, absent, to 1), and each later one moves it by one version.
     pub fn step_ids(&self) -> Result<Vec<Id>, BoundError> {
         let store = self.id()?;
+        if self.store == CLIENT_JOURNAL.store {
+            return Ok(vec![step_id(&store, 1)?]);
+        }
         MIGRATIONS
             .iter()
             .map(|migration| step_id(&store, migration.version))
@@ -94,7 +110,7 @@ impl StoreRegistration {
     /// already refuses a store ahead of its writer schema, and marking the
     /// plan's boundary belongs to the composition root (BEY-7531).
     pub fn step_kind(&self, to_schema: u64) -> Option<StepKind> {
-        (1..=WRITER_SCHEMA)
+        (1..=self.writer_schema())
             .contains(&to_schema)
             .then_some(StepKind::Expand)
     }
@@ -102,6 +118,11 @@ impl StoreRegistration {
     /// The digest of this store's migration path: sha256 over one line per
     /// pair, `<file name> <sha256 of this dialect's file>`.
     pub fn migration_digest(&self) -> String {
+        if self.store == CLIENT_JOURNAL.store {
+            return sha256_hex(
+                format!("0001_metadata.sql {}\n", sha256_hex(CLIENT_SQL.as_bytes())).as_bytes(),
+            );
+        }
         let lines: String = MIGRATIONS
             .iter()
             .map(|m| format!("{} {}\n", m.file_name(), m.sha256(self.dialect)))
@@ -113,6 +134,23 @@ impl StoreRegistration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_client_registers_only_the_metadata_chain() {
+        assert_eq!(CLIENT_JOURNAL.store, "client-journal");
+        assert_eq!(CLIENT_JOURNAL.compositions, &[Composition::RemoteClient]);
+        assert_eq!(CLIENT_JOURNAL.writer_schema(), 1);
+        assert_eq!(
+            CLIENT_JOURNAL.step_ids().unwrap()[0].as_str(),
+            "client-journal@1"
+        );
+        assert_eq!(CLIENT_JOURNAL.step_kind(2), None);
+        assert_eq!(CLIENT_JOURNAL.migration_digest().len(), 64);
+        for owner in STORES {
+            assert!(!owner.compositions.contains(&Composition::RemoteClient));
+            assert_ne!(owner.migration_digest(), CLIENT_JOURNAL.migration_digest());
+        }
+    }
 
     #[test]
     fn the_two_stores_are_valid_contract_ids_with_derivable_step_ids() {

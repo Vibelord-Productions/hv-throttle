@@ -2103,9 +2103,9 @@ mod tests {
         // PR 3's six, the three team keys, `inference.team.*`, that
         // hv-control's team layer stores and its tests pin (HVS-FR-16;
         // published by #334, which PR 5's limiter and settings read consume),
-        // and PR 5's eleven `inference.remote.*` keys.
-        assert_eq!(registry.len(), 23);
-        // plus the machine operation bound.
+        // PR 5's eleven remote keys, PR 7's three member keys,
+        // and the machine operation bound.
+        assert_eq!(registry.len(), 24);
         let defaults = crate::config::InferenceConfig::default();
         let descriptor = |key: &str| {
             registry
