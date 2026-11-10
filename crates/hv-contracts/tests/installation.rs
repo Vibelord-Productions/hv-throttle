@@ -787,6 +787,74 @@ fn certificate_payloads_match_every_key_field_and_have_one_encoding() {
 }
 
 #[test]
+fn not_after_is_unix_seconds_as_one_to_twelve_ascii_digits() {
+    let policy: TrustPolicy = parse(TRUST);
+    // The trust documents' one exception to RFC 3339: `^[0-9]{1,12}$`.
+    for good in ["0", "1803000000", "999999999999"] {
+        let mut changed = policy.clone();
+        changed.publishers[1].not_after = Some(good.into());
+        changed.publishers[1].certificate.as_mut().unwrap().payload =
+            changed.publishers[1].certificate_payload().unwrap();
+        changed.check_structure().unwrap();
+    }
+    for bad in [
+        "",
+        "1000000000000",
+        "-1",
+        "+1",
+        "1e9",
+        "1803000000 ",
+        "2027-01-01T00:00:00Z",
+        "\u{0661}",
+    ] {
+        for key in [0, 1] {
+            let mut changed = policy.clone();
+            changed.publishers[key].not_after = Some(bad.into());
+            if changed.publishers[key].certified_by.is_some() {
+                changed.publishers[key]
+                    .certificate
+                    .as_mut()
+                    .unwrap()
+                    .payload = changed.publishers[key].certificate_payload().unwrap();
+            }
+            assert!(
+                invalid(changed.check_structure()).contains("1 to 12 ASCII digits"),
+                "{bad:?} on key {key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn certificate_values_are_printable_ascii_so_every_producer_signs_the_same_bytes() {
+    let policy: TrustPolicy = parse(TRUST);
+    // A non-ASCII value would be rendered differently by Node's
+    // JSON.stringify and serde_json only through escaping choices; refusing
+    // it keeps one byte form. Each payload member is checked.
+    for (member, value) in [
+        ("key_id", "release-2026-11-\u{e9}"),
+        ("algorithm", "ed25519\u{2028}"),
+        ("public_key", "BBBB\u{7f}"),
+        ("key_id", "tab\there"),
+    ] {
+        let mut changed = policy.clone();
+        let key = &mut changed.publishers[1];
+        match member {
+            "key_id" => key.key_id = value.into(),
+            "algorithm" => key.algorithm = value.into(),
+            _ => key.public_key = value.into(),
+        }
+        key.certificate.as_mut().unwrap().payload = key.certificate_payload().unwrap();
+        assert!(
+            invalid(changed.check_structure()).contains("printable ASCII"),
+            "{member}: {value:?}"
+        );
+    }
+    // The fixture's certified key is printable ASCII and passes.
+    policy.check_structure().unwrap();
+}
+
+#[test]
 fn certificate_fields_refuse_unknown_members_and_enforce_byte_bounds() {
     use hv_contracts::installation::{KEY_CERTIFICATE_MAX_BYTES, KeyCertificate};
     for field in ["payload", "signature"] {

@@ -559,8 +559,24 @@ pub struct PublisherKey {
     pub certified_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate: Option<KeyCertificate>,
+    /// The last second this key is valid, inclusive. The trust documents'
+    /// one exception to the RFC 3339 time convention: Unix seconds as a
+    /// decimal string of 1 to 12 ASCII digits (`^[0-9]{1,12}$`), so the
+    /// signed certificate bytes are the same from every producer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_after: Option<String>,
+}
+
+/// Whether `value` is a trust-document `not_after`: 1 to 12 ASCII digits.
+pub fn is_unix_seconds_text(value: &str) -> bool {
+    (1..=12).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether `value` may appear in a certificate payload: printable ASCII
+/// only, so every producer (Node's `JSON.stringify`, serde_json) renders the
+/// same bytes.
+pub fn is_certificate_text(value: &str) -> bool {
+    value.bytes().all(|b| (0x20..=0x7e).contains(&b))
 }
 
 /// The schema of a root-signed publisher certificate.
@@ -635,7 +651,33 @@ impl Document for TrustPolicy {
             .map(|k| (k.key_id.as_str(), k))
             .collect();
         for key in &self.publishers {
+            if let Some(not_after) = &key.not_after {
+                if !is_unix_seconds_text(not_after) {
+                    return Err(invalid(
+                        Self::NAME,
+                        format!(
+                            "key {:?} not_after must be Unix seconds as 1 to 12 ASCII digits",
+                            key.key_id
+                        ),
+                    ));
+                }
+            }
             if let Some(parent) = &key.certified_by {
+                let values = [
+                    key.key_id.as_str(),
+                    key.algorithm.as_str(),
+                    key.public_key.as_str(),
+                    parent.as_str(),
+                ];
+                if !values.iter().all(|v| is_certificate_text(v)) {
+                    return Err(invalid(
+                        Self::NAME,
+                        format!(
+                            "certified key {:?} has a certificate value outside printable ASCII",
+                            key.key_id
+                        ),
+                    ));
+                }
                 if parent == &key.key_id {
                     return Err(invalid(
                         Self::NAME,
