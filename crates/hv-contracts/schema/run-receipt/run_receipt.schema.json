@@ -505,12 +505,23 @@
                               "enum": [
                                 "pending",
                                 "reconciling",
+                                "queued",
+                                "staging",
+                                "ready",
+                                "dispatching",
+                                "starting",
+                                "preparing",
+                                "running",
+                                "cancelling",
+                                "draining",
                                 "passed",
                                 "failed",
-                                "timeout",
                                 "cancelled",
+                                "timeout",
                                 "lost",
-                                "rejected"
+                                "rejected",
+                                "inspected",
+                                "integrity-error"
                               ],
                               "type": "string"
                             }
@@ -1342,12 +1353,23 @@
                         "enum": [
                           "pending",
                           "reconciling",
+                          "queued",
+                          "staging",
+                          "ready",
+                          "dispatching",
+                          "starting",
+                          "preparing",
+                          "running",
+                          "cancelling",
+                          "draining",
                           "passed",
                           "failed",
-                          "timeout",
                           "cancelled",
+                          "timeout",
                           "lost",
-                          "rejected"
+                          "rejected",
+                          "inspected",
+                          "integrity-error"
                         ],
                         "type": "string"
                       }
