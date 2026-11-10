@@ -68,7 +68,7 @@ const READ_FACTS: &str = concat!(
        f.input_tokens::bigint, f.output_tokens::bigint, f.cache_read_tokens::bigint,
        f.cache_write_tokens::bigint, f.native_reasoning_tokens::bigint,
        CASE WHEN f.basis = 'overflow_list_price' THEN coalesce(f.list_cost_micros, f.settled_cost_micros) ELSE f.list_cost_micros END::bigint,
-       f.settled_cost_micros::bigint, f.operation_id::text, f.settlement_coverage
+       f.settled_cost_micros::bigint, f.operation_id::text, f.settlement_coverage, f.capacity_class, coalesce(f.team_id, f.user_id)::text
   FROM hv_inference.usage_facts f
  WHERE f.organization_id = $1::text::uuid AND f.fact_seq <= $4 AND f.kind IN ('request', 'refusal')
    AND (f.request_id IN
@@ -146,7 +146,7 @@ const READ_METER: &str = concat!(
 );
 
 const READ_BUDGET: &str = "SELECT pool, kind, to_char(utc_day, 'YYYY-MM-DD'),
-       amount_micros::bigint, burn_micros::bigint
+       amount_micros::bigint, burn_micros::bigint, burn_known_micros::bigint, held_micros::bigint
   FROM hv_inference.team_budget_burn
  WHERE organization_id = $1::text::uuid AND utc_day = $2::text::date
  ORDER BY pool COLLATE \"C\", kind COLLATE \"C\"
@@ -312,6 +312,12 @@ async fn snapshot(
             commission: row.get(2),
             occurred_at_us: row.get(3),
             basis: basis(basis_text.as_deref()),
+            capacity_basis: row
+                .get::<_, Option<String>>(18)
+                .and_then(|value| serde_json::from_value(serde_json::Value::String(value)).ok()),
+            holder: row
+                .get::<_, Option<String>>(19)
+                .and_then(|value| hv_contracts::ident::Id::new(value).ok()),
             pool: row.get(5),
             turn_key: row.get(6),
             request_class: request_class(class_text.as_deref()),
@@ -357,6 +363,8 @@ async fn snapshot(
             utc_day: row.get(2),
             amount_micros: row.get(3),
             burn_micros: row.get(4),
+            settled_micros: row.get(5),
+            held_micros: row.get(6),
         });
 
     let mut period_uses = Vec::new();

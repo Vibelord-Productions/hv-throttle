@@ -33,7 +33,7 @@ const READ_FACTS: &str = "SELECT f.fact_seq, f.request_id, f.commission, f.occur
        f.input_tokens, f.output_tokens, f.cache_read_tokens, f.cache_write_tokens,
        f.native_reasoning_tokens,
        CASE WHEN f.basis = 'overflow_list_price' THEN coalesce(f.list_cost_micros, f.settled_cost_micros) ELSE f.list_cost_micros END,
-       f.settled_cost_micros, f.operation_id, f.settlement_coverage
+       f.settled_cost_micros, f.operation_id, f.settlement_coverage, f.capacity_class, coalesce(f.team_id, f.user_id)
   FROM hv_inference_usage_facts f
  WHERE f.organization_id = ?1 AND f.fact_seq <= ?4 AND f.kind IN ('request', 'refusal')
    AND (f.request_id IN
@@ -82,7 +82,8 @@ const READ_METER: &str = "SELECT observed_at, utilisation_ppm FROM hv_inference_
  LIMIT ?6";
 
 /// PR 6's burn row for the day.
-const READ_BUDGET: &str = "SELECT pool, kind, utc_day, amount_micros, burn_micros
+const READ_BUDGET: &str =
+    "SELECT pool, kind, utc_day, amount_micros, burn_micros, burn_known_micros, held_micros
   FROM hv_inference_team_budget_burn
  WHERE organization_id = ?1 AND utc_day = ?2
  ORDER BY pool, kind
@@ -182,6 +183,13 @@ fn snapshot(tx: &Transaction<'_>, request: &SnapshotRequest) -> Result<UsageSnap
                 commission: row.get(2).map_err(map_err)?,
                 occurred_at_us: row.get(3).map_err(map_err)?,
                 basis: basis(basis_text.as_deref()),
+                capacity_basis: row.get::<_, Option<String>>(18).map_err(map_err)?.and_then(
+                    |value| serde_json::from_value(serde_json::Value::String(value)).ok(),
+                ),
+                holder: row
+                    .get::<_, Option<String>>(19)
+                    .map_err(map_err)?
+                    .and_then(|value| hv_contracts::ident::Id::new(value).ok()),
                 pool: row.get(5).map_err(map_err)?,
                 turn_key: row.get(6).map_err(map_err)?,
                 request_class: request_class(class_text.as_deref()),
@@ -229,6 +237,8 @@ fn snapshot(tx: &Transaction<'_>, request: &SnapshotRequest) -> Result<UsageSnap
                 utc_day: row.get(2)?,
                 amount_micros: row.get(3)?,
                 burn_micros: row.get(4)?,
+                settled_micros: row.get(5)?,
+                held_micros: row.get(6)?,
             })
         })
         .optional()

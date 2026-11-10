@@ -24,7 +24,7 @@
 use hv_contracts::ident::{Id, OperationId};
 use hv_contracts::identity::PrincipalRef;
 use hv_contracts::model::RequestClass;
-use hv_contracts::ports::inference::Usage;
+use hv_contracts::ports::inference::{CapacityClass, Usage};
 use hv_contracts::run_receipt::UnknownReason;
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +37,11 @@ pub const TEAM_USAGE_PATH: &str = "/hv.inference/1/usage/team";
 pub struct TeamUsageDocument {
     /// The organization read: the team.
     pub team: Id,
+    /// When the authenticated read began, RFC 3339 UTC; the listener stamps
+    /// this after pure assembly and before serving the document.
+    pub as_of: Option<String>,
+    /// The authority supplying the usage facts and economics ledger.
+    pub source: String,
     /// The window the requests were received in, `[from, to)`.
     pub window: Window,
     /// The team settings revision hv-inferenced last applied (PR 6's
@@ -227,6 +232,9 @@ impl TryFrom<AllocatedFeeWire> for AllocatedFee {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OverflowListPrice {
+    /// Complete money for this basis; `null` while any price or attempt is
+    /// unknown. `known_micros` remains the explicitly partial subtotal.
+    pub micros: Option<i64>,
     /// The sum of the overflow facts whose list price is known.
     pub known_micros: i64,
     /// Requests with an overflow fact whose price is unknown, or a fact whose
@@ -372,6 +380,11 @@ pub struct FactLine {
     pub fact_seq: u64,
     /// The basis; `null` when the fact does not record one.
     pub basis: Option<FactBasis>,
+    /// The recorded capacity axis, distinct from the valuation basis.
+    /// Incomplete historical provenance makes the route unavailable.
+    pub capacity_basis: Option<CapacityClass>,
+    /// The recorded team or person holding the pool, never the caller.
+    pub holder: Option<Id>,
     /// The basis the attempt's cost uses.
     pub valuation: Valuation,
     /// The engine's turn id the fact echoes: display only.
@@ -422,6 +435,14 @@ pub struct BudgetEcho {
     pub burn_micros: i64,
     /// The UTC day, `YYYY-MM-DD`.
     pub utc_day: String,
+    /// Burn settled at a known cost; excludes reservations booked unknown.
+    pub settled_micros: i64,
+    /// Micros reserved by calls still in flight.
+    pub held_micros: i64,
+    /// The day's authority, identical to `amount_micros`.
+    pub limit_micros: i64,
+    /// The next UTC midnight, when the daily domain resets.
+    pub reset: String,
 }
 
 /// The body of the window refusal, `400 usage_window_too_wide`: the bound

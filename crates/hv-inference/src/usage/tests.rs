@@ -110,6 +110,11 @@ fn fact(
         commission: None,
         occurred_at_us: w0() + at_hours * HOUR,
         basis: Some(basis),
+        capacity_basis: Some(match basis {
+            FactBasis::Subscription => hv_contracts::ports::inference::CapacityClass::Subscription,
+            FactBasis::OverflowListPrice => hv_contracts::ports::inference::CapacityClass::Overflow,
+        }),
+        holder: Some(Id::new(ORG).unwrap()),
         pool: Some("claude".to_owned()),
         turn_key: Some(turn.to_owned()),
         request_class: Some(RequestClass::Main),
@@ -241,6 +246,8 @@ fn snapshot() -> UsageSnapshot {
             utc_day: "2026-12-04".to_owned(),
             amount_micros: 50_000_000,
             burn_micros: 1_234_567,
+            settled_micros: 234_567,
+            held_micros: 400_000,
         }),
         meter_readings: vec![
             MeterReading {
@@ -382,15 +389,13 @@ fn a_foreign_org_member_gets_the_same_refusal_as_an_unknown_team() {
     )
     .unwrap_err();
     assert_eq!(foreign, UsageRefusal::NotAMember);
-    assert_eq!(foreign.status(), 401);
+    assert_eq!(foreign.status(), 404);
     assert_eq!(foreign.body(), unknown.body());
     assert_eq!(foreign.status(), unknown.status());
-    let body: hv_contracts::ports::inference::InferenceError =
-        serde_json::from_slice(&foreign.body()).unwrap();
-    assert!(matches!(
-        body,
-        hv_contracts::ports::inference::InferenceError::NotAdmitted { .. }
-    ));
+    assert_eq!(
+        foreign.body(),
+        br#"{"error":"not_found","message":"Not found"}"#
+    );
 }
 
 #[test]
@@ -771,4 +776,26 @@ fn a_fact_with_a_different_operation_id_never_refines_a_requests_join() {
         operation.requests[0].unknown.as_ref().unwrap().reason,
         UnknownReason::PendingFact
     );
+}
+
+#[test]
+fn incomplete_capacity_provenance_is_unavailable_never_invented() {
+    for missing_basis in [true, false] {
+        let mut snap = snapshot();
+        if missing_basis {
+            snap.facts[0].capacity_basis = None;
+        } else {
+            snap.facts[0].holder = None;
+        }
+        let refusal = answer(
+            &query(None),
+            &ReaderScope::AllMembers,
+            &snap,
+            &economics(),
+            &UsageLimits::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(refusal, UsageRefusal::Unavailable(_)));
+        assert_eq!(refusal.status(), 503);
+    }
 }

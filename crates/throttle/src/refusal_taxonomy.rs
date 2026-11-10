@@ -2664,7 +2664,7 @@ mod tests {
             "native_request_invalid",
             "src/native_inference/usage.rs",
         ),
-        (401, "authority_forbidden", "src/native_inference/usage.rs"),
+        (404, "not_found", "src/native_inference/usage.rs"),
         (
             415,
             "native_media_type_required",

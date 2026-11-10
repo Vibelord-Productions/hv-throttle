@@ -54,12 +54,16 @@ fn facts() -> Vec<crate::store::fact::FactRow> {
     served.request_id = some(&uuid(9001));
     served.operation_id = some(OPERATION);
     served.basis = some("overflow_list_price");
+    served.capacity_class = some("overflow");
+    served.team_id = some(ORG);
     served.list_cost_micros = Some(123);
     served.settlement_coverage = some("pending");
     let mut failed = fact(9102, at(11, 1));
     failed.request_id = served.request_id.clone();
     failed.operation_id = served.operation_id.clone();
     failed.kind = "refusal".to_owned();
+    failed.capacity_class = some("reserved");
+    failed.team_id = some(ORG);
     failed.settlement_coverage = some("unknown");
     vec![served, failed]
 }
@@ -77,6 +81,18 @@ fn assert_read(snapshot: &UsageSnapshot) {
         Some(crate::usage::document::Settlement::Pending)
     );
     assert_eq!(snapshot.facts[1].list_micros, None);
+    use hv_contracts::ports::inference::CapacityClass;
+    assert_eq!(
+        snapshot.facts[0].capacity_basis,
+        Some(CapacityClass::Overflow)
+    );
+    assert_eq!(
+        snapshot.facts[1].capacity_basis,
+        Some(CapacityClass::Reserved)
+    );
+    for fact in &snapshot.facts {
+        assert_eq!(fact.holder.as_ref().unwrap().as_str(), ORG);
+    }
     assert_eq!(
         snapshot.quota[0].at_from_ppm, None,
         "an unread meter is unknown"

@@ -6,8 +6,8 @@
 //! settings) is hv-inferenced's `team_usage` test.
 //!
 //! Proven here: an owner reads every member and a member their own row and
-//! the team's totals; a person of another organization gets the same `401`
-//! body as an unknown team; a window wider than the bound is `400
+//! the team's totals; a person of another organization gets the same `404`
+//! Not found body as an unknown team; a window wider than the bound is `400
 //! usage_window_too_wide` with the bound; an overflow fact of unknown price
 //! is counted in `unknown_requests`, never as zero micros, and the two cost
 //! bases stay apart; a served request with no fact is a `pending_fact` line;
@@ -17,6 +17,7 @@
 #![cfg(feature = "sqlite")]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -27,6 +28,9 @@ use hv_inference::store::fact::FactRow;
 use hv_inference::store::request::{AdmissionRow, IntrospectionVerdictRow, RequestRow};
 use hv_inference::store::sqlite::SqliteStore;
 use hv_inference::store::usage_rows::{QuotaObservationRow, UsageReadRow};
+use hv_inference::team_budget::{
+    Admission, Coverage, PolicyApplication, TeamSettingsDocument, DAILY_BUDGET_KEY,
+};
 use hv_inference::usage::{TeamUsageDocument, UsageLimits, WindowTooWide};
 use throttle::native_inference::remote::{
     AdmitFuture, RemoteAdmission, RemoteAdmitted, RemoteCall, RemoteRefusal, RemoteRefused,
@@ -45,6 +49,7 @@ const ANA: &str = "oidc-ana";
 const BEN: &str = "oidc-ben";
 const GAMMA: &str = "oidc-gamma";
 const OWNER: &str = "bearer-owner";
+const ADMIN: &str = "bearer-admin";
 const MEMBER: &str = "bearer-member";
 const FOREIGN: &str = "bearer-foreign";
 const DEAD: &str = "bearer-dead";
@@ -91,6 +96,7 @@ impl RemoteAdmission for Double {
             assert!(!call.takes_permit);
             let (person, org, role) = match call.bearer.as_str() {
                 OWNER => (ANA, ORG, "owner"),
+                ADMIN => (ANA, ORG, "admin"),
                 MEMBER => (BEN, ORG, "member"),
                 FOREIGN => (GAMMA, OTHER_ORG, "owner"),
                 DEAD => {
@@ -207,6 +213,15 @@ fn fact(spec: FactSpec<'_>) -> FactRow {
     fact.provider = Some("anthropic".to_owned());
     fact.model = Some("claude-sonnet-4-5".to_owned());
     fact.pool = Some("claude".to_owned());
+    fact.team_id = Some(ORG.to_owned());
+    fact.capacity_class = Some(
+        if basis == "subscription" {
+            "subscription"
+        } else {
+            "overflow"
+        }
+        .to_owned(),
+    );
     fact.input_tokens = Some(input);
     fact.output_tokens = Some(output);
     fact.cache_read_tokens = Some(0);
@@ -298,6 +313,7 @@ struct Rig {
     store_path: PathBuf,
     double: Arc<Double>,
     shutdown: CancellationToken,
+    reads_started: Arc<AtomicUsize>,
 }
 
 impl Drop for Rig {
@@ -306,18 +322,83 @@ impl Drop for Rig {
     }
 }
 
+struct CountingReader {
+    inner: SqliteTeamUsage,
+    reads_started: Arc<AtomicUsize>,
+}
+
+impl TeamUsageReader for CountingReader {
+    fn limits(&self) -> UsageLimits {
+        self.inner.limits()
+    }
+    fn read(
+        &self,
+        read: throttle::native_inference::usage::TeamUsageRead,
+    ) -> throttle::native_inference::usage::UsageFuture<'_> {
+        self.reads_started.fetch_add(1, Ordering::SeqCst);
+        self.inner.read(read)
+    }
+}
+
+fn now_us() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_micros()
+        .try_into()
+        .unwrap()
+}
+
+fn seed_budget(store: &mut SqliteStore) {
+    let now = now_us();
+    let now_ms = (now / 1000) as u64;
+    let policy = PolicyApplication::observe(
+        &TeamSettingsDocument {
+            organization_id: ORG.to_owned(),
+            revision: 17,
+            values: serde_json::Map::from_iter([(
+                DAILY_BUDGET_KEY.to_owned(),
+                serde_json::json!({"pool":"overflow", "kind":"daily", "amount_micros":1_000_000}),
+            )]),
+        },
+        now,
+        &|_| true,
+    )
+    .unwrap();
+    store.record_policy_proposal(&policy).unwrap();
+    store.apply_policy(ORG, 17, now_ms).unwrap();
+    for (amount, coverage) in [(123_456, Coverage::Known), (20_000, Coverage::Unknown)] {
+        let Admission::Admitted(hold) = store.admit_team_budget(ORG, amount, now_ms).unwrap()
+        else {
+            panic!("fixture budget admits the settlement");
+        };
+        store
+            .settle_team_budget(&hold, amount, coverage, &[], now_ms)
+            .unwrap();
+    }
+    assert!(matches!(
+        store.admit_team_budget(ORG, 300_000, now_ms).unwrap(),
+        Admission::Admitted(_)
+    ));
+}
+
 async fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let store_path = dir.path().join("hv-inference.sqlite");
     let mut store = SqliteStore::open(&store_path).unwrap();
     store.migrate().unwrap();
     seed(&mut store);
+    seed_budget(&mut store);
     let reader = SqliteTeamUsage::new(
         Arc::new(parking_lot::Mutex::new(store)),
         UsageLimits::default(),
     );
+    let reads_started = Arc::new(AtomicUsize::new(0));
     let double = Arc::new(Double {
-        usage: Arc::new(reader),
+        usage: Arc::new(CountingReader {
+            inner: reader,
+            reads_started: reads_started.clone(),
+        }),
         records: Mutex::default(),
     });
     let socket = dir.path().join("remote.sock");
@@ -337,12 +418,14 @@ async fn rig() -> Rig {
         _dir: dir,
         socket,
         store_path,
+        reads_started,
         double,
         shutdown,
     }
 }
 
 async fn get(socket: &Path, bearer: &str, query: &str) -> (u16, Vec<u8>) {
+    let before = now_us();
     let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
     let request = format!(
         "GET /hv.inference/1/usage/team?{query} HTTP/1.1\r\nhost: team.example\r\n\
@@ -355,6 +438,25 @@ async fn get(socket: &Path, bearer: &str, query: &str) -> (u16, Vec<u8>) {
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
     let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
     assert!(!head.contains("transfer-encoding: chunked"), "{head}");
+    let value = |name: &str| {
+        head.lines()
+            .find_map(|line| line.strip_prefix(name))
+            .unwrap()
+            .trim()
+    };
+    assert_eq!(value("x-hypervibe-source:"), "hv-inference");
+    // Header names are case-insensitive; preserve the RFC 3339 value's case.
+    let original = String::from_utf8_lossy(&raw[..split]);
+    let as_of = original
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("x-hypervibe-as-of")
+                .then_some(value.trim())
+        })
+        .unwrap();
+    let timestamp = hv_inference::usage::query::parse_rfc3339(as_of).unwrap();
+    assert!((before - 1000..=now_us()).contains(&timestamp));
     let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
     (status, raw[split + 4..].to_vec())
 }
@@ -417,13 +519,21 @@ async fn a_foreign_org_member_gets_the_same_refusal_as_an_unknown_team() {
         &format!("team=00000000-0000-4000-8000-00000000dead&{WINDOW}"),
     )
     .await;
-    assert_eq!(foreign.0, 401);
+    assert_eq!(foreign.0, 404);
     assert_eq!(foreign, unknown);
-    let error: InferenceError = serde_json::from_slice(&foreign.1).unwrap();
-    assert!(
-        matches!(&error, InferenceError::NotAdmitted { reason } if reason.starts_with("authority_forbidden")),
-        "{error:?}"
-    );
+    assert_eq!(foreign.1, br#"{"error":"not_found","message":"Not found"}"#);
+    let same_caller_unknown = get(
+        &rig.socket,
+        FOREIGN,
+        &format!("team=00000000-0000-4000-8000-00000000dead&{WINDOW}"),
+    )
+    .await;
+    assert_hidden_team(
+        &foreign,
+        &same_caller_unknown,
+        rig.reads_started.load(Ordering::SeqCst),
+    )
+    .unwrap();
     // A refused read writes nothing.
     assert!(reads(&rig).is_empty());
 }
@@ -452,6 +562,7 @@ async fn unknown_cost_is_unknown_requests_and_the_two_bases_are_never_summed() {
     let ben = &doc.members[1].cost.basis;
     assert_eq!(ben.overflow_list_price.unknown_requests, 1);
     assert_eq!(ben.overflow_list_price.known_micros, 0);
+    assert_eq!(ben.overflow_list_price.micros, None);
     let totals = &doc.totals.cost.basis;
     assert_eq!(totals.overflow_list_price.known_micros, 234_567);
     assert_eq!(totals.overflow_list_price.unknown_requests, 1);
@@ -514,4 +625,210 @@ async fn a_dead_session_reads_nothing() {
     assert_eq!(status, 401, "{}", String::from_utf8_lossy(&body));
     assert!(reads(&rig).is_empty());
     assert!(rig.double.records.lock().unwrap().is_empty());
+}
+
+// A structural timing class: both refusals finish after identical admission
+// and scope checks, before any store/ledger read. Wall-clock thresholds would
+// measure scheduler noise instead of the existence oracle.
+fn assert_hidden_team(
+    foreign: &(u16, Vec<u8>),
+    unknown: &(u16, Vec<u8>),
+    reads: usize,
+) -> Result<(), String> {
+    if foreign.0 != 404
+        || foreign != unknown
+        || foreign.1 != br#"{"error":"not_found","message":"Not found"}"#
+        || reads != 0
+    {
+        return Err(
+            "hidden teams must share Not found bytes and the no-store-read timing class".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn sabotage_a_distinct_foreign_refusal_or_existence_lookup_turns_isolation_red() {
+    let hidden = (
+        404,
+        br#"{"error":"not_found","message":"Not found"}"#.to_vec(),
+    );
+    assert_hidden_team(&hidden, &hidden, 0).unwrap();
+    let leaked = (
+        403,
+        br#"{"error":"forbidden","message":"Team exists"}"#.to_vec(),
+    );
+    assert!(assert_hidden_team(&leaked, &hidden, 0).is_err());
+    assert!(assert_hidden_team(&hidden, &hidden, 1).is_err());
+}
+
+#[tokio::test]
+async fn owners_and_admins_receive_all_members_totals_and_the_daily_budget() {
+    let rig = rig().await;
+    for bearer in [OWNER, ADMIN] {
+        let (status, body) = get(&rig.socket, bearer, &format!("team={ORG}&{WINDOW}")).await;
+        assert_eq!(status, 200);
+        let doc = document(&body);
+        assert_eq!(
+            doc.members
+                .iter()
+                .map(|row| row.principal.id.as_str())
+                .collect::<Vec<_>>(),
+            [ANA, BEN]
+        );
+        assert_eq!(doc.totals.requests.served, 5);
+        assert_eq!(doc.totals.requests.refused, 1);
+        assert_eq!(doc.totals.usage.input, Some(3_600));
+        let budget = doc.budget.unwrap();
+        assert_eq!(
+            (
+                budget.settled_micros,
+                budget.held_micros,
+                budget.limit_micros
+            ),
+            (123_456, 300_000, 1_000_000)
+        );
+        assert_eq!(
+            budget.burn_micros, 143_456,
+            "unknown booked burn is kept apart from known settlement"
+        );
+        let midnight =
+            hv_inference::usage::query::parse_rfc3339(&format!("{}T00:00:00Z", budget.utc_day))
+                .unwrap();
+        assert_eq!(
+            budget.reset,
+            hv_inference::usage::query::format_rfc3339(midnight + 86_400_000_000)
+        );
+    }
+}
+
+fn assert_unpriced_money(value: &serde_json::Value) -> Result<(), &'static str> {
+    let ben = &value["members"][1];
+    let money = ben.pointer("/cost/basis/overflow_list_price/micros");
+    let fact = ben["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|group| group["requests"].as_array().unwrap())
+        .find(|request| request["request_id"] == request_id(3))
+        .unwrap()["facts"]
+        .as_array()
+        .unwrap()
+        .first()
+        .unwrap();
+    if money != Some(&serde_json::Value::Null)
+        || fact.get("list_micros") != Some(&serde_json::Value::Null)
+        || fact.get("settled_micros") != Some(&serde_json::Value::Null)
+    {
+        return Err("an unpriced member's money must be explicit null");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unpriced_members_money_is_explicit_null_never_zero_with_a_sabotage_twin() {
+    let rig = rig().await;
+    let (status, body) = get(&rig.socket, OWNER, &format!("team={ORG}&{WINDOW}")).await;
+    assert_eq!(status, 200);
+    let mut value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_unpriced_money(&value).unwrap();
+    value["members"][1]["cost"]["basis"]["overflow_list_price"]["micros"] = serde_json::json!(0);
+    assert!(
+        assert_unpriced_money(&value).is_err(),
+        "sabotage: coercing unknown money to zero must fail the same detector"
+    );
+    value["members"][1]["cost"]["basis"]["overflow_list_price"]["micros"] = serde_json::Value::Null;
+    let fact = value["members"][1]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .flat_map(|group| group["requests"].as_array_mut().unwrap())
+        .find(|request| request["request_id"] == request_id(3))
+        .unwrap()["facts"]
+        .as_array_mut()
+        .unwrap()
+        .first_mut()
+        .unwrap();
+    fact["list_micros"] = serde_json::json!(0);
+    assert!(
+        assert_unpriced_money(&value).is_err(),
+        "sabotage: a zero fact price must also fail"
+    );
+}
+
+#[tokio::test]
+async fn every_usage_response_carries_its_as_of_time_and_source() {
+    let rig = rig().await;
+    let before = now_us();
+    for bearer in [OWNER, ADMIN, MEMBER] {
+        let (status, body) = get(&rig.socket, bearer, &format!("team={ORG}&{WINDOW}")).await;
+        assert_eq!(status, 200);
+        let doc = document(&body);
+        assert_eq!(doc.source, "hv-inference");
+        let as_of =
+            hv_inference::usage::query::parse_rfc3339(doc.as_of.as_deref().unwrap()).unwrap();
+        assert!((before - 1000..=now_us()).contains(&as_of));
+    }
+    // get() asserts both provenance headers for every response, including
+    // failures before admission, window checks and store reads.
+    assert_eq!(
+        get(&rig.socket, FOREIGN, &format!("team={ORG}&{WINDOW}"))
+            .await
+            .0,
+        404
+    );
+    assert_eq!(
+        get(&rig.socket, DEAD, &format!("team={ORG}&{WINDOW}"))
+            .await
+            .0,
+        401
+    );
+    assert_eq!(get(&rig.socket, OWNER, "team=bad").await.0, 400);
+}
+
+#[tokio::test]
+async fn every_fact_preserves_its_capacity_basis_and_team_pool_holder() {
+    let rig = rig().await;
+    let mut store = SqliteStore::open(&rig.store_path).unwrap();
+    for (n, capacity) in [(7, "api_key"), (8, "reserved")] {
+        store
+            .insert_request(&record(n, Some(O3), BEN, true, None), None, None)
+            .unwrap();
+        let mut row = fact(FactSpec {
+            n,
+            operation: O3,
+            hours: 5,
+            basis: "overflow_list_price",
+            input: 10,
+            output: 1,
+            list: Some(10),
+            turn: "other-capacity",
+        });
+        row.capacity_class = Some(capacity.to_owned());
+        store.insert_facts(&[row]).unwrap();
+    }
+    drop(store);
+    let (status, body) = get(&rig.socket, OWNER, &format!("team={ORG}&{WINDOW}")).await;
+    assert_eq!(status, 200);
+    let doc = document(&body);
+    let facts: Vec<_> = doc
+        .members
+        .iter()
+        .flat_map(|row| &row.operations)
+        .flat_map(|group| &group.requests)
+        .flat_map(|request| &request.facts)
+        .collect();
+    assert_eq!(facts.len(), 6);
+    use hv_contracts::ports::inference::CapacityClass;
+    for (fact, basis) in facts.iter().zip([
+        CapacityClass::Subscription,
+        CapacityClass::Overflow,
+        CapacityClass::Overflow,
+        CapacityClass::Subscription,
+        CapacityClass::ApiKey,
+        CapacityClass::Reserved,
+    ]) {
+        assert_eq!(fact.capacity_basis, Some(basis));
+        assert_eq!(fact.holder.as_ref().unwrap().as_str(), ORG);
+    }
 }

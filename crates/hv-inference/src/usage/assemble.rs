@@ -17,7 +17,7 @@ use hv_contracts::ident::{Id, Name, OperationId};
 use hv_contracts::identity::PrincipalRef;
 use hv_contracts::model::RequestClass;
 use hv_contracts::money::MicroDollars;
-use hv_contracts::ports::inference::Usage;
+use hv_contracts::ports::inference::{CapacityClass, Usage};
 use hv_contracts::run_receipt::{UnknownReason, UsageRead, UsageRecord};
 
 use super::allocation::{
@@ -73,6 +73,10 @@ pub struct FactRecord {
     pub occurred_at_us: i64,
     /// Its basis, when recorded.
     pub basis: Option<FactBasis>,
+    /// The recorded capacity class, independent of cost valuation.
+    pub capacity_basis: Option<CapacityClass>,
+    /// The recorded team or person holding that capacity.
+    pub holder: Option<Id>,
     /// Its pool.
     pub pool: Option<String>,
     /// The echoed turn key.
@@ -115,6 +119,10 @@ pub struct BudgetRecord {
     pub amount_micros: i64,
     /// The burn.
     pub burn_micros: i64,
+    /// Known settled burn; unknown reservations remain in `burn_micros`.
+    pub settled_micros: i64,
+    /// Reservations still held.
+    pub held_micros: i64,
 }
 
 /// One read transaction's rows.
@@ -263,6 +271,8 @@ impl Sums {
             basis: CostBases {
                 subscription_allocated_fee: allocated,
                 overflow_list_price: OverflowListPrice {
+                    micros: (self.unknown_overflow == 0 && !self.incomplete_basis)
+                        .then_some(self.known_micros),
                     known_micros: self.known_micros,
                     unknown_requests: self.unknown_overflow,
                 },
@@ -284,6 +294,8 @@ fn fact_line(fact: &FactRecord) -> FactLine {
     FactLine {
         fact_seq: fact.fact_seq,
         basis: fact.basis,
+        capacity_basis: fact.capacity_basis,
+        holder: fact.holder.clone(),
         valuation: valuation(fact),
         turn_key: fact.turn_key.clone(),
         request_class: fact.request_class,
@@ -568,6 +580,8 @@ pub fn assemble(
 
     Ok(TeamUsageDocument {
         team: query.team.clone(),
+        as_of: None,
+        source: "hv-inference".to_owned(),
         window: Window {
             from: query.from_text(),
             to: query.to_text(),
@@ -583,6 +597,12 @@ pub fn assemble(
             amount_micros: budget.amount_micros,
             burn_micros: budget.burn_micros,
             utc_day: budget.utc_day.clone(),
+            settled_micros: budget.settled_micros,
+            held_micros: budget.held_micros,
+            limit_micros: budget.amount_micros,
+            reset: super::query::parse_rfc3339(&format!("{}T00:00:00Z", budget.utc_day))
+                .map(|day| super::query::format_rfc3339(day.saturating_add(86_400_000_000)))
+                .unwrap_or_default(),
         }),
     })
 }

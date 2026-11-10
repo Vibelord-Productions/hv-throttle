@@ -34,7 +34,8 @@
           },
           "overflow_list_price": {
             "known_micros": 234567,
-            "unknown_requests": 0
+            "unknown_requests": 0,
+            "micros": 234567
           }
         }
       },
@@ -76,7 +77,9 @@
                     "reasoning_tokens": null
                   },
                   "list_micros": null,
-                  "settled_micros": null
+                  "settled_micros": null,
+                  "capacity_basis": "subscription",
+                  "holder": "00000000-0000-4000-8000-0000000000a1"
                 }
               ],
               "unknown": null
@@ -102,7 +105,9 @@
                     "reasoning_tokens": null
                   },
                   "list_micros": 234567,
-                  "settled_micros": null
+                  "settled_micros": null,
+                  "capacity_basis": "overflow",
+                  "holder": "00000000-0000-4000-8000-0000000000a1"
                 }
               ],
               "unknown": null
@@ -136,7 +141,8 @@
           },
           "overflow_list_price": {
             "known_micros": 0,
-            "unknown_requests": 1
+            "unknown_requests": 1,
+            "micros": null
           }
         }
       },
@@ -204,7 +210,9 @@
                     "reasoning_tokens": null
                   },
                   "list_micros": null,
-                  "settled_micros": null
+                  "settled_micros": null,
+                  "capacity_basis": "overflow",
+                  "holder": "00000000-0000-4000-8000-0000000000a1"
                 }
               ],
               "unknown": null
@@ -258,7 +266,9 @@
                     "reasoning_tokens": null
                   },
                   "list_micros": null,
-                  "settled_micros": null
+                  "settled_micros": null,
+                  "capacity_basis": "subscription",
+                  "holder": "00000000-0000-4000-8000-0000000000a1"
                 }
               ],
               "unknown": null
@@ -288,7 +298,8 @@
         },
         "overflow_list_price": {
           "known_micros": 234567,
-          "unknown_requests": 1
+          "unknown_requests": 1,
+          "micros": null
         }
       }
     }
@@ -313,6 +324,12 @@
     "kind": "daily",
     "amount_micros": 50000000,
     "burn_micros": 1234567,
-    "utc_day": "2026-12-04"
-  }
+    "utc_day": "2026-12-04",
+    "settled_micros": 234567,
+    "held_micros": 400000,
+    "limit_micros": 50000000,
+    "reset": "2026-12-05T00:00:00Z"
+  },
+  "as_of": null,
+  "source": "hv-inference"
 }

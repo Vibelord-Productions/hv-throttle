@@ -18,9 +18,9 @@
 //!   request lines than one document holds. The route clamps nothing.
 //! - `400 native_request_invalid`: a malformed query (`NotAdmitted`, the
 //!   native route's request-error body).
-//! - `401 authority_forbidden`: not a session of the team's organization,
-//!   one body for an unknown team and another organization's (`NotAdmitted`,
-//!   T7; the remote listener's word for a session outside a route's scope).
+//! - `404 not_found`: not a session of the team's organization,
+//!   one Not found body for an unknown team and another organization's
+//!   (HV-31), decided before any store or ledger read.
 //! - `503`: the store cannot be read, or its watermark is below one already
 //!   served (`Unreachable`; a store inconsistency, never averaged away).
 
@@ -72,7 +72,7 @@ pub enum UsageRefusal {
     Invalid(String),
     /// `400 usage_window_too_wide`, with the bound.
     TooWide(WindowTooWide),
-    /// `401`: not a session of that organization.
+    /// `404`: not a session of that organization.
     NotAMember,
     /// `503`: the store's watermark is below one already served.
     WatermarkBackwards(WatermarkBackwards),
@@ -85,7 +85,7 @@ impl UsageRefusal {
     pub fn status(&self) -> u16 {
         match self {
             UsageRefusal::Invalid(_) | UsageRefusal::TooWide(_) => 400,
-            UsageRefusal::NotAMember => 401,
+            UsageRefusal::NotAMember => 404,
             UsageRefusal::WatermarkBackwards(_) | UsageRefusal::Unavailable(_) => 503,
         }
     }
@@ -95,14 +95,14 @@ impl UsageRefusal {
         match self {
             UsageRefusal::Invalid(_) => "native_request_invalid",
             UsageRefusal::TooWide(_) => USAGE_WINDOW_TOO_WIDE,
-            UsageRefusal::NotAMember => "authority_forbidden",
+            UsageRefusal::NotAMember => "not_found",
             UsageRefusal::WatermarkBackwards(_) | UsageRefusal::Unavailable(_) => "unreachable",
         }
     }
 
     /// The body: the window bound's typed body, or the port's
-    /// `InferenceError` for every other case. A not-admitted body is the same
-    /// bytes for every team the session cannot read.
+    /// `InferenceError` for operational errors, and the same Not found bytes
+    /// for every team the session cannot read.
     pub fn body(&self) -> Vec<u8> {
         use hv_contracts::ports::inference::InferenceError;
         let error = match self {
@@ -110,9 +110,9 @@ impl UsageRefusal {
             UsageRefusal::Invalid(detail) => InferenceError::NotAdmitted {
                 reason: format!("native_request_invalid: {detail}"),
             },
-            UsageRefusal::NotAMember => InferenceError::NotAdmitted {
-                reason: format!("authority_forbidden: {NOT_A_MEMBER_DETAIL}"),
-            },
+            UsageRefusal::NotAMember => {
+                return br#"{"error":"not_found","message":"Not found"}"#.to_vec()
+            }
             UsageRefusal::WatermarkBackwards(_) | UsageRefusal::Unavailable(_) => {
                 InferenceError::Unreachable
             }
@@ -174,6 +174,20 @@ pub fn answer(
 ) -> Result<TeamUsageDocument, UsageRefusal> {
     advance_watermark(snapshot.last_served, snapshot.facts_through)
         .map_err(UsageRefusal::WatermarkBackwards)?;
+    // A valuation basis cannot reconstruct capacity authority. Incomplete
+    // historical provenance is unavailable rather than attributed to the
+    // reader or silently relabelled as overflow.
+    if snapshot.facts.iter().any(|fact| {
+        fact.capacity_basis.is_none()
+            || ((fact.pool.is_some()
+                || fact.capacity_basis
+                    == Some(hv_contracts::ports::inference::CapacityClass::Subscription))
+                && fact.holder.is_none())
+    }) {
+        return Err(UsageRefusal::Unavailable(
+            "a usage fact lacks its capacity basis or pool holder".to_owned(),
+        ));
+    }
     assemble(query, scope, snapshot, economics, &limits.allocation_meter).map_err(|exceeded| {
         UsageRefusal::TooWide(WindowTooWide {
             refusal: USAGE_WINDOW_TOO_WIDE.to_owned(),

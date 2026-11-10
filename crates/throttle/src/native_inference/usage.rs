@@ -22,7 +22,7 @@
 //! - `400 usage_window_too_wide`: the typed bound body
 //!   ([`hv_inference::usage::WindowTooWide`]); the route clamps nothing.
 //! - `400 native_request_invalid`: a malformed query.
-//! - `401 authority_forbidden`: a session outside the team's organization,
+//! - `404 not_found`: a session outside the team's organization,
 //!   one body for an unknown team and another organization's (T7).
 //! - `503 unreachable`: no reader is mounted, the store or the ledger cannot
 //!   be read, or the store's watermark is below one already served.
@@ -64,7 +64,7 @@ const fn site(status: u16, code: &'static str) -> NativeRefusalRow {
 pub const USAGE_REFUSALS: &[NativeRefusalRow] = &[
     site(400, "usage_window_too_wide"),
     site(400, "native_request_invalid"),
-    site(401, "authority_forbidden"),
+    site(404, "not_found"),
     site(415, "native_media_type_required"),
     site(503, "unreachable"),
 ];
@@ -180,7 +180,10 @@ pub async fn answer(
         now_us,
     };
     match service.read(read).await {
-        Ok(document) => document_response(&document),
+        Ok(mut document) => {
+            document.as_of = Some(hv_inference::usage::query::format_rfc3339(now_us));
+            document_response(&document)
+        }
         Err(refusal) => {
             if let UsageRefusal::Unavailable(detail) = &refusal {
                 tracing::warn!(%detail, "team usage read could not be served");
@@ -344,6 +347,29 @@ pub async fn serve_remote(
     received_ms: u64,
     forwarder_uid: u32,
 ) -> Response {
+    let mut response = serve_remote_inner(admission, request, received_ms, forwarder_uid).await;
+    response.headers_mut().insert(
+        "x-hypervibe-as-of",
+        HeaderValue::from_str(&hv_inference::usage::query::format_rfc3339(
+            i64::try_from(received_ms)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(1000),
+        ))
+        .expect("an RFC 3339 timestamp is a header value"),
+    );
+    response.headers_mut().insert(
+        "x-hypervibe-source",
+        HeaderValue::from_static("hv-inference"),
+    );
+    response
+}
+
+async fn serve_remote_inner(
+    admission: Arc<dyn super::remote::RemoteAdmission>,
+    request: axum::extract::Request,
+    received_ms: u64,
+    forwarder_uid: u32,
+) -> Response {
     use super::remote::{
         presented_bearer, presented_proof, remote_refusal_response, RemoteCall, RemoteRefusal,
         RemoteRefused,
@@ -467,7 +493,7 @@ mod tests {
             0,
         )
         .await;
-        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(refused.status(), StatusCode::NOT_FOUND);
         let body = axum::body::to_bytes(refused.into_body(), 4096)
             .await
             .unwrap();
