@@ -264,7 +264,16 @@ fn the_goldens_show_the_added_failure_codes() {
     assert_eq!(shown("not_text"), ["apply_patch", "edit"]);
     assert_eq!(
         shown("io_failed"),
-        ["apply_patch", "edit", "glob", "grep", "ls", "read", "shell", "write"]
+        [
+            "apply_patch",
+            "edit",
+            "glob",
+            "grep",
+            "ls",
+            "read",
+            "shell",
+            "write"
+        ]
     );
     // Each pure read shows a missing path.
     assert_eq!(shown("path_not_found"), ["glob", "grep", "ls", "read"]);
