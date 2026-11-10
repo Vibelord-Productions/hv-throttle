@@ -87,11 +87,11 @@ fn fixtures_cover_every_method_result_and_event() {
         item_kinds,
         ItemKind::ALL.iter().copied().collect::<BTreeSet<_>>()
     );
-    assert_eq!(event_kinds.len(), 15, "{event_kinds:?}");
+    assert_eq!(event_kinds.len(), 16, "{event_kinds:?}");
     assert_eq!(
         MethodName::ALL.len(),
-        46,
-        "39 client methods, 6 server requests, 1 notification"
+        43,
+        "36 client methods, 6 server requests, 1 notification"
     );
 }
 
