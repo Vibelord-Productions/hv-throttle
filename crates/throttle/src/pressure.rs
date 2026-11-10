@@ -632,6 +632,7 @@ impl PoolController {
 
     pub fn try_acquire_overflow(&self) -> Option<OverflowPermit> {
         let mut queue = self.inner.overflow_queue.lock();
+        refill_overflow_queue(&self.inner, &mut queue);
         // Parked waiters go first: a newcomer never overtakes the bank, and
         // nobody is ever outside the bank while still waiting for the
         // adaptive gate (a release hands its permit along with the stream).
@@ -663,22 +664,13 @@ impl PoolController {
         let mut queue = self.inner.overflow_queue.lock();
         self.inner.overflow_limit.store(streams, Ordering::Release);
         self.inner.overflow_admission.set_ceiling(streams as u32);
-        while queue.in_flight < streams && queue.waiting_total > 0 {
-            let Some(adaptive) = self.inner.overflow_admission.try_acquire() else {
-                break;
-            };
-            if queue.handoff_with(adaptive).is_some() {
-                // No live waiter took it: the permit drops with the value.
-                break;
-            }
-            queue.in_flight += 1;
-        }
+        refill_overflow_queue(&self.inner, &mut queue);
         streams
     }
 
     /// Park for a paid stream in bank order until `deadline`. The stream
-    /// arrives together with its adaptive permit (handed by the releaser or
-    /// by a raise), so a served waiter dispatches at once. Only the deadline
+    /// arrives together with its adaptive permit (handed by a release, raise
+    /// or adaptive recovery), so a served waiter dispatches at once. Only the deadline
     /// fails this call.
     pub async fn acquire_overflow_until(
         &self,
@@ -700,11 +692,18 @@ impl PoolController {
     }
 
     pub fn record_overflow_burst_429(&self) {
+        // Serialize feedback with refills and live ceiling changes. A cut
+        // never races a handout based on the preceding adaptive limit.
+        let _queue = self.inner.overflow_queue.lock();
         self.inner.overflow_admission.on_burst_429();
     }
 
     pub fn record_overflow_success(&self) {
-        self.inner.overflow_admission.on_success();
+        {
+            let mut queue = self.inner.overflow_queue.lock();
+            self.inner.overflow_admission.on_success();
+            refill_overflow_queue(&self.inner, &mut queue);
+        }
         self.inner.availability.notify_waiters();
     }
 
@@ -847,43 +846,49 @@ impl Drop for PoolPermit {
     }
 }
 
-/// Give a paid stream back with its adaptive permit. After a live cut an
-/// excess stream retires (no hand-off) until the bank is within the limit;
-/// when the adaptive gate has shrunk below what is in flight (a burst of
-/// upstream 429s) the permit retires too and the waiter stays parked for the
-/// next release. Otherwise the stream and the permit pass to the next parked
-/// waiter in bank order, so a served waiter never waits on the gate outside
-/// the bank.
+/// Fill every eligible paid slot in bank order while holding the queue lock.
+/// The adaptive owner applies drift and burst backoff; the live stream ceiling
+/// is a second bound. A general availability notification cannot serve this
+/// bank: its waiters need the actual adaptive permit in their oneshot.
+fn refill_overflow_queue(
+    inner: &Inner,
+    queue: &mut FairQueueOf<crate::limiter::ConcurrencyPermit>,
+) {
+    let limit = inner.overflow_limit.load(Ordering::Acquire);
+    while queue.in_flight < limit && queue.waiting_total > 0 {
+        let Some(adaptive) = inner.overflow_admission.try_acquire() else {
+            break;
+        };
+        if queue.handoff_with(adaptive).is_some() {
+            // Every receiver was closed; the unused adaptive permit drops.
+            break;
+        }
+        queue.in_flight += 1;
+    }
+}
+
+/// Return both counts before refilling under the same queue lock. A cut
+/// drains excess streams even with parked waiters; recovery fills all newly
+/// available slots, including capacity regained by the limiter's time drift.
 fn release_overflow_stream(inner: &Inner, adaptive: Option<crate::limiter::ConcurrencyPermit>) {
     let mut queue = inner.overflow_queue.lock();
-    let limit = inner.overflow_limit.load(Ordering::Acquire);
-    let (adaptive_in_flight, adaptive_limit) = inner.overflow_admission.snapshot();
-    let shrunk = f64::from(adaptive_in_flight) > adaptive_limit;
-    let handed = if queue.in_flight > limit || shrunk {
-        drop(adaptive);
-        false
-    } else {
-        match adaptive {
-            Some(permit) => queue.handoff_with(permit).is_none(),
-            None => false,
-        }
-    };
-    if !handed {
-        queue.in_flight = queue.in_flight.saturating_sub(1);
-    }
+    drop(adaptive);
+    queue.in_flight = queue.in_flight.saturating_sub(1);
+    refill_overflow_queue(inner, &mut queue);
 }
 
 /// Own a paid stream and its adaptive permit: immediately when a stream and a
 /// permit are free and nobody is parked, else park in the bank until a
-/// releaser (or a raise) hands both over or `deadline` passes. Cancellation
+/// refill hands both over or `deadline` passes. Cancellation
 /// reconciliation mirrors the subscription bank's `ParkedSlot`: a stream
-/// handed to a future that never builds its owner retires.
+/// handed to a future that never builds its owner is returned through the
+/// same refill path, even when no running stream remains to release a slot.
 async fn wait_for_overflow_stream(
     inner: &Arc<Inner>,
     trace_key: &str,
     deadline: tokio::time::Instant,
 ) -> Result<OverflowPermit, AcquireError> {
-    let (id, mut rx) = {
+    let (id, rx) = {
         let mut queue = inner.overflow_queue.lock();
         if queue.waiting_total == 0
             && queue.in_flight < inner.overflow_limit.load(Ordering::Acquire)
@@ -899,6 +904,7 @@ async fn wait_for_overflow_stream(
         let id = inner.waiter_seq.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         queue.enqueue(trace_key, Waiter { id, tx });
+        refill_overflow_queue(inner, &mut queue);
         (id, rx)
     };
     struct Parked<'a> {
@@ -906,17 +912,23 @@ async fn wait_for_overflow_stream(
         trace_key: &'a str,
         id: u64,
         armed: bool,
+        rx: oneshot::Receiver<crate::limiter::ConcurrencyPermit>,
     }
     impl Drop for Parked<'_> {
         fn drop(&mut self) {
             if !self.armed {
                 return;
             }
-            let mut q = self.inner.overflow_queue.lock();
-            if !q.remove(self.trace_key, self.id) {
-                // Handed in the race window but never owned: the permit drops
-                // with the receiver; retire the stream.
-                q.in_flight = q.in_flight.saturating_sub(1);
+            let removed = {
+                let mut q = self.inner.overflow_queue.lock();
+                self.rx.close();
+                q.remove(self.trace_key, self.id)
+            };
+            if !removed {
+                // A handoff won the race. Take its permit before dropping the
+                // receiver, then return both counts and serve the next waiter.
+                release_overflow_stream(self.inner, self.rx.try_recv().ok());
+                self.inner.availability.notify_waiters();
             }
         }
     }
@@ -925,8 +937,9 @@ async fn wait_for_overflow_stream(
         trace_key,
         id,
         armed: true,
+        rx,
     };
-    match tokio::time::timeout_at(deadline, &mut rx).await {
+    match tokio::time::timeout_at(deadline, &mut parked.rx).await {
         Ok(Ok(adaptive)) => {
             parked.armed = false;
             Ok(OverflowPermit {
@@ -945,7 +958,7 @@ async fn wait_for_overflow_stream(
             if !removed {
                 // A releaser handed us the stream in the race window: keep
                 // it, completed work beats an error at the deadline edge.
-                if let Ok(adaptive) = rx.try_recv() {
+                if let Ok(adaptive) = parked.rx.try_recv() {
                     return Ok(OverflowPermit {
                         inner: inner.clone(),
                         adaptive: Some(adaptive),
@@ -1250,6 +1263,161 @@ mod tests {
 
     async fn settle() {
         tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    /// BEY-7767: exercise the serving queue, not a model of the limiter.
+    /// Polling each future once fixes bank order without scheduler sleeps.
+    #[tokio::test]
+    async fn bey_7767_adaptive_recovery_fills_waiters_in_round_robin_order() {
+        let controller = one_stream(4);
+        for _ in 0..3 {
+            controller.record_overflow_burst_429();
+        }
+        let held = controller.try_acquire_overflow().unwrap();
+        let far = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut a1 = Box::pin(controller.acquire_overflow_until(Some("a"), far));
+        let mut a2 = Box::pin(controller.acquire_overflow_until(Some("a"), far));
+        let mut b = Box::pin(controller.acquire_overflow_until(Some("b"), far));
+        assert!(futures_util::poll!(&mut a1).is_pending());
+        assert!(futures_util::poll!(&mut a2).is_pending());
+        assert!(futures_util::poll!(&mut b).is_pending());
+        assert_eq!(controller.snapshot().overflow_adaptive_limit, 1.0);
+
+        controller.record_overflow_success();
+        assert_eq!(controller.snapshot().overflow_in_flight, 1);
+        controller.record_overflow_success();
+        let recovered = controller.snapshot();
+        assert_eq!(recovered.overflow_adaptive_limit, 2.0);
+        assert_eq!(
+            (recovered.overflow_in_flight, recovered.overflow_queue_depth),
+            (2, 2),
+            "recovery must hand newly available capacity to parked requests"
+        );
+        assert!(controller.try_acquire_overflow().is_none());
+        let a1 = a1.await.unwrap();
+        assert!(futures_util::poll!(&mut a2).is_pending());
+        assert!(futures_util::poll!(&mut b).is_pending());
+
+        controller.record_overflow_success();
+        controller.record_overflow_success();
+        assert!(futures_util::poll!(&mut a2).is_pending());
+        let b = b.await.unwrap();
+        controller.record_overflow_success();
+        controller.record_overflow_success();
+        let a2 = a2.await.unwrap();
+        for _ in 0..10 {
+            controller.record_overflow_success();
+        }
+        assert_eq!(controller.snapshot().overflow_adaptive_limit, 4.0);
+        assert!(controller.try_acquire_overflow().is_none());
+        drop((held, a1, b, a2));
+        assert_eq!(controller.snapshot().overflow_queue_depth, 0);
+        assert_eq!(controller.snapshot().overflow_in_flight, 0);
+        assert_eq!(controller.inner.overflow_admission.snapshot().0, 0);
+    }
+
+    #[tokio::test]
+    async fn bey_7767_cancelled_handoff_keeps_zero_active_queue_moving() {
+        let controller = one_stream(1);
+        let held = controller.try_acquire_overflow().unwrap();
+        let far = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut cancelled = Box::pin(controller.acquire_overflow_until(Some("a"), far));
+        let mut next = Box::pin(controller.acquire_overflow_until(Some("b"), far));
+        assert!(futures_util::poll!(&mut cancelled).is_pending());
+        assert!(futures_util::poll!(&mut next).is_pending());
+        drop(held); // The oneshot owns the last permit; no request is running.
+        drop(cancelled); // Cancel before the future accepts its handoff.
+        let recovered = controller.snapshot();
+        assert_eq!(
+            (recovered.overflow_in_flight, recovered.overflow_queue_depth),
+            (1, 0),
+            "cancellation must return the handed permit through the fair bank"
+        );
+        let next = next.await.unwrap();
+        drop(next);
+        assert_eq!(controller.snapshot().overflow_in_flight, 0);
+        assert_eq!(controller.inner.overflow_admission.snapshot().0, 0);
+    }
+
+    #[tokio::test]
+    async fn bey_7767_cancelled_recovery_handoff_returns_both_permits() {
+        let controller = one_stream(2);
+        controller.record_overflow_burst_429();
+        let held = controller.try_acquire_overflow().unwrap();
+        let far = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut cancelled = Box::pin(controller.acquire_overflow_until(Some("a"), far));
+        let mut next = Box::pin(controller.acquire_overflow_until(Some("b"), far));
+        assert!(futures_util::poll!(&mut cancelled).is_pending());
+        assert!(futures_util::poll!(&mut next).is_pending());
+        controller.record_overflow_success();
+        controller.record_overflow_success();
+        assert_eq!(controller.snapshot().overflow_in_flight, 2);
+        drop(cancelled);
+        assert_eq!(controller.snapshot().overflow_queue_depth, 0);
+        let next = next.await.unwrap();
+        assert_eq!(controller.inner.overflow_admission.snapshot().0, 2);
+        drop((held, next));
+        assert_eq!(controller.snapshot().overflow_in_flight, 0);
+        assert_eq!(controller.inner.overflow_admission.snapshot().0, 0);
+    }
+
+    #[tokio::test]
+    async fn bey_7767_cancellation_before_handoff_preserves_live_waiters() {
+        let controller = one_stream(1);
+        let held = controller.try_acquire_overflow().unwrap();
+        let far = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut cancelled = Box::pin(controller.acquire_overflow_until(Some("a"), far));
+        let mut next = Box::pin(controller.acquire_overflow_until(Some("b"), far));
+        assert!(futures_util::poll!(&mut cancelled).is_pending());
+        assert!(futures_util::poll!(&mut next).is_pending());
+        drop(cancelled);
+        assert_eq!(controller.snapshot().overflow_queue_depth, 1);
+        assert_eq!(controller.inner.overflow_admission.snapshot().0, 1);
+        drop(held);
+        drop(next.await.unwrap());
+        assert_eq!(controller.snapshot().overflow_in_flight, 0);
+        assert_eq!(controller.inner.overflow_admission.snapshot().0, 0);
+    }
+
+    #[tokio::test]
+    async fn bey_7767_cancelled_handoff_respects_a_cut_with_waiters() {
+        let controller = one_stream(2);
+        let held = controller.try_acquire_overflow().unwrap();
+        let other = controller.try_acquire_overflow().unwrap();
+        let far = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut cancelled = Box::pin(controller.acquire_overflow_until(Some("a"), far));
+        let mut next = Box::pin(controller.acquire_overflow_until(Some("b"), far));
+        assert!(futures_util::poll!(&mut cancelled).is_pending());
+        assert!(futures_util::poll!(&mut next).is_pending());
+        drop(held);
+        controller.set_overflow_limit(1);
+        drop(cancelled);
+        controller.record_overflow_success();
+        assert_eq!(controller.snapshot().overflow_in_flight, 1);
+        assert_eq!(controller.snapshot().overflow_queue_depth, 1);
+        assert!(futures_util::poll!(&mut next).is_pending());
+        drop(other);
+        drop(next.await.unwrap());
+        assert_eq!(controller.snapshot().overflow_in_flight, 0);
+        assert_eq!(controller.inner.overflow_admission.snapshot().0, 0);
+    }
+
+    #[tokio::test]
+    async fn bey_7767_recovery_does_not_extend_a_parked_deadline() {
+        let controller = one_stream(2);
+        controller.record_overflow_burst_429();
+        let held = controller.try_acquire_overflow().unwrap();
+        let soon = tokio::time::Instant::now() + Duration::from_millis(10);
+        let mut expired = Box::pin(controller.acquire_overflow_until(Some("a"), soon));
+        assert!(futures_util::poll!(&mut expired).is_pending());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(matches!(expired.await, Err(AcquireError::QueueTimeout)));
+        controller.record_overflow_success();
+        controller.record_overflow_success();
+        assert_eq!(controller.snapshot().overflow_queue_depth, 0);
+        assert_eq!(controller.snapshot().overflow_queue_timeout_total, 1);
+        drop(held);
+        assert_eq!(controller.inner.overflow_admission.snapshot().0, 0);
     }
 
     /// BEY-7216 (2): a waiter stays in the bank until it owns both the
