@@ -78,6 +78,7 @@ fn fact(n: u32, occurred_at_us: i64) -> FactRow {
         "edge",
         &format!("evt-{n}"),
     );
+    fact.catalog_revision = some("0123456789abc");
     fact.provider = some("anthropic");
     fact.model = some(MODEL);
     fact.lane = some("subscription");
@@ -211,9 +212,9 @@ fn check_cases() -> Vec<(String, FactRow, Verdict)> {
             check("facts_lane_check"),
         ),
         (
-            "a provider outside the frozen chain".into(),
+            "a provider outside the old ten labels".into(),
             with(16, |f| f.provider = some("bedrock")),
-            check("facts_provider_check"),
+            Verdict::Accepted,
         ),
         (
             "a kind outside the four".into(),
@@ -309,6 +310,40 @@ fn check_cases() -> Vec<(String, FactRow, Verdict)> {
             unique(&["id", "occurred_at"]),
         ),
     ];
+    for (index, revision) in [
+        "0000000000000",
+        "fffffffffffff",
+        "pre-catalog",
+        "0123456789ABC",
+        "0123456789ab",
+        "0123456789abcd",
+        "",
+        "pre-catalog ",
+        " pre-catalog",
+        "pre-catalog\n",
+        "0123456789abc\n",
+        "0123456789abg",
+        "0123456789abé",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let verdict = if index < 3 {
+            Verdict::Accepted
+        } else {
+            check("facts_catalog_revision_check")
+        };
+        cases.push((
+            format!("catalogue revision {revision:?}"),
+            with(300 + index as u32, |f| f.catalog_revision = some(revision)),
+            verdict,
+        ));
+    }
+    cases.push((
+        "an absent catalogue revision".into(),
+        with(350, |f| f.catalog_revision = None),
+        Verdict::Refused(Refusal::NotNull("catalog_revision".into())),
+    ));
     let mut n = 100;
     let mut accepted = |label: String, edit: &dyn Fn(&mut FactRow)| {
         n += 1;
@@ -959,6 +994,97 @@ struct Behaviour {
     requests: RequestBehaviour,
 }
 
+/// The schema immediately before 0008, from the registered chain. Other
+/// lanes may add 0005..0007; the fixture always exercises every predecessor.
+fn before_catalog_validation() -> u64 {
+    MIGRATIONS
+        .iter()
+        .filter(|m| m.version < 8)
+        .map(|m| m.version)
+        .max()
+        .expect("a predecessor")
+}
+
+/// Old facts with measured fields and store-assigned metadata. The rebuild
+/// must preserve these verbatim while adding the sentinel to both rows.
+fn seed_pre_catalog_sql(dialect: Dialect) -> String {
+    let instant = match dialect {
+        Dialect::Sqlite => at(9, 0).to_string(),
+        Dialect::Postgres => "'2026-11-08T09:00:00Z'".to_owned(),
+    };
+    format!(
+        "INSERT INTO {} (id, occurred_at, deployment_id, organization_id,
+        kind, source, source_watermark, source_event_id, ingested_at, ingest_xid8,
+        fact_seq, provider, model, request_class, input_tokens)
+        VALUES ('{}', {instant}, '{DEPLOYMENT}', '{ORG}', 'request', 'old', 7,
+        'old-981', {instant}, '1', 40, 'anthropic', '{MODEL}', 'guardian', 17),
+        ('{}', {instant}, '{DEPLOYMENT}', '{ORG}', 'refusal', 'old', 8,
+        'old-982', {instant}, '1', 41, NULL, NULL, NULL, NULL)",
+        dialect.table("usage_facts"),
+        uuid(981),
+        uuid(982)
+    )
+}
+
+fn pre_catalog_read_sql(dialect: Dialect) -> String {
+    let id = match dialect {
+        Dialect::Sqlite => "id",
+        Dialect::Postgres => "id::text",
+    };
+    format!(
+        "SELECT {id}, provider, model, request_class, input_tokens, fact_seq,
+        source_watermark, catalog_revision FROM {} ORDER BY fact_seq",
+        dialect.table("usage_facts")
+    )
+}
+
+type UpgradedFact = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    i64,
+    i64,
+    String,
+);
+
+fn assert_catalog_upgrade(rows: &[UpgradedFact]) {
+    use super::catalog_revision::{parse_catalog_revision, CatalogRevisionRef};
+    assert_eq!(
+        rows,
+        &[
+            (
+                uuid(981),
+                some("anthropic"),
+                some(MODEL),
+                some("guardian"),
+                Some(17),
+                40,
+                7,
+                "pre-catalog".into()
+            ),
+            (
+                uuid(982),
+                None,
+                None,
+                None,
+                None,
+                41,
+                8,
+                "pre-catalog".into()
+            ),
+        ],
+        "existing values survive and every pre-0008 fact gets the literal sentinel"
+    );
+    for row in rows {
+        assert_eq!(
+            parse_catalog_revision(&row.7),
+            Ok(CatalogRevisionRef::PreCatalog)
+        );
+    }
+}
+
 /// One half's record.
 #[derive(Clone, Debug)]
 struct Observation {
@@ -967,11 +1093,52 @@ struct Observation {
     journal: Vec<JournalRow>,
     catalogue: Catalogue,
     behaviour: Behaviour,
+    upgraded_facts: Vec<UpgradedFact>,
 }
 
 fn observe_sqlite() -> Result<Observation, StoreError> {
     let mut store = SqliteStore::open_in_memory()?;
-    let applied = store.migrate()?;
+    let mut applied = store.migrate_to(before_catalog_validation())?;
+    store
+        .test_connection()
+        .execute_batch(&seed_pre_catalog_sql(Dialect::Sqlite))
+        .expect("seed old facts");
+    applied.extend(store.migrate()?);
+    let upgraded_facts = store
+        .test_connection()
+        .prepare(&pre_catalog_read_sql(Dialect::Sqlite))
+        .expect("prepare")
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+            ))
+        })
+        .expect("read upgraded rows")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("upgraded rows");
+    assert_catalog_upgrade(&upgraded_facts);
+    store
+        .test_connection()
+        .execute("DELETE FROM hv_inference_usage_facts", [])
+        .expect("clear old fixture");
+    let omitted = store
+        .test_connection()
+        .execute_batch(&seed_pre_catalog_sql(Dialect::Sqlite))
+        .expect_err("0008 leaves no default for new rows");
+    assert!(
+        omitted
+            .to_string()
+            .contains("NOT NULL constraint failed: hv_inference_usage_facts.catalog_revision"),
+        "{omitted}"
+    );
+    assert_eq!(store.count_facts(ORG)?, 0);
     let reapplied = store.migrate()?;
     let journal = store.journal()?;
     let catalogue = store.catalogue()?;
@@ -1029,6 +1196,7 @@ fn observe_sqlite() -> Result<Observation, StoreError> {
     let other_org_seqs = store.fact_seqs_after(OTHER_ORG, 0, 100)?;
     let org_seqs_after_watermark = store.fact_seqs_after(ORG, ROLLUP_ORG_FACTS, 100)?;
     Ok(Observation {
+        upgraded_facts,
         applied,
         reapplied,
         journal,
@@ -1061,7 +1229,50 @@ async fn observe_postgres(
     mut checks: super::postgres::PgStore,
     mut store: super::postgres::PgStore,
 ) -> Result<Observation, StoreError> {
-    let applied = checks.migrate().await?;
+    let mut applied = checks.migrate_to(before_catalog_validation()).await?;
+    checks
+        .test_client()
+        .batch_execute(&seed_pre_catalog_sql(Dialect::Postgres))
+        .await
+        .expect("seed old facts");
+    applied.extend(checks.migrate().await?);
+    let upgraded_facts = checks
+        .test_client()
+        .query(&pre_catalog_read_sql(Dialect::Postgres), &[])
+        .await
+        .expect("read upgraded rows")
+        .into_iter()
+        .map(|row| {
+            (
+                row.get(0),
+                row.get(1),
+                row.get(2),
+                row.get(3),
+                row.get(4),
+                row.get(5),
+                row.get(6),
+                row.get(7),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_catalog_upgrade(&upgraded_facts);
+    checks
+        .test_client()
+        .execute("DELETE FROM hv_inference.usage_facts", &[])
+        .await
+        .expect("clear old fixture");
+    let omitted = checks
+        .test_client()
+        .batch_execute(&seed_pre_catalog_sql(Dialect::Postgres))
+        .await
+        .expect_err("0008 leaves no default for new rows");
+    let refusal = omitted.as_db_error().expect("a database refusal");
+    assert_eq!(
+        refusal.code(),
+        &tokio_postgres::error::SqlState::NOT_NULL_VIOLATION
+    );
+    assert_eq!(refusal.column(), Some("catalog_revision"));
+    assert_eq!(checks.count_facts(ORG).await?, 0);
     let reapplied = checks.migrate().await?;
     let journal = checks.journal().await?;
     let catalogue = checks.catalogue().await?;
@@ -1129,6 +1340,7 @@ async fn observe_postgres(
     let other_org_seqs = store.fact_seqs_after(OTHER_ORG, 0, 100).await?;
     let org_seqs_after_watermark = store.fact_seqs_after(ORG, ROLLUP_ORG_FACTS, 100).await?;
     Ok(Observation {
+        upgraded_facts,
         applied,
         reapplied,
         journal,
@@ -1159,7 +1371,7 @@ async fn observe_postgres(
 fn assert_journal(observation: &Observation, dialect: Dialect) {
     assert_eq!(
         observation.applied,
-        (1..=WRITER_SCHEMA).collect::<Vec<_>>(),
+        MIGRATIONS.iter().map(|m| m.version).collect::<Vec<_>>(),
         "{dialect:?}: an absent store applies every pair"
     );
     assert!(
@@ -1370,6 +1582,28 @@ fn parity_sqlite_request_records_keep_the_stamp_and_refuse_by_name() {
     assert_requests(&observation.behaviour, Dialect::Sqlite);
 }
 
+// PostgreSQL text rejects NUL before a CHECK; SQLite text permits it and
+// its length/GLOB functions stop there. Its CHECK must still reject it.
+#[test]
+fn parity_sqlite_catalog_revision_check_refuses_embedded_nul() {
+    let mut store = SqliteStore::open_in_memory().expect("open");
+    store.migrate().expect("migrate the registered chain");
+    for revision in ["0123456789abc\0", "0123456789ab\0c", "pre-catalog\0"] {
+        let row = with(400, |f| f.catalog_revision = some(revision));
+        assert_eq!(
+            Verdict::from(store.insert_fact(&row)),
+            check("facts_catalog_revision_check"),
+            "{revision:?}"
+        );
+    }
+}
+
+#[test]
+fn parity_sqlite_catalog_revision_upgrade_preserves_existing_rows() {
+    let observation = observe_sqlite().expect("the SQLite half runs");
+    assert_catalog_upgrade(&observation.upgraded_facts);
+}
+
 #[test]
 fn parity_sqlite_fact_seq_is_strictly_monotonic_per_organization() {
     let observation = observe_sqlite().expect("the SQLite half runs");
@@ -1507,13 +1741,14 @@ fn parity_postgres_half_matches_the_sqlite_half() {
         sqlite.catalogue,
         "the two catalogues differ through the fixed type table"
     );
+    assert_eq!(postgres.upgraded_facts, sqlite.upgraded_facts);
     assert_eq!(
         postgres.behaviour, sqlite.behaviour,
         "the two adapters did different things with the same fixture set"
     );
     report(&format!(
         "parity: the PostgreSQL half MATCHED the SQLite half: catalogue, {} CHECK \
-         verdicts, the rollup reads and the fact_seq cursor",
+         verdicts, the rollup reads, the fact_seq cursor and the 0008 sentinel backfill",
         postgres.behaviour.verdicts.len()
     ));
 }

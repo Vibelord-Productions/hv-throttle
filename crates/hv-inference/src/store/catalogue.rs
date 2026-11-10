@@ -220,6 +220,7 @@ pub const USAGE_FACT_COLUMNS: &[ColumnSpec] = &[
     col("request_id", Uuid, true, 6),
     col("operation_id", Uuid, true, 6),
     col("settlement_coverage", Text, true, 6),
+    col("catalog_revision", Text, false, 8),
 ];
 
 const FACT_SEQ_CURSOR_COLUMNS: &[ColumnSpec] = &[
@@ -425,6 +426,7 @@ pub const TABLES: [TableSpec; 9] = [
             ("facts_basis_check", 6),
             ("facts_commission_check", 6),
             ("facts_settlement_coverage_check", 6),
+            ("facts_catalog_revision_check", 8),
         ],
     },
     TableSpec {
@@ -579,6 +581,10 @@ pub const TABLES: [TableSpec; 9] = [
     },
 ];
 
+/// CHECKs retired by later pairs: table, name and removal version. The
+/// original declaration remains pinned for historical-schema validation.
+pub const CHECK_REMOVALS: &[(&str, &str, u64)] = &[("usage_facts", "facts_provider_check", 8)];
+
 /// The pinned spec of a logical table.
 pub fn table(name: &str) -> Option<&'static TableSpec> {
     TABLES.iter().find(|table| table.name == name)
@@ -666,7 +672,12 @@ pub fn expected(dialect: Dialect, version: u64) -> Catalogue {
             checks: spec
                 .checks
                 .iter()
-                .filter(|(_, since)| *since <= version)
+                .filter(|(name, since)| {
+                    *since <= version
+                        && !CHECK_REMOVALS.iter().any(|(table, removed, at)| {
+                            *table == spec.name && name == removed && version >= *at
+                        })
+                })
                 .map(|(name, _)| (*name).to_owned())
                 .collect(),
         };
@@ -779,14 +790,29 @@ mod tests {
     #[test]
     fn the_pinned_checks_are_the_checks_each_pair_declares() {
         for dialect in Dialect::ALL {
-            for migration in &MIGRATIONS {
+            for migration in MIGRATIONS {
                 let declared = named_checks_in_sql(migration.sql(dialect));
-                let pinned: BTreeSet<String> = TABLES
+                let mut pinned: BTreeSet<String> = TABLES
                     .iter()
                     .flat_map(|t| t.checks.iter())
                     .filter(|(_, since)| *since == migration.version)
                     .map(|(name, _)| (*name).to_owned())
                     .collect();
+                // SQLite redeclares surviving CHECKs when it rebuilds a
+                // table. Hold that full declaration to the versioned schema.
+                for table in &TABLES {
+                    if table.since < migration.version
+                        && migration
+                            .sql(dialect)
+                            .contains(&format!("CREATE TABLE {} (", dialect.table(table.name)))
+                    {
+                        pinned.extend(
+                            expected(dialect, migration.version).tables[table.name]
+                                .checks
+                                .clone(),
+                        );
+                    }
+                }
                 assert_eq!(declared, pinned, "{dialect:?} {}", migration.file_name());
             }
         }
@@ -812,6 +838,21 @@ mod tests {
             assert_eq!(four.tables["usage_facts"].columns.len(), 68);
             assert_eq!(four.tables["usage_facts"].checks.len(), 25);
             assert_eq!(four.tables["usage_facts"].uniques.len(), 2);
+            let eight = expected(dialect, 8);
+            assert!(!eight.tables["usage_facts"]
+                .checks
+                .contains("facts_provider_check"));
+            assert!(eight.tables["usage_facts"]
+                .checks
+                .contains("facts_catalog_revision_check"));
+            assert_eq!(
+                eight.tables["usage_facts"]
+                    .columns
+                    .last()
+                    .expect("revision")
+                    .name,
+                "catalog_revision"
+            );
             assert_eq!(
                 four.tables["fact_seq_cursors"].primary_key,
                 vec!["organization_id".to_owned()]

@@ -45,6 +45,10 @@
 //!   `(organization_id, pool, kind, utc_day)` with its amount, burn and held
 //!   micros ([`crate::team_budget`]).
 //!
+//! - 0008: replace the provider CHECK with `catalog_revision`, a fixed-width
+//!   digest or the `pre-catalog` sentinel on pre-migration rows. The runtime
+//!   fact writer owns catalogue admission; this store checks the stored form.
+//!
 //! The logical schema both dialects must produce is pinned once, in
 //! [`catalogue`]; [`parity`](self) (the test module) migrates both stores,
 //! introspects each, and compares the column catalogue, the CHECK behaviour
@@ -183,6 +187,7 @@ macro_rules! request_class_read_columns {
     };
 }
 
+pub mod catalog_revision;
 pub mod catalogue;
 pub mod fact;
 pub mod migrations;
@@ -238,7 +243,7 @@ pub enum MigrationRefusal {
         recorded: String,
         embedded: String,
     },
-    /// The journal is not contiguous from 1.
+    /// The journal is not a prefix of the registered migration pairs.
     Gap { found: Vec<u64> },
     /// The store holds tables of this namespace but no journal.
     Foreign { detail: String },
