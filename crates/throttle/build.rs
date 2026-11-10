@@ -1,5 +1,5 @@
 // build.rs
-use hv_sys::command::child_command;
+use std::process::Command;
 
 #[path = "build_support/build_commit.rs"]
 mod build_commit;
@@ -12,7 +12,7 @@ fn main() {
     // that skips the probe (build_support/build_commit.rs pins the rule).
     let commit =
         build_commit::resolve_build_commit(std::env::var("THROTTLE_BUILD_COMMIT").ok(), || {
-            child_command("git")
+            Command::new("git")
                 .args(["rev-parse", "--short=12", "HEAD"])
                 .output()
                 .ok()
@@ -69,14 +69,14 @@ fn main() {
     }
     let rustc_version = std::env::var("RUSTC")
         .ok()
-        .and_then(|rustc| child_command(rustc).arg("--version").output().ok())
+        .and_then(|rustc| Command::new(rustc).arg("--version").output().ok())
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         .unwrap_or_else(|| "unavailable".into());
     println!("cargo:rustc-env=THROTTLE_BUILD_RUSTC_VERSION={rustc_version}");
     let cargo_version = std::env::var("CARGO")
         .ok()
-        .and_then(|cargo| child_command(cargo).arg("--version").output().ok())
+        .and_then(|cargo| Command::new(cargo).arg("--version").output().ok())
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         .unwrap_or_else(|| "unavailable".into());
