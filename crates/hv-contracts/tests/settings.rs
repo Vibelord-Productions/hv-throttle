@@ -29,7 +29,7 @@ const LANES_FIXTURE: &str = include_str!("fixtures/lanes.settings.json");
 /// The Lanes settings registry manifest the projection is generated from.
 const LANES_MANIFEST: &str = include_str!("../../../docs/contracts/lanes2/manifests/settings.json");
 /// The number of Lanes keys in revision 1 of the registry.
-const LANES_KEYS: usize = 87;
+const LANES_KEYS: usize = 89;
 /// The presentation keys: the Lanes shared preference set.
 const PRESENTATION: &str = "lanes.presentation.";
 
@@ -124,6 +124,13 @@ fn settled_edit_merges() -> BTreeMap<&'static str, EditMerge> {
         ),
         ("lanes.presentation.fleet_fold", join(TieBreak::TrueWins)),
         ("lanes.presentation.resume", join(fields(&["at_ms"]))),
+        (
+            "lanes.presentation.layouts",
+            EditMerge::KeyedMax {
+                member_key: "name".into(),
+                field: "saved_revision".into(),
+            },
+        ),
         ("lanes.board.registered_sessions", EditMerge::SetAlgebra),
         ("lanes.device.upload_allow", EditMerge::SetAlgebra),
         ("lanes.host.docs.domains", EditMerge::SetAlgebra),
@@ -230,12 +237,15 @@ fn the_lanes_registry_covers_the_shared_set_field_for_field() {
             expected.push(format!("lanes.presentation.{field}"));
         }
     }
+    // P35-1 registers the value contract. The profile writer adds its home
+    // in P35-3; this exact extra key must not imply an implemented writer.
+    expected.push("lanes.presentation.layouts".into());
     expected.sort();
     let shared = presentation(&registry);
     let keys: Vec<String> = shared.iter().map(|d| d.key.to_string()).collect();
     assert_eq!(
         keys, expected,
-        "one key per shared field; appearance splits in three"
+        "one key per shared field, plus the P35-1 descriptor; appearance splits in three"
     );
     assert!(registry.iter().all(|d| d.owner == "lanes"));
     // Appearance, theme and board order widen to an organization default and
@@ -245,7 +255,9 @@ fn the_lanes_registry_covers_the_shared_set_field_for_field() {
         let widened = d.key.as_str().starts_with("lanes.presentation.appearance.")
             || ["lanes.presentation.theme", "lanes.presentation.board_order"]
                 .contains(&d.key.as_str());
-        let scopes: &[Scope] = if widened {
+        let scopes: &[Scope] = if d.key.as_str() == "lanes.presentation.layouts" {
+            &[Scope::Account, Scope::Workspace]
+        } else if widened {
             &[Scope::Organization, Scope::Account, Scope::Device]
         } else {
             &[Scope::Account]
