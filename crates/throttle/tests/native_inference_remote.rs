@@ -565,7 +565,7 @@ fn infer_request(extra_headers: &str, body: &[u8]) -> Vec<u8> {
 
 const OPERATION: &str = "018f6b1e-7c3a-7d4e-9f00-0123456789ab";
 
-fn request(revision: CatalogRevision, text: &str) -> Vec<u8> {
+fn request_struct(revision: CatalogRevision, text: &str) -> InferenceRequest {
     let mut request: InferenceRequest = serde_json::from_value(serde_json::json!({
         "operation_id": OPERATION,
         "request_class": "main",
@@ -583,7 +583,11 @@ fn request(revision: CatalogRevision, text: &str) -> Vec<u8> {
     .unwrap();
     request.controls.max_output_tokens = Some(4096);
     request.catalog_revision = revision;
-    serde_json::to_vec(&request).unwrap()
+    request
+}
+
+fn request(revision: CatalogRevision, text: &str) -> Vec<u8> {
+    serde_json::to_vec(&request_struct(revision, text)).unwrap()
 }
 
 fn events(reply: &Reply) -> Vec<InferenceEvent> {
@@ -1000,7 +1004,7 @@ async fn cp17_process_helper() {
     let call: InferenceRequest = if frame_path.exists() {
         serde_json::from_slice(&std::fs::read(&frame_path).unwrap()).unwrap()
     } else {
-        let call = request(daemon.revision, "list files");
+        let call = request_struct(daemon.revision, "list files");
         std::fs::write(&frame_path, serde_json::to_vec(&call).unwrap()).unwrap();
         call
     };
@@ -1012,7 +1016,7 @@ async fn cp17_process_helper() {
     }
     let call = if mode == "race" || mode == "terminal_conflict" {
         let racer = std::env::var("HV_CP17_RACER").unwrap_or_else(|_| "conflict".to_owned());
-        let mut changed = request(daemon.revision, &format!("race payload {racer}"));
+        let mut changed = request_struct(daemon.revision, &format!("race payload {racer}"));
         changed.operation_id = call.operation_id;
         std::fs::write(
             root.join(format!("frame-{racer}.json")),
@@ -1027,7 +1031,11 @@ async fn cp17_process_helper() {
         let conn = rusqlite::Connection::open(root.join("remote.sqlite")).unwrap();
         conn.execute_batch("CREATE TRIGGER refuse_claim BEFORE INSERT ON hv_inference_requests BEGIN SELECT RAISE(ABORT, 'proof commit failure'); END;").unwrap();
     }
-    let reply = exchange(&daemon.socket, &infer_request(&credentials(LIVE), &call)).await;
+    let reply = exchange(
+        &daemon.socket,
+        &infer_request(&credentials(LIVE), &serde_json::to_vec(&call).unwrap()),
+    )
+    .await;
     std::fs::write(
         root.join(
             std::env::var("HV_CP17_RACER")
@@ -1048,11 +1056,11 @@ async fn cp17_process_helper() {
     } else if mode == "replay" {
         assert_eq!(reply.status, 409);
         assert!(String::from_utf8_lossy(&reply.body).contains("operation_in_custody"));
-        let mut conflict = request(daemon.revision, "another payload");
+        let mut conflict = request_struct(daemon.revision, "another payload");
         conflict.operation_id = call.operation_id;
         let refused = exchange(
             &daemon.socket,
-            &infer_request(&credentials(LIVE), &conflict),
+            &infer_request(&credentials(LIVE), &serde_json::to_vec(&conflict).unwrap()),
         )
         .await;
         assert_eq!(refused.status, 409);
