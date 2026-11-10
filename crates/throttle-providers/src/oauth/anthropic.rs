@@ -527,7 +527,7 @@ async fn exchange_code_at(
         let body = body.unwrap_or_default();
         let refusal = if parse_error_evidence(body.as_bytes()).organization_oauth_blocked() {
             ConnectRefusal::OauthNotAllowedForOrganization
-        } else if status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS {
+        } else if judged_by_the_endpoint(status) {
             ConnectRefusal::CodeNotAccepted
         } else {
             ConnectRefusal::Unreachable
@@ -621,12 +621,21 @@ impl RefreshRefusal {
     /// any client error except `429`, which describes the endpoint's load, not
     /// the request, and spends nothing.
     fn retries_scopeless(&self) -> bool {
-        self.status.is_client_error() && self.status != reqwest::StatusCode::TOO_MANY_REQUESTS
+        judged_by_the_endpoint(self.status)
     }
 
     fn into_error(self) -> anyhow::Error {
         anyhow::anyhow!("token refresh failed ({}): {}", self.status, self.detail)
     }
+}
+
+/// Whether a token-endpoint status judged the request itself: any client
+/// error except `429`, which describes the endpoint's load, not the request.
+/// The exchange reads it as `code_not_accepted` and the refresh ladder as the
+/// one scopeless retry. This classifies an upstream answer; it emits no local
+/// 429, and it is this file's one registered rate-limit comparison site.
+fn judged_by_the_endpoint(status: reqwest::StatusCode) -> bool {
+    status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS
 }
 
 /// The OAuth error code of a token-endpoint error body: a string `error`, or
