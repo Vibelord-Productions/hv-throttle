@@ -420,15 +420,21 @@ impl SqliteStore {
         // Insert first: the partial unique index wins over digest checking.
         // The IMMEDIATE transaction keeps the claim and retry check atomic.
         if request.is_live_claim() {
-            let conflict: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM hv_inference_requests
+            let conflict: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM hv_inference_requests
                  WHERE organization_id IS ?1 AND operation_id = ?2
                    AND request_id <> ?3 AND route = 'served' AND outcome = 'terminal'
                    AND payload_digest <> ?4)",
-                params![request.organization_id, request.operation_id, request.request_id,
-                        request.payload_digest],
-                |row| row.get(0),
-            ).map_err(map_err)?;
+                    params![
+                        request.organization_id,
+                        request.operation_id,
+                        request.request_id,
+                        request.payload_digest
+                    ],
+                    |row| row.get(0),
+                )
+                .map_err(map_err)?;
             if conflict {
                 return Err(StoreError::Refused(Refusal::OperationConflict));
             }
@@ -467,11 +473,13 @@ impl SqliteStore {
 
     /// Release custody only after a known terminal outcome, by request id.
     pub fn finish_native_claim(&mut self, request_id: &str) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE hv_inference_requests SET outcome = 'terminal'
+        self.conn
+            .execute(
+                "UPDATE hv_inference_requests SET outcome = 'terminal'
              WHERE request_id = ?1 AND route = 'served' AND outcome IS NULL",
-            [request_id],
-        ).map_err(map_err)?;
+                [request_id],
+            )
+            .map_err(map_err)?;
         Ok(())
     }
 
@@ -1069,7 +1077,7 @@ fn map_err(error: rusqlite::Error) -> StoreError {
                     let columns = constraint_columns(&message);
                     if message.contains("hv_inference_requests.")
                         && (columns == ["organization_id", "operation_id"]
-                        || columns == ["operation_id"])
+                            || columns == ["operation_id"])
                     {
                         Refusal::OperationInCustody
                     } else {

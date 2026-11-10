@@ -1979,7 +1979,7 @@ fn test_identity() -> NativeIdentity {
         request_id: "0b9d1c2e-5a6f-4c3d-9e8f-001122334455".to_owned(),
         request_class: "main".to_owned(),
         principal: "local:1000".to_owned(),
-                organization: None,
+        organization: None,
         attribution: Attribution::default(),
         payload_digest: sha256_of(b"{}"),
     }
@@ -3165,7 +3165,11 @@ async fn with_the_memory_entry_gone_terminal_retry_accepts_only_the_original_dig
     assert_eq!(repeat.status, 200);
     let retried = completed(&decode_events(&repeat)).request_id.unwrap();
     assert_ne!(original, retried, "terminal retry has a new request id");
-    assert_eq!(daemon.upstream.len(), calls + 1, "exactly one retry dispatch");
+    assert_eq!(
+        daemon.upstream.len(),
+        calls + 1,
+        "exactly one retry dispatch"
+    );
     let facts = daemon.sink.count();
     let mut conflicting = call.clone();
     conflicting.messages = vec![text(PromptRole::User, "list other files")];
@@ -3173,7 +3177,11 @@ async fn with_the_memory_entry_gone_terminal_retry_accepts_only_the_original_dig
     assert_eq!(refused.status, 409);
     let reason = request_refusal_reason(&refused, InferenceRefusal::OperationConflict);
     assert!(reason.starts_with("operation_conflict:"), "{reason}");
-    assert_eq!(daemon.upstream.len(), calls + 1, "no dispatch for a conflict");
+    assert_eq!(
+        daemon.upstream.len(),
+        calls + 1,
+        "no dispatch for a conflict"
+    );
     assert_eq!(daemon.sink.count(), facts, "no usage for a conflict");
 }
 
@@ -3243,7 +3251,8 @@ async fn cp17_process_helper() {
         frame
     };
     if mode == "prepare" {
-        let mut store = hv_inference::store::sqlite::SqliteStore::open(&root.join("state.sqlite")).unwrap();
+        let mut store =
+            hv_inference::store::sqlite::SqliteStore::open(&root.join("state.sqlite")).unwrap();
         store.migrate().unwrap();
         return;
     }
@@ -3254,7 +3263,9 @@ async fn cp17_process_helper() {
         let frame = encode(&call);
         std::fs::write(root.join(format!("frame-{racer}.json")), &frame).unwrap();
         frame
-    } else { frame };
+    } else {
+        frame
+    };
     if mode == "fail" {
         let call: InferenceRequest = serde_json::from_slice(&frame).unwrap();
         daemon
@@ -3266,7 +3277,11 @@ async fn cp17_process_helper() {
     }
     let reply = infer(&daemon.socket, &frame).await;
     std::fs::write(
-        root.join(std::env::var("HV_CP17_RACER").map(|id| format!("reply-{id}")).unwrap_or_else(|_| "reply".to_owned())),
+        root.join(
+            std::env::var("HV_CP17_RACER")
+                .map(|id| format!("reply-{id}"))
+                .unwrap_or_else(|_| "reply".to_owned()),
+        ),
         format!("{}\n{}", reply.status, String::from_utf8_lossy(&reply.body)),
     )
     .unwrap();

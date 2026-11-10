@@ -816,14 +816,19 @@ pub async fn claim_before_dispatch(
     // Test-only barrier: both independent processes finish their optimistic
     // lookup before either INSERT. The database must arbitrate this race.
     #[cfg(feature = "test-support")]
-    if let (Ok(root), Ok(racer)) = (std::env::var("HV_CP17_ROOT"), std::env::var("HV_CP17_RACER")) {
+    if let (Ok(root), Ok(racer)) = (
+        std::env::var("HV_CP17_ROOT"),
+        std::env::var("HV_CP17_RACER"),
+    ) {
         let root = std::path::Path::new(&root);
         std::fs::write(root.join(format!("ready-{racer}")), b"ready").expect("race ready");
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             while !root.join("race-go").exists() {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-        }).await.expect("race barrier released");
+        })
+        .await
+        .expect("race barrier released");
     }
     let writer = state.clone();
     let committed =

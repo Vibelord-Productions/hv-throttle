@@ -260,7 +260,6 @@ fn no_release_feature_enables_test_support() {
     }
 }
 
-
 fn await_proof(label: &str, ready: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !ready() {
@@ -271,15 +270,21 @@ fn await_proof(label: &str, ready: impl Fn() -> bool) {
 
 fn custody_rows(root: &Path) -> i64 {
     let connection = rusqlite::Connection::open(root.join("state.sqlite")).unwrap();
-    connection.query_row(
-        "SELECT count(*) FROM hv_inference_requests WHERE route = 'served'
+    connection
+        .query_row(
+            "SELECT count(*) FROM hv_inference_requests WHERE route = 'served'
          AND outcome IS NULL AND payload_digest IS NOT NULL",
-        [], |row| row.get(0),
-    ).unwrap()
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
 }
 
 fn dispatches(root: &Path) -> usize {
-    std::fs::read_to_string(root.join("calls")).unwrap_or_default().lines().count()
+    std::fs::read_to_string(root.join("calls"))
+        .unwrap_or_default()
+        .lines()
+        .count()
 }
 
 fn assert_one_live_custody(root: &Path) {
@@ -294,17 +299,24 @@ fn race_proof(path: &str, sabotage: bool) {
     if sabotage {
         // Test fixture only. No daemon switch can disable the index.
         let connection = rusqlite::Connection::open(root.join("state.sqlite")).unwrap();
-        connection.execute_batch(
-            "DROP INDEX requests_live_operation_key;
+        connection
+            .execute_batch(
+                "DROP INDEX requests_live_operation_key;
              DROP INDEX requests_live_local_operation_key;",
-        ).unwrap();
+            )
+            .unwrap();
     }
     let mut left = race_child(path, root, "race", Some("left"));
     let mut right = race_child(path, root, "race", Some("right"));
-    await_proof("both processes before INSERT", || root.join("ready-left").exists() && root.join("ready-right").exists());
+    await_proof("both processes before INSERT", || {
+        root.join("ready-left").exists() && root.join("ready-right").exists()
+    });
     std::fs::write(root.join("race-go"), b"go").unwrap();
     await_proof("provider and competing claim", || {
-        dispatches(root) >= 1 && (root.join("reply-left").exists() || root.join("reply-right").exists() || dispatches(root) == 2)
+        dispatches(root) >= 1
+            && (root.join("reply-left").exists()
+                || root.join("reply-right").exists()
+                || dispatches(root) == 2)
     });
     let verdict = std::panic::catch_unwind(|| assert_one_live_custody(root));
     // Always release and reap both processes, including the sabotaged twin.
@@ -312,30 +324,71 @@ fn race_proof(path: &str, sabotage: bool) {
     finish(&mut left);
     finish(&mut right);
     if sabotage {
-        assert!(verdict.is_err(), "the duplicate-custody detector must turn red");
-        assert_eq!(dispatches(root), 2, "both sabotaged claims reached the provider");
+        assert!(
+            verdict.is_err(),
+            "the duplicate-custody detector must turn red"
+        );
+        assert_eq!(
+            dispatches(root),
+            2,
+            "both sabotaged claims reached the provider"
+        );
         return;
     }
     verdict.unwrap();
     let left = std::fs::read_to_string(root.join("reply-left")).unwrap();
     let right = std::fs::read_to_string(root.join("reply-right")).unwrap();
     let winner = match (left.starts_with("200\n"), right.starts_with("200\n")) {
-        (true, false) => { assert!(right.starts_with("409\n") && right.contains("operation_in_custody")); "left" },
-        (false, true) => { assert!(left.starts_with("409\n") && left.contains("operation_in_custody")); "right" },
+        (true, false) => {
+            assert!(right.starts_with("409\n") && right.contains("operation_in_custody"));
+            "left"
+        }
+        (false, true) => {
+            assert!(left.starts_with("409\n") && left.contains("operation_in_custody"));
+            "right"
+        }
         _ => panic!("exactly one process must acknowledge"),
     };
-    assert_eq!(custody_rows(root), 0, "known terminal outcome releases custody");
+    assert_eq!(
+        custody_rows(root),
+        0,
+        "known terminal outcome releases custody"
+    );
     let connection = rusqlite::Connection::open(root.join("state.sqlite")).unwrap();
-    let count: i64 = connection.query_row("SELECT count(*) FROM hv_inference_requests WHERE payload_digest IS NOT NULL", [], |row| row.get(0)).unwrap();
+    let count: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM hv_inference_requests WHERE payload_digest IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(count, 1, "no second custody row for the refused contender");
-    std::fs::copy(root.join(format!("frame-{winner}.json")), root.join("frame.json")).unwrap();
+    std::fs::copy(
+        root.join(format!("frame-{winner}.json")),
+        root.join("frame.json"),
+    )
+    .unwrap();
     finish(&mut child(path, root, "observe"));
-    assert_eq!(dispatches(root), 2, "identical terminal retry dispatches once");
+    assert_eq!(
+        dispatches(root),
+        2,
+        "identical terminal retry dispatches once"
+    );
     let distinct: i64 = connection.query_row("SELECT count(DISTINCT request_id) FROM hv_inference_requests WHERE payload_digest IS NOT NULL", [], |row| row.get(0)).unwrap();
     assert_eq!(distinct, 2, "the retry has a new request id");
     finish(&mut child(path, root, "terminal_conflict"));
-    assert_eq!(dispatches(root), 2, "different terminal digest never dispatches");
-    let count: i64 = connection.query_row("SELECT count(*) FROM hv_inference_requests WHERE payload_digest IS NOT NULL", [], |row| row.get(0)).unwrap();
+    assert_eq!(
+        dispatches(root),
+        2,
+        "different terminal digest never dispatches"
+    );
+    let count: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM hv_inference_requests WHERE payload_digest IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(count, 2, "the conflict transaction rolls back its insert");
 }
 

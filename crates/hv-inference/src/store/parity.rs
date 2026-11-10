@@ -676,18 +676,29 @@ fn served_request(n: u32) -> RequestRow {
     }
 }
 
-
 /// Claims exercise both the team key and the NULL organization key.
 fn native_claim_rows(organization: Option<&str>) -> (RequestRow, RequestRow, RequestRow) {
-    let mut original = served_request(if organization.is_some() { 0x1701 } else { 0x1711 });
+    let mut original = served_request(if organization.is_some() {
+        0x1701
+    } else {
+        0x1711
+    });
     original.organization_id = organization.map(str::to_owned);
     original.ingress = "uds".to_owned();
     original.operation_id = Some(uuid(0x1700));
     original.outcome = None;
     let mut retry = original.clone();
-    retry.request_id = uuid(if organization.is_some() { 0x1702 } else { 0x1712 });
+    retry.request_id = uuid(if organization.is_some() {
+        0x1702
+    } else {
+        0x1712
+    });
     let mut conflict = retry.clone();
-    conflict.request_id = uuid(if organization.is_some() { 0x1703 } else { 0x1713 });
+    conflict.request_id = uuid(if organization.is_some() {
+        0x1703
+    } else {
+        0x1713
+    });
     conflict.payload_digest = Some("sha256:another".to_owned());
     (original, retry, conflict)
 }
@@ -1197,16 +1208,23 @@ fn observe_sqlite() -> Result<Observation, StoreError> {
         let (original, retry, conflict) = native_claim_rows(organization);
         store.insert_request(&original, None, None)?;
         for contender in [&retry, &conflict] {
-            assert_eq!(store.insert_request(contender, None, None),
-                Err(StoreError::Refused(Refusal::OperationInCustody)));
+            assert_eq!(
+                store.insert_request(contender, None, None),
+                Err(StoreError::Refused(Refusal::OperationInCustody))
+            );
         }
         store.finish_native_claim(&original.request_id)?;
         store.insert_request(&retry, None, None)?;
         store.finish_native_claim(&retry.request_id)?;
-        assert_eq!(store.insert_request(&conflict, None, None),
-            Err(StoreError::Refused(Refusal::OperationConflict)));
-        assert_eq!(store.request(organization, &conflict.request_id)?, None,
-            "the terminal conflict leaves no custody row");
+        assert_eq!(
+            store.insert_request(&conflict, None, None),
+            Err(StoreError::Refused(Refusal::OperationConflict))
+        );
+        assert_eq!(
+            store.request(organization, &conflict.request_id)?,
+            None,
+            "the terminal conflict leaves no custody row"
+        );
     }
 
     let mut store = SqliteStore::open_in_memory()?;
@@ -1354,16 +1372,27 @@ async fn observe_postgres(
         let (original, retry, conflict) = native_claim_rows(organization);
         checks.insert_request(&original, None, None).await?;
         for contender in [&retry, &conflict] {
-            assert_eq!(checks.insert_request(contender, None, None).await,
-                Err(StoreError::Refused(Refusal::OperationInCustody)));
+            assert_eq!(
+                checks.insert_request(contender, None, None).await,
+                Err(StoreError::Refused(Refusal::OperationInCustody))
+            );
         }
-        checks.finish_native_claim(organization, &original.request_id).await?;
+        checks
+            .finish_native_claim(organization, &original.request_id)
+            .await?;
         checks.insert_request(&retry, None, None).await?;
-        checks.finish_native_claim(organization, &retry.request_id).await?;
-        assert_eq!(checks.insert_request(&conflict, None, None).await,
-            Err(StoreError::Refused(Refusal::OperationConflict)));
-        assert_eq!(checks.request(organization, &conflict.request_id).await?, None,
-            "the terminal conflict leaves no custody row");
+        checks
+            .finish_native_claim(organization, &retry.request_id)
+            .await?;
+        assert_eq!(
+            checks.insert_request(&conflict, None, None).await,
+            Err(StoreError::Refused(Refusal::OperationConflict))
+        );
+        assert_eq!(
+            checks.request(organization, &conflict.request_id).await?,
+            None,
+            "the terminal conflict leaves no custody row"
+        );
     }
 
     store.migrate().await?;

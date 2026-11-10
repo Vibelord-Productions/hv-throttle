@@ -6170,7 +6170,9 @@ impl StateStore {
         #[cfg(feature = "sqlite")]
         {
             let _disk = self.disk_lock.lock();
-            Ok(self.native_records()?.native_claim(organization, operation)?)
+            Ok(self
+                .native_records()?
+                .native_claim(organization, operation)?)
         }
         #[cfg(not(feature = "sqlite"))]
         {

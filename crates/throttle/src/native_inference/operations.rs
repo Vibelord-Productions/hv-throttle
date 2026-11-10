@@ -181,21 +181,29 @@ fn decide(
 ) -> Option<Decision> {
     match durable() {
         Err(_) => return Some(Decision::RecordUnavailable),
-        Ok(Some(found)) => return Some(Decision::InCustody {
-            request_id: found.request_id,
-            custody: match entry.map(|entry| &entry.state) {
-                Some(State::InFlight) => Custody::Running,
-                Some(State::Unknown) => Custody::EffectUnknown,
-                _ => Custody::RecordOnly,
-            },
-        }),
+        Ok(Some(found)) => {
+            return Some(Decision::InCustody {
+                request_id: found.request_id,
+                custody: match entry.map(|entry| &entry.state) {
+                    Some(State::InFlight) => Custody::Running,
+                    Some(State::Unknown) => Custody::EffectUnknown,
+                    _ => Custody::RecordOnly,
+                },
+            })
+        }
         Ok(None) => {}
     }
     match entry {
-        Some(entry) if matches!(entry.state, State::InFlight | State::Unknown) => Some(Decision::InCustody {
-            request_id: entry.request_id.clone(),
-            custody: if matches!(entry.state, State::InFlight) { Custody::Running } else { Custody::EffectUnknown },
-        }),
+        Some(entry) if matches!(entry.state, State::InFlight | State::Unknown) => {
+            Some(Decision::InCustody {
+                request_id: entry.request_id.clone(),
+                custody: if matches!(entry.state, State::InFlight) {
+                    Custody::Running
+                } else {
+                    Custody::EffectUnknown
+                },
+            })
+        }
         Some(entry) if entry.payload_digest != payload_digest => Some(Decision::Conflict {
             request_id: entry.request_id.clone(),
         }),
@@ -333,7 +341,10 @@ struct DurableClaim {
 
 impl std::fmt::Debug for DurableClaim {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("DurableClaim").field("request_id", &self.request_id).finish_non_exhaustive()
+        formatter
+            .debug_struct("DurableClaim")
+            .field("request_id", &self.request_id)
+            .finish_non_exhaustive()
     }
 }
 
@@ -360,20 +371,31 @@ impl OperationClaim {
     /// No durable claim exists for this generation, so it has no effect to retain.
     pub(super) fn reject(mut self) {
         let mut index = self.operations.index.lock();
-        if index.entries.get(&self.key).is_some_and(|entry| entry.generation == self.generation) {
+        if index
+            .entries
+            .get(&self.key)
+            .is_some_and(|entry| entry.generation == self.generation)
+        {
             index.entries.remove(&self.key);
         }
         self.resolved = true;
     }
 
-    pub(super) fn with_durable_record(mut self, state: crate::state::StateStore, request_id: String) -> Self {
+    pub(super) fn with_durable_record(
+        mut self,
+        state: crate::state::StateStore,
+        request_id: String,
+    ) -> Self {
         self.durable_record = Some(DurableClaim { state, request_id });
         self
     }
 
     fn finish_record(&self) -> bool {
         match &self.durable_record {
-            Some(record) => record.state.finish_native_record(&record.request_id).is_ok(),
+            Some(record) => record
+                .state
+                .finish_native_record(&record.request_id)
+                .is_ok(),
             None => true,
         }
     }
@@ -581,9 +603,7 @@ mod tests {
             .settle(Vec::new());
         // Resolved and over the bound: gone from memory; in flight: kept.
         assert_eq!(operations.peek(&key("op-1"), "sha256:a", none), None);
-        assert!(operations
-            .peek(&key("op-held"), "sha256:h", none)
-            .is_some());
+        assert!(operations.peek(&key("op-held"), "sha256:h", none).is_some());
         let record = || {
             Ok(Some(DurableMatch {
                 request_id: "req-1".to_owned(),

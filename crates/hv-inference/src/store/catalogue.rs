@@ -525,7 +525,11 @@ pub const TABLES: [TableSpec; 13] = [
         columns: REQUEST_COLUMNS,
         primary_key: Some(("requests_pkey", &["request_id"])),
         uniques: &[
-            ("requests_live_operation_key", &["organization_id", "operation_id"], 11),
+            (
+                "requests_live_operation_key",
+                &["organization_id", "operation_id"],
+                11,
+            ),
             ("requests_live_local_operation_key", &["operation_id"], 11),
         ],
         indexes: &[

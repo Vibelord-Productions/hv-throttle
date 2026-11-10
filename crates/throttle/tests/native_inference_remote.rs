@@ -1005,7 +1005,8 @@ async fn cp17_process_helper() {
         call
     };
     if mode == "prepare" {
-        let mut store = hv_inference::store::sqlite::SqliteStore::open(&root.join("state.sqlite")).unwrap();
+        let mut store =
+            hv_inference::store::sqlite::SqliteStore::open(&root.join("state.sqlite")).unwrap();
         store.migrate().unwrap();
         return;
     }
@@ -1013,16 +1014,26 @@ async fn cp17_process_helper() {
         let racer = std::env::var("HV_CP17_RACER").unwrap_or_else(|_| "conflict".to_owned());
         let mut changed = request(daemon.revision, &format!("race payload {racer}"));
         changed.operation_id = call.operation_id;
-        std::fs::write(root.join(format!("frame-{racer}.json")), serde_json::to_vec(&changed).unwrap()).unwrap();
+        std::fs::write(
+            root.join(format!("frame-{racer}.json")),
+            serde_json::to_vec(&changed).unwrap(),
+        )
+        .unwrap();
         changed
-    } else { call };
+    } else {
+        call
+    };
     if mode == "fail" {
         let conn = rusqlite::Connection::open(root.join("remote.sqlite")).unwrap();
         conn.execute_batch("CREATE TRIGGER refuse_claim BEFORE INSERT ON hv_inference_requests BEGIN SELECT RAISE(ABORT, 'proof commit failure'); END;").unwrap();
     }
     let reply = exchange(&daemon.socket, &infer_request(&credentials(LIVE), &call)).await;
     std::fs::write(
-        root.join(std::env::var("HV_CP17_RACER").map(|id| format!("reply-{id}")).unwrap_or_else(|_| "reply".to_owned())),
+        root.join(
+            std::env::var("HV_CP17_RACER")
+                .map(|id| format!("reply-{id}"))
+                .unwrap_or_else(|_| "reply".to_owned()),
+        ),
         format!("{}\n{}", reply.status, String::from_utf8_lossy(&reply.body)),
     )
     .unwrap();

@@ -461,14 +461,22 @@ impl PgStore {
         // The partial unique index arbitrates concurrent claims before the
         // terminal digest check. A mismatch rolls this transaction back.
         if request.is_live_claim() {
-            let conflict: bool = tx.query_one(
-                "SELECT EXISTS(SELECT 1 FROM hv_inference.requests
+            let conflict: bool = tx
+                .query_one(
+                    "SELECT EXISTS(SELECT 1 FROM hv_inference.requests
                  WHERE organization_id IS NOT DISTINCT FROM $1::text::uuid
                    AND operation_id = $2::text::uuid AND request_id <> $3::text::uuid
                    AND route = 'served' AND outcome = 'terminal' AND payload_digest <> $4)",
-                &[&request.organization_id, &request.operation_id, &request.request_id,
-                  &request.payload_digest],
-            ).await.map_err(map_err)?.get(0);
+                    &[
+                        &request.organization_id,
+                        &request.operation_id,
+                        &request.request_id,
+                        &request.payload_digest,
+                    ],
+                )
+                .await
+                .map_err(map_err)?
+                .get(0);
             if conflict {
                 return Err(StoreError::Refused(Refusal::OperationConflict));
             }
@@ -499,7 +507,9 @@ impl PgStore {
             "UPDATE hv_inference.requests SET outcome = 'terminal'
              WHERE request_id = $1::text::uuid AND route = 'served' AND outcome IS NULL",
             &[&request_id],
-        ).await.map_err(map_err)?;
+        )
+        .await
+        .map_err(map_err)?;
         tx.commit().await.map_err(map_err)
     }
 
@@ -969,8 +979,12 @@ fn map_err(error: tokio_postgres::Error) -> StoreError {
         if *code == SqlState::UNIQUE_VIOLATION {
             let table = db.table().unwrap_or_default();
             let constraint = db.constraint().unwrap_or_default();
-            if table == "requests" && matches!(constraint,
-                "requests_live_operation_key" | "requests_live_local_operation_key") {
+            if table == "requests"
+                && matches!(
+                    constraint,
+                    "requests_live_operation_key" | "requests_live_local_operation_key"
+                )
+            {
                 return StoreError::Refused(Refusal::OperationInCustody);
             }
             return StoreError::Refused(match key_columns(table, constraint) {

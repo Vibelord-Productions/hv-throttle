@@ -42,7 +42,10 @@ pub fn observe_dispatch(root: &Path) {
     if std::env::var("HV_CP17_RACER").is_ok() {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !root.join("provider-release").exists() {
-            assert!(std::time::Instant::now() < deadline, "provider release timed out");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "provider release timed out"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
