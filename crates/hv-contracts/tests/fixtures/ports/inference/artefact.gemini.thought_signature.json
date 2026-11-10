@@ -1,0 +1,1 @@
+{"kind":"gemini.thought_signature","payload":"art_gem_sig_01","provenance":{"provider":"gemini","api":"gemini.generate_content","served_model":{"pool":"gemini","model":"gemini-pro","effort":null},"account_ref":"acct-hk-2d6f8810","prefix_digest":"sha256:bc8bc1e3fdd8d2a2c200a13f48ec16d74aa83758717ad7ea980e9d3c79956d04","catalog_revision":7,"produced_at_unix_ms":1762560000000}}

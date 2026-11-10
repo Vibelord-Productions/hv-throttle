@@ -1,0 +1,1 @@
+{"kind":"anthropic.compaction","payload":"art_anth_cmp_01","provenance":{"provider":"anthropic-api","api":"anthropic.messages","served_model":{"pool":"claude","model":"fable","effort":null},"account_ref":"acct-hk-5f2a9c41","prefix_digest":"sha256:e25259f3772cfce372dd4155cd7e4b5e578ef6097a653af5c863cab31126ce59","catalog_revision":7,"produced_at_unix_ms":1762560000000}}
