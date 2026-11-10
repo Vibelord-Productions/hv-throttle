@@ -1438,6 +1438,10 @@ mod tests {
 
     /// Every native-route refusal `(status, code, file)`, exactly once.
     const REGISTERED_NATIVE_INFERENCE_REFUSALS: &[(u16, &str, &str)] = &[
+        (503, "provider_unreachable", "src/native_inference.rs"),
+        (403, "confirmation_required", "src/native_inference.rs"),
+        (403, "confirmation_expired", "src/native_inference.rs"),
+
         (409, "no_account_connected", "src/native_inference.rs"),
         (400, "code_not_accepted", "src/native_inference.rs"),
         (400, "no_code", "src/native_inference.rs"),

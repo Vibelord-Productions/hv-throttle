@@ -1988,6 +1988,13 @@ wire_enum! {
         /// No provider account is connected. A person must connect an account;
         /// waiting for capacity cannot resolve this refusal.
         NoAccountConnected = "no_account_connected",
+        /// Account connection refused: `provider_unreachable`.
+        ProviderUnreachable = "provider_unreachable",
+        /// Account connection refused: `confirmation_required`.
+        ConfirmationRequired = "confirmation_required",
+        /// Account connection refused: `confirmation_expired`.
+        ConfirmationExpired = "confirmation_expired",
+
         /// The account connect attempt was refused: `code_not_accepted`.
         CodeNotAccepted = "code_not_accepted",
         /// The account connect attempt was refused: `no_code`.
@@ -3015,4 +3022,147 @@ mod connect_refusal_fixture {
         assert_eq!(serde_json::to_string(&error).unwrap(), fixture);
         assert!(serde_json::from_str::<InferenceRefusal>(r#""no_account""#).is_err());
     }
+}
+
+/// Maximum size of a pasted account authorization code, in bytes.
+pub const ACCOUNT_CONNECT_CODE_MAX: usize = crate::ident::TEXT_MAX_BYTES;
+
+wire_enum! {
+    /// The v1 account provider. Presentation canonicalizes the anthropic alias.
+    pub enum ConnectProvider {
+        /// Throttle's own Claude OAuth flow.
+        Claude = "claude",
+    }
+}
+
+/// Begin a connection-local account authorization flow.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountConnectStart {
+    /// The requested provider.
+    pub provider: ConnectProvider,
+}
+
+/// The public browser destination. The PKCE verifier stays in the daemon.
+/// `auth_url` carries only the PKCE challenge and state, never the verifier.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountConnectStarted {
+    /// Daemon-issued identity, bound to this socket connection.
+    pub operation_id: OperationId,
+    /// Public authorization URL with the provider's fixed OAuth parameters.
+    pub auth_url: ShortText,
+}
+
+/// A separate confirmation accepted only from the admitted owner.
+/// The daemon binds it to the connection and measures expiry on its own clock.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersonPresentConfirmation {
+    /// The operation returned by start on this connection.
+    pub operation_id: OperationId,
+    /// Presenter's Unix milliseconds; never a grant to extend daemon expiry.
+    pub confirmed_unix_ms: u64,
+}
+
+/// A bounded secret, serialized only for transport and erased on drop.
+/// Debug redacts the value. There is no Display or Clone implementation.
+pub struct PastedCode(zeroize::Zeroizing<String>);
+
+impl PastedCode {
+    /// Validate an owned paste, including an empty paste for the no_code refusal.
+    pub fn new(code: String) -> Result<Self, &'static str> {
+        let code = zeroize::Zeroizing::new(code);
+        if code.len() > ACCOUNT_CONNECT_CODE_MAX {
+            return Err("account connect code exceeds its byte bound");
+        }
+        Ok(Self(code))
+    }
+
+    /// Borrow only for exchange or transport. Never log or echo this value.
+    pub fn as_str(&self) -> &str { &self.0 }
+}
+
+impl std::fmt::Debug for PastedCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PastedCode([REDACTED])")
+    }
+}
+
+impl Serialize for PastedCode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for PastedCode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PasteVisitor;
+        impl serde::de::Visitor<'_> for PasteVisitor {
+            type Value = PastedCode;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a secret string of at most 4096 bytes")
+            }
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                if value.len() > ACCOUNT_CONNECT_CODE_MAX {
+                    return Err(E::custom("account connect code exceeds its byte bound"));
+                }
+                PastedCode::new(value.to_owned()).map_err(E::custom)
+            }
+            fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+                PastedCode::new(value).map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_string(PasteVisitor)
+    }
+}
+
+/// Submit one paste separately from confirmation, on the same connection.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountConnectFinish {
+    /// Identity issued by start on this connection.
+    pub operation_id: OperationId,
+    /// Secret paste. No confirmation field is accepted here.
+    pub paste: PastedCode,
+}
+
+/// Additive account messages carried by the native route's local socket.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AccountConnectMessage {
+    /// Begin a flow.
+    Start(AccountConnectStart),
+    /// Confirm presence separately from the secret.
+    Confirm(PersonPresentConfirmation),
+    /// Complete the confirmed flow.
+    Finish(AccountConnectFinish),
+}
+
+/// Public result of durable custody. The email and credentials stay in custody.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountConnectReceipt {
+    /// The connected provider.
+    pub provider: ConnectProvider,
+    /// Install-local opaque account identity.
+    pub account_id: crate::ident::Name,
+    /// Whether the provider reported an email.
+    pub email_present: bool,
+    /// Daemon-observed Unix milliseconds.
+    pub connected_unix_ms: u64,
+}
+
+/// Responses contain public flow state or a closed refusal.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AccountConnectResponse {
+    /// Start accepted.
+    Started(AccountConnectStarted),
+    /// Confirmation accepted for this connection.
+    Confirmed(OperationId),
+    /// Durable custody acknowledged the account.
+    Connected(AccountConnectReceipt),
+    /// The operation did not complete; transport adds the native refusal row.
+    Refused(InferenceRefusal),
 }

@@ -15,7 +15,7 @@
 //! path) and refuses any credential header (`400 local_socket_credential_presented`).
 //! The other routes of the listener's app never answer on the socket.
 
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
 use axum::extract::Request;
@@ -37,15 +37,70 @@ use super::{
 /// Who the socket admits. The composition root implements it from the
 /// connection's peer credentials; it decides before any byte is read.
 pub trait NativeAdmission: Send + Sync + 'static {
+    /// Optional account authority, created once per admitted connection.
+    fn account_connect(&self, _peer: OwnedFd) -> Option<Arc<dyn AccountConnectSession>> {
+        None
+    }
+
     /// The principal of the connected socket `peer` (a borrowed descriptor),
     /// or why it is refused.
     fn admit(&self, peer: RawFd) -> Result<NativePrincipal, String>;
 }
 
+/// The account path is served only on the native local socket.
+pub const ACCOUNT_CONNECT_PATH: &str = "/hv.inference/1/account/connect";
+
+/// Connection-local authority supplied by hv-inferenced, never by HTTP fields.
+pub trait AccountConnectSession: Send + Sync + 'static {
+    /// Handle one bounded typed message without retaining its secret in logs.
+    fn handle(
+        &self,
+        message: hv_contracts::ports::inference::AccountConnectMessage,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = hv_contracts::ports::inference::AccountConnectResponse> + Send + '_>>;
+}
+
+#[derive(Clone)]
+struct AccountSession(Arc<dyn AccountConnectSession>);
+
+async fn account_connect(request: Request) -> Response {
+    let Some(session) = request.extensions().get::<AccountSession>().cloned() else {
+        return refusal_response(NativeRefusal::PeerNotAdmitted, None, None, "account connect requires the daemon owner");
+    };
+    if !super::accepts_v1(request.headers()) {
+        return refusal_response(NativeRefusal::MediaTypeRequired, None, None, "account connect requires hv.inference/1");
+    }
+    // Bound the transport before decoding. Decoded paste buffers erase on drop.
+    let bytes = match axum::body::to_bytes(request.into_body(), 32768).await {
+        Ok(bytes) => bytes,
+        Err(_) => return refusal_response(NativeRefusal::RequestTooLarge, None, None, "account message exceeds its bound"),
+    };
+    let body = zeroize::Zeroizing::new(bytes.to_vec());
+    let message: hv_contracts::ports::inference::AccountConnectMessage = match serde_json::from_slice(&body) {
+        Ok(message) => message,
+        Err(_) => return refusal_response(NativeRefusal::RequestInvalid, None, None, "invalid account message"),
+    };
+    use hv_contracts::ports::inference::{AccountConnectMessage, AccountConnectResponse};
+    let operation_id = match &message {
+        AccountConnectMessage::Start(_) => None,
+        AccountConnectMessage::Confirm(message) => Some(message.operation_id.clone()),
+        AccountConnectMessage::Finish(message) => Some(message.operation_id.clone()),
+    };
+    let response = session.0.handle(message).await;
+    if let AccountConnectResponse::Refused(refusal) = response {
+        let native = NativeRefusal::Inference(refusal);
+        let row = native.site();
+        // Final is the daemon's retry policy, independent of the registry class.
+        return axum::response::IntoResponse::into_response((native.status(), axum::Json(serde_json::json!({
+            "refused": { "code": refusal, "status": row.status, "retryability": "final", "operation_id": operation_id }
+        }))));
+    }
+    axum::response::IntoResponse::into_response(axum::Json(response))
+}
+
 /// The gate every request of an admitted connection passes.
 async fn gate(request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    if path != NATIVE_ROUTE_PATH && path != CATALOG_PATH {
+    if path != NATIVE_ROUTE_PATH && path != CATALOG_PATH && path != ACCOUNT_CONNECT_PATH {
         return refusal_response(
             NativeRefusal::UnknownPath,
             None,
@@ -106,7 +161,9 @@ pub async fn serve(
     services: Arc<NativeServices>,
     shutdown: CancellationToken,
 ) -> std::io::Result<()> {
-    let gated = app.layer(axum::middleware::from_fn(gate));
+    let gated = app
+        .route(ACCOUNT_CONNECT_PATH, axum::routing::post(account_connect))
+        .layer(axum::middleware::from_fn(gate));
     let mut connections = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
@@ -138,10 +195,16 @@ pub async fn serve(
                         continue;
                     }
                 };
+                let account = stream.as_fd().try_clone_to_owned().ok()
+                    .and_then(|peer| admission.account_connect(peer));
                 let app = gated.clone().layer(axum::Extension(NativeConnection {
                     principal,
                     services: services.clone(),
                 }));
+                let app = match account {
+                    Some(account) => app.layer(axum::Extension(AccountSession(account))),
+                    None => app,
+                };
                 let shutdown = shutdown.clone();
                 connections.spawn(async move {
                     let io = hyper_util::rt::TokioIo::new(stream);

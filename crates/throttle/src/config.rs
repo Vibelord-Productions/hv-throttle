@@ -1962,6 +1962,8 @@ fn resolve_router(raw: Option<&RawRouter>) -> RouterConfig {
 #[serde(deny_unknown_fields)]
 struct RawInference {
     #[serde(default)]
+    account: Option<RawInferenceAccount>,
+    #[serde(default)]
     native_route: Option<bool>,
     #[serde(default)]
     socket_path: Option<PathBuf>,
@@ -1986,6 +1988,18 @@ struct RawInference {
     /// `[inference.client]` (team wave PR 7).
     #[serde(default)]
     client: Option<RawInferenceClient>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceAccount {
+    connect: Option<RawInferenceAccountConnect>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceAccountConnect {
+    confirmation_ttl_s: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -2184,6 +2198,12 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
         }
     }
     Ok(InferenceConfig {
+        account_connect_confirmation_ttl_s: ranged(
+            "account.connect.confirmation_ttl_s",
+            raw.account.as_ref().and_then(|a| a.connect.as_ref()).and_then(|c| c.confirmation_ttl_s),
+            defaults.account_connect_confirmation_ttl_s,
+            account_connect_confirmation_limits().1,
+        )?,
         native_route: raw.native_route.unwrap_or(defaults.native_route),
         socket_path: raw.socket_path.clone(),
         allowed_peer_uids,
@@ -4841,6 +4861,8 @@ pub struct PoolsConfig {
 /// pinned by `native_inference` tests).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InferenceConfig {
+    /// Confirmation lifetime from the account connect settings descriptor.
+    pub account_connect_confirmation_ttl_s: u64,
     /// `inference.native_route = true`: a composition that mounts the native
     /// socket (`hv-inferenced`) serves `hv.inference/1` on it. `false` binds
     /// no socket and the route answers `native_route_disabled`. The classic
@@ -5004,9 +5026,27 @@ impl InferenceConfig {
     }
 }
 
+/// Read the account confirmation default and bounds from the one registry.
+pub fn account_connect_confirmation_limits() -> (u64, (u64, u64)) {
+    static REGISTRY: std::sync::OnceLock<hv_contracts::settings::Registry> = std::sync::OnceLock::new();
+    let registry = REGISTRY.get_or_init(|| hv_contracts::settings::Registry::from_json(include_str!(
+        "../../../docs/contracts/throttle/settings-registry.json"
+    )).expect("checked settings registry"));
+    let row = registry.get("inference.account.connect.confirmation_ttl_s")
+        .expect("registered account confirmation lifetime");
+    let hv_contracts::settings::ValueType::Integer { min, max, lower_from: None, upper_from: None } = &row.value_type else {
+        panic!("confirmation lifetime must be an integer");
+    };
+    (row.default.as_u64().expect("default"), (
+        u64::try_from(*min).expect("minimum"),
+        u64::try_from(*max).expect("maximum"),
+    ))
+}
+
 impl Default for InferenceConfig {
     fn default() -> Self {
         Self {
+            account_connect_confirmation_ttl_s: account_connect_confirmation_limits().0,
             native_route: true,
             socket_path: None,
             allowed_peer_uids: Vec::new(),
