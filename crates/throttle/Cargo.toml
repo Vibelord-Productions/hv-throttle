@@ -197,6 +197,18 @@ required-features = ["sqlite"]
 name = "lane_bus_delivery"
 required-features = ["sqlite"]
 
+# hv.inference/1, the native inference route end to end over its local socket
+# against a mock upstream (BEY-7522 wave 1 PR 3): reasoning custody is SQLite.
+[[test]]
+name = "native_inference_route"
+required-features = ["sqlite"]
+
+# hv.inference/1 on the team server's remote listener (team wave PR 5): the
+# remote mount, its gate and the request record, with an admission double.
+[[test]]
+name = "native_inference_remote"
+required-features = ["sqlite"]
+
 # lanes2 Round 1 D2 (INT-07): idempotent custody on the state engine.
 [[test]]
 name = "lane_bus_custody"

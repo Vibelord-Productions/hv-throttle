@@ -3,13 +3,16 @@
 //! illustrative fixture values, not defaults of anything.
 #![allow(dead_code)]
 
-use hv_contracts::eval::Outcome;
+use std::num::NonZeroU32;
+
+use hv_contracts::eval::{Disposition, Outcome, RejectCategory, RejectReason};
 use hv_contracts::ident::{Id, Name, OperationId, ShortText};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::RequestClass;
 use hv_contracts::money::MicroDollars;
+use hv_contracts::ports::checkout::GitObjectId;
 use hv_contracts::ports::inference::Usage;
-use hv_contracts::ports::work::AttemptId;
+use hv_contracts::ports::work::RunAttemptId;
 use hv_contracts::run_receipt::*;
 
 /// A cgroup with no memory event, as a passing buildctl receipt records it.
@@ -18,6 +21,8 @@ pub const QUIET: &str = "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill
 pub const OOM_KILLED: &str = "low 0\nhigh 12\nmax 40\noom 1\noom_kill 1\noom_group_kill 0";
 /// The candidate every fixture run produces.
 pub const CANDIDATE: &str = "9f3e5a1b2c4d6e8f0a1b2c3d4e5f60718293a4b5";
+/// The run every fixture records, and every fixture attempt names.
+pub const RUN: &str = "run-1";
 
 pub fn op(n: u32) -> OperationId {
     OperationId::new(&format!("018f6b1e-7c3a-7d4e-9f00-{n:012x}")).expect("fixture operation id")
@@ -37,8 +42,19 @@ pub fn name(text: &str) -> Name {
     Name::new(text).expect("fixture name")
 }
 
-pub fn attempt_id(n: u32) -> AttemptId {
-    AttemptId(format!("att-{n}"))
+pub fn git(text: &str) -> GitObjectId {
+    GitObjectId::parse(text).expect("fixture git object id")
+}
+
+/// Run attempt `n` of `run`.
+pub fn run_attempt(run: &str, n: u32) -> RunAttemptId {
+    let number = NonZeroU32::new(n).expect("fixture attempt numbers start at 1");
+    RunAttemptId::new(id(run), number).expect("fixture run attempt")
+}
+
+/// Run attempt `n` of [`RUN`].
+pub fn attempt_id(n: u32) -> RunAttemptId {
+    run_attempt(RUN, n)
 }
 
 pub fn events(text: &str) -> MemoryEvents {
@@ -50,7 +66,6 @@ pub fn attempt(n: u32, jobs: &[(&str, JobPurpose)]) -> AttemptRecord {
     AttemptRecord {
         attempt: attempt_id(n),
         operation_id: op(n),
-        number: n,
         state: AttemptState::Completed,
         operations: Vec::new(),
         jobs: jobs
@@ -78,17 +93,19 @@ pub fn receiver() -> PrincipalRef {
 pub fn accepted() -> Disposition {
     Disposition::Accepted {
         receiver: receiver(),
-        candidate: name(CANDIDATE),
+        candidate: git(CANDIDATE),
     }
 }
 
-/// The receiver's rejection of [`CANDIDATE`] for `reason`.
-pub fn rejected(reason: RejectionReason, text: Option<&str>) -> Disposition {
+/// The receiver's rejection of [`CANDIDATE`] in `category`.
+pub fn rejected(category: RejectCategory, text: Option<&str>) -> Disposition {
     Disposition::Rejected {
         receiver: receiver(),
-        candidate: name(CANDIDATE),
-        reason,
-        text: text.map(|text| ShortText::new(text).expect("fixture text")),
+        candidate: git(CANDIDATE),
+        reason: RejectReason {
+            category,
+            text: text.map(|text| ShortText::new(text).expect("fixture text")),
+        },
     }
 }
 
@@ -96,7 +113,7 @@ pub fn rejected(reason: RejectionReason, text: Option<&str>) -> Disposition {
 pub fn run(attempts: Vec<AttemptRecord>) -> RunRecord {
     RunRecord {
         task: id("task-7611"),
-        run: id("run-1"),
+        run: id(RUN),
         operation_id: op(0x100),
         base_revision: Some(name("277102c8a1f0e3b4c5d6e7f8091a2b3c4d5e6f70")),
         candidate_revision: Some(name(CANDIDATE)),
@@ -165,6 +182,7 @@ pub fn job(
         memory_events: Some(events(QUIET)),
         error_class: None,
         error_cause: None,
+        error_cause_raw: None,
         settled_micros: settled.map(MicroDollars),
         rated_micros: rated.map(MicroDollars),
     }
@@ -234,7 +252,7 @@ pub fn complete_run() -> Records {
 pub fn rejected_run() -> Records {
     let mut records = complete_run();
     records.run.disposition = Some(rejected(
-        RejectionReason::NeedsRevision,
+        RejectCategory::NeedsRevision,
         Some("Add a test for the retry budget, then resubmit."),
     ));
     records
@@ -319,4 +337,16 @@ pub fn incomplete_run() -> Records {
         journal,
         jobs,
     }
+}
+
+/// An unresolved verification job held for reconciliation, with no price.
+pub fn reconciling_run() -> Records {
+    let mut records = incomplete_run();
+    let held = records
+        .jobs
+        .iter_mut()
+        .find(|job| job.job.as_str() == "job-verify-3")
+        .expect("verification job");
+    held.state = JobState::Reconciling;
+    records
 }

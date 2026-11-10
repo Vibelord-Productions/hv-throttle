@@ -1,0 +1,32 @@
+{
+  "note": "Words this repository carries ahead of the bw-tools settings registry, applied in order over the pinned copies (tests/fixtures/rocket-contract-values.json and tests/fixtures/settings-registry.contract.json) by contract_values::amend, so a row may follow a word an earlier row adds; the copies stay verbatim and every drift test reads them amended. A row has exactly the keys value, member, after, add, owner, authority and tracking, none empty. An amendment is refused once a copy already carries its word: re-pinning a copy to a registry that has the word retires the amendment.",
+  "amendments": [
+    {
+      "value": "exec.exit_reasons",
+      "member": "values",
+      "after": "pool_refused",
+      "add": "inference_refused",
+      "owner": "rocket",
+      "authority": "Rocket! inference controls sketch, revision 4, 8 November 2026 (BEY-7522 wave 1 PR 1)",
+      "tracking": "BEY-7522 wave 1 PR 1"
+    },
+    {
+      "value": "exec.exit_reasons",
+      "member": "values",
+      "after": "pool_refused",
+      "add": "budget_refused",
+      "owner": "rocket",
+      "authority": "Hypervibe coordinator ruling, 9 November 2026 (last word): a spent team or person budget is an admission refusal, InferenceError::Capacity with cause budget, which rocket exec reports as budget_refused at exit class 77 (exec.exit_codes.no_permission); the causes pool and concurrency stay pool_refused (75).",
+      "tracking": "BEY-7522 wave 1 PR 1b"
+    },
+    {
+      "value": "exec.exit_reasons",
+      "member": "values",
+      "after": "inference_refused",
+      "add": "tool_call_too_large",
+      "owner": "rocket",
+      "authority": "Rocket! PRD RKT-OD-38 and section 5.2, word proposed by Rocket! and recorded by integration (decisions RKT-R7): a model's tool call whose arguments pass ports::inference::TOOL_CALL_ARGUMENTS_MAX_BYTES (INFERENCE_EVENT_LINE_MAX_BYTES less 1,024) ends the stream before the call runs, and rocket exec reports tool_call_too_large at exit 1 on the execution axis.",
+      "tracking": "BEY-7766 (consumer BEY-7751)"
+    }
+  ]
+}

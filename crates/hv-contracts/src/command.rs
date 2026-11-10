@@ -14,6 +14,12 @@ use std::io::Write;
 mod catalog;
 pub use catalog::{COMMANDS, REGISTRY_VERSION};
 
+pub mod output;
+pub use output::{
+    CLI_SCHEMA, CLI_VERSION, CliEnvelope, CliError, CliIdentity, CliOutputError, CliWarning,
+    ConflictingOutputFlags, OutputMode,
+};
+
 /// One registered command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandDescriptor {
@@ -187,7 +193,7 @@ mod tests {
             ]
         );
         assert_eq!(COMMANDS.iter().filter(|c| c.family == "build").count(), 10);
-        assert_eq!(COMMANDS.iter().filter(|c| c.family == "job").count(), 10);
+        assert_eq!(COMMANDS.iter().filter(|c| c.family == "job").count(), 11);
         assert_eq!(
             by_path(&["job", "status"]).map(|c| c.id),
             Some("action.job.status")

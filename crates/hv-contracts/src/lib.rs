@@ -28,8 +28,11 @@
 //!   shares (the lanes2 bounds and alphabets);
 //! * [`identity`], the [`identity::PrincipalRef`] that names a person,
 //!   device, machine or lane agent acting inside one organization, as the
-//!   service's `identity` module records it, and the [`identity::GrantSubject`]
-//!   a grant is for: a principal, a team or a workspace (hypervibe-service);
+//!   service's `identity` module records it, the [`identity::GrantSubject`]
+//!   a grant is for: a principal, a team or a workspace (hypervibe-service),
+//!   the person's [`identity::MembershipRole`], and the session-introspection
+//!   documents `hypervibe.session-introspection/1` in
+//!   [`identity::introspection`] (S2, BEY-7637);
 //! * [`model`], model references, engine kinds, request classes and the other
 //!   contract enums the ports and protocols name;
 //! * [`eval`], the evaluation contracts for one candidate: the
@@ -60,6 +63,12 @@
 //!   inline attachments, opaque reasoning by reference, request controls
 //!   with their receipt and typed inference refusals, and its one catalogue
 //!   read port serves the catalogue document;
+//! * [`build`], the finite build job contracts (HV-REACTOR-03, BEY-7489):
+//!   validated ids, the full BuildCTL job state union, the custody identity,
+//!   the store/epoch/sequence cursor with the event page, the cancel and
+//!   priority receipts and the worker's admission refusal, where no state
+//!   collapses into a generic finished flag and the worker receipt keeps
+//!   unknown additive keys in an explicit `extra` map;
 //! * [`tools`], the native tool set's typed arguments, hand-written
 //!   schemas, native descriptors, request footprint, resolved effect,
 //!   secret references and typed results (PRD RKT-TL-1), feature-free so
@@ -75,6 +84,7 @@
 
 pub mod account_identity;
 pub mod attempt;
+pub mod build;
 pub mod command;
 pub mod contribution;
 pub mod conversation;

@@ -16,10 +16,11 @@
 //! another scope reads as not found.
 //!
 //! The same ledger holds commissions (E1b, agreed with hypervibe-service):
-//! the verdict read and the four disposition refusals, `not_receiver`,
-//! `candidate_mismatch`, `not_verified` and `already_decided`, one test
-//! each, plus the identical repeat and the scope rule. Each contract probe
-//! runs twice: against the reference ledger, where it holds, and against a
+//! the verdict read and the five disposition refusals, `not_receiver`,
+//! `candidate_mismatch`, `not_passed`, `decision_expired` and
+//! `already_decided`, one test each, plus the identical repeat and the scope
+//! rule. Each contract probe runs twice: against the reference ledger,
+//! where it holds, and against a
 //! ledger that drops the rule it names, where it must go red.
 
 mod contract_values;
@@ -250,13 +251,16 @@ fn fixture_statuses_use_only_the_listed_failure_codes_and_one_settles() {
     unique.dedup();
     assert_eq!(unique.len(), FAILURE_CODES.len());
     // SPEC-TOOLS section 4.4's seventeen, then the E1 failure-code
-    // decision's two, in that order.
-    assert_eq!(FAILURE_CODES.len(), 19);
-    assert_eq!(&FAILURE_CODES[17..], ["preimage_mismatch", "not_text"]);
+    // decision's two, then Reactor's ops-economics-10 decision.
+    assert_eq!(FAILURE_CODES.len(), 20);
+    assert_eq!(
+        &FAILURE_CODES[17..],
+        ["preimage_mismatch", "not_text", "io_failed"]
+    );
 }
 
 #[test]
-fn the_goldens_show_the_two_added_failure_codes() {
+fn the_goldens_show_the_added_failure_codes() {
     let shown = |code: &str| -> Vec<String> {
         fixtures()
             .into_iter()
@@ -271,6 +275,19 @@ fn the_goldens_show_the_two_added_failure_codes() {
     };
     assert_eq!(shown("preimage_mismatch"), ["edit", "write"]);
     assert_eq!(shown("not_text"), ["apply_patch", "edit"]);
+    assert_eq!(
+        shown("io_failed"),
+        [
+            "apply_patch",
+            "edit",
+            "glob",
+            "grep",
+            "ls",
+            "read",
+            "shell",
+            "write"
+        ]
+    );
     // Each pure read shows a missing path.
     assert_eq!(shown("path_not_found"), ["glob", "grep", "ls", "read"]);
 }
@@ -637,6 +654,8 @@ struct Ledger {
     operations: BTreeMap<(WorkScope, OperationId), (AttemptReceipt, AttemptId)>,
     ran: Vec<AttemptSpec>,
     commissions: BTreeMap<CommissionId, Held>,
+    clock: OwnerClock,
+    disposition_operations: Vec<DispositionOperation>,
     /// How many dispositions the ledger recorded.
     recorded: usize,
     broken: Option<Broken>,
@@ -649,8 +668,46 @@ enum Broken {
     Scope,
     /// It does not know its own record again, and refuses the repeat.
     Repeat,
+    /// It reads the clock again while answering an operation replay.
+    ReplayClock,
+    /// It loses the clock observation recorded with the operation.
+    DecisionTime,
+    /// It omits the derived deadline from the verdict read.
+    Deadline,
+    /// It expires a decision with no sealed timeout.
+    NoTimeout,
     /// It records what this refusal should have refused.
     Refusal(DispositionRefusal),
+}
+
+/// An injected owner clock. No disposition argument supplies its time.
+#[derive(Default)]
+struct OwnerClock {
+    now_unix_ms: u64,
+    reads: usize,
+}
+
+impl OwnerClock {
+    fn read(&mut self) -> u64 {
+        self.reads += 1;
+        self.now_unix_ms
+    }
+}
+
+/// The committed operation's request, answer, and first live observation.
+/// This port identifies an identical repeat by scope, commission, and payload.
+struct DispositionOperation {
+    scope: WorkScope,
+    commission: CommissionId,
+    disposition: Disposition,
+    observed_at_unix_ms: u64,
+}
+
+struct Proposed {
+    candidate: GitObjectId,
+    verdict: Option<Verdict>,
+    unverified_reason: Option<ShortText>,
+    proposed_at_unix_ms: u64,
 }
 
 /// One commission the reference ledger holds.
@@ -659,19 +716,24 @@ struct Held {
     receiver: PrincipalRef,
     /// Each proposed candidate, oldest first, with its verdict and the
     /// reason it is unverified.
-    candidates: Vec<(GitObjectId, Option<Verdict>, Option<ShortText>)>,
+    candidates: Vec<Proposed>,
     disposition: Option<Disposition>,
+    /// Copied from the acceptance contract when admitted, never edited.
+    decision_timeout_ms: Option<u64>,
     revision_of: Option<CommissionId>,
 }
 
 impl Held {
     fn current(&self) -> Option<CandidateVerdict> {
-        let (candidate, verdict, unverified_reason) = self.candidates.last()?.clone();
+        let latest = self.candidates.last()?;
         Some(CandidateVerdict {
-            candidate,
-            verdict,
-            unverified_reason,
+            candidate: latest.candidate.clone(),
+            verdict: latest.verdict.clone(),
+            unverified_reason: latest.unverified_reason.clone(),
             disposition: self.disposition.clone(),
+            decision_deadline_unix_ms: self
+                .decision_timeout_ms
+                .map(|timeout| latest.proposed_at_unix_ms.saturating_add(timeout)),
             revision_of: self.revision_of.clone(),
         })
     }
@@ -687,12 +749,22 @@ impl Ledger {
 
     /// Open `id` in the fixture scope, naming `receiver`.
     fn open(&mut self, id: &str, receiver: PrincipalRef) -> CommissionId {
+        self.open_with_timeout(id, receiver, None)
+    }
+
+    fn open_with_timeout(
+        &mut self,
+        id: &str,
+        receiver: PrincipalRef,
+        decision_timeout_ms: Option<u64>,
+    ) -> CommissionId {
         let id = commission(id);
         let held = Held {
             scope: scope(),
             receiver,
             candidates: Vec::new(),
             disposition: None,
+            decision_timeout_ms,
             revision_of: None,
         };
         assert!(self.commissions.insert(id.clone(), held).is_none());
@@ -710,11 +782,12 @@ impl Ledger {
     ) {
         let held = self.commissions.get_mut(id).expect("an open commission");
         assert!(held.disposition.is_none(), "a decided commission");
-        held.candidates.push((
-            oid(candidate),
-            verdict.map(|outcome| verdict_on(candidate, outcome)),
-            unverified_reason.map(|text| ShortText::new(text).unwrap()),
-        ));
+        held.candidates.push(Proposed {
+            candidate: oid(candidate),
+            verdict: verdict.map(|outcome| verdict_on(candidate, outcome)),
+            unverified_reason: unverified_reason.map(|text| ShortText::new(text).unwrap()),
+            proposed_at_unix_ms: self.clock.read(),
+        });
         held.current()
             .unwrap()
             .check()
@@ -735,6 +808,7 @@ impl Ledger {
             receiver: old.receiver.clone(),
             candidates: Vec::new(),
             disposition: None,
+            decision_timeout_ms: old.decision_timeout_ms,
             revision_of: Some(of.clone()),
         };
         let id = commission(id);
@@ -819,7 +893,13 @@ impl WorkPort for Ledger {
         scope: &WorkScope,
         commission: &CommissionId,
     ) -> Result<Option<CandidateVerdict>, WorkError> {
-        Ok(self.held(scope, commission)?.current())
+        let mut current = self.held(scope, commission)?.current();
+        if self.broken == Some(Broken::Deadline)
+            && let Some(current) = &mut current
+        {
+            current.decision_deadline_unix_ms = None;
+        }
+        Ok(current)
     }
 
     fn record_disposition(
@@ -829,12 +909,33 @@ impl WorkPort for Ledger {
         disposition: Disposition,
     ) -> Result<Disposition, WorkError> {
         let broken = self.broken;
+        if let Some(original) = self.disposition_operations.iter().find(|original| {
+            original.scope == *scope
+                && original.commission == *commission
+                && original.disposition == disposition
+        }) {
+            if broken == Some(Broken::Repeat) {
+                return Err(WorkError::Disposition(DispositionRefusal::AlreadyDecided));
+            }
+            if broken == Some(Broken::ReplayClock) {
+                self.clock.read();
+            }
+            return Ok(original.disposition.clone());
+        }
+        let observed_at_unix_ms = self.clock.read();
         let held = self.held(scope, commission)?;
+        let current = held.current();
+        let decision_expired = current
+            .as_ref()
+            .and_then(|current| current.decision_deadline_unix_ms)
+            .is_some_and(|deadline| observed_at_unix_ms >= deadline)
+            || (broken == Some(Broken::NoTimeout) && held.decision_timeout_ms.is_none());
         let judged = admit_disposition(
-            held.current().as_ref(),
+            current.as_ref(),
             &held.receiver,
             &scope.principal,
             &disposition,
+            decision_expired,
         );
         let admission = match judged {
             Ok(DispositionAdmission::Repeat) if broken == Some(Broken::Repeat) => {
@@ -847,7 +948,17 @@ impl WorkPort for Ledger {
             Err(refusal) => return Err(WorkError::Disposition(refusal)),
         };
         if admission == DispositionAdmission::Record {
-            held.disposition = Some(disposition);
+            held.disposition = Some(disposition.clone());
+            self.disposition_operations.push(DispositionOperation {
+                scope: scope.clone(),
+                commission: commission.clone(),
+                disposition,
+                observed_at_unix_ms: if broken == Some(Broken::DecisionTime) {
+                    0
+                } else {
+                    observed_at_unix_ms
+                },
+            });
             self.recorded += 1;
         }
         self.held(scope, commission)?
@@ -1003,6 +1114,9 @@ type Mutate<T> = Box<dyn Fn(&mut T)>;
 const BASE: &str = "1111111111111111111111111111111111111111";
 const OLDER: &str = "2222222222222222222222222222222222222222";
 const CANDIDATE: &str = "3333333333333333333333333333333333333333";
+// Clock and sealed timeout fixture values, not product defaults.
+const PROPOSED_AT_UNIX_MS: u64 = 1_000;
+const DECISION_TIMEOUT_MS: u64 = 50;
 
 fn oid(text: &str) -> GitObjectId {
     GitObjectId::parse(text).expect("a fixture object id")
@@ -1183,10 +1297,10 @@ fn probe_candidate_mismatch(work: &mut Ledger) -> Result<(), String> {
     )
 }
 
-/// `not_verified`: an acceptance without a pass, whether the check has not
+/// `not_passed`: an acceptance without a pass, whether the check has not
 /// run, failed, was inconclusive or erred; a rejection is allowed whatever
 /// the verdict. Beside them, a pass accepts.
-fn probe_not_verified(work: &mut Ledger) -> Result<(), String> {
+fn probe_not_passed(work: &mut Ledger) -> Result<(), String> {
     let unverified = [
         (None, Some("the check has not run")),
         (Some(Outcome::Fail), None),
@@ -1204,7 +1318,7 @@ fn probe_not_verified(work: &mut Ledger) -> Result<(), String> {
         same(
             &format!("an acceptance on {verdict:?}"),
             record(work, &id, accepted(CANDIDATE)),
-            refused(DispositionRefusal::NotVerified),
+            refused(DispositionRefusal::NotPassed),
         )?;
         let rejection = rejected(CANDIDATE, RejectCategory::InsufficientEvidence);
         same(
@@ -1224,6 +1338,213 @@ fn probe_not_verified(work: &mut Ledger) -> Result<(), String> {
         "an acceptance on a pass",
         record(work, &id, accepted(CANDIDATE)),
         Ok(accepted(CANDIDATE)),
+    )
+}
+
+/// `decision_expired`: a timeout records no decision and changes no
+/// verdict. A new answer is stale even on a pass, or when already decided;
+/// scope, receiver and candidate checks still come first. A repeat only
+/// reads the disposition already committed.
+fn probe_decision_expired(work: &mut Ledger) -> Result<(), String> {
+    for (n, outcome) in [
+        None,
+        Some(Outcome::Pass),
+        Some(Outcome::Fail),
+        Some(Outcome::Inconclusive),
+        Some(Outcome::Error),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS;
+        let id = work.open_with_timeout(
+            &format!("c-expired-{n}"),
+            receiver(),
+            Some(DECISION_TIMEOUT_MS),
+        );
+        work.propose(&id, CANDIDATE, outcome, None);
+        let before = read(work, &id)?;
+        work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS;
+        same(
+            "a timeout leaves the record unchanged",
+            read(work, &id)?,
+            before.clone(),
+        )?;
+        let elsewhere = WorkScope {
+            principal: "someone-else".to_owned(),
+            ..scope()
+        };
+        same(
+            "expiry does not reveal another scope's commission",
+            work.record_disposition(&elsewhere, &id, accepted(CANDIDATE)),
+            Err(WorkError::NotFound),
+        )?;
+        let impostor = principal(PrincipalKind::Person, "someone-else", "personal");
+        same(
+            "receiver check precedes expiry",
+            record(work, &id, accepted_by(&impostor, CANDIDATE)),
+            refused(DispositionRefusal::NotReceiver),
+        )?;
+        same(
+            "candidate check precedes expiry",
+            record(work, &id, accepted(OLDER)),
+            refused(DispositionRefusal::CandidateMismatch),
+        )?;
+        for disposition in [
+            accepted(CANDIDATE),
+            rejected(CANDIDATE, RejectCategory::Incorrect),
+        ] {
+            same(
+                "a new answer after expiry",
+                record(work, &id, disposition),
+                refused(DispositionRefusal::DecisionExpired),
+            )?;
+            same(
+                "a late answer changes nothing",
+                read(work, &id)?,
+                before.clone(),
+            )?;
+        }
+    }
+    same("dispositions recorded after timeouts", work.recorded, 0)?;
+    let empty = work.open_with_timeout("c-expired-empty", receiver(), Some(DECISION_TIMEOUT_MS));
+    same(
+        "no candidate precedes expiry",
+        record(work, &empty, accepted(CANDIDATE)),
+        refused(DispositionRefusal::CandidateMismatch),
+    )?;
+    work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS;
+    let decided =
+        work.open_with_timeout("c-expired-decided", receiver(), Some(DECISION_TIMEOUT_MS));
+    work.propose(&decided, CANDIDATE, Some(Outcome::Pass), None);
+    let decision = accepted(CANDIDATE);
+    same(
+        "an answer before expiry",
+        record(work, &decided, decision.clone()),
+        Ok(decision.clone()),
+    )?;
+    let before = read(work, &decided)?;
+    work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS;
+    same(
+        "expiry precedes already_decided",
+        record(
+            work,
+            &decided,
+            rejected(CANDIDATE, RejectCategory::Incorrect),
+        ),
+        refused(DispositionRefusal::DecisionExpired),
+    )?;
+    same(
+        "a repeat after expiry reads the committed answer",
+        record(work, &decided, decision.clone()),
+        Ok(decision),
+    )?;
+    same(
+        "the committed record is unchanged",
+        read(work, &decided)?,
+        before,
+    )?;
+    same(
+        "only the answer before expiry was recorded",
+        work.recorded,
+        1,
+    )
+}
+
+/// Replay reads the committed answer and its first owner observation.
+fn probe_deadline_replay(work: &mut Ledger) -> Result<(), String> {
+    work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS;
+    let id = work.open_with_timeout("c-deadline-replay", receiver(), Some(DECISION_TIMEOUT_MS));
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS - 1;
+    let reads = work.clock.reads;
+    let decision = accepted(CANDIDATE);
+    same(
+        "an on-time answer",
+        record(work, &id, decision.clone()),
+        Ok(decision.clone()),
+    )?;
+    same("one live clock read", work.clock.reads, reads + 1)?;
+    same(
+        "the original owner observation",
+        work.disposition_operations[0].observed_at_unix_ms,
+        PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS - 1,
+    )?;
+    work.clock.now_unix_ms = u64::MAX;
+    same(
+        "replay after expiry",
+        record(work, &id, decision.clone()),
+        Ok(decision),
+    )?;
+    same("no clock read on replay", work.clock.reads, reads + 1)?;
+    same("one operation record", work.disposition_operations.len(), 1)?;
+    same(
+        "replay retains the original observation",
+        work.disposition_operations[0].observed_at_unix_ms,
+        PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS - 1,
+    )
+}
+
+fn probe_no_decision_timeout(work: &mut Ledger) -> Result<(), String> {
+    work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS;
+    let id = work.open("c-no-timeout", receiver());
+    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
+    same(
+        "no sealed timeout",
+        read(work, &id)?.decision_deadline_unix_ms,
+        None,
+    )?;
+    work.clock.now_unix_ms = u64::MAX;
+    let decision = accepted(CANDIDATE);
+    same(
+        "no expiry",
+        record(work, &id, decision.clone()),
+        Ok(decision),
+    )
+}
+
+fn probe_decision_deadline(work: &mut Ledger) -> Result<(), String> {
+    work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS;
+    let id = work.open_with_timeout("c-deadline", receiver(), Some(DECISION_TIMEOUT_MS));
+    work.propose(&id, OLDER, Some(Outcome::Pass), None);
+    same(
+        "the proposal time plus the sealed timeout",
+        read(work, &id)?.decision_deadline_unix_ms,
+        Some(PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS),
+    )?;
+    // A read uses the recorded proposal time.
+    work.clock.now_unix_ms = PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS;
+    let reads = work.clock.reads;
+    same(
+        "a later read keeps the deadline",
+        read(work, &id)?.decision_deadline_unix_ms,
+        Some(PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS),
+    )?;
+    same("verdict reads no clock", work.clock.reads, reads)?;
+    work.propose(&id, CANDIDATE, None, None);
+    same(
+        "the latest candidate's proposal time",
+        read(work, &id)?.decision_deadline_unix_ms,
+        Some(PROPOSED_AT_UNIX_MS + DECISION_TIMEOUT_MS + DECISION_TIMEOUT_MS),
+    )?;
+    let saturated = work.open_with_timeout("c-saturated", receiver(), Some(u64::MAX));
+    work.propose(&saturated, CANDIDATE, None, None);
+    same(
+        "overflow cannot remove expiry",
+        read(work, &saturated)?.decision_deadline_unix_ms,
+        Some(u64::MAX),
+    )?;
+    let immediate = work.open_with_timeout("c-immediate", receiver(), Some(0));
+    work.propose(&immediate, CANDIDATE, Some(Outcome::Pass), None);
+    same(
+        "zero timeout expires at proposal",
+        read(work, &immediate)?.decision_deadline_unix_ms,
+        Some(work.clock.now_unix_ms),
+    )?;
+    same(
+        "the deadline itself is expired",
+        record(work, &immediate, accepted(CANDIDATE)),
+        refused(DispositionRefusal::DecisionExpired),
     )
 }
 
@@ -1365,11 +1686,36 @@ fn a_disposition_of_any_but_the_current_candidate_is_candidate_mismatch() {
 }
 
 #[test]
-fn an_acceptance_without_a_pass_is_not_verified_and_a_rejection_is_not() {
+fn an_acceptance_without_a_pass_is_not_passed_and_a_rejection_is_not() {
     proves(
-        probe_not_verified,
-        Broken::Refusal(DispositionRefusal::NotVerified),
+        probe_not_passed,
+        Broken::Refusal(DispositionRefusal::NotPassed),
     );
+}
+
+#[test]
+fn a_late_disposition_is_decision_expired_and_changes_no_verdict() {
+    proves(
+        probe_decision_expired,
+        Broken::Refusal(DispositionRefusal::DecisionExpired),
+    );
+}
+
+#[test]
+fn a_replay_after_the_deadline_uses_the_original_owner_observation() {
+    for rule in [Broken::Repeat, Broken::ReplayClock, Broken::DecisionTime] {
+        proves(probe_deadline_replay, rule);
+    }
+}
+
+#[test]
+fn no_sealed_timeout_never_expires() {
+    proves(probe_no_decision_timeout, Broken::NoTimeout);
+}
+
+#[test]
+fn verdict_returns_the_deadline_derived_from_the_latest_proposal_and_sealed_timeout() {
+    proves(probe_decision_deadline, Broken::Deadline);
 }
 
 #[test]
@@ -1430,6 +1776,7 @@ fn a_candidate_verdict_keeps_its_field_rules() {
         verdict: Some(verdict_on(CANDIDATE, Outcome::Pass)),
         unverified_reason: None,
         disposition: Some(accepted(CANDIDATE)),
+        decision_deadline_unix_ms: None,
         revision_of: None,
     };
     assert_eq!(good.check(), Ok(()));
@@ -1494,6 +1841,52 @@ fn a_candidate_verdict_keeps_its_field_rules() {
         change(&mut record);
         assert_eq!(record.check(), Err(fault), "{record:?}");
     }
+    // A pass bound to an older candidate, beside a newer current one,
+    // admits no acceptance: `admit_disposition` refuses one as
+    // `not_passed` on such a record, so a Work owner whose record drifted
+    // from the field rules still cannot accept without a pass on that
+    // candidate. A rejection stays open on it. Beside it, the same record
+    // with the pass bound to the current candidate admits the acceptance.
+    let principal = scope().principal;
+    let undecided = CandidateVerdict {
+        disposition: None,
+        ..good.clone()
+    };
+    assert!(undecided.admits_acceptance());
+    assert_eq!(
+        admit_disposition(
+            Some(&undecided),
+            &receiver(),
+            &principal,
+            &accepted(CANDIDATE),
+            false,
+        ),
+        Ok(DispositionAdmission::Record)
+    );
+    let drifted = CandidateVerdict {
+        verdict: Some(verdict_on(OLDER, Outcome::Pass)),
+        ..undecided
+    };
+    assert_eq!(
+        drifted.check(),
+        Err(CandidateVerdictFault::VerdictForAnotherCandidate)
+    );
+    assert!(!drifted.admits_acceptance(), "{drifted:?}");
+    assert_eq!(
+        admit_disposition(
+            Some(&drifted),
+            &receiver(),
+            &principal,
+            &accepted(CANDIDATE),
+            false,
+        ),
+        Err(DispositionRefusal::NotPassed)
+    );
+    let rejection = rejected(CANDIDATE, RejectCategory::Incorrect);
+    assert_eq!(
+        admit_disposition(Some(&drifted), &receiver(), &principal, &rejection, false),
+        Ok(DispositionAdmission::Record)
+    );
 }
 
 #[test]
@@ -1515,7 +1908,7 @@ fn the_commission_wire_and_the_refusal_words() {
             "{bad:?}"
         );
     }
-    // The four refusal words, frozen, and their place in WorkError.
+    // The five refusal words, frozen, and their place in WorkError.
     let words: Vec<&str> = DispositionRefusal::ALL
         .iter()
         .map(|refusal| refusal.wire())
@@ -1525,7 +1918,8 @@ fn the_commission_wire_and_the_refusal_words() {
         [
             "candidate_mismatch",
             "not_receiver",
-            "not_verified",
+            "not_passed",
+            "decision_expired",
             "already_decided"
         ]
     );
@@ -1540,6 +1934,7 @@ fn the_commission_wire_and_the_refusal_words() {
         );
     }
     assert!(serde_json::from_value::<WorkError>(json!({ "disposition": "rework" })).is_err());
+    assert!(serde_json::from_value::<DispositionRefusal>(json!("not_verified")).is_err());
     // The record: every member present, "not run" spelled by absence and
     // never by a word, and unknown members refused.
     let unrun = CandidateVerdict {
@@ -1547,6 +1942,7 @@ fn the_commission_wire_and_the_refusal_words() {
         verdict: None,
         unverified_reason: Some(ShortText::new("the check has not run").unwrap()),
         disposition: None,
+        decision_deadline_unix_ms: None,
         revision_of: Some(commission("c-0")),
     };
     let value = serde_json::to_value(&unrun).unwrap();
@@ -1557,11 +1953,21 @@ fn the_commission_wire_and_the_refusal_words() {
             "verdict": null,
             "unverified_reason": "the check has not run",
             "disposition": null,
+            "decision_deadline_unix_ms": null,
             "revision_of": "c-0",
         })
     );
     assert_eq!(
         serde_json::from_value::<CandidateVerdict>(value.clone()).unwrap(),
+        unrun
+    );
+    let mut legacy = value.clone();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("decision_deadline_unix_ms");
+    assert_eq!(
+        serde_json::from_value::<CandidateVerdict>(legacy).unwrap(),
         unrun
     );
     let mut worded = value.clone();
@@ -1574,6 +1980,7 @@ fn the_commission_wire_and_the_refusal_words() {
         verdict: Some(verdict_on(CANDIDATE, Outcome::Pass)),
         unverified_reason: None,
         disposition: Some(accepted(CANDIDATE)),
+        decision_deadline_unix_ms: Some(u64::MAX),
         revision_of: None,
         ..unrun
     };

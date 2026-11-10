@@ -43,8 +43,9 @@
 //! list of its own.
 
 use std::fmt;
+use std::num::NonZeroU32;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::eval::{Disposition, Outcome, Verdict};
 use crate::ident::{BoundError, Generation, Id, OperationId, ShortText};
@@ -66,7 +67,10 @@ use crate::tools::secret::{LeaseId, SecretRef};
 
 /// The executor port under Work, re-exported here (the one-bus design: one
 /// trait in `hv-contracts::ports::work`).
-pub use super::execution::{DispatchError, ExecutionError, ExecutionPort, Observation, Taken};
+pub use super::execution::{
+    DispatchError, ExecutionError, ExecutionFact, ExecutionFactKind, ExecutionPort, Observation,
+    Taken,
+};
 
 /// What the engine asks Work to run: one tool call of one turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -438,6 +442,131 @@ impl ApprovalRef {
 #[serde(transparent)]
 pub struct AttemptId(pub String);
 
+/// A run attempt, as Work names it: one numbered try of a commission's run,
+/// the grain a rework or retry renumbers. It lists the run's model-call
+/// operation ids (reported through `WorkPort::record_inference`), the tool
+/// attempts it made (each an [`AttemptId`]) and its jobs. It is a different
+/// grain from [`AttemptId`], which names one tool call's attempt (E1), so it
+/// has its own type (coordinator ruling, 9 November 2026). The run receipt
+/// (`run_receipt::join::AttemptRecord`) is keyed by it. Opaque to the engine.
+///
+/// It is the one run-attempt type (AR-3): the run, as Work names it, and the
+/// attempt's number within the run, from 1. Work stores these two parts.
+/// There is no separate attempt-number type: [`RunAttemptId::number`] is the
+/// number. The text form `<run>#<number>`, such as `run-1#2`, exists only on
+/// the wire and in display: serde writes it, [`RunAttemptId::parse`] reads it
+/// back, and `Display` prints it. Since a run holds no `#`, the text names
+/// exactly one run and number, so one run attempt has exactly one text.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RunAttemptId {
+    run: Id,
+    number: NonZeroU32,
+}
+
+/// The separator between the run and the number in a [`RunAttemptId`]'s
+/// text form.
+const SEPARATOR: char = '#';
+
+/// Why a run and a number, or a text, are not a [`RunAttemptId`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RunAttemptIdError {
+    /// The run holds `#`, the separator of the text form.
+    #[error("run attempt id: the run holds '#', the separator")]
+    RunHoldsSeparator,
+    /// The text has no `#` between a run and a number.
+    #[error("run attempt id: no '#' between the run and the number")]
+    MissingSeparator,
+    /// The number is 0. Run attempts are numbered from 1.
+    #[error("run attempt id: the number is 0; run attempts are numbered from 1")]
+    ZeroNumber,
+    /// The number is not plain decimal: empty, a sign such as `+`, a
+    /// character other than a digit, or a leading zero.
+    #[error("run attempt id: the number is not plain decimal digits without a leading zero")]
+    NotDecimal,
+    /// The number is larger than `u32::MAX`.
+    #[error("run attempt id: the number exceeds {}", u32::MAX)]
+    NumberTooLarge,
+    /// The run is not a valid [`Id`].
+    #[error("run attempt id: the run is not an id: {error}")]
+    Run {
+        /// The bound the run broke.
+        error: BoundError,
+    },
+}
+
+impl RunAttemptId {
+    /// Run attempt `number` of `run`. A run that holds `#` is refused
+    /// ([`RunAttemptIdError::RunHoldsSeparator`]): its text form would not
+    /// read back as the same run and number.
+    pub fn new(run: Id, number: NonZeroU32) -> Result<Self, RunAttemptIdError> {
+        if run.as_str().contains(SEPARATOR) {
+            return Err(RunAttemptIdError::RunHoldsSeparator);
+        }
+        Ok(Self { run, number })
+    }
+
+    /// Read the text form `<run>#<number>`. It splits at the last `#` and
+    /// refuses a text with no `#`, a number of 0, a number that is not plain
+    /// decimal (a sign, another character or a leading zero), a number
+    /// above `u32::MAX`, a run that is not a valid [`Id`] and a run that
+    /// holds `#`.
+    pub fn parse(text: &str) -> Result<Self, RunAttemptIdError> {
+        let (run, number) = text
+            .rsplit_once(SEPARATOR)
+            .ok_or(RunAttemptIdError::MissingSeparator)?;
+        let number = parse_number(number)?;
+        let run = Id::new(run).map_err(|error| RunAttemptIdError::Run { error })?;
+        Self::new(run, number)
+    }
+
+    /// The run, as Work names it.
+    pub fn run(&self) -> &Id {
+        &self.run
+    }
+
+    /// The attempt's number within the run, from 1.
+    pub fn number(&self) -> NonZeroU32 {
+        self.number
+    }
+}
+
+/// A run attempt number in plain decimal: digits only, no sign, no leading
+/// zero, from 1 to `u32::MAX`.
+fn parse_number(text: &str) -> Result<NonZeroU32, RunAttemptIdError> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(RunAttemptIdError::NotDecimal);
+    }
+    if text == "0" {
+        return Err(RunAttemptIdError::ZeroNumber);
+    }
+    if text.starts_with('0') {
+        return Err(RunAttemptIdError::NotDecimal);
+    }
+    let number: u32 = text
+        .parse()
+        .map_err(|_| RunAttemptIdError::NumberTooLarge)?;
+    NonZeroU32::new(number).ok_or(RunAttemptIdError::ZeroNumber)
+}
+
+impl fmt::Display for RunAttemptId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{SEPARATOR}{}", self.run, self.number)
+    }
+}
+
+impl Serialize for RunAttemptId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for RunAttemptId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
 /// A control the engine may send to a submitted attempt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -454,9 +583,11 @@ pub enum AttemptControl {
 /// The failure codes an executor puts in [`AttemptStatus::Failed`]: the
 /// proposed contract value `tools.failure_codes`, a closed list the engine
 /// maps to error items. The first seventeen are SPEC-TOOLS section 4.4
-/// item 10's. The last two are the E1 failure-code decision (Reactor, 8
+/// item 10's. The next two are the E1 failure-code decision (Reactor, 8
 /// November): `preimage_mismatch`, a write or an edit whose journaled read
 /// is stale, and `not_text`, an edit or a patch whose target is not UTF-8.
+/// `io_failed`, a file operation that failed for a reason other than permission,
+/// a missing path or a directory (Reactor, ops-economics-10).
 pub const FAILURE_CODES: &[&str] = &[
     "edit_no_match",
     "edit_ambiguous",
@@ -477,6 +608,7 @@ pub const FAILURE_CODES: &[&str] = &[
     "artifact_unsaved",
     "preimage_mismatch",
     "not_text",
+    "io_failed",
 ];
 
 /// Where an attempt is, as Work reports it.
@@ -711,8 +843,16 @@ pub struct CandidateVerdict {
     /// no verdict or an inconclusive one.
     pub unverified_reason: Option<ShortText>,
     /// The receiver's disposition of the candidate. `None` reads "awaiting
-    /// acceptance"; a decision timeout leaves it `None`.
+    /// acceptance"; a decision timeout leaves it `None` and the verdict
+    /// unchanged. It never records an inconclusive verdict.
     pub disposition: Option<Disposition>,
+    /// The decision request's expiry: the recorded `proposed_at_unix_ms`
+    /// plus the `AcceptanceContract::decision_timeout_ms` sealed at admission.
+    /// Work derives this value; it never stores a second expiry. The engine
+    /// uses this same value for its decision request. `None` means the sealed
+    /// contract has no decision timeout.
+    #[serde(default)]
+    pub decision_deadline_unix_ms: Option<u64>,
     /// The commission this one revises, for a rework.
     pub revision_of: Option<CommissionId>,
 }
@@ -753,10 +893,14 @@ impl CandidateVerdict {
     }
 
     /// Whether the receiver may accept the candidate: its verdict is a
-    /// `pass`. A rejection is open whatever the verdict. The Result card
-    /// enables Accept on this alone.
+    /// `pass` on this candidate. A verdict bound to another candidate,
+    /// which breaks the field rules, admits nothing, so a record that
+    /// drifted cannot open an acceptance. A rejection is open whatever the
+    /// verdict. The Result card enables Accept on this alone.
     pub fn admits_acceptance(&self) -> bool {
-        self.outcome() == Some(Outcome::Pass)
+        self.verdict.as_ref().is_some_and(|verdict| {
+            verdict.candidate == self.candidate && verdict.outcome == Outcome::Pass
+        })
     }
 
     /// Check the field rules (the type's documentation).
@@ -788,45 +932,72 @@ impl CandidateVerdict {
 }
 
 /// Judge a disposition Work was asked to record for a commission: the
-/// rules of [`WorkPort::record_disposition`] after its scope check, in
-/// their order. `current` is the commission's current candidate (`None`
+/// rules of [`WorkPort::record_disposition`] in their order. The owner
+/// first checks its scoped operation record for a replay, then checks the
+/// commission's scope before calling this function. `current` is the
+/// commission's current candidate (`None`
 /// before the first one), `receiver` the receiver the commission names and
-/// `principal` the caller's [`WorkScope::principal`]. A Work owner may call
-/// it, so its rules cannot drift from the port's.
+/// `principal` the caller's [`WorkScope::principal`]. `decision_expired` is
+/// the owner's observation that the decision request expired. Work reads
+/// its own clock once at first live execution and records that observation
+/// with the operation. It never trusts a caller's time. Replay reads the
+/// original operation, and recovery never evaluates a disposition (L24
+/// rule 3). This pure function reads no clock.
 ///
-/// 1. `not_receiver`: `disposition.receiver()` is not `receiver` exactly
-///    (kind, id and organization), or `principal` is not `receiver`'s id.
-/// 2. The disposition that already stands, sent again:
+/// 1. Operation replay answers the original scoped record without reading
+///    the clock. This helper also recognizes the identical committed
+///    disposition for the bound receiver and candidate as
 ///    [`DispositionAdmission::Repeat`].
+/// 2. Scope and receiver: the owner refuses another scope as not found;
+///    `not_receiver` means `disposition.receiver()` is not `receiver` exactly
+///    (kind, id and organization), or `principal` is not `receiver`'s id.
 /// 3. `candidate_mismatch`: it names another candidate than the current
 ///    one, an older one included; before the first candidate, every
 ///    disposition.
-/// 4. `already_decided`: another disposition already stands.
-/// 5. `not_verified`: an `Accepted` without a `pass` on the current
-///    candidate. A rejection is allowed whatever the verdict.
+/// 4. `decision_expired`: the decision request expired. RKT-LN-12 refuses
+///    stale answers, so expiry is checked before `already_decided` and
+///    acceptance eligibility, after scope, receiver and candidate checks
+///    have bound the answer to this decision. The identical repeat above
+///    only reads a committed answer; it makes no new decision. Under
+///    RCT-FR-68 expiry leaves the disposition `None` when undecided and
+///    never changes the verdict or records an inconclusive one.
+/// 5. `already_decided`: another disposition already stands.
+/// 6. `not_passed`: an `Accepted` without a `pass` on the current
+///    candidate ([`CandidateVerdict::admits_acceptance`]): a `pass` bound to
+///    another candidate, as a record that breaks the field rules would
+///    hold, is not one. A rejection is allowed whatever the verdict.
 pub fn admit_disposition(
     current: Option<&CandidateVerdict>,
     receiver: &PrincipalRef,
     principal: &str,
     disposition: &Disposition,
+    decision_expired: bool,
 ) -> Result<DispositionAdmission, DispositionRefusal> {
+    if current.is_some_and(|current| {
+        current.disposition.as_ref() == Some(disposition)
+            && *disposition.candidate() == current.candidate
+            && disposition.receiver() == receiver
+            && principal == receiver.id.as_str()
+    }) {
+        return Ok(DispositionAdmission::Repeat);
+    }
     if disposition.receiver() != receiver || principal != receiver.id.as_str() {
         return Err(DispositionRefusal::NotReceiver);
     }
     let Some(current) = current else {
         return Err(DispositionRefusal::CandidateMismatch);
     };
-    if current.disposition.as_ref() == Some(disposition) {
-        return Ok(DispositionAdmission::Repeat);
-    }
     if *disposition.candidate() != current.candidate {
         return Err(DispositionRefusal::CandidateMismatch);
+    }
+    if decision_expired {
+        return Err(DispositionRefusal::DecisionExpired);
     }
     if current.disposition.is_some() {
         return Err(DispositionRefusal::AlreadyDecided);
     }
     if disposition.is_accepted() && !current.admits_acceptance() {
-        return Err(DispositionRefusal::NotVerified);
+        return Err(DispositionRefusal::NotPassed);
     }
     Ok(DispositionAdmission::Record)
 }
@@ -844,7 +1015,11 @@ wire_enum! {
         /// principal is not that receiver.
         NotReceiver = "not_receiver",
         /// An `Accepted` disposition without a `pass` on that candidate.
-        NotVerified = "not_verified",
+        NotPassed = "not_passed",
+        /// The decision request expired: a new disposition is stale
+        /// (RKT-LN-12). Expiry records no disposition and changes no
+        /// verdict (RCT-FR-68).
+        DecisionExpired = "decision_expired",
         /// Another disposition already stands.
         AlreadyDecided = "already_decided",
     }
@@ -900,26 +1075,36 @@ pub trait WorkPort {
     /// Record the receiver's disposition of `commission`'s current
     /// candidate, and answer the record that stands.
     ///
-    /// * An unknown commission, and one another scope holds, are
-    ///   [`WorkError::NotFound`], before any other rule.
+    /// * Operation replay answers the original scoped record without a
+    ///   clock read or a new evaluation.
+    /// * Scope and receiver: an unknown commission, and one another scope
+    ///   holds, are [`WorkError::NotFound`].
     /// * `not_receiver`: `disposition.receiver()` must equal the
     ///   commission's named receiver exactly (kind, id and organization),
     ///   AND `scope.principal` must equal that receiver's id.
-    /// * An identical repeat answers `Ok` with the original record and
-    ///   records nothing new, so a caller whose call timed out sends the
-    ///   same disposition again.
     /// * `candidate_mismatch`: the disposition names another candidate than
     ///   the current one; an older candidate, after a newer one was
     ///   proposed, included. Before the first candidate, every disposition
     ///   is refused so.
+    /// * `decision_expired`: the decision request expired, so a new answer
+    ///   is stale (RKT-LN-12), after the scope and candidate checks and
+    ///   before `already_decided` and `not_passed`. Work compares its own
+    ///   clock with [`CandidateVerdict::decision_deadline_unix_ms`], derived
+    ///   from the recorded proposal time and the sealed acceptance timeout.
+    ///   No sealed timeout means no expiry. Work reads its clock once at
+    ///   first live execution and records the observation with the operation.
+    ///   A caller's time is never trusted. An identical repeat reads the
+    ///   original record; recovery never evaluates a disposition (L24 rule 3).
     /// * `already_decided`: a different disposition already stands.
-    /// * `not_verified`: applies to `Accepted` only, without a `pass` on
+    /// * `not_passed`: applies to `Accepted` only, without a `pass` on
     ///   that candidate. A rejection is allowed whatever the verdict.
     ///
     /// Each refusal is [`WorkError::Disposition`], names the first rule
     /// broken in this order ([`admit_disposition`]) and records
     /// nothing. A timeout records nothing: a receiver who does not decide
     /// leaves the disposition `None`, and nothing decides in their place.
+    /// The verdict stays unchanged, never set to inconclusive by a decision
+    /// timeout (RCT-FR-68).
     /// A rejection that asks for a revision leads to a new commission id
     /// ([`CommissionId`]).
     fn record_disposition(

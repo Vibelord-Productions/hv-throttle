@@ -4,63 +4,74 @@
 //!
 //! The join keys are identities the owners already issue (throttle-runtime's
 //! team spec, `docs/implementation/inference/team-prs-5-8.md` section 4, and
-//! the coordinator's ruling on it). A usage fact joins its request on
-//! `operation_id` (`InferenceRequest.operation_id`, stable across retries),
-//! refined by `request_id` (`InferenceOutcome.request_id`) once the outcome
-//! echoed it. Facts group to attempts because Work's record lists each
-//! attempt's operation ids. What was sent comes from hv-inferenced's client
-//! journal on the commissioning machine. A job receipt joins the attempt
-//! whose Work record names its job id. Records are sorted before they are
-//! joined, so the receipt and any error do not depend on the order the
-//! stores returned them in.
+//! the coordinator's ruling on it). A usage fact joins its model call on the
+//! call's own `operation_id` (`InferenceRequest.operation_id`, which a retry
+//! of that call keeps), refined by `request_id`
+//! (`InferenceOutcome.request_id`) once the outcome echoed it. Facts group to
+//! run attempts because Work's record lists each run attempt's model-call
+//! operation ids. A run attempt's own `operation_id` is another operation:
+//! the one that started the run attempt (the commission's admission for
+//! attempt 1, `begin_run_attempt` for each later one), never a join key for
+//! facts. What was sent comes from hv-inferenced's client journal on the
+//! commissioning machine. A job receipt joins the attempt whose Work record
+//! names its job id. Records are sorted before they are joined, so the
+//! receipt and any error do not depend on the order the stores returned
+//! them in.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    AttemptCost, AttemptState, CostLine, CostTotals, Disposition, ErrorCause, ErrorClass,
-    EstimateBasis, JobOutcome, JobPurpose, JobState, LineCost, MemoryEvents, RUN_RECEIPT_LINES_MAX,
+    AttemptCost, AttemptState, CostLine, CostTotals, ErrorCause, ErrorClass, EstimateBasis,
+    JobOutcome, JobPurpose, JobState, LineCost, MemoryEvents, RUN_RECEIPT_LINES_MAX,
     RUN_RECEIPT_SCHEMA, ReceiptError, RunIdentity, RunReceipt, SentOutcome, UnknownReason,
-    UnverifiedReason,
+    UnverifiedReason, invalid,
 };
-use crate::eval::Outcome;
+use crate::eval::{Disposition, Outcome};
 use crate::ident::{BoundedVec, Id, Name, OperationId};
 use crate::model::RequestClass;
 use crate::money::MicroDollars;
 use crate::ports::inference::Usage;
-use crate::ports::work::AttemptId;
+use crate::ports::work::RunAttemptId;
 
 /// The run as the service store (`hv-control::work`) records it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunRecord {
     /// The Work task.
     pub task: Id,
-    /// The run of the task.
+    /// The run of the task: the run every [`AttemptRecord::attempt`] names.
     pub run: Id,
-    /// The commission's operation id (the `task.create` invocation).
+    /// The commission's operation id: the operation that admitted the
+    /// commission.
     pub operation_id: OperationId,
-    /// The source revision the run started from, when it has one.
+    /// The source revision the run started from. `None` until Work records
+    /// one.
     pub base_revision: Option<Name>,
-    /// The candidate's revision, when the run produced one.
+    /// The candidate's revision, when the run produced one: the text of the
+    /// candidate's [`GitObjectId`](crate::ports::checkout::GitObjectId), the
+    /// one a disposition names.
     pub candidate_revision: Option<Name>,
     /// The verifier's verdict; `None` when no verifier checked the candidate.
     pub verdict: Option<Outcome>,
-    /// The receiver's decision on the candidate; `None` when not decided.
+    /// The receiver's decision on the candidate, the one [`Disposition`];
+    /// `None` when not decided.
     pub disposition: Option<Disposition>,
     /// Every attempt of the run.
     pub attempts: Vec<AttemptRecord>,
 }
 
-/// One attempt as the service store records it.
+/// One run attempt as the service store records it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttemptRecord {
-    /// The attempt, as Work names it.
-    pub attempt: AttemptId,
-    /// The attempt's operation id.
+    /// The run attempt: the run and its number within the run, from 1.
+    /// The receipt's attempt `number` is [`RunAttemptId::number`], and its
+    /// attempt id is the text form `<run>#<number>`.
+    pub attempt: RunAttemptId,
+    /// The operation that started this run attempt: the commission's
+    /// admission for attempt 1, `begin_run_attempt` for each later one.
     pub operation_id: OperationId,
-    /// The attempt's number within the run, from 1.
-    pub number: u32,
-    /// Where the attempt is: `AttemptState::from` Work's
-    /// [`AttemptStatus`](crate::ports::work::AttemptStatus).
+    /// Where the run attempt is, in the receipt's words; Work's run attempt
+    /// states take no new ones (`docs/architecture/run-receipt.md`: Work's
+    /// running is `running`, closed is `completed` and ended is `unknown`).
     pub state: AttemptState,
     /// The operation ids of the model calls Work records for the attempt
     /// (`InferenceRequest.operation_id`). Usage facts and journal rows
@@ -161,6 +172,10 @@ pub struct JobRecord {
     pub error_class: Option<ErrorClass>,
     /// The receipt's `error_cause`, when it carries one the reader knows.
     pub error_cause: Option<ErrorCause>,
+    /// The receipt's `error_cause`, verbatim, when it carries a word the
+    /// reader does not know ([`ErrorCause::read`]); the class then stands
+    /// alone.
+    pub error_cause_raw: Option<Name>,
     /// What a billing owner settled for the job's resources, when one did.
     pub settled_micros: Option<MicroDollars>,
     /// The job's measured resource use at the economics owner's machine
@@ -179,7 +194,7 @@ impl JobRecord {
                 micros,
                 basis: EstimateBasis::ResourceRate,
             },
-            (None, None) if self.state == JobState::Pending => LineCost::Unknown {
+            (None, None) if !self.state.is_terminal() => LineCost::Unknown {
                 reason: UnknownReason::Pending,
             },
             (None, None) => LineCost::Unknown {
@@ -189,17 +204,22 @@ impl JobRecord {
     }
 
     /// The outcome: the receipt's own class and cause when it reports them
-    /// (checked against the cause map), else the ones [`derive_error`] reads
-    /// from the state, `exit_code`, `oom_killed` and `memory.events`.
+    /// (checked against the cause map; a raw word needs a class and is kept
+    /// beside it), else the ones [`derive_error`] reads from the state,
+    /// `exit_code`, `oom_killed` and `memory.events`.
     pub fn outcome(&self) -> Result<JobOutcome, ReceiptError> {
-        let (error_class, error_cause) = match (self.error_class, self.error_cause) {
-            (None, None) => derive_error(
-                self.state,
-                self.exit_code,
-                self.oom_killed,
-                self.memory_events.as_ref(),
-            ),
-            reported => reported,
+        let reported = (self.error_class, self.error_cause, &self.error_cause_raw);
+        let (error_class, error_cause, error_cause_raw) = match reported {
+            (None, None, None) => {
+                let (class, cause) = derive_error(
+                    self.state,
+                    self.exit_code,
+                    self.oom_killed,
+                    self.memory_events.as_ref(),
+                );
+                (class, cause, None)
+            }
+            (class, cause, raw) => (class, cause, raw.clone()),
         };
         let outcome = JobOutcome {
             state: self.state,
@@ -208,6 +228,7 @@ impl JobRecord {
             memory_events: self.memory_events.clone(),
             error_class,
             error_cause,
+            error_cause_raw,
         };
         outcome.check()?;
         Ok(outcome)
@@ -218,7 +239,7 @@ impl JobRecord {
 /// reports none (one written before `error_cause` existed). Conservative: it
 /// names only what the fields show.
 ///
-/// - Pending, passed, cancelled and rejected jobs have no error (a
+/// - Nonterminal, passed, inspected, cancelled and rejected jobs have no error (a
 ///   cancellation is not an error).
 /// - A timeout is class `timeout` and a lost job class `lost`; these fields
 ///   cannot tell a prepare timeout from an execution timeout.
@@ -234,9 +255,22 @@ pub fn derive_error(
 ) -> (Option<ErrorClass>, Option<ErrorCause>) {
     let oom = oom_killed == Some(true) || memory_events.is_some_and(MemoryEvents::shows_oom_kill);
     match state {
-        JobState::Pending | JobState::Passed | JobState::Cancelled | JobState::Rejected => {
-            (None, None)
-        }
+        JobState::Pending
+        | JobState::Reconciling
+        | JobState::Queued
+        | JobState::Staging
+        | JobState::Ready
+        | JobState::Dispatching
+        | JobState::Starting
+        | JobState::Preparing
+        | JobState::Running
+        | JobState::Cancelling
+        | JobState::Draining
+        | JobState::IntegrityError
+        | JobState::Inspected
+        | JobState::Passed
+        | JobState::Cancelled
+        | JobState::Rejected => (None, None),
         JobState::Timeout => (Some(ErrorClass::Timeout), None),
         JobState::Lost => (Some(ErrorClass::Lost), None),
         JobState::Failed if oom => (Some(ErrorClass::Exit), Some(ErrorCause::Oom)),
@@ -247,8 +281,10 @@ pub fn derive_error(
     }
 }
 
-fn attempt_id(attempt: &AttemptId) -> Result<Id, ReceiptError> {
-    Id::new(&attempt.0).map_err(|error| ReceiptError::Bound {
+/// The receipt's attempt id: the run attempt's text form, within the bound
+/// of an [`Id`].
+fn attempt_id(attempt: &RunAttemptId) -> Result<Id, ReceiptError> {
+    Id::new(&attempt.to_string()).map_err(|error| ReceiptError::Bound {
         field: "attempt",
         error,
     })
@@ -298,14 +334,16 @@ fn factless(
 /// no receipt gets a `no_job_receipt` line. Lines are sorted, totals
 /// computed with checked sums, and the result passes [`RunReceipt::check`].
 ///
-/// Refused, never repaired: a repeated attempt id, attempt number, operation,
-/// `fact_seq`, journal row or job id; a fact above the read's watermark; a
-/// journal row and a fact that share a request id but not an operation; a
-/// reported error cause that does not refine its class; an out-of-bound
-/// attempt id; more than [`RUN_RECEIPT_LINES_MAX`] lines; a total outside
-/// the microdollar range; a verdict without a candidate; a disposition on
-/// another candidate. With no verdict, the receipt's [`UnverifiedReason`]
-/// says whether there was a candidate to check.
+/// Refused, never repaired: an attempt of another run; a repeated attempt
+/// (the same run and number, [`ReceiptError::DuplicateAttemptNumber`]),
+/// operation, `fact_seq`, journal row or job id; a fact above the read's
+/// watermark; a journal row and a fact that share a request id but not an
+/// operation; a reported error cause that does not refine its class; an
+/// attempt id whose text is over the bound of an [`Id`]; more than
+/// [`RUN_RECEIPT_LINES_MAX`] lines; a total outside the microdollar range; a
+/// verdict without a candidate; a disposition on another candidate. With no
+/// verdict, the receipt's [`UnverifiedReason`] says whether there was a
+/// candidate to check.
 pub fn assemble(
     run: RunRecord,
     usage: UsageRead,
@@ -327,30 +365,25 @@ pub fn assemble(
         mut facts,
     } = usage;
 
-    attempts.sort_by(|a, b| {
-        a.number
-            .cmp(&b.number)
-            .then_with(|| a.attempt.cmp(&b.attempt))
-    });
+    attempts.sort_by(|a, b| a.attempt.cmp(&b.attempt));
+    if let Some(record) = attempts.iter().find(|record| *record.attempt.run() != run) {
+        return Err(invalid(format!(
+            "attempt {} is not an attempt of run {run}",
+            record.attempt
+        )));
+    }
     let mut slots = Vec::with_capacity(attempts.len());
-    let mut by_attempt: BTreeSet<String> = BTreeSet::new();
     let mut owner: BTreeMap<OperationId, usize> = BTreeMap::new();
     let mut admitted: BTreeMap<Id, (usize, JobPurpose)> = BTreeMap::new();
     for record in attempts {
+        let number = record.attempt.number().get();
         if slots
             .last()
-            .is_some_and(|slot: &Slot| slot.number == record.number)
+            .is_some_and(|slot: &Slot| slot.number == number)
         {
-            return Err(ReceiptError::DuplicateAttemptNumber {
-                number: record.number,
-            });
+            return Err(ReceiptError::DuplicateAttemptNumber { number });
         }
         let index = slots.len();
-        if !by_attempt.insert(record.attempt.0.clone()) {
-            return Err(ReceiptError::DuplicateAttempt {
-                attempt: record.attempt.0,
-            });
-        }
         let mut operations = record.operations;
         operations.sort();
         for operation in &operations {
@@ -375,7 +408,7 @@ pub fn assemble(
         slots.push(Slot {
             attempt: attempt_id(&record.attempt)?,
             operation_id: record.operation_id,
-            number: record.number,
+            number,
             state: record.state,
             operations,
             lines: Vec::new(),

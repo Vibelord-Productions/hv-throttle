@@ -473,6 +473,22 @@ pub enum RouteReason {
     /// A last-resort reservation fixed the account. A carried dispatch pins
     /// only the model, so it is not `forced`.
     Forced,
+    /// The native route (`hv.inference/1`) refused the request before any
+    /// account was chosen; the row carries the receipt (BEY-7522 wave 1 PR 3).
+    Refused,
+    /// The native route's caller hung up before the response head: the serve
+    /// loop's work was abandoned and released, the call is not completed,
+    /// and its cost is unknown (no usage fact is minted). The row carries the
+    /// receipt as far as it got (BEY-7522 wave 1 PR 3, Rocket! wire review).
+    Interrupted,
+    /// The native route dispatched the call and the serve loop answered
+    /// without a stream (a non-2xx status before any body, or a capacity
+    /// refusal): nothing was generated. The row carries the status, the
+    /// receipt and the call's ingress identity (L24 A02).
+    Unserved,
+    /// Metadata re-served for a settled native operation. An audit row
+    /// only, with no physical attempt and no second usage fact.
+    Redelivered,
     #[default]
     #[serde(other)]
     Unknown,
@@ -491,6 +507,10 @@ impl RouteReason {
             Self::Fallback => "fallback",
             Self::Pinned => "pinned",
             Self::Forced => "forced",
+            Self::Refused => "refused",
+            Self::Interrupted => "interrupted",
+            Self::Unserved => "unserved",
+            Self::Redelivered => "redelivered",
         }
     }
 }
@@ -663,6 +683,10 @@ pub struct RequestLineage {
     /// Proxy request id shared by every upstream attempt of one request.
     #[serde(default)]
     pub request_id: String,
+    /// The settled original whose metadata this redelivery re-serves.
+    /// Absent on predecessor rows and on every physical attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_request_id: Option<String>,
     /// One-based upstream attempt number; `0` is unknown.
     #[serde(default)]
     pub upstream_attempt: u16,
@@ -699,6 +723,61 @@ pub struct RequestLineage {
     /// the attempt's own identity and no later attempt settles it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parked: bool,
+    /// The native route's controls receipt (`hv.inference/1`, BEY-7522 wave 1
+    /// PR 3): what Throttle forwarded, refused and stripped of the request's
+    /// controls, and each reasoning part's disposition. Absent on every
+    /// other route and on predecessor rows (read as unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controls: Option<hv_contracts::ports::inference::ControlsReceipt>,
+    /// The engine's operation id of a native-route call, stable across its
+    /// retries (the run-receipt join key, bwllaming/hypervibe#196): on the
+    /// row a caller's hang-up before the head leaves (team wave PR 5).
+    /// Absent on every other row and on predecessor rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+    /// The native route's ingress identity (L24 A02, DUR-14, DR-20): the
+    /// request class, principal, attribution and immutable payload digest
+    /// the route received, on every row of a native-route call (each
+    /// attempt, a refusal before dispatch, a hang-up before the head).
+    /// Absent on every other route and on predecessor rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingress: Option<NativeIngress>,
+}
+
+/// The ingress identity of one native-route call (`hv.inference/1`; L24
+/// A02, DUR-14, DR-20), stamped on every request-log row of that call so
+/// each row, and through it each physical attempt, is bound to the one
+/// request record the route opened. With `RequestLineage.operation_id` and
+/// `RequestLineage.request_id` it is the record the route's operation index
+/// falls back to when its in-memory entry is gone (eviction or restart):
+/// that read is the only one, and it makes no external effect and no model
+/// call. Attribution only otherwise: it feeds no routing, admission,
+/// pricing or settlement decision of the serve loop.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeIngress {
+    /// The request's `request_class`, its contract wire spelling exactly as
+    /// received (`main`, `subagent`, ...).
+    #[serde(default)]
+    pub request_class: String,
+    /// The principal the admitted connection speaks for (`local:<uid>`, or
+    /// the remote listener's `<kind>:<id>@<org>`); never a credential. It
+    /// scopes the operation: the same `operation_id` under another
+    /// principal is another operation.
+    #[serde(default)]
+    pub principal: String,
+    /// The request's unsigned `Attribution` members, as received.
+    #[serde(default)]
+    pub attribution: hv_contracts::ports::inference::Attribution,
+    /// `sha256:<hex>` over the request frame's bytes exactly as the route
+    /// received them, computed once before the request is decoded.
+    #[serde(default)]
+    pub payload_digest: String,
+    /// The row's call holds its operation: it was handed to the serve loop
+    /// (it may have reached a provider) and did not end without a stream.
+    /// `false` on a row refused before dispatch and on a row the serve loop
+    /// answered without a stream (`unserved`), neither of which holds it.
+    #[serde(default)]
+    pub holds_operation: bool,
 }
 
 impl RequestLineage {
@@ -1042,6 +1121,7 @@ impl ClientHints {
         RequestLineage {
             version: REQUEST_LINEAGE_VERSION,
             request_id: request_id.to_owned(),
+            original_request_id: None,
             upstream_attempt: upstream_attempt_number(attempt_ordinal),
             turn_key: self.turn_key.clone(),
             turn_source: self.turn_source,
@@ -1057,6 +1137,9 @@ impl ClientHints {
             settlement: settlement.status,
             settled_cost_micros: settlement.cost_micros,
             parked: settlement.parked,
+            controls: None,
+            operation_id: None,
+            ingress: None,
         }
     }
 
@@ -1217,6 +1300,14 @@ pub fn resolve_turns(rows: &[crate::state::RequestLog]) -> Vec<TurnTimeline> {
     }
     let mut groups: BTreeMap<Group<'_>, Vec<&crate::state::RequestLog>> = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
+        // A redelivery is an arrival audit, never a physical attempt.
+        if row
+            .lineage
+            .as_ref()
+            .is_some_and(|lineage| lineage.route == RouteReason::Redelivered)
+        {
+            continue;
+        }
         let group = match row.lineage.as_ref() {
             Some(lineage) => match lineage.turn_key.as_deref() {
                 Some(turn) => Group::Turn(turn),
@@ -2509,6 +2600,12 @@ mod tests {
         ),
         ("lineage: Some(meta.lineage(settlement)),", 1),
         ("log.lineage = Some(meta.lineage(", 1),
+        // The native route (BEY-7522 wave 1 PR 3): the completion record
+        // stamps the controls receipt and the call's ingress identity (L24
+        // A02) on the row's lineage. It writes attribution and feeds no
+        // decision. A refused native request's row is built in
+        // `native_inference.rs` (`refused_row`), not on the serve path.
+        ("if let Some(lineage) = log.lineage.as_mut() {", 1),
         (
             "crate::inference_outcome::SettlementObservation::observe(",
             1,
