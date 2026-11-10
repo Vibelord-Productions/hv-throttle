@@ -4,8 +4,9 @@
 use hv_contracts::identity::SigningPurpose;
 use hv_contracts::installation::{
     ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, ContractError, DoctorReport,
-    DoctorState, Document, InstallationPolicy, LocalInstallation, NodeBootstrap, Publication,
-    ReleaseSet, ReleaseSigning, SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED,
+    DoctorState, Document, InstallationPolicy, KeyPurpose, LocalInstallation, NodeBootstrap,
+    Publication, ReleaseSet, ReleaseSigning, SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED,
+    UNSIGNED,
 };
 use serde::de::DeserializeOwned;
 
@@ -493,9 +494,10 @@ key_id = "release-2026-11"
 algorithm = "ed25519"
 public_key = "BBBB"
 certified_by = "root-2026"
+purpose = "release"
 not_after = "1803000000"
 [publishers.certificate]
-payload = '{"algorithm":"ed25519","certified_by":"root-2026","key_id":"release-2026-11","not_after":"1803000000","public_key":"BBBB","schema":"hypervibe.key-certificate/1"}'
+payload = '{"algorithm":"ed25519","certified_by":"root-2026","key_id":"release-2026-11","not_after":"1803000000","public_key":"BBBB","purpose":"release","schema":"hypervibe.key-certificate/1"}'
 signature = "structural fixture"
 
 [revocation]
@@ -745,6 +747,7 @@ fn certificate_payloads_match_every_key_field_and_have_one_encoding() {
         "public_key",
         "not_after",
         "certified_by",
+        "purpose",
     ] {
         let mut changed = policy.clone();
         let mut payload: serde_json::Value = serde_json::from_str(&original.payload).unwrap();
@@ -784,6 +787,47 @@ fn certificate_payloads_match_every_key_field_and_have_one_encoding() {
         serde_json::from_str::<TrustPolicy>(&serde_json::to_string(&unlimited).unwrap()).unwrap(),
         unlimited
     );
+}
+
+#[test]
+fn certified_keys_require_a_purpose_and_roots_forbid_one() {
+    let mut missing: TrustPolicy = parse(TRUST);
+    missing.publishers[1].purpose = None;
+    let encoded = serde_json::to_value(&missing).unwrap();
+    assert!(encoded["publishers"][1].get("purpose").is_none());
+    let decoded: TrustPolicy = serde_json::from_value(encoded).unwrap();
+    assert!(invalid(decoded.check_structure()).contains("certified key must carry a purpose"));
+
+    let mut root: TrustPolicy = parse(TRUST);
+    assert!(
+        serde_json::to_value(&root).unwrap()["publishers"][0]
+            .get("purpose")
+            .is_none()
+    );
+    root.publishers[0].purpose = Some(KeyPurpose::Release);
+    assert!(invalid(root.check_structure()).contains("root key must carry no purpose"));
+}
+
+#[test]
+fn certificate_payload_binds_the_key_purpose() {
+    for purpose in [KeyPurpose::Release, KeyPurpose::Revocation] {
+        let encoded = serde_json::to_value(purpose).unwrap();
+        assert_eq!(encoded.as_str(), Some(purpose.wire()));
+        assert_eq!(
+            serde_json::from_value::<KeyPurpose>(encoded).unwrap(),
+            purpose
+        );
+    }
+    let mut policy: TrustPolicy = parse(TRUST);
+    let release = policy.publishers[1].certificate_payload().unwrap();
+    assert!(release.contains(r#""purpose":"release""#));
+    policy.publishers[1].purpose = Some(KeyPurpose::Revocation);
+    let revocation = policy.publishers[1].certificate_payload().unwrap();
+    assert!(revocation.contains(r#""purpose":"revocation""#));
+    assert_ne!(release, revocation);
+    assert!(invalid(policy.check_structure()).contains("canonical JSON"));
+    policy.publishers[1].certificate.as_mut().unwrap().payload = revocation;
+    policy.check_structure().unwrap();
 }
 
 #[test]

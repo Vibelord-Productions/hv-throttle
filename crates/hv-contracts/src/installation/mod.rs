@@ -532,8 +532,10 @@ impl Document for ReleaseSet {
 /// which publisher keys it accepts, the minimum security generation, and where
 /// revocations come from. A release cannot claim to trust itself.
 ///
-/// OD-65 uses an offline root to certify a rotating release key. V1 permits
-/// one level of certification. Roots sign certificates only.
+/// OD-65 uses an offline root to certify release and revocation keys.
+/// V1 permits one level of certification. Roots may also sign revocation lists.
+/// Certificates bind `schema`, `key_id`, `algorithm`, `public_key`,
+/// `certified_by`, `purpose`, and optional `not_after`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrustPolicy {
@@ -554,9 +556,13 @@ pub struct PublisherKey {
     pub key_id: String,
     pub algorithm: String,
     pub public_key: String,
-    /// The key that certified this one, when a root key certifies release keys.
+    /// The root key that certified this key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certified_by: Option<String>,
+    /// A certified key's purpose, signed by its root inside the certificate.
+    /// A root key carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<KeyPurpose>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate: Option<KeyCertificate>,
     /// The last second this key is valid, inclusive. The trust documents'
@@ -565,6 +571,23 @@ pub struct PublisherKey {
     /// signed certificate bytes are the same from every producer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_after: Option<String>,
+}
+
+/// The payload role that a root authorizes for a certified key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeyPurpose {
+    Release,
+    Revocation,
+}
+
+impl KeyPurpose {
+    pub fn wire(&self) -> &'static str {
+        match self {
+            Self::Release => "release",
+            Self::Revocation => "revocation",
+        }
+    }
 }
 
 /// Whether `value` is a trust-document `not_after`: 1 to 12 ASCII digits.
@@ -603,6 +626,8 @@ impl PublisherKey {
     /// Compact JSON with lexicographically sorted fields and no trailing newline.
     /// Strings use serde_json escaping and UTF-8. An absent expiry is omitted.
     /// `not_after` is a string containing Unix seconds, inclusive of that second.
+    /// Fields are `schema`, `key_id`, `algorithm`, `public_key`, `certified_by`,
+    /// `purpose` when present, and optional `not_after`.
     pub fn certificate_payload(&self) -> Option<String> {
         let parent = self.certified_by.as_deref()?;
         let mut fields = BTreeMap::from([
@@ -612,6 +637,9 @@ impl PublisherKey {
             ("public_key", self.public_key.as_str()),
             ("certified_by", parent),
         ]);
+        if let Some(purpose) = &self.purpose {
+            fields.insert("purpose", purpose.wire());
+        }
         if let Some(not_after) = &self.not_after {
             fields.insert("not_after", not_after.as_str());
         }
@@ -663,6 +691,9 @@ impl Document for TrustPolicy {
                 }
             }
             if let Some(parent) = &key.certified_by {
+                if key.purpose.is_none() {
+                    return Err(invalid(Self::NAME, "a certified key must carry a purpose"));
+                }
                 let values = [
                     key.key_id.as_str(),
                     key.algorithm.as_str(),
@@ -723,6 +754,8 @@ impl Document for TrustPolicy {
                         ),
                     ));
                 }
+            } else if key.purpose.is_some() {
+                return Err(invalid(Self::NAME, "a root key must carry no purpose"));
             } else if key.certificate.is_some() {
                 return Err(invalid(Self::NAME, "a root key must carry no certificate"));
             }
