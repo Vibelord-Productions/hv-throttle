@@ -568,9 +568,12 @@ fn run_record() -> RunRecord {
         verdict: None,
         disposition: None,
         attempts: vec![AttemptRecord {
-            attempt: RunAttemptId("attempt-1".to_owned()),
+            attempt: RunAttemptId::new(
+                Id::new("run-2").unwrap(),
+                std::num::NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
             operation_id: OperationId::new("01890000-0000-7000-8000-0000000000fe").unwrap(),
-            number: 1,
             state: AttemptState::Completed,
             operations: vec![OperationId::new(O2).unwrap(), OperationId::new(O3).unwrap()],
             jobs: Vec::new(),

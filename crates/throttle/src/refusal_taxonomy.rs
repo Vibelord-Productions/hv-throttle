@@ -2848,6 +2848,7 @@ mod tests {
             status: 400,
             code: "usage_planted",
             file: "src/native_inference/usage.rs",
+            retryability: crate::native_inference::NativeRetryability::Final,
         });
         let findings = native_registry_diff(&planted, REGISTERED_TEAM_USAGE_REFUSALS);
         assert!(

@@ -41,7 +41,7 @@ use hv_inference::usage::{
     admit_reader, ReaderScope, TeamUsageDocument, UsageLimits, UsageQuery, UsageRefusal,
 };
 
-use super::NativeRefusalRow;
+use super::{NativeRefusalRow, NativeRetryability};
 
 pub use hv_inference::usage::TEAM_USAGE_PATH;
 
@@ -53,6 +53,8 @@ const fn site(status: u16, code: &'static str) -> NativeRefusalRow {
         status,
         code,
         file: USAGE_REFUSAL_FILE,
+        // Team usage refusals are the caller's to fix; the engine never retries them.
+        retryability: NativeRetryability::Final,
     }
 }
 
