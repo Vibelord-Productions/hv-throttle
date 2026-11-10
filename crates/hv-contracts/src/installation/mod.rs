@@ -31,10 +31,11 @@
 //!   - disconnection never creates authority (A02);
 //!   - local desired state is written only by `hyper setup` (D4).
 //!
-//! Signing format and canonicalization are open (decision D1); the types hold
-//! the fields, not the cryptography. Until D1, an internal release set is
-//! unsigned and says so: every signing field holds [`UNSIGNED`], it carries no
-//! [`Publication`] envelope, and [`ReleaseSet::check_unsigned`] is its check
+//! OD-65 selects Minisign signatures and root-certified release keys. The types
+//! hold certificate payloads and signatures; the runtime verifies cryptography.
+//! An internal release set can remain unsigned. Every signing field then holds
+//! [`UNSIGNED`], and it carries no [`Publication`] envelope.
+//! [`ReleaseSet::check_unsigned`] checks that route
 //! (`docs/operations/release-packaging.md`). The crate does no I/O.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -531,8 +532,8 @@ impl Document for ReleaseSet {
 /// which publisher keys it accepts, the minimum security generation, and where
 /// revocations come from. A release cannot claim to trust itself.
 ///
-/// The key format and certification chain are decision D1; this type holds
-/// the fields the checks need.
+/// OD-65 uses an offline root to certify a rotating release key. V1 permits
+/// one level of certification. Roots sign certificates only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrustPolicy {
@@ -557,7 +558,49 @@ pub struct PublisherKey {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certified_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<KeyCertificate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_after: Option<String>,
+}
+
+/// The schema of a root-signed publisher certificate.
+pub const KEY_CERTIFICATE_SCHEMA: &str = "hypervibe.key-certificate/1";
+/// Maximum UTF-8 bytes in either certificate field.
+pub const KEY_CERTIFICATE_MAX_BYTES: usize = crate::ident::TEXT_MAX_BYTES;
+
+/// A Minisign detached signature over the exact canonical JSON payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyCertificate {
+    #[serde(deserialize_with = "certificate_text")]
+    pub payload: String,
+    #[serde(deserialize_with = "certificate_text")]
+    pub signature: String,
+}
+
+fn certificate_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = crate::ident::ShortText::deserialize(d)?;
+    Ok(text.as_str().to_owned())
+}
+
+impl PublisherKey {
+    /// Compact JSON with lexicographically sorted fields and no trailing newline.
+    /// Strings use serde_json escaping and UTF-8. An absent expiry is omitted.
+    /// `not_after` is a string containing Unix seconds, inclusive of that second.
+    pub fn certificate_payload(&self) -> Option<String> {
+        let parent = self.certified_by.as_deref()?;
+        let mut fields = BTreeMap::from([
+            ("schema", KEY_CERTIFICATE_SCHEMA),
+            ("key_id", self.key_id.as_str()),
+            ("algorithm", self.algorithm.as_str()),
+            ("public_key", self.public_key.as_str()),
+            ("certified_by", parent),
+        ]);
+        if let Some(not_after) = &self.not_after {
+            fields.insert("not_after", not_after.as_str());
+        }
+        Some(serde_json::to_string(&fields).expect("string fields serialize"))
+    }
 }
 
 /// Where the signed revocation list comes from and how old it may be at
@@ -586,7 +629,11 @@ impl Document for TrustPolicy {
             "publisher key",
             self.publishers.iter().map(|k| k.key_id.as_str()),
         )?;
-        let known: BTreeSet<&str> = self.publishers.iter().map(|k| k.key_id.as_str()).collect();
+        let known: BTreeMap<&str, &PublisherKey> = self
+            .publishers
+            .iter()
+            .map(|k| (k.key_id.as_str(), k))
+            .collect();
         for key in &self.publishers {
             if let Some(parent) = &key.certified_by {
                 if parent == &key.key_id {
@@ -595,7 +642,7 @@ impl Document for TrustPolicy {
                         format!("key {:?} certifies itself", key.key_id),
                     ));
                 }
-                if !known.contains(parent.as_str()) {
+                if !known.contains_key(parent.as_str()) {
                     return Err(invalid(
                         Self::NAME,
                         format!(
@@ -604,6 +651,38 @@ impl Document for TrustPolicy {
                         ),
                     ));
                 }
+                if known[parent.as_str()].certified_by.is_some() {
+                    return Err(invalid(
+                        Self::NAME,
+                        "a certifying key must be a root; v1 permits one level of certification",
+                    ));
+                }
+                let certificate = key.certificate.as_ref().ok_or_else(|| {
+                    invalid(
+                        Self::NAME,
+                        format!("certified key {:?} has no certificate", key.key_id),
+                    )
+                })?;
+                if certificate.payload.len() > KEY_CERTIFICATE_MAX_BYTES
+                    || certificate.signature.is_empty()
+                    || certificate.signature.len() > KEY_CERTIFICATE_MAX_BYTES
+                {
+                    return Err(invalid(
+                        Self::NAME,
+                        "certificate fields must be nonempty and within the byte limit",
+                    ));
+                }
+                if Some(&certificate.payload) != key.certificate_payload().as_ref() {
+                    return Err(invalid(
+                        Self::NAME,
+                        format!(
+                            "certificate payload for {:?} must equal the key entry's canonical JSON",
+                            key.key_id
+                        ),
+                    ));
+                }
+            } else if key.certificate.is_some() {
+                return Err(invalid(Self::NAME, "a root key must carry no certificate"));
             }
         }
         if self.revocation.max_age_seconds == 0 {

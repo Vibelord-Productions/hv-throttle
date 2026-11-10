@@ -493,7 +493,10 @@ key_id = "release-2026-11"
 algorithm = "ed25519"
 public_key = "BBBB"
 certified_by = "root-2026"
-not_after = "2027-02-01T00:00:00Z"
+not_after = "1803000000"
+[publishers.certificate]
+payload = '{"algorithm":"ed25519","certified_by":"root-2026","key_id":"release-2026-11","not_after":"1803000000","public_key":"BBBB","schema":"hypervibe.key-certificate/1"}'
+signature = "structural fixture"
 
 [revocation]
 list_ref = "https://get.hypervibe.example/revocations.json"
@@ -692,4 +695,115 @@ fn not_ready_is_a_kebab_case_word_on_the_wire() {
     )
     .expect("decode");
     assert_eq!(refused.exit_code(), 7);
+}
+
+#[test]
+fn publisher_certificates_are_required_only_for_one_level_of_certified_keys() {
+    let policy: TrustPolicy = parse(TRUST);
+    let mut missing = policy.clone();
+    missing.publishers[1].certificate = None;
+    let encoded = serde_json::to_value(&missing).unwrap();
+    assert!(encoded["publishers"][1].get("certificate").is_none());
+    let decoded: TrustPolicy = serde_json::from_value(encoded).unwrap();
+    assert!(invalid(decoded.check_structure()).contains("has no certificate"));
+
+    let mut root = policy.clone();
+    root.publishers[0].certificate = policy.publishers[1].certificate.clone();
+    assert!(invalid(root.check_structure()).contains("root key must carry no certificate"));
+
+    let mut deeper = policy.clone();
+    let mut child = deeper.publishers[1].clone();
+    child.key_id = "third-level".into();
+    child.certified_by = Some(deeper.publishers[1].key_id.clone());
+    child.certificate.as_mut().unwrap().payload = child.certificate_payload().unwrap();
+    deeper.publishers.push(child);
+    assert!(invalid(deeper.check_structure()).contains("one level"));
+
+    let mut roots_only = policy.clone();
+    roots_only.publishers.pop();
+    roots_only.check_resolved().unwrap();
+    let json = serde_json::to_value(&roots_only).unwrap();
+    assert!(json["publishers"][0].get("certificate").is_none());
+    assert_eq!(
+        serde_json::from_value::<TrustPolicy>(json).unwrap(),
+        roots_only
+    );
+}
+
+#[test]
+fn certificate_payloads_match_every_key_field_and_have_one_encoding() {
+    let policy: TrustPolicy = parse(TRUST);
+    let original = policy.publishers[1].certificate.as_ref().unwrap();
+    assert_eq!(
+        policy.publishers[1].certificate_payload().as_deref(),
+        Some(original.payload.as_str())
+    );
+    for field in [
+        "schema",
+        "key_id",
+        "algorithm",
+        "public_key",
+        "not_after",
+        "certified_by",
+    ] {
+        let mut changed = policy.clone();
+        let mut payload: serde_json::Value = serde_json::from_str(&original.payload).unwrap();
+        payload[field] = "another value".into();
+        changed.publishers[1].certificate.as_mut().unwrap().payload =
+            serde_json::to_string(&payload).unwrap();
+        assert!(
+            invalid(changed.check_structure()).contains("canonical JSON"),
+            "{field}"
+        );
+    }
+    for payload in [
+        format!("{}\n", original.payload),
+        "{}".into(),
+        "not JSON".into(),
+        original.payload.replace("{", "{\"extra\":true,"),
+    ] {
+        let mut changed = policy.clone();
+        changed.publishers[1].certificate.as_mut().unwrap().payload = payload;
+        assert!(invalid(changed.check_structure()).contains("canonical JSON"));
+    }
+    let mut unlimited = policy.clone();
+    unlimited.publishers[1].not_after = None;
+    unlimited.publishers[1]
+        .certificate
+        .as_mut()
+        .unwrap()
+        .payload = unlimited.publishers[1].certificate_payload().unwrap();
+    unlimited.check_structure().unwrap();
+    let payload = &unlimited.publishers[1]
+        .certificate
+        .as_ref()
+        .unwrap()
+        .payload;
+    assert!(!payload.contains("not_after"));
+    assert_eq!(
+        serde_json::from_str::<TrustPolicy>(&serde_json::to_string(&unlimited).unwrap()).unwrap(),
+        unlimited
+    );
+}
+
+#[test]
+fn certificate_fields_refuse_unknown_members_and_enforce_byte_bounds() {
+    use hv_contracts::installation::{KEY_CERTIFICATE_MAX_BYTES, KeyCertificate};
+    for field in ["payload", "signature"] {
+        let mut value = serde_json::json!({"payload": "{}", "signature": "signature"});
+        value[field] = "x".repeat(KEY_CERTIFICATE_MAX_BYTES).into();
+        serde_json::from_value::<KeyCertificate>(value.clone()).unwrap();
+        value[field] = "x".repeat(KEY_CERTIFICATE_MAX_BYTES + 1).into();
+        assert!(serde_json::from_value::<KeyCertificate>(value).is_err());
+    }
+    assert!(
+        serde_json::from_value::<KeyCertificate>(serde_json::json!({
+            "payload": "{}", "signature": "signature", "extra": true,
+        }))
+        .is_err()
+    );
+    let mut policy: TrustPolicy = parse(TRUST);
+    policy.publishers[1].certificate.as_mut().unwrap().signature =
+        "x".repeat(KEY_CERTIFICATE_MAX_BYTES + 1);
+    assert!(invalid(policy.check_structure()).contains("byte limit"));
 }
