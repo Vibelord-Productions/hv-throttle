@@ -170,6 +170,36 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "control_schema_drift",
+    package = "crates/hv-contracts",
+    crate_name = "control_schema_drift",
+    crate_root = "control_schema_drift.rs",
+    srcs = ["control_schema_drift.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "control_wire",
+    package = "crates/hv-contracts",
+    crate_name = "control_wire",
+    crate_root = "control_wire.rs",
+    srcs = ["control_wire.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "dependency_gate",
     package = "crates/hv-contracts",
     crate_name = "dependency_gate",
