@@ -3,6 +3,8 @@
 //! Claude Code client scopes and refresh-token rotation, revocation, and
 //! account-email lookup.
 
+use std::io::BufRead as _;
+
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
