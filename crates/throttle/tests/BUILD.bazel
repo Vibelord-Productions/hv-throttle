@@ -80,6 +80,7 @@ filegroup(
             "**/.DS_Store/**",
             "**/.holders/**",
             "**/.oracle/**",
+            "**/__pycache__/**",
             "**/node_modules/**",
         ],
     ),
@@ -1341,6 +1342,33 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "native_team_budget",
+    package = "crates/throttle",
+    crate_name = "native_team_budget",
+    crate_root = "native_team_budget.rs",
+    srcs = ["native_team_budget.rs"],
+    features = [
+        "default",
+        "full",
+        "monitor",
+        "swarm",
+    ],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_rc",
+        "//crates/hv-inference:hv-inference_rc",
+        "//crates/throttle-base:throttle-base",
+        "//crates/throttle-providers:throttle-providers",
+        "//crates/throttle:throttle_lib_throttle",
+    ],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
+    build_script = "//crates/throttle:throttle_lib_throttle_build_script",
+    size = "medium",
+)
+
+hv_integration_test(
     name = "paid_ceiling",
     package = "crates/throttle",
     crate_name = "paid_ceiling",
@@ -2218,7 +2246,10 @@ hv_integration_test(
     package = "crates/throttle",
     crate_name = "wire_dispatch_characterization",
     crate_root = "wire_dispatch_characterization.rs",
-    srcs = ["wire_dispatch_characterization.rs"],
+    srcs = [
+        "support/isolated_install_identity.rs",
+        "wire_dispatch_characterization.rs",
+    ],
     features = [
         "default",
         "full",

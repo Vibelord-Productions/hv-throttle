@@ -14,6 +14,7 @@ exports_files(
         "contract_values/amendments.json",
         "contract_values/mod.rs",
         "fixtures/lanes.settings.json",
+        "fixtures/ports/inference/catalog.capabilities.json",
         "fixtures/rocket-contract-values.json",
         "fixtures/settings-registry.contract.json",
     ],
@@ -43,6 +44,7 @@ filegroup(
             "**/.DS_Store/**",
             "**/.holders/**",
             "**/.oracle/**",
+            "**/__pycache__/**",
             "**/node_modules/**",
         ],
     ),
@@ -736,6 +738,21 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "refusal",
+    package = "crates/hv-contracts",
+    crate_name = "refusal",
+    crate_root = "refusal.rs",
+    srcs = ["refusal.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "result_card",
     package = "crates/hv-contracts",
     crate_name = "result_card",
@@ -743,6 +760,32 @@ hv_integration_test(
     srcs = [
         "common/mod.rs",
         "result_card.rs",
+    ],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "rollback_contract",
+    package = "crates/hv-contracts",
+    crate_name = "rollback_contract",
+    crate_root = "rollback_contract.rs",
+    srcs = ["rollback_contract.rs"],
+    compile_data = [
+        "fixtures/installation/rollback/owner.authoritative.json",
+        "fixtures/installation/rollback/owner.derived.json",
+        "fixtures/installation/rollback/owner.disposable.json",
+        "fixtures/installation/rollback/owner.epoch-schema.json",
+        "fixtures/installation/rollback/refused/owner.null-epoch-schema.json",
+        "fixtures/installation/rollback/refused/owner.unknown-class.json",
+        "fixtures/installation/rollback/refused/status.null-epoch.json",
+        "fixtures/installation/rollback/status.with-epoch.json",
+        "fixtures/installation/rollback/status.without-epoch.json",
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],

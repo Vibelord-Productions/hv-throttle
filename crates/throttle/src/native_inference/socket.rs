@@ -12,7 +12,7 @@
 //! gate that passes only `POST` [`NATIVE_ROUTE_PATH`](super::NATIVE_ROUTE_PATH)
 //! and `GET` [`CATALOG_PATH`](super::CATALOG_PATH) under the
 //! `hv.inference/1` media type (`404 native_route_unknown_path` for any other
-//! path) and refuses any credential header (`400 native_credential_presented`).
+//! path) and refuses any credential header (`400 local_socket_credential_presented`).
 //! The other routes of the listener's app never answer on the socket.
 
 use std::os::fd::{AsRawFd, RawFd};
@@ -297,7 +297,10 @@ mod tests {
             )
             .await;
             assert!(refused.starts_with("HTTP/1.1 400"), "{header}: {refused}");
-            assert!(refused.contains("native_credential_presented"), "{refused}");
+            assert!(
+                refused.contains("local_socket_credential_presented"),
+                "{refused}"
+            );
             assert!(!refused.contains("local:1000"), "{refused}");
         }
         shutdown.cancel();
