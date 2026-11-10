@@ -25,6 +25,28 @@ footprint, resolved effect, secret references and results (`tools`), and
 the types an extension package may contribute to the engine
 (`contribution`).
 
+## Control command documents
+
+`control` holds feature-free wire types for the local `command.config.show`
+arguments and answer, plus the `command.operation.show` arguments and status.
+It is separate from `command`, which holds command descriptors and dispatch
+ports. The team-layer configuration request remains a separate library contract.
+`command.operation.show` has types and schemas only; this slice adds no handler.
+
+The four checked-in documents live under `schema/control/`. The shared `schema`
+module holds `WireSchema`, `WireDocument`, and the export helpers. Rocket! keeps
+its original helper paths through re-exports. `tests/control_schema_drift.rs`
+regenerates and compares every control schema, including missing and stale files.
+
+Configuration answers retain explicit nulls for `workspace` and each setting's
+`scope`. The existing argument `workspace: null` remains accepted. New optional
+operation fields use absence for `None` and refuse present nulls. Refusal codes
+are bounded names from the action's authority. A code is required exactly for
+`refused`; only `applied` may include a retained answer. An absent receipt-window
+end means the record stays until released. Setting values remain descriptor-defined
+JSON; retained answers remain action-defined JSON. Configuration answers hold at
+most `CONFIG_SHOW_SETTINGS_MAX` settings (4,096).
+
 ## Ports and contributions
 
 `ports` holds feature-free, synchronous traits and the plain values that
