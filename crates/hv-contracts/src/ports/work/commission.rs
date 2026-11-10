@@ -34,7 +34,7 @@ pub struct AcceptanceContract {
     /// disposition. It may not be the candidate's producer.
     pub receiver: PrincipalRef,
     /// How long after a candidate is proposed the receiver may stay silent
-    /// before the candidate reads inconclusive; `None` waits indefinitely.
+    /// before the candidate reads no decision; `None` waits indefinitely.
     /// The timeout records no disposition.
     pub decision_timeout_ms: Option<u64>,
 }

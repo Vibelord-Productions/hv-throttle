@@ -35,6 +35,10 @@ use super::rollup::{day_bounds_us, GrainCounts, RequestClassDailyRow, RequestCla
 use super::sqlite::SqliteStore;
 use super::{Refusal, StoreError};
 
+// The team daily budget through both adapters (team wave PR 6): a child
+// module, so it shares this harness's fixtures and its PostgreSQL server.
+mod team_budget;
+
 const DEPLOYMENT: &str = "11111111-1111-4111-8111-111111111111";
 const ORG: &str = "22222222-2222-4222-8222-222222222222";
 const OTHER_ORG: &str = "33333333-3333-4333-8333-333333333333";
@@ -264,6 +268,27 @@ fn check_cases() -> Vec<(String, FactRow, Verdict)> {
             "an unknown cache-write state".into(),
             with(25, |f| f.cache_write_state = some("maybe")),
             check("facts_cache_write_state_check"),
+        ),
+        (
+            "a settled fact's basis, turn key, commission and join keys (0006)".into(),
+            with(26, |f| {
+                f.basis = some("overflow_list_price");
+                f.turn_key = some("turn-26");
+                f.commission = some("commission-26");
+                f.request_id = Some(uuid(2_026));
+                f.operation_id = Some(uuid(3_026));
+            }),
+            Verdict::Accepted,
+        ),
+        (
+            "a basis outside the two".into(),
+            with(27, |f| f.basis = some("list_price")),
+            check("facts_basis_check"),
+        ),
+        (
+            "an empty commission".into(),
+            with(28, |f| f.commission = some("")),
+            check("facts_commission_check"),
         ),
         (
             "the baseline's source identity again".into(),
@@ -646,6 +671,7 @@ fn cap_refusal(n: u32) -> AdmissionRow {
         scope: some("person"),
         detail: None,
         retry_after_ms: None,
+        ..Default::default()
     }
 }
 
@@ -663,6 +689,7 @@ fn revision_refusal(n: u32) -> AdmissionRow {
         scope: some("team"),
         detail: some("settings_revision_missing"),
         retry_after_ms: None,
+        ..Default::default()
     }
 }
 
@@ -792,6 +819,33 @@ fn request_cases() -> Vec<RequestCase> {
                 ..revision_refusal(0x512)
             },
             check("admissions_detail_pair_check"),
+        ),
+        admitted(
+            "a budget decision with invalid budget_domain",
+            admission_refused_request(0x513, "concurrency", "concurrency", "person"),
+            AdmissionRow {
+                budget_domain: some(""),
+                ..cap_refusal(0x513)
+            },
+            check("admissions_budget_domain_check"),
+        ),
+        admitted(
+            "a budget decision with invalid reserved_micros",
+            admission_refused_request(0x514, "concurrency", "concurrency", "person"),
+            AdmissionRow {
+                reserved_micros: Some(-1),
+                ..cap_refusal(0x514)
+            },
+            check("admissions_reserved_micros_check"),
+        ),
+        admitted(
+            "a budget decision with invalid burn_before_micros",
+            admission_refused_request(0x515, "concurrency", "concurrency", "person"),
+            AdmissionRow {
+                burn_before_micros: Some(-1),
+                ..cap_refusal(0x515)
+            },
+            check("admissions_burn_before_micros_check"),
         ),
         case(
             "an ingress outside the set",
