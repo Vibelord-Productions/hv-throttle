@@ -294,7 +294,7 @@ fn the_lanes_registry_keeps_the_lanes_bounds_and_defaults() {
 
     let registry = lanes();
     let shared = presentation(&registry);
-    assert_eq!(shared.len(), 11, "the shared set's keys");
+    assert_eq!(shared.len(), 12, "the shared set's keys plus saved layouts");
     for descriptor in shared {
         match &descriptor.value_type {
             ValueType::IdSet {
@@ -313,7 +313,12 @@ fn the_lanes_registry_keeps_the_lanes_bounds_and_defaults() {
                 max_bytes,
                 ..
             } => {
-                assert_eq!(u64::from(*max_items), list_max, "{}", descriptor.key);
+                let expected_items = if descriptor.key.as_str() == "lanes.presentation.layouts" {
+                    24
+                } else {
+                    list_max
+                };
+                assert_eq!(u64::from(*max_items), expected_items, "{}", descriptor.key);
                 assert_eq!(u64::from(*max_bytes), frame_max, "{}", descriptor.key);
             }
             ValueType::Structured { max_bytes, .. } => {
