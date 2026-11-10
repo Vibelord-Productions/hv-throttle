@@ -5029,35 +5029,10 @@ impl InferenceConfig {
     }
 }
 
-/// Read the account confirmation default and bounds from the one registry.
-pub fn account_connect_confirmation_limits() -> (u64, (u64, u64)) {
-    static REGISTRY: std::sync::OnceLock<hv_contracts::settings::Registry> =
-        std::sync::OnceLock::new();
-    let registry = REGISTRY.get_or_init(|| {
-        hv_contracts::settings::Registry::from_json(include_str!(
-            "../../../docs/contracts/throttle/settings-registry.json"
-        ))
-        .expect("checked settings registry")
-    });
-    let row = registry
-        .get("inference.account.connect.confirmation_ttl_s")
-        .expect("registered account confirmation lifetime");
-    let hv_contracts::settings::ValueType::Integer {
-        min,
-        max,
-        lower_from: None,
-        upper_from: None,
-    } = &row.value_type
-    else {
-        panic!("confirmation lifetime must be an integer");
-    };
-    (
-        row.default.as_u64().expect("default"),
-        (
-            u64::try_from(*min).expect("minimum"),
-            u64::try_from(*max).expect("maximum"),
-        ),
-    )
+/// Static account confirmation limits, pinned to the JSON registry by the
+/// native inference descriptor test, like the other inference settings.
+pub const fn account_connect_confirmation_limits() -> (u64, (u64, u64)) {
+    (120, (10, 600))
 }
 
 impl Default for InferenceConfig {

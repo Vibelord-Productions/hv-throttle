@@ -2163,6 +2163,8 @@ mod tests {
         };
         let widen =
             |(min, max): (u64, u64)| (i64::try_from(min).unwrap(), i64::try_from(max).unwrap());
+        let (confirmation_default, confirmation_range) =
+            crate::config::account_connect_confirmation_limits();
         let confirmation = descriptor("inference.account.connect.confirmation_ttl_s");
         assert_eq!(confirmation.default, serde_json::json!(120));
         assert_eq!(confirmation.unit, hv_contracts::settings::Unit::Seconds);
@@ -2171,6 +2173,11 @@ mod tests {
             (10, 600)
         );
         assert_eq!(defaults.account_connect_confirmation_ttl_s, 120);
+        assert_eq!(confirmation.default, serde_json::json!(confirmation_default));
+        assert_eq!(
+            integer("inference.account.connect.confirmation_ttl_s"),
+            widen(confirmation_range)
+        );
         let operations = descriptor("inference.operations.settled_max");
         assert_eq!(
             operations.default,
