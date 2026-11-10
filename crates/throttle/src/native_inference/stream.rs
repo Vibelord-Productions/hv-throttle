@@ -320,9 +320,10 @@ impl SseDecoder {
                         Err(error) => steps.push(Step::Failed {
                             reason: match error {
                                 BoundError::TooLong { max, .. }
-                                    if max == TOOL_CALL_ARGUMENTS_MAX_BYTES => {
-                                        "tool_call_too_large".to_owned()
-                                    }
+                                    if max == TOOL_CALL_ARGUMENTS_MAX_BYTES =>
+                                {
+                                    "tool_call_too_large".to_owned()
+                                }
                                 _ => "tool_call_invalid".to_owned(),
                             },
                             retryable: false,
@@ -724,10 +725,8 @@ mod tests {
         let call = InferenceEvent::ToolCall {
             call_id: Id::new("toolu_01").unwrap(),
             tool: Name::new("shell").unwrap(),
-            arguments: ToolCallArguments::new(
-                "x".repeat(TOOL_CALL_ARGUMENTS_MAX_BYTES - 2),
-            )
-            .unwrap(),
+            arguments: ToolCallArguments::new("x".repeat(TOOL_CALL_ARGUMENTS_MAX_BYTES - 2))
+                .unwrap(),
             summary: Label::new("shell").unwrap(),
         };
         assert_eq!(lines(&call).unwrap(), vec![line(&call)]);
