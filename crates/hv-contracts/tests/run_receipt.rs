@@ -11,7 +11,7 @@ use std::num::NonZeroU32;
 
 use hv_contracts::eval::{Disposition, Outcome, RejectCategory, RejectReason};
 use hv_contracts::ident::{
-    BoundError, ID_MAX_BYTES, NAME_MAX_BYTES, OperationId, ShortText, TEXT_MAX_BYTES,
+    BoundError, ID_MAX_BYTES, NAME_MAX_BYTES, Name, OperationId, ShortText, TEXT_MAX_BYTES,
 };
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::{RequestClass, WireEnum};
@@ -126,6 +126,12 @@ fn each_record_maps_to_exactly_one_cost() {
             unknown(UnknownReason::Pending),
         ),
         (
+            JobState::Reconciling,
+            None,
+            None,
+            unknown(UnknownReason::Pending),
+        ),
+        (
             JobState::Passed,
             None,
             None,
@@ -161,6 +167,21 @@ fn each_record_maps_to_exactly_one_cost() {
         let record = job("job-1", state, None, settled_micros, rated_micros);
         assert_eq!(record.cost(), expected, "{state}");
         assert_eq!(record.cost().is_unknown(), record.cost().amount().is_none());
+    }
+}
+
+#[test]
+fn every_nonterminal_job_keeps_unpriced_cost_unknown_without_inventing_an_error() {
+    for state in JobState::ALL {
+        if state.is_terminal() {
+            continue;
+        }
+        let record = job("held-job", state, Some(137), None, None);
+        assert_eq!(record.cost(), unknown(UnknownReason::Pending), "{state}");
+        assert_eq!(
+            derive_error(state, Some(137), Some(true), None),
+            (None, None)
+        );
     }
 }
 
@@ -507,7 +528,12 @@ fn the_join_is_deterministic() {
 /// The receipt encodes and decodes to itself.
 #[test]
 fn a_receipt_round_trips() {
-    for records in [complete_run(), incomplete_run(), rejected_run()] {
+    for records in [
+        complete_run(),
+        incomplete_run(),
+        rejected_run(),
+        reconciling_run(),
+    ] {
         let receipt = built(records);
         let bytes = encode(&receipt).expect("encode");
         assert_eq!(decode(&bytes).expect("decode"), receipt);
@@ -981,6 +1007,11 @@ fn the_largest_receipt_fits_its_bound() {
 #[test]
 fn every_cause_refines_one_class() {
     let map = [
+        (ErrorCause::DeadStart, ErrorClass::DeadStart),
+        (ErrorCause::Timeout, ErrorClass::Timeout),
+        (ErrorCause::Exit, ErrorClass::Exit),
+        (ErrorCause::Lost, ErrorClass::Lost),
+        (ErrorCause::Infra, ErrorClass::Infra),
         (ErrorCause::ImageUnavailable, ErrorClass::DeadStart),
         (ErrorCause::SourceRestoreFailed, ErrorClass::DeadStart),
         (ErrorCause::ContainerCreateFailed, ErrorClass::DeadStart),
@@ -1046,6 +1077,315 @@ fn a_reported_cause_must_refine_its_class() {
     timeout.error_class = Some(ErrorClass::Timeout);
     let outcome = timeout.outcome().expect("a class without a cause");
     assert_eq!(outcome.error_cause, None);
+}
+
+/// bw-tools `tools/buildctl/agent_build/error_class.py` at `41f65476ab`
+/// (bw-tools PR 984, BEY-7534 R1): `CAUSES`, copied word for word and in its
+/// order, each cause with the one class it refines.
+const PR_984_CAUSES: [(&str, &str); 18] = [
+    ("dead_start", "dead_start"),
+    ("gpu_unavailable", "dead_start"),
+    ("image_unavailable", "dead_start"),
+    ("source_restore_failed", "dead_start"),
+    ("container_create_failed", "dead_start"),
+    ("timeout", "timeout"),
+    ("prepare_timeout", "timeout"),
+    ("exec_timeout", "timeout"),
+    ("exit", "exit"),
+    ("oom", "exit"),
+    ("test_failure", "exit"),
+    ("build_failure", "exit"),
+    ("infra_download", "exit"),
+    ("credential_helper_failed", "exit"),
+    ("lost", "lost"),
+    ("infra", "infra"),
+    ("placement_unacknowledged", "infra"),
+    ("worker_internal", "infra"),
+];
+
+/// The same file's `CLASSES`.
+const PR_984_CLASSES: [&str; 5] = ["dead_start", "timeout", "exit", "lost", "infra"];
+
+/// A cause word in no vocabulary: a bounded token this reader does not know.
+const UNKNOWN_CAUSE: &str = "segfault";
+
+/// The outcome of the incomplete receipt's first job line, job-build-1
+/// (failed, class `exit`, cause `oom`), which the cause tests edit.
+fn first_outcome(receipt: &RunReceipt) -> &JobOutcome {
+    match &receipt.attempts[0].lines[2] {
+        CostLine::Job {
+            outcome: Some(outcome),
+            ..
+        } => outcome,
+        other => panic!("not a job line with an outcome: {other:?}"),
+    }
+}
+
+/// The incomplete receipt with job-build-1's class and cause set, decoded.
+fn with_cause(class: Value, cause: Value) -> Result<RunReceipt, ReceiptError> {
+    forged(|v| {
+        v["attempts"][0]["lines"][2]["outcome"]["error_class"] = class;
+        v["attempts"][0]["lines"][2]["outcome"]["error_cause"] = cause;
+    })
+}
+
+/// Every word of PR 984's `CAUSES` is a cause here, refines the class PR
+/// 984 gives it and no other, and round-trips on a receipt as the same wire
+/// word. The vocabulary holds no other word.
+#[test]
+fn every_pr_984_cause_round_trips_with_its_class() {
+    assert_eq!(
+        ErrorCause::ALL
+            .iter()
+            .map(|cause| cause.wire())
+            .collect::<Vec<_>>(),
+        PR_984_CAUSES.map(|(cause, _)| cause),
+        "ErrorCause is PR 984's vocabulary, word for word and in its order"
+    );
+    assert_eq!(
+        ErrorClass::ALL
+            .iter()
+            .map(|class| class.wire())
+            .collect::<Vec<_>>(),
+        PR_984_CLASSES
+    );
+    for (word, class) in PR_984_CAUSES {
+        let cause = ErrorCause::from_wire(word).unwrap_or_else(|| panic!("{word} is not a cause"));
+        assert_eq!(cause.class().wire(), class, "{word}");
+        assert_eq!(ErrorCause::read(name(word)), Ok(cause), "{word}");
+        let receipt =
+            with_cause(json!(class), json!(word)).unwrap_or_else(|e| panic!("{word}: {e}"));
+        let outcome = first_outcome(&receipt);
+        assert_eq!(
+            outcome.error_class.map(|found| found.wire()),
+            Some(class),
+            "{word}"
+        );
+        assert_eq!(outcome.error_cause, Some(cause), "{word}");
+        assert_eq!(outcome.error_cause_raw, None, "{word}");
+        let encoded = encode(&receipt).expect("encode receipt");
+        let value: Value = serde_json::from_slice(&encoded).expect("JSON");
+        assert_eq!(
+            value["attempts"][0]["lines"][2]["outcome"]["error_cause"],
+            json!(word),
+            "{word} encodes to the same wire word"
+        );
+        assert_eq!(decode(&encoded).expect("decode again"), receipt, "{word}");
+        for other in ErrorClass::ALL.iter().filter(|other| other.wire() != class) {
+            assert_eq!(
+                with_cause(json!(other.wire()), json!(word)),
+                Err(ReceiptError::CauseContradictsClass {
+                    class: *other,
+                    cause
+                }),
+                "{word} under {other}"
+            );
+        }
+    }
+}
+
+/// What BEY-7738 asks of a decoder, as problems: a receipt whose job names a
+/// bounded cause word this reader does not know decodes, with no cause, the
+/// class kept and the word kept raw, and encodes back to the same document.
+/// Empty when the decoder keeps the rule.
+fn unknown_cause_problems(
+    decoder: impl Fn(&[u8]) -> Result<RunReceipt, ReceiptError>,
+) -> Vec<String> {
+    let mut value = to_value(&built(incomplete_run()));
+    value["attempts"][0]["lines"][2]["outcome"]["error_cause"] = json!(UNKNOWN_CAUSE);
+    let bytes = serde_json::to_vec(&value).expect("bytes");
+    let receipt = match decoder(&bytes) {
+        Ok(receipt) => receipt,
+        Err(error) => return vec![format!("the receipt does not decode: {error}")],
+    };
+    let outcome = first_outcome(&receipt);
+    let mut problems = Vec::new();
+    if outcome.error_cause.is_some() {
+        problems.push(format!("the cause reads {:?}", outcome.error_cause));
+    }
+    if outcome.error_class != Some(ErrorClass::Exit) {
+        problems.push(format!("the class reads {:?}", outcome.error_class));
+    }
+    if outcome.error_cause_raw.as_ref().map(Name::as_str) != Some(UNKNOWN_CAUSE) {
+        problems.push(format!("the raw word reads {:?}", outcome.error_cause_raw));
+    }
+    match encode(&receipt) {
+        Ok(encoded)
+            if serde_json::from_slice::<Value>(&encoded).is_ok_and(|found| found == value) => {}
+        Ok(_) => problems.push("the receipt does not encode back to its document".to_owned()),
+        Err(error) => problems.push(format!("the receipt does not encode: {error}")),
+    }
+    problems
+}
+
+/// The sabotage twin of [`decode`]: the decoder as it was before BEY-7738,
+/// with the strict visitor back on every `error_cause` member.
+/// `ErrorCause`'s own deserializer is that visitor
+/// (`every_vocabulary_is_closed` pins it).
+fn strict_decode(bytes: &[u8]) -> Result<RunReceipt, ReceiptError> {
+    let undecodable = |error: serde_json::Error| ReceiptError::Decode {
+        detail: error.to_string(),
+    };
+    let value: Value = serde_json::from_slice(bytes).map_err(undecodable)?;
+    let lines = value["attempts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|attempt| attempt["lines"].as_array().into_iter().flatten())
+        .chain(value["orphans"].as_array().into_iter().flatten());
+    for line in lines {
+        serde_json::from_value::<Option<ErrorCause>>(line["outcome"]["error_cause"].clone())
+            .map_err(undecodable)?;
+    }
+    decode(bytes)
+}
+
+/// BEY-7738: a cause word this reader does not know is kept, not fatal. The
+/// receipt decodes with no cause, the class kept and the word kept raw, and
+/// encodes back to the same document.
+#[test]
+fn an_unknown_cause_falls_back_to_the_class() {
+    assert_eq!(unknown_cause_problems(decode), Vec::<String>::new());
+    assert_eq!(
+        ErrorCause::read(name(UNKNOWN_CAUSE)),
+        Err(name(UNKNOWN_CAUSE))
+    );
+}
+
+/// The sabotage twin: with the strict visitor restored on `error_cause`,
+/// the unknown-cause check fails, so it is not vacuous.
+#[test]
+fn the_unknown_cause_check_catches_a_strict_decoder() {
+    assert!(
+        strict_decode(&serde_json::to_vec(&to_value(&built(incomplete_run()))).expect("bytes"))
+            .is_ok(),
+        "the twin decodes a receipt whose causes it knows"
+    );
+    let problems = unknown_cause_problems(strict_decode);
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.contains("does not decode")
+                && problem.contains(&format!("unknown variant `{UNKNOWN_CAUSE}`"))),
+        "{problems:?}"
+    );
+}
+
+/// An unknown cause does not relax the other outcome members or enums.
+#[test]
+fn an_unknown_cause_keeps_the_rest_of_the_outcome_strict() {
+    let with_outcome = |edit: &dyn Fn(&mut Value)| {
+        forged(|value| {
+            let outcome = &mut value["attempts"][0]["lines"][2]["outcome"];
+            outcome["error_cause"] = json!(UNKNOWN_CAUSE);
+            edit(outcome);
+        })
+    };
+    for member in [
+        "state",
+        "exit_code",
+        "oom_killed",
+        "memory_events",
+        "error_class",
+        "error_cause",
+    ] {
+        assert!(
+            is_undecodable(with_outcome(&|outcome| {
+                outcome.as_object_mut().expect("outcome").remove(member);
+            })),
+            "a missing {member} must fail"
+        );
+    }
+    for (member, value) in [
+        ("state", json!("crashed")),
+        ("error_class", json!("crash")),
+        ("exit_code", json!("1")),
+        ("oom_killed", json!(1)),
+        ("memory_events", json!({ "unexpected": 1 })),
+        ("extra", Value::Null),
+        ("error_cause_raw", json!(UNKNOWN_CAUSE)),
+    ] {
+        assert!(
+            is_undecodable(with_outcome(&|outcome| {
+                outcome[member] = value.clone();
+            })),
+            "{member}: {value} must fail"
+        );
+    }
+}
+
+/// A raw cause word needs a class to fall back to, is never a word this
+/// reader knows, and never stands beside a known cause; a value that is not
+/// a bounded word is refused on decode. The join keeps a reported raw word
+/// beside its class, and the receipt round-trips it.
+#[test]
+fn a_raw_cause_needs_a_class_and_an_unknown_word() {
+    assert_eq!(
+        with_cause(Value::Null, json!(UNKNOWN_CAUSE)),
+        Err(ReceiptError::UnknownCauseWithoutClass {
+            cause: UNKNOWN_CAUSE.to_owned()
+        })
+    );
+    for word in [
+        json!("seg fault"),
+        json!(""),
+        json!("x".repeat(NAME_MAX_BYTES + 1)),
+        json!(7),
+    ] {
+        assert!(
+            is_undecodable(with_cause(json!("exit"), word.clone())),
+            "{word}"
+        );
+    }
+    let longest = "x".repeat(NAME_MAX_BYTES);
+    let receipt = with_cause(json!("lost"), json!(longest)).expect("a word at its bound");
+    assert_eq!(
+        first_outcome(&receipt)
+            .error_cause_raw
+            .as_ref()
+            .map(Name::as_str),
+        Some(longest.as_str())
+    );
+
+    let mut record = job("job-1", JobState::Failed, Some(1), None, None);
+    record.error_class = Some(ErrorClass::Exit);
+    record.error_cause_raw = Some(name(UNKNOWN_CAUSE));
+    let outcome = record.outcome().expect("a raw word beside its class");
+    assert_eq!(outcome.error_class, Some(ErrorClass::Exit));
+    assert_eq!(outcome.error_cause, None);
+    assert_eq!(outcome.error_cause_raw, Some(name(UNKNOWN_CAUSE)));
+    let receipt = assembled(
+        run(vec![attempt(1, &[("job-1", JobPurpose::Build)])]),
+        Vec::new(),
+        vec![record.clone()],
+    );
+    let bytes = encode(&receipt).expect("encode");
+    assert_eq!(decode(&bytes).expect("decode"), receipt);
+
+    record.error_class = None;
+    assert_eq!(
+        record.outcome(),
+        Err(ReceiptError::UnknownCauseWithoutClass {
+            cause: UNKNOWN_CAUSE.to_owned()
+        }),
+        "a raw word is not derived away"
+    );
+    record.error_class = Some(ErrorClass::Exit);
+    record.error_cause_raw = Some(name("oom"));
+    assert_eq!(
+        record.outcome(),
+        Err(ReceiptError::RawCauseMisplaced {
+            cause: "oom".to_owned()
+        })
+    );
+    record.error_cause_raw = Some(name(UNKNOWN_CAUSE));
+    record.error_cause = Some(ErrorCause::Oom);
+    assert_eq!(
+        record.outcome(),
+        Err(ReceiptError::RawCauseMisplaced {
+            cause: UNKNOWN_CAUSE.to_owned()
+        })
+    );
 }
 
 /// With no reported class, the receipt names only what `state`,
@@ -1129,6 +1469,7 @@ fn the_error_is_derived_conservatively() {
         (JobState::Cancelled, Some(143), None, None, (None, None)),
         (JobState::Rejected, None, None, None, (None, None)),
         (JobState::Pending, None, None, None, (None, None)),
+        (JobState::Reconciling, None, None, None, (None, None)),
     ];
     for (state, exit_code, oom_killed, memory_events, expected) in cases {
         assert_eq!(
@@ -1217,8 +1558,10 @@ fn the_decoder_refuses_a_forged_receipt() {
     assert!(is_undecodable(forged(|v| {
         v.as_object_mut().expect("object").remove("disposition");
     })));
+    // A cause that is not a bounded word. An unknown bounded word is kept
+    // (an_unknown_cause_falls_back_to_the_class).
     assert!(is_undecodable(forged(|v| {
-        v["attempts"][0]["lines"][2]["outcome"]["error_cause"] = json!("segfault");
+        v["attempts"][0]["lines"][2]["outcome"]["error_cause"] = json!("seg fault");
     })));
     assert!(matches!(
         forged(|v| v["schema"] = json!("hypervibe.run-receipt/2")),
