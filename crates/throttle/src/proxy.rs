@@ -12662,6 +12662,14 @@ impl Dialect for CodexDialect {
                 // hold, the settlement and the request's usage records. A
                 // subscription attempt keeps `false`: its tier is not billed
                 // per token.
+                if account.provider == Provider::OpenAIApi
+                    && overflow_hard_cap_applies(&s, &s.config.api_overflow, lanes.as_deref())
+                    && method == "POST"
+                {
+                    let mut value = serde_json::from_slice(&body).map_err(|_| ProxyError::BodyRead)?;
+                    crate::paid_ceiling::pin_default_service_tier(&mut value);
+                    body = Bytes::from(serde_json::to_vec(&value).map_err(|_| ProxyError::BodyRead)?);
+                }
                 let paid_fast = if account.provider == Provider::OpenAIApi {
                     match codex_paid_tier_decision(method == "POST", &body, &model) {
                         CodexPaidTierDecision::Standard => false,

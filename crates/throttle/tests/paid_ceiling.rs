@@ -1810,3 +1810,67 @@ async fn cp16_unpriced_beta_refuses_before_upstream_only_under_a_cap() {
         }
     }
 }
+
+#[tokio::test]
+async fn cp16_auto_to_priority_is_pinned_to_default_before_the_strict_hold() {
+    for mode in ["emergency", "project", "uncapped"] {
+        // This provider project defaults to priority. Only an explicit default
+        // request selects Standard, so an unpinned auto request fails the witness.
+        let recorder = Recorder::bind(Arc::new(|seen| {
+            let body: serde_json::Value = serde_json::from_slice(&seen.body).unwrap();
+            let served = match body.get("service_tier").and_then(|tier| tier.as_str()) {
+                Some("default") => "default",
+                _ => "priority",
+            };
+            let model = seen.model.as_deref().unwrap();
+            let sse = codex_sse(model).replace(
+                "\"object\":\"response\"",
+                &format!("\"object\":\"response\",\"service_tier\":\"{served}\""),
+            );
+            axum::response::Response::builder()
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(axum::body::Body::from(sse))
+                .unwrap()
+        })).await;
+        let lanes = authority();
+        let app = App::serve(
+            cp16_config(false, &recorder.url(), (mode == "emergency").then_some(100.0)),
+            shared(&lanes),
+        ).await;
+        let dir = tempfile::tempdir().unwrap();
+        let ceiling = Arc::new(open_ceiling(dir.path()));
+        let grant = if mode == "project" {
+            ceiling.apply_policy(ceiling_policy(1, 100_000_000, 100_000_000, 0)).unwrap();
+            assert!(app.state.attach_paid_ceiling(ceiling.clone()));
+            Some(sign(&paid_root(Some(AUTHORITY_REF))))
+        } else {
+            None
+        };
+        for tier in [None, Some(json!(null)), Some(json!("auto")), Some(json!("priority"))] {
+            let mut body = cp16_inline_body(false);
+            if let Some(tier) = &tier {
+                body["service_tier"] = tier.clone();
+            }
+            let response = app.post(CODEX_PATH, body, Some(CLIENT_TOKEN), grant.as_deref()).await;
+            assert_eq!(response.status().as_u16(), 200);
+            let response = response.text().await.unwrap();
+            let seen = recorder.seen();
+            let forwarded: serde_json::Value = serde_json::from_slice(&seen.last().unwrap().body).unwrap();
+            if mode == "uncapped" || tier == Some(json!("priority")) {
+                assert_eq!(forwarded.get("service_tier"), tier.as_ref());
+                assert!(response.contains("\"service_tier\":\"priority\""));
+            } else {
+                assert_eq!(forwarded["service_tier"], "default", "CP16 auto-tier detector");
+                assert!(response.contains("\"service_tier\":\"default\""));
+            }
+        }
+        assert_eq!(recorder.paid_hits(), 4);
+        if mode == "project" {
+            let snapshot = ceiling.snapshot(&project()).unwrap().unwrap();
+            assert_eq!(snapshot.overflow.outstanding_micros, 0);
+            assert!(snapshot.overflow.consumed_micros > 0);
+            assert!(snapshot.overflow.consumed_micros < 100_000_000);
+        }
+    }
+}

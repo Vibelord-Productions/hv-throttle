@@ -115,6 +115,18 @@ impl OverflowRefusal {
     }
 }
 
+/// OpenAI auto uses the project's configured tier, which may cost more than Standard.
+/// Capped overflow pins only implicit tiers; an explicit priority tier stays priced as such.
+pub(crate) fn pin_default_service_tier(value: &mut serde_json::Value) {
+    if let Some(object) = value.as_object_mut() {
+        if object.get("service_tier").is_none_or(|tier| {
+            tier.is_null() || tier.as_str() == Some("auto")
+        }) {
+            object.insert("service_tier".to_owned(), serde_json::json!("default"));
+        }
+    }
+}
+
 /// Schema name written into every book file.
 pub const PAID_CEILING_SCHEMA: &str = "throttle.paid-ceiling";
 /// Book file version. Adding, removing or re-typing a field is a bump; an
