@@ -287,6 +287,7 @@ async fn start_daemon(team: bool, gate: Option<Arc<RecordingGate>>) -> Daemon {
         Arc::new(NativeServices {
             custody: None,
             team_budget,
+            ..NativeServices::default()
         }),
         shutdown.clone(),
     ));

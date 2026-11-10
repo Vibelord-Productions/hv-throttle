@@ -467,10 +467,19 @@ pub enum RemoteRoute {
     },
 }
 
-/// The handler's refusal, named from its body (the port's `InferenceError`):
+/// The handler's refusal, named from `InferenceError` or the request-level
+/// `InferenceRequestRefusal` body:
 /// a refusal row's word, a `not_admitted` reason's code, or the error's own
 /// word; a body that is not one names its status.
 pub fn handler_refusal(status: StatusCode, body: &[u8]) -> RemoteRoute {
+    if let Ok(refusal) =
+        serde_json::from_slice::<hv_contracts::ports::inference::InferenceRequestRefusal>(body)
+    {
+        return RemoteRoute::Refused {
+            code: refusal.refusal.wire().to_owned(),
+            capacity: None,
+        };
+    }
     let (code, capacity) = match serde_json::from_slice::<InferenceError>(body) {
         Ok(InferenceError::Refused { refusal, .. }) => (refusal.wire().to_owned(), None),
         Ok(InferenceError::NotAdmitted { reason }) => (
@@ -1081,6 +1090,34 @@ mod tests {
 
     #[test]
     fn a_handler_refusal_is_named_from_its_body() {
+        for (row, status) in [
+            (
+                hv_contracts::ports::inference::InferenceRefusal::RequestInvalid,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                hv_contracts::ports::inference::InferenceRefusal::OperationConflict,
+                StatusCode::CONFLICT,
+            ),
+            (
+                hv_contracts::ports::inference::InferenceRefusal::OperationInCustody,
+                StatusCode::CONFLICT,
+            ),
+        ] {
+            let body =
+                serde_json::to_vec(&hv_contracts::ports::inference::InferenceRequestRefusal {
+                    refusal: row,
+                    detail: ShortText::new("request req-original").unwrap(),
+                })
+                .unwrap();
+            assert_eq!(
+                handler_refusal(status, &body),
+                RemoteRoute::Refused {
+                    code: row.wire().to_owned(),
+                    capacity: None,
+                }
+            );
+        }
         let refused = serde_json::to_vec(&InferenceError::Refused {
             refusal: hv_contracts::ports::inference::InferenceRefusal::ReasoningBlockUnavailable,
             control: None,

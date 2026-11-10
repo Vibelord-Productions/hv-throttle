@@ -329,6 +329,24 @@ pub struct Artifact {
     /// `public_executable`, a `role` or a `helper`) may list any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signer_purposes: Vec<SigningPurpose>,
+    /// Whether the artifact keeps state of its own. A stateful artifact's
+    /// stores are named in the set's `state_owners`; an empty `state_owners`
+    /// list is valid only when every artifact is stateless (L24 A01). The
+    /// release job (J13) declares it. Absent on sets built before the
+    /// declaration: a rollback refuses them, as it refuses a stateful
+    /// artifact that no `state_owners` entry names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ArtifactState>,
+}
+
+/// Whether an artifact keeps state of its own ([`Artifact::state`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArtifactState {
+    /// It owns a store, which a `state_owners` entry names.
+    Stateful,
+    /// It keeps no state across runs.
+    Stateless,
 }
 
 /// A store and the migration that moves it to this release. Only the owning
@@ -344,6 +362,8 @@ pub struct StateOwner {
     /// `migration compat` (`ReaderRange`). Absent is false.
     #[serde(default)]
     pub reader_tolerates_expand_ahead: bool,
+    /// The highest migration version of this store's chain that this
+    /// release's writer applies, as a decimal number.
     pub writer_schema: String,
     pub migration: String,
     pub migration_digest: String,

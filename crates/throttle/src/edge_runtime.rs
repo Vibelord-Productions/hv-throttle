@@ -1223,10 +1223,9 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                             None
                         }
                     };
-                    let services = std::sync::Arc::new(crate::native_inference::NativeServices {
-                        custody,
-                        team_budget: None,
-                    });
+                    let services = std::sync::Arc::new(
+                        crate::native_inference::NativeServices::new(config.inference(), custody),
+                    );
                     if let Some(mount) = local_mount {
                         let crate::native_inference::NativeInferenceMount {
                             listener: native_listener,
@@ -1271,10 +1270,13 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                             store_root: _,
                             path_lock,
                         } = mount;
-                        let services = std::sync::Arc::new(crate::native_inference::NativeServices {
-                            custody: services.custody.clone(),
-                            team_budget,
-                        });
+                        let services = std::sync::Arc::new(
+                            crate::native_inference::NativeServices {
+                                custody: services.custody.clone(),
+                                team_budget,
+                                operations: services.operations.clone(),
+                            },
+                        );
                         remote_listener
                             .set_nonblocking(true)
                             .context("remote inference socket: set non-blocking")?;
