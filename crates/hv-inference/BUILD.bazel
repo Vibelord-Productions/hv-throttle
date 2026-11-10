@@ -136,7 +136,7 @@ hv_library(
         "pg-tests",
         "sqlite",
     ],
-    deps = ["//crates/hv-contracts:hv-contracts"],
+    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     tags = [
         "hv-test-configuration",
         "manual",

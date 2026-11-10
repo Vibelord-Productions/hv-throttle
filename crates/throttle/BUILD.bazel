@@ -458,7 +458,7 @@ hv_library(
         "swarm",
     ],
     deps = [
-        "//crates/hv-contracts:hv-contracts",
+        "//crates/hv-contracts:hv-contracts_hv_all",
         "//crates/hv-inference:hv-inference_hv_all",
         "//crates/throttle-base:throttle-base_hv_all",
         "//crates/throttle-providers:throttle-providers_hv_all",
