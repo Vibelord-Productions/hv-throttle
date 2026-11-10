@@ -7,10 +7,9 @@
 //! `PaidCeilingAuthority::book_reserved_within_ceiling` over the real
 //! `ReservedCapacityService`), every child of a project draws the same
 //! envelope, open and unknown attempts count in full, and neither a restart
-//! nor a policy change refills it. The prologue hook shows hard-cap execution
-//! as UNAVAILABLE (no exact per-attempt enforcement in this build) and never
-//! lets such a request reach a paid upstream. Every refusal is paired with a
-//! control on the same fixture that does admit or pay.
+//! nor a policy change refills it. Both serve loops enforce a strict draw
+//! before paid dispatch. Missing authority refuses in the prologue. Every
+//! refusal has a control on the same fixture that does admit or pay.
 //!
 //! Sabotage legs (run in the managed job, each must turn this file red):
 //! * grant the ceiling to each child independently (`ProjectRef::of_binding`
@@ -1112,8 +1111,8 @@ async fn hard_cap_execution_is_refused_before_any_paid_upstream_without_a_suffic
     assert_eq!((status, code.as_deref()), (503, UNAVAILABLE), "{doc}");
     assert_eq!(recorder.paid_hits(), 1, "{:?}", recorder.seen());
 
-    // Compose the ceiling and register this project: even the root that
-    // claims nothing is now capped, and the cap cannot be enforced exactly.
+    // Register this project: even a root naming no authority is capped.
+    // Its strict draw exceeds the envelope and receives the typed refusal.
     let dir = tempfile::tempdir().expect("tempdir");
     let ceiling = Arc::new(open_ceiling(dir.path()));
     ceiling
@@ -1126,7 +1125,9 @@ async fn hard_cap_execution_is_refused_before_any_paid_upstream_without_a_suffic
                 .await,
         )
         .await;
-        assert_eq!(status, 429, "{code:?}: {doc}");
+        assert_eq!(status, 403, "{code:?}: {doc}");
+        assert_eq!(doc["error"]["code"], "hard_cap_admission_refused");
+        assert_eq!(doc["retryability"], "final");
     }
     assert_eq!(recorder.paid_hits(), 1, "{:?}", recorder.seen());
 
@@ -1147,9 +1148,8 @@ async fn hard_cap_execution_is_refused_before_any_paid_upstream_without_a_suffic
     );
     assert_eq!(lanes_binding_waits(&app).await, waits_before + 1);
 
-    // A fully committed envelope is still UNAVAILABLE on this edge (503 with
-    // the committed figures), never presented as an enforced 429 cap; the D5
-    // refusals mint no local 429, so no per-pool counter moves for them.
+    // A fully committed envelope refuses in the Lanes prologue with its
+    // existing budget_exhausted document and advances the wait counter.
     draw(&app.state, &ceiling, &project(), 50_000).expect("fill the overflow envelope");
     let waits_before = lanes_binding_waits(&app).await;
     let (status, code, doc) = refusal(
