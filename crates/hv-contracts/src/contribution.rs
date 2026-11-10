@@ -10,8 +10,9 @@
 //! which the engine reaches only through `CapabilityPort`.
 //!
 //! [`Tier::allows`] is the tier table: the declarative and process tiers
-//! allow the kinds it lists, and the script and WASM tiers allow nothing
-//! until decision rows of their own admit them (A45).
+//! allow the kinds it lists, the script tier allows the tools and hooks the
+//! QuickJS compatibility adapter hosts (A45 as amended), and the WASM tier
+//! allows nothing until a decision row of its own admits it.
 //!
 //! Types only. The manifest that carries contributions is
 //! `hv-extension-sdk`'s; signing, the digest chain, the hosts and activation
@@ -93,8 +94,15 @@ const PROFILE_AGENT: &str = "profile";
 pub enum Tier {
     /// Files are data (PRD RKT-PL-1).
     Declarative,
-    /// A QuickJS isolate with a capability manifest (PRD RKT-PL-2). Deferred:
-    /// it allows nothing until a decision row of its own admits it (A45).
+    /// The QuickJS compatibility adapter, and nothing else (PRD RKT-PL-2;
+    /// A45 as amended by decision 20 in #501). The adapter runs in a
+    /// sandboxed host process with a fresh runtime for every run, and has no
+    /// ambient capability: everything is denied by default, and its host
+    /// facades reach the system only through `CapabilityPort`, Work and
+    /// Reactor. It hosts tools and hooks. A command is never script-tier: it
+    /// aliases an existing ActionId and defines none (PLG-FR-03), so it stays
+    /// declarative. No Node host exists; a Node worker tier needs a decision
+    /// row of its own.
     Script,
     /// A process speaking `rocket.app/1` (PRD RKT-PL-3).
     Process,
@@ -110,8 +118,9 @@ impl Tier {
     /// The closed allowance table. A kind outside it is refused at
     /// registration, never ignored. A selector preference is data, a reorder
     /// or narrowing inside the effective policy, so it is declarative. The
-    /// script and WASM tiers allow no kind until their decision rows exist
-    /// (A45).
+    /// script tier allows the kinds the QuickJS compatibility adapter hosts,
+    /// tools and hooks (A45). The WASM tier allows no kind until its decision
+    /// row exists (RKT-PL-4).
     pub fn allows(self, kind: ContributionKind) -> bool {
         use ContributionKind as K;
         match self {
@@ -129,8 +138,9 @@ impl Tier {
                     | K::Ratings
                     | K::SelectorPreference
             ),
+            Tier::Script => matches!(kind, K::Tool | K::Hook),
             Tier::Process => matches!(kind, K::Tool | K::Engine | K::Panel),
-            Tier::Script | Tier::Wasm => false,
+            Tier::Wasm => false,
         }
     }
 }
