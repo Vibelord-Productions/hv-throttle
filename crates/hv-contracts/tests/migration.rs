@@ -205,6 +205,7 @@ fn status() -> StoreStatus {
         operation_id: op_id(),
         store: store(),
         writer_schema: Some(5),
+        owner_epoch: None,
         last_step: Some(step_result(
             "control-sqlite@5",
             StepOutcome::Applied { writer_schema: 5 },
@@ -1225,6 +1226,7 @@ fn every_document_fits_its_bound_at_its_worst() {
         operation_id: op_id(),
         store: long_id.clone(),
         writer_schema: Some(u64::MAX),
+        owner_epoch: Some(hv_contracts::ports::store::OwnerEpoch(u64::MAX)),
         last_step: Some(full_step.clone()),
         pending: full(token),
         restore_check: Some(full_restore_check()),

@@ -1139,6 +1139,14 @@ pub struct StoreStatus {
     pub store: Id,
     /// As in [`CompatAnswer::writer_schema`].
     pub writer_schema: Option<u64>,
+    /// The store's fencing epoch, read by its owner. Additive to /1.
+    /// Absence means no epoch was reported. A present null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub owner_epoch: Option<crate::ports::store::OwnerEpoch>,
     pub last_step: Option<StepResult>,
     /// Step ids planned and not applied.
     pub pending: BoundedVec<Id, LIST_MAX>,
