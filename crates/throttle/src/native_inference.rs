@@ -2231,8 +2231,45 @@ mod tests {
         // hv-control's team layer stores and its tests pin (HVS-FR-16;
         // published by #334, which PR 5's limiter and settings read consume),
         // PR 5's eleven remote keys, PR 7's three member keys,
-        // and the machine operation bound.
-        assert_eq!(registry.len(), 24);
+        // the machine operation bound, and PR 8's two team usage keys
+        // (`inference.usage.team_window_max`, `inference.usage.allocation_meter`),
+        // which this branch carries ahead of hypervibe-e2e. The pin is the
+        // sorted key set, never a hand-written count: an unlisted or a missing
+        // key fails here, and a later key-adding PR edits this list.
+        let expected_keys = [
+            "inference.allowed_peer_uids",
+            "inference.client.journal_retention",
+            "inference.identity.session_lease",
+            "inference.native_route",
+            "inference.operations.settled_max",
+            "inference.reasoning_block_max_bytes",
+            "inference.reasoning_block_retention",
+            "inference.reasoning_blocks_max_count",
+            "inference.remote.enabled",
+            "inference.remote.forward_peer_uid",
+            "inference.remote.introspection_socket",
+            "inference.remote.introspection_timeout",
+            "inference.remote.public_base_url",
+            "inference.remote.replay_jtis_per_key_max",
+            "inference.remote.replay_keys_max",
+            "inference.remote.server",
+            "inference.remote.service_socket",
+            "inference.remote.settings_poll_interval",
+            "inference.remote.settings_timeout",
+            "inference.remote.socket_path",
+            "inference.socket_path",
+            "inference.team.daily_budget",
+            "inference.team.default_model",
+            "inference.team.per_person_concurrency",
+            "inference.usage.allocation_meter",
+            "inference.usage.team_window_max",
+        ];
+        let mut keys: Vec<&str> = registry
+            .iter()
+            .map(|descriptor| descriptor.key.as_str())
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, expected_keys);
         let defaults = crate::config::InferenceConfig::default();
         let descriptor = |key: &str| {
             registry
