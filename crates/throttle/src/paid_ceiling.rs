@@ -58,19 +58,14 @@
 //!   this module. One owner reference (an overflow reservation, a booking)
 //!   draws on exactly one project.
 //!
-//! Live posture: [`hard_cap_enforcement`] is
-//! [`HardCapEnforcement::Unavailable`]. Exact enforcement needs the strict
-//! per-attempt overflow draw ([`crate::state::StateStore::reserve_budget_within_ceiling`])
-//! at both serve-loop reservation sites, and those sites are outside this lane
-//! (pairing at gate I4). The legacy overflow hold is an estimate (realistic
-//! output tokens, four bytes per prompt token), so the prologue
-//! ([`admit_lanes_binding`]) refuses paid execution under a project ceiling as
-//! UNAVAILABLE instead of presenting that estimate as enforcement. Nothing
-//! composes a [`PaidCeilingAuthority`] in a production daemon yet; the run-policy
-//! feed that would apply [`CeilingPolicy`] revisions is lane E3. This edge book
-//! is the classic daemon's authority; the PostgreSQL ceiling of the platform
-//! (DM-PLATFORM-LANES-EXECUTION) is the RC deployment's, and a deployment
-//! composes exactly one of them (see DM-LANES2-D5-PAID-CEILING).
+//! Live posture: [`hard_cap_enforcement`] is [`HardCapEnforcement::Exact`].
+//! Both serve loops take a strict per-attempt draw alongside the realistic
+//! daily-budget hold. The emergency ceiling sums strict in-flight liability;
+//! settlement releases both holds to actual cost, or keeps both for an unknown
+//! charge. The I4 pairing tests cover both loops and the project book.
+//! A production run-policy feed for project ceilings remains uncomposed (E3).
+//! A commission's run ceiling (BEY-7850) and hv_inference reservation rows
+//! after migration 0010 remain separate work.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -113,8 +108,9 @@ pub const OVERFLOW_HOLD_TTL_MS: u64 = crate::state::RESERVATION_TTL_MS;
 /// booking exists.
 const RESERVED_INTENT_PREFIX: &str = "reserved-intent:";
 
-/// Why hard-cap execution is unavailable on this edge (INT-06).
-pub const HARD_CAP_UNAVAILABLE: &str = "hard-cap execution is unavailable on this edge: the strict per-attempt envelope draw is not composed into the serve loops and the legacy overflow hold is an estimate, so no exact conservative enforcement of a project paid ceiling exists (TI INT-06)";
+/// Reason used by compositions without strict per-attempt enforcement.
+pub const HARD_CAP_UNAVAILABLE: &str =
+    "hard-cap execution is unavailable: this composition has no strict per-attempt ceiling draw";
 
 /// The one currency both existing owners account in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -282,7 +278,9 @@ pub fn strict_overflow_hold_micros(
     body_bytes: u64,
     max_output_tokens: u64,
 ) -> Option<u64> {
-    crate::pricing::reserved_request_hold_micros(model, fast, body_bytes, max_output_tokens)
+    // Overflow permits one-hour writes, unlike Reserved. Hold every prompt
+    // byte at the most expensive supported prompt tariff, including long context.
+    crate::pricing::strict_overflow_request_hold_micros(model, fast, body_bytes, max_output_tokens)
         .ok()
         .flatten()
         .map(|micros| micros.0)
@@ -2192,12 +2190,9 @@ impl HardCapEnforcement {
     }
 }
 
-/// This build's enforcement. `Unavailable` until both serve loops draw
-/// [`crate::state::StateStore::reserve_budget_within_ceiling`] with the
-/// attempt's [`StrictHoldInputs`] for every paid attempt of a bound request
-/// (the per-attempt site belongs to the prologue owner; pairing at gate I4).
+/// Both serve loops draw strict liability before dispatch (CP16, I4 pairing).
 pub const fn hard_cap_enforcement() -> HardCapEnforcement {
-    HardCapEnforcement::Unavailable(HARD_CAP_UNAVAILABLE)
+    HardCapEnforcement::Exact
 }
 
 /// The D5 prologue judgement for one admitted Lanes binding (INT-06):
@@ -2844,12 +2839,9 @@ mod tests {
     }
 
     #[test]
-    fn the_enforcement_of_this_build_is_unavailable() {
-        assert_eq!(
-            hard_cap_enforcement(),
-            HardCapEnforcement::Unavailable(HARD_CAP_UNAVAILABLE)
-        );
-        assert_eq!(hard_cap_enforcement().wire_name(), "unavailable");
+    fn the_enforcement_of_this_build_is_exact() {
+        assert_eq!(hard_cap_enforcement(), HardCapEnforcement::Exact);
+        assert_eq!(hard_cap_enforcement().wire_name(), "exact");
     }
 
     /// Fault prefixes of the Reserved composition over the REAL SQLite

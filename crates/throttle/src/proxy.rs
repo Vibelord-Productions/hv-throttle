@@ -1321,7 +1321,7 @@ fn emit_settlement(
 }
 
 /// The two USD figures paid settlement reports against: the cap actually
-/// enforced (`daily_budget_usd` lowered by any `emergency_ceiling_usd`) and the
+/// used for soft admission (`daily_budget_usd`) and the
 /// advisory `normal_target_usd`. A struct so the two can never be swapped.
 #[derive(Clone, Copy, Debug)]
 struct OverflowBudgetView {
@@ -1332,7 +1332,7 @@ struct OverflowBudgetView {
 impl From<&crate::config::ApiOverflowConfig> for OverflowBudgetView {
     fn from(config: &crate::config::ApiOverflowConfig) -> Self {
         Self {
-            enforced_usd: config.effective_daily_budget_usd(),
+            enforced_usd: config.daily_budget_usd,
             soft_target_usd: config.normal_target_usd,
         }
     }
@@ -8352,23 +8352,8 @@ fn codex_paid_tier_decision(is_post: bool, body: &[u8], model: &str) -> CodexPai
     }
 }
 
-fn reserve_overflow_budget(
-    s: &AppState,
-    account_name: &str,
-    model: &str,
-    fast: bool,
-    body: &[u8],
-    ov: &crate::config::ApiOverflowConfig,
-) -> OverflowBudget {
-    reserve_overflow_budget_for_attempt(s, account_name, model, fast, body, ov, None)
-}
-
-/// [`reserve_overflow_budget`] for one dispatched attempt of the Anthropic
-/// serve loop (BEY-7179, WP-1 step 5): the hold is persisted with the
-/// attempt's settlement identity (`request_id`, attempt ordinal) before
-/// dispatch, so a restart that books it can still name the attempt. Every
-/// attempt — a replay included — reserves its own hold from what is left of
-/// the enforced budget; a refusal here means that attempt is never sent.
+/// Reserve both liabilities from the exact body before either serve loop dispatches.
+#[allow(clippy::too_many_arguments)]
 fn reserve_overflow_budget_for_attempt(
     s: &AppState,
     account_name: &str,
@@ -8377,6 +8362,8 @@ fn reserve_overflow_budget_for_attempt(
     body: &[u8],
     ov: &crate::config::ApiOverflowConfig,
     attempt: Option<crate::state::ReservationAttempt>,
+    requested_output: Option<u64>,
+    binding: Option<&crate::execution_grant::LanesDispatchBinding>,
 ) -> OverflowBudget {
     // An unpriced model keeps its own refusal (and its per-model counter)
     // whatever TTL it carries.
@@ -8390,21 +8377,47 @@ fn reserve_overflow_budget_for_attempt(
     else {
         return OverflowBudget::Unpriced;
     };
-    let daily_budget_usd = ov.effective_daily_budget_usd();
-    let reserved = match attempt {
-        Some(attempt) => s.state.reserve_budget_for_attempt(
-            account_name,
-            estimated_usd,
-            daily_budget_usd,
-            attempt,
-        ),
-        None => s
-            .state
-            .reserve_budget(account_name, estimated_usd, daily_budget_usd),
+    let max_output_tokens = match requested_output {
+        Some(tokens) if tokens > 0 => tokens.min(ov.max_output_tokens),
+        Some(_) => return OverflowBudget::Unpriced,
+        None => {
+            let Ok(catalog) = s.runtime.model_catalog.cached_snapshot(&s.config) else {
+                return OverflowBudget::Unpriced;
+            };
+            let Some(maximum) = catalog
+                .snapshot()
+                .models
+                .iter()
+                .filter(|row| row.pool == s.pool_name && row.request_model == model)
+                .map(|row| row.limits.output)
+                .max()
+                .filter(|maximum| *maximum > 0)
+            else {
+                return OverflowBudget::Unpriced;
+            };
+            maximum
+        }
     };
-    match reserved {
-        Some(id) => OverflowBudget::Reserved { id, cache_ttl },
-        None => OverflowBudget::OverBudget { estimated_usd },
+    let strict = crate::paid_ceiling::StrictHoldInputs {
+        model,
+        fast,
+        body_bytes: u64::try_from(body.len()).unwrap_or(u64::MAX),
+        max_output_tokens,
+    };
+    let project = binding.map(crate::paid_ceiling::ProjectRef::of_binding);
+    match s.state.reserve_budget_within_ceiling(
+        account_name,
+        estimated_usd,
+        strict,
+        ov.daily_budget_usd,
+        crate::state::OverflowBudgetLimits {
+            emergency_ceiling_usd: ov.emergency_ceiling_usd,
+            project: project.as_ref(),
+            attempt,
+        },
+    ) {
+        Ok(id) => OverflowBudget::Reserved { id, cache_ttl },
+        Err(_) => OverflowBudget::OverBudget { estimated_usd },
     }
 }
 
@@ -11011,7 +11024,7 @@ fn authorize_lanes_binding(
 /// binding and an uncapped `paid_permitted` root pass to the existing owners'
 /// own admission; paid execution under a project ceiling, or naming a spend
 /// authority this edge cannot enforce exactly, is refused — hard-cap
-/// execution is UNAVAILABLE until the per-attempt strict draw is composed.
+/// execution requires a composed authority and the per-attempt strict draw.
 fn lanes_aggregate_ceiling_admission(
     s: &AppState,
     binding: &crate::execution_grant::LanesDispatchBinding,
@@ -12678,6 +12691,9 @@ impl Dialect for CodexDialect {
                 let mut paid_cache_ttl = crate::pricing::RequestedCacheTtl::FiveMinute;
                 if account.provider == Provider::OpenAIApi {
                     let cap = s.config.api_overflow.max_output_tokens;
+                    let requested_output = serde_json::from_slice::<serde_json::Value>(&body)
+                        .ok()
+                        .and_then(|value| value.get("max_output_tokens").and_then(|v| v.as_u64()));
                     if method == "POST" {
                         let mut value: serde_json::Value =
                             serde_json::from_slice(&body).map_err(|_| ProxyError::BodyRead)?;
@@ -12697,13 +12713,19 @@ impl Dialect for CodexDialect {
                     }
                     // BEY-7223: the hold prices the tier decided before the
                     // paid slot (`paid_fast`), which this final body carries.
-                    match reserve_overflow_budget(
+                    match reserve_overflow_budget_for_attempt(
                         &s,
                         &account_name,
                         &model,
                         paid_fast,
                         &body,
                         &s.config.api_overflow,
+                        Some(crate::state::ReservationAttempt::new(
+                            &request_id,
+                            upstream_attempts,
+                        )),
+                        requested_output,
+                        lanes.as_deref(),
                     ) {
                         OverflowBudget::Reserved { id, cache_ttl } => {
                             reservation = Some(id);
@@ -15321,6 +15343,14 @@ impl Dialect for AnthropicDialect {
                 // The cache-write TTL the paid hold priced (BEY-7208).
                 let mut paid_cache_ttl = crate::pricing::RequestedCacheTtl::FiveMinute;
                 if is_overflow {
+                    let requested_output = serde_json::from_slice::<serde_json::Value>(&fwd_body)
+                        .ok()
+                        .and_then(|value| {
+                            value
+                                .get("max_output_tokens")
+                                .or_else(|| value.get("max_tokens"))
+                                .and_then(|v| v.as_u64())
+                        });
                     if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&fwd_body) {
                         let output_field = if value.get("max_output_tokens").is_some() {
                             "max_output_tokens"
@@ -15348,6 +15378,8 @@ impl Dialect for AnthropicDialect {
                             &request_id,
                             upstream_attempts,
                         )),
+                        requested_output,
+                        lanes.as_deref(),
                     ) {
                         OverflowBudget::Reserved { id, cache_ttl } => {
                             paid_cache_ttl = cache_ttl;
@@ -16882,7 +16914,7 @@ async fn complete_request(
         // the denominator for the 50/80/100% alerts — plus the advisory soft
         // target so a crossing is visible before the hard cap binds.
         OverflowBudgetView {
-            enforced_usd: s.config.api_overflow.effective_daily_budget_usd(),
+            enforced_usd: s.config.api_overflow.daily_budget_usd,
             soft_target_usd: s.config.api_overflow.normal_target_usd,
         },
         deferred_success,
@@ -39884,20 +39916,20 @@ event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":
             let slot = Local429Reason::LanesBindingWait.index();
             let before = local_429_reason_snapshot(&state.pool_name)[slot];
 
-            // This build cannot enforce the cap exactly: 503, not a local 429.
-            let unavailable = lanes_aggregate_ceiling_admission(&state, &paid_binding(None))
-                .expect_err("hard cap unavailable");
+            // An unavailable composition remains a 503, not a local 429.
+            let unavailable = lanes_aggregate_ceiling_admission_under(
+                &state,
+                &paid_binding(None),
+                HardCapEnforcement::Unavailable(crate::paid_ceiling::HARD_CAP_UNAVAILABLE),
+            )
+            .expect_err("hard cap unavailable");
             assert_eq!(unavailable.code.code(), "authority_unavailable");
             assert_eq!(local_429_reason_snapshot(&state.pool_name)[slot], before);
 
             // Under exact enforcement the committed envelope holds the run:
             // a 429 recorded exactly once.
-            let held = lanes_aggregate_ceiling_admission_under(
-                &state,
-                &paid_binding(None),
-                HardCapEnforcement::Exact,
-            )
-            .expect_err("held");
+            let held =
+                lanes_aggregate_ceiling_admission(&state, &paid_binding(None)).expect_err("held");
             assert_eq!(held.code.code(), "budget_exhausted");
             assert_eq!(
                 local_429_reason_snapshot(&state.pool_name)[slot],

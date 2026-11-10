@@ -97,7 +97,7 @@ fn draw(
     project: &ProjectRef,
     strict_hold: u64,
 ) -> Result<CeilingBudgetReservation, CeilingBudgetRefusal> {
-    state.reserve_budget_within_ceiling(
+    state.reserve_project_budget_within_ceiling(
         ceiling,
         project,
         OVERFLOW_ACCOUNT,
@@ -234,7 +234,7 @@ fn concurrent_overflow_attempts_and_unknown_outcomes_never_exceed_the_envelope()
     assert_eq!(snapshot.overflow.outstanding_micros, 8 * HOLD);
     assert_eq!(snapshot.committed_micros, 8 * HOLD);
     assert!(snapshot.committed_micros <= snapshot.policy.ceiling_micros);
-    assert_eq!(snapshot.hard_cap, "unavailable");
+    assert_eq!(snapshot.hard_cap, "exact");
 
     // Unknown outcomes (no admissible usage) consume the FULL strict hold;
     // provider-complete actuals consume only the actual, the rest being
@@ -313,7 +313,7 @@ fn an_owner_refusal_never_touches_the_ceiling_and_a_ceiling_refusal_charges_noth
     // The owner's own daily budget refuses first: the ceiling is untouched.
     assert_eq!(
         state
-            .reserve_budget_within_ceiling(
+            .reserve_project_budget_within_ceiling(
                 &ceiling,
                 &project(),
                 OVERFLOW_ACCOUNT,
@@ -343,7 +343,7 @@ fn an_owner_refusal_never_touches_the_ceiling_and_a_ceiling_refusal_charges_noth
     ] {
         assert_eq!(
             state
-                .reserve_budget_within_ceiling(
+                .reserve_project_budget_within_ceiling(
                     &ceiling,
                     &project(),
                     OVERFLOW_ACCOUNT,
@@ -383,7 +383,7 @@ fn an_owner_refusal_never_touches_the_ceiling_and_a_ceiling_refusal_charges_noth
         "0.01 USD is 0.01000000000000000020816681711721685 exactly: upward is 10,001"
     );
     let estimate = state
-        .reserve_budget_within_ceiling(
+        .reserve_project_budget_within_ceiling(
             &ceiling,
             &project(),
             OVERFLOW_ACCOUNT,
@@ -748,11 +748,7 @@ fn the_prologue_judgement_refuses_hard_caps_it_cannot_enforce_exactly() {
         ("named", &named),
         ("child", &paid_child),
     ] {
-        let verdict = admit_lanes_binding(
-            binding,
-            Some(&ceiling),
-            throttle::paid_ceiling::hard_cap_enforcement(),
-        );
+        let verdict = admit_lanes_binding(binding, Some(&ceiling), unavailable);
         assert_eq!(refusal_code(&verdict), UNAVAILABLE, "{label}");
         assert!(
             verdict
@@ -763,7 +759,12 @@ fn the_prologue_judgement_refuses_hard_caps_it_cannot_enforce_exactly() {
         );
         // Only under exact enforcement would the same binding be admitted.
         assert!(
-            admit_lanes_binding(binding, Some(&ceiling), HardCapEnforcement::Exact).is_ok(),
+            admit_lanes_binding(
+                binding,
+                Some(&ceiling),
+                throttle::paid_ceiling::hard_cap_enforcement()
+            )
+            .is_ok(),
             "{label}"
         );
     }
@@ -850,7 +851,7 @@ fn every_project_a_binding_can_name_can_be_capped() {
         refusal_code(&admit_lanes_binding(
             &long,
             Some(&ceiling),
-            throttle::paid_ceiling::hard_cap_enforcement()
+            HardCapEnforcement::Unavailable(HARD_CAP_UNAVAILABLE)
         )),
         UNAVAILABLE
     );
@@ -1067,7 +1068,7 @@ async fn paid_only_app(recorder: &Recorder, authority: &Arc<LanesBindingAuthorit
 }
 
 #[tokio::test]
-async fn hard_cap_execution_is_refused_before_any_paid_upstream() {
+async fn hard_cap_execution_is_refused_before_any_paid_upstream_without_a_sufficient_strict_draw() {
     let recorder = Recorder::bind(always_ok()).await;
     let lanes = authority();
     let app = paid_only_app(&recorder, &lanes).await;
@@ -1125,14 +1126,7 @@ async fn hard_cap_execution_is_refused_before_any_paid_upstream() {
                 .await,
         )
         .await;
-        assert_eq!((status, code.as_deref()), (503, UNAVAILABLE), "{doc}");
-        assert!(
-            doc["detail"]
-                .as_str()
-                .unwrap_or("")
-                .starts_with(HARD_CAP_UNAVAILABLE),
-            "{doc}"
-        );
+        assert_eq!(status, 429, "{code:?}: {doc}");
     }
     assert_eq!(recorder.paid_hits(), 1, "{:?}", recorder.seen());
 
@@ -1163,11 +1157,15 @@ async fn hard_cap_execution_is_refused_before_any_paid_upstream() {
             .await,
     )
     .await;
-    assert_eq!((status, code.as_deref()), (503, UNAVAILABLE), "{doc}");
+    assert_eq!(
+        (status, code.as_deref()),
+        (429, Some("budget_exhausted")),
+        "{doc}"
+    );
     let detail = doc["detail"].as_str().unwrap_or("");
-    assert!(detail.starts_with(HARD_CAP_UNAVAILABLE), "{doc}");
+    assert!(detail.starts_with("held:"), "{doc}");
     assert!(detail.contains("50000 of 100000"), "{doc}");
-    assert_eq!(lanes_binding_waits(&app).await, waits_before);
+    assert_eq!(lanes_binding_waits(&app).await, waits_before + 1);
     assert_eq!(recorder.paid_hits(), 1, "{:?}", recorder.seen());
 
     // Control: an uncapped project still pays on the same app.
@@ -1588,4 +1586,105 @@ mod reserved_owner {
             .expect("registered");
         assert_eq!((snapshot.committed_micros, snapshot.open_holds), (0, 0));
     }
+}
+
+/// I4 pairing: each real serve loop draws before contacting its paid upstream.
+async fn i4_serve_loop_draws_strict_liability(claude: bool) {
+    let recorder = Recorder::bind(always_ok()).await;
+    let lanes = authority();
+    let model = if claude {
+        "claude-sonnet-5"
+    } else {
+        PAID_MODEL
+    };
+    let account = if claude { "claude/api" } else { "codex/api" };
+    let mut config = if claude {
+        claude_config(
+            &recorder.url(),
+            vec![claude_paid(account, &recorder.url())],
+            Some(account),
+        )
+    } else {
+        codex_config(vec![paid(account, &recorder.url())], Some(account))
+    };
+    config.api_overflow.emergency_ceiling_usd = Some(0.01);
+    if claude {
+        config.pools.claude.overflow = config.api_overflow.clone();
+    } else {
+        config.pools.codex.overflow = config.api_overflow.clone();
+    }
+    let app = App::serve(config, shared(&lanes)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let ceiling = Arc::new(open_ceiling(dir.path()));
+    ceiling
+        .apply_policy(ceiling_policy(1, 10_000_000, 10_000_000, 0))
+        .unwrap();
+    assert!(app.state.attach_paid_ceiling(ceiling.clone()));
+    let mut claims = paid_root(Some(AUTHORITY_REF));
+    claims.allowed_models = std::collections::BTreeSet::from([model.to_owned()]);
+    let grant = sign(&claims);
+    let path = if claude { MESSAGES_PATH } else { CODEX_PATH };
+    let body = |text: String| {
+        if claude {
+            json!({"model": model, "max_tokens": 8, "messages": [{"role": "user", "content": text}]})
+        } else {
+            json!({"model": model, "max_output_tokens": 8, "stream": true, "input": text})
+        }
+    };
+    let large = body("x".repeat(5_000));
+    let strict = strict_overflow_hold_micros(
+        model,
+        false,
+        serde_json::to_vec(&large).unwrap().len() as u64,
+        8,
+    )
+    .unwrap();
+    assert!(
+        strict > 10_000,
+        "the strict hold must exceed the emergency cap"
+    );
+    let realistic = throttle::pricing::overflow_reservation_usd(model, 1_300, 32, 64).unwrap();
+    assert!(realistic < 0.01, "the realistic hold would fit");
+    let response = app
+        .post(path, large, Some(CLIENT_TOKEN), Some(&grant))
+        .await;
+    assert_ne!(response.status().as_u16(), 200);
+    let _ = response.bytes().await;
+    assert_eq!(
+        recorder.paid_hits(),
+        0,
+        "no refused attempt reaches upstream"
+    );
+    assert_eq!(app.state.reserved_today_usd(account), 0.0);
+    assert_eq!(
+        committed(&ceiling),
+        0,
+        "no project liability on emergency refusal"
+    );
+    let response = app
+        .post(
+            path,
+            body("hi".to_owned()),
+            Some(CLIENT_TOKEN),
+            Some(&grant),
+        )
+        .await;
+    assert_eq!(response.status().as_u16(), 200);
+    let _ = response.bytes().await;
+    assert_eq!(recorder.paid_hits(), 1);
+    assert_eq!(app.state.reserved_today_usd(account), 0.0);
+    let snapshot = ceiling.snapshot(&project()).unwrap().unwrap();
+    assert_eq!(snapshot.overflow.outstanding_micros, 0);
+    assert!(snapshot.overflow.consumed_micros > 0);
+    assert!(snapshot.overflow.consumed_micros < 10_000);
+}
+
+#[tokio::test]
+async fn i4_codex_overflow_draws_and_settles_the_strict_hold() {
+    i4_serve_loop_draws_strict_liability(false).await;
+}
+
+#[tokio::test]
+async fn i4_anthropic_overflow_draws_and_settles_the_strict_hold() {
+    i4_serve_loop_draws_strict_liability(true).await;
 }
