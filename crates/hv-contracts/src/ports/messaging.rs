@@ -118,8 +118,8 @@ pub struct InboxDelivery {
     /// Plain text within W15's v1 bound (the external value
     /// `lanes.message_v1_max_bytes`); the caller has already bounded it.
     pub text: String,
-    /// How long the delivery stays valid after it is received, in seconds.
-    pub ttl_s: Option<u64>,
+    /// How long the delivery stays valid after it is received, in milliseconds.
+    pub ttl_ms: Option<u64>,
     /// The engine generation the sender addressed.
     pub expected_native_generation: Generation,
 }
@@ -162,13 +162,6 @@ pub enum InboxRefusal {
     /// an id reused with another payload (the #316 ruling).
     OperationConflict,
 }
-
-/// The FC-E7 purpose word of a delivery that asks for its own turn: while
-/// a turn runs on the target thread, the engine queues it as a follow-up
-/// turn instead of steering the running one (SPEC-TURN section 3.2,
-/// PRD RKT-LN-3). Every other purpose word steers. The purpose words are
-/// Lanes'; this is the one the engine reads.
-pub const TASK_PURPOSE: &str = "task";
 
 /// A delivery's life inside the engine: the contract value
 /// `inbox.disposition` (PRD RKT-RT-2, RKT-RT-14), spelled exactly as listed.
