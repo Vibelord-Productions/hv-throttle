@@ -16,9 +16,10 @@
 //! from its settings. [`deny_same_uid_process_state_inspection`] wraps
 //! `prctl`/`ptrace`.
 //!
-//! This module never constructs a command. Construction, and the
-//! reserved-environment scrub applied at construction and again immediately
-//! before launch, belong to the RC11 authority (`throttle-base` at this cut).
+//! This module never constructs a command. [`crate::command`] holds the raw
+//! constructor and its fixed reserved-provider scrub. The three pinned RC11
+//! constructors in `throttle-base` become wrappers at the HVQ-67 donor re-pin.
+//! Their opaque ordinary-child builders also scrub immediately before launch.
 
 /// Deny same-UID process-state inspection of this process on the shipped
 /// platforms.
