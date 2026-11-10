@@ -10,20 +10,22 @@
   "verdict": "pass",
   "unverified_reason": null,
   "disposition": {
-    "decision": "rejected",
+    "kind": "rejected",
     "receiver": {
       "kind": "person",
       "id": "p-7611",
       "org": "org-1"
     },
     "candidate": "9f3e5a1b2c4d6e8f0a1b2c3d4e5f60718293a4b5",
-    "reason": "needs_revision",
-    "text": "Add a test for the retry budget, then resubmit."
+    "reason": {
+      "category": "needs_revision",
+      "text": "Add a test for the retry budget, then resubmit."
+    }
   },
   "facts_through": 2,
   "attempts": [
     {
-      "attempt": "att-1",
+      "attempt": "run-1#1",
       "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000001",
       "number": 1,
       "state": "completed",

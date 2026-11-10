@@ -183,3 +183,17 @@ fn the_executor_id_is_one_type_at_both_paths() {
     let id: hv_contracts::ports::execution::ExecutorId = ExecutorId::new(LEDGER).expect("an id");
     assert_eq!(id, ExecutorId::new(LEDGER).expect("an id"));
 }
+
+#[test]
+fn the_executor_id_keeps_works_persisted_string_form() {
+    let id = ExecutorId::new(LEDGER).expect("an id");
+    let encoded = format!("\"{LEDGER}\"");
+    assert_eq!(serde_json::to_string(&id).expect("encoded"), encoded);
+    assert_eq!(
+        serde_json::from_str::<ExecutorId>(&encoded).expect("decoded"),
+        id
+    );
+    for refused in ["\"\"", "\"node 1\"", "{\"id\":\"ledger\"}"] {
+        assert!(serde_json::from_str::<ExecutorId>(refused).is_err());
+    }
+}

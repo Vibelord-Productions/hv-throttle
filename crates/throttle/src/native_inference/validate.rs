@@ -510,6 +510,7 @@ mod tests {
             scope: None,
             block_ref: Id::new(block_ref).unwrap(),
             bytes: 64,
+            artefact: None,
         }
     }
 
@@ -518,6 +519,7 @@ mod tests {
             call_id: Id::new(call).unwrap(),
             tool: name("shell"),
             arguments: Content::new("{}").unwrap(),
+            artefact: None,
         }
     }
 

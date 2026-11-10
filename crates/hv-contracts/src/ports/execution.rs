@@ -43,6 +43,8 @@
 //! Implementations are internally synchronized (`&self`, `Send + Sync`), so
 //! `hv-agent` can share one executor behind an `Arc`.
 
+use serde::{Deserialize, Serialize};
+
 use super::work::{AttemptControl, AttemptId, AttemptSpec, AttemptStatus};
 use crate::ident::{BoundError, Name};
 use crate::tools::effect::IsolationMechanism;
@@ -60,7 +62,8 @@ use crate::tools::effect::IsolationMechanism;
 ///
 /// This is the one executor ledger id (AR-3). Work (`hv-control::work`)
 /// defined it first; it moved here unchanged in meaning.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct ExecutorId(Name);
 
 impl ExecutorId {
