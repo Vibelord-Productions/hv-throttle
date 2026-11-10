@@ -94,6 +94,14 @@ impl Upstream {
     }
 
     async fn handle(&self, request: Request) -> Response {
+        #[cfg(feature = "test-support")]
+        if let Ok(root) = std::env::var("HV_CP17_ROOT") {
+            use std::io::Write as _;
+            let mut calls = std::fs::OpenOptions::new().create(true).append(true)
+                .open(Path::new(&root).join("calls")).unwrap();
+            writeln!(calls, "dispatch").unwrap();
+            calls.sync_all().unwrap();
+        }
         if let Some(admission) = &self.admission {
             self.rows_at_dispatch.lock().unwrap().push(
                 admission
@@ -258,9 +266,21 @@ impl RemoteAdmission for Double {
         request: RequestRow,
         verdict: Option<IntrospectionVerdictRow>,
         admission: Option<AdmissionRow>,
-    ) {
-        self.records.lock().unwrap().push((request, verdict));
+    ) -> Result<(), String> {
+        #[cfg(feature = "test-support")]
+        if let Ok(root) = std::env::var("HV_CP17_ROOT") {
+            let mut store = hv_inference::store::sqlite::SqliteStore::open(
+                &Path::new(&root).join("remote.sqlite"),
+            ).map_err(|error| error.to_string())?;
+            store.migrate().map_err(|error| error.to_string())?;
+            store.insert_request(&request, verdict.as_ref(), admission.as_ref())
+                .map_err(|error| error.to_string())?;
+        }
+        let mut records = self.records.lock().unwrap();
+        records.retain(|(row, _)| row.request_id != request.request_id);
+        records.push((request, verdict));
         self.admissions.lock().unwrap().extend(admission);
+        Ok(())
     }
 }
 
@@ -407,10 +427,14 @@ async fn start_daemon(forwarder: Forwarder) -> Daemon {
         ..Upstream::default()
     };
     let url = start_upstream(upstream.clone()).await;
+    let state_path = scratch.path().join("state.json");
+    #[cfg(feature = "test-support")]
+    let state_path = std::env::var("HV_CP17_ROOT")
+        .map(|root| PathBuf::from(root).join("state.json")).unwrap_or(state_path);
     let runtime = Arc::new(throttle::proxy::Runtime::new());
     let (app, _) = throttle::proxy::create_proxy_app_with_telemetry_and_tokens(
         config(url),
-        StateStore::new_empty(),
+        StateStore::load(&state_path),
         None,
         None,
         None,
@@ -958,4 +982,39 @@ async fn the_request_row_commits_before_dispatch_on_the_remote_listener_path() {
         .expect("CP17: the remote request writer must run before the provider receives the call");
     assert_eq!(row.operation_id.as_deref(), Some(OPERATION));
     assert_eq!(row.ingress, "remote");
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cp17_process_helper() {
+    let Ok(root) = std::env::var("HV_CP17_ROOT") else { return };
+    let root = PathBuf::from(root);
+    let mode = std::env::var("HV_CP17_MODE").unwrap();
+    let daemon = start_daemon(caddy()).await;
+    let frame_path = root.join("frame.json");
+    let call: InferenceRequest = if frame_path.exists() {
+        serde_json::from_slice(&std::fs::read(&frame_path).unwrap()).unwrap()
+    } else {
+        let call = request(daemon.revision, "list files");
+        std::fs::write(&frame_path, serde_json::to_vec(&call).unwrap()).unwrap();
+        call
+    };
+    if mode == "fail" {
+        let conn = rusqlite::Connection::open(root.join("remote.sqlite")).unwrap();
+        conn.execute_batch("CREATE TRIGGER refuse_claim BEFORE INSERT ON hv_inference_requests BEGIN SELECT RAISE(ABORT, 'proof commit failure'); END;").unwrap();
+    }
+    let reply = exchange(&daemon.socket, &infer_request(&credentials(LIVE), &call)).await;
+    std::fs::write(root.join("reply"), format!("{}\n{}", reply.status, String::from_utf8_lossy(&reply.body))).unwrap();
+    if mode == "replay" {
+        assert_eq!(reply.status, 409);
+        assert!(String::from_utf8_lossy(&reply.body).contains("operation_in_custody"));
+        let mut conflict = request(daemon.revision, "another payload");
+        conflict.operation_id = call.operation_id;
+        let refused = exchange(&daemon.socket, &infer_request(&credentials(LIVE), &conflict)).await;
+        assert_eq!(refused.status, 409);
+        assert!(String::from_utf8_lossy(&refused.body).contains("operation_conflict"));
+    } else if mode == "fail" {
+        assert_eq!(reply.status, 503);
+        assert!(String::from_utf8_lossy(&reply.body).contains("native_record_unavailable"));
+    }
 }

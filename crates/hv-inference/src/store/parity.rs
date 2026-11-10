@@ -613,6 +613,9 @@ const THUMBPRINT: &str = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs";
 /// A served remote request of `ORG`, stamped from a live answer.
 fn served_request(n: u32) -> RequestRow {
     RequestRow {
+        payload_digest: Some(format!("sha256:{n:064x}")),
+        request_class: Some("interactive".to_owned()),
+        catalog_revision: Some("17".to_owned()),
         request_id: uuid(n),
         operation_id: some(OPERATION),
         received_at_us: at(10, 0) + i64::from(n),

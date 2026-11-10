@@ -110,6 +110,7 @@ impl SqliteStore {
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(path, flags).map_err(map_err)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(map_err)?;
         let mode: String = conn
             .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
             .map_err(map_err)?;
@@ -419,6 +420,24 @@ impl SqliteStore {
         }
         tx.commit().map_err(map_err)?;
         Ok(())
+    }
+
+    /// Read a committed native claim by its principal and operation.
+    pub fn native_claim(
+        &self,
+        principal: &str,
+        operation: &str,
+    ) -> Result<Option<RequestRow>, StoreError> {
+        let sql = format!(
+            "SELECT {} FROM hv_inference_requests WHERE principal_id = ?1 \
+             AND operation_id = ?2 AND route = 'served' AND payload_digest IS NOT NULL \
+             ORDER BY received_at DESC LIMIT 1",
+            request_column_names().join(", ")
+        );
+        self.conn
+            .query_row(&sql, params![principal, operation], read_request)
+            .optional()
+            .map_err(map_err)
     }
 
     /// One request's admission row, when the per-person cap decided it.
@@ -917,11 +936,16 @@ fn insert_row(
 ) -> Result<(), StoreError> {
     let names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
     let placeholders: Vec<String> = (1..=names.len()).map(|i| format!("?{i}")).collect();
-    let sql = format!(
+    let mut sql = format!(
         "INSERT INTO {table} ({}) VALUES ({})",
         names.join(", "),
         placeholders.join(", ")
     );
+    if table == "hv_inference_requests" {
+        sql.push_str(" ON CONFLICT (request_id) DO UPDATE SET route = excluded.route, refusal = excluded.refusal, capacity_cause = excluded.capacity_cause, capacity_scope = excluded.capacity_scope");
+    } else if table == "hv_inference_introspection_verdicts" {
+        sql.push_str(" ON CONFLICT (request_id) DO NOTHING");
+    }
     let values: Vec<SqlValue> = columns.iter().map(|(_, value)| sql_value(*value)).collect();
     conn.prepare_cached(&sql)
         .and_then(|mut statement| statement.execute(params_from_iter(values)))
@@ -952,6 +976,9 @@ fn read_request(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestRow> {
         settings_revision: row.get(17)?,
         capacity_cause: row.get(18)?,
         capacity_scope: row.get(19)?,
+            payload_digest: row.get(20)?,
+            request_class: row.get(21)?,
+            catalog_revision: row.get(22)?,
     })
 }
 

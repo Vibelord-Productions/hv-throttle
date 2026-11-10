@@ -286,6 +286,9 @@ const REQUEST_COLUMNS: &[ColumnSpec] = &[
     col("settings_revision", Int64, true, 5),
     col("capacity_cause", Text, true, 5),
     col("capacity_scope", Text, true, 5),
+    col("payload_digest", Text, true, 8),
+    col("request_class", Text, true, 8),
+    col("catalog_revision", Text, true, 8),
 ];
 
 const INTROSPECTION_VERDICT_COLUMNS: &[ColumnSpec] = &[

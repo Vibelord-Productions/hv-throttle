@@ -57,6 +57,12 @@ pub const ADMISSION_VERDICTS: [&str; 4] = [
 /// One request record. `None` is "not known for this request": SQL NULL.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RequestRow {
+    /// The immutable native frame digest; absent on legacy or undecoded rows.
+    pub payload_digest: Option<String>,
+    /// The admitted request class.
+    pub request_class: Option<String>,
+    /// The admitted catalogue revision, when present.
+    pub catalog_revision: Option<String>,
     /// Throttle's request id (a canonical uuid), the `InferenceOutcome`
     /// `request_id` a served call echoes.
     pub request_id: String,
@@ -131,6 +137,9 @@ impl RequestRow {
             ("settings_revision", Value::Int64(self.settings_revision)),
             ("capacity_cause", text(&self.capacity_cause)),
             ("capacity_scope", text(&self.capacity_scope)),
+            ("payload_digest", text(&self.payload_digest)),
+            ("request_class", text(&self.request_class)),
+            ("catalog_revision", text(&self.catalog_revision)),
         ]
     }
 

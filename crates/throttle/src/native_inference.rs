@@ -210,6 +210,7 @@ pub const REFUSALS: &[NativeRefusalRow] = &[
     site(413, "native_request_too_large", Final),
     site(503, "native_route_disabled", Final),
     site(503, "native_catalog_unavailable", Final),
+    site(503, "native_record_unavailable", Final),
     site(409, "operation_conflict", Final),
     site(409, "operation_in_custody", Final),
 ];
@@ -237,6 +238,8 @@ pub enum NativeRefusal {
     Disabled,
     /// The model catalogue cannot be projected into a catalogue document.
     CatalogUnavailable,
+    /// Durable request custody could not be acknowledged.
+    RecordUnavailable,
     /// The request's `operation_id` is held by a request with another
     /// payload digest (L24 A02, DR-19): the dedupe word `operation_conflict`.
     OperationConflict,
@@ -263,6 +266,7 @@ impl NativeRefusal {
             Self::RequestTooLarge => "native_request_too_large",
             Self::Disabled => "native_route_disabled",
             Self::CatalogUnavailable => "native_catalog_unavailable",
+            Self::RecordUnavailable => "native_record_unavailable",
             Self::OperationConflict => "operation_conflict",
             Self::OperationInCustody => "operation_in_custody",
         }
@@ -317,7 +321,8 @@ pub fn refusal_error(
         | NativeRefusal::UnknownPath
         | NativeRefusal::Disabled
         | NativeRefusal::CatalogUnavailable => InferenceError::Unreachable,
-        NativeRefusal::PeerNotAdmitted
+        NativeRefusal::RecordUnavailable
+        | NativeRefusal::PeerNotAdmitted
         | NativeRefusal::CredentialPresented
         | NativeRefusal::MediaTypeRequired
         | NativeRefusal::RequestTooLarge => InferenceError::NotAdmitted {
@@ -748,19 +753,65 @@ impl NativeIdentity {
 pub fn durable_match(
     state: &crate::state::StateStore,
     key: &operations::OperationKey,
-) -> Option<operations::DurableMatch> {
-    state.latest_request_where(|log| {
-        log.lineage.as_ref().and_then(|lineage| {
-            let ingress = lineage.ingress.as_ref()?;
-            (ingress.holds_operation
-                && ingress.principal == key.principal
-                && lineage.operation_id.as_deref() == Some(key.operation_id.as_str()))
-            .then(|| operations::DurableMatch {
-                request_id: lineage.request_id.clone(),
-                payload_digest: ingress.payload_digest.clone(),
-            })
-        })
-    })
+) -> Result<Option<operations::DurableMatch>, String> {
+    state
+        .native_record(&key.principal, &key.operation_id)
+        .map(|row| row.map(|row| operations::DurableMatch {
+            request_id: row.request_id,
+            payload_digest: row.payload_digest.unwrap_or_default(),
+        }))
+        .map_err(|error| error.to_string())
+}
+
+/// Claim custody and acknowledge its durable row before the caller dispatches.
+/// The index serializes concurrent requests within this daemon. A dropped
+/// future retains custody; only a confirmed failure before commit releases it.
+pub async fn claim_before_dispatch(
+    state: &crate::state::StateStore,
+    operations: &Arc<operations::NativeOperations>,
+    request: &InferenceRequest,
+    identity: &NativeIdentity,
+    now_ms: u64,
+) -> Result<operations::OperationClaim, operations::Decision> {
+    let key = identity.operation_key();
+    let claim = operations.claim(
+        key.clone(), &identity.payload_digest, &identity.request_id,
+        || durable_match(state, &key),
+    )?;
+    #[cfg(feature = "test-support")]
+    if std::env::var("HV_CP17_SEAM").as_deref() == Ok("dispatch_before_commit") {
+        return Ok(claim);
+    }
+    let mut display = refused_row(request, identity, 0, ControlsReceipt::default(), now_ms);
+    let lineage = display.lineage.as_mut().expect("native lineage");
+    lineage.route = crate::inference_outcome::RouteReason::Unknown;
+    identity.stamp(lineage, true);
+    let row = hv_inference::store::request::RequestRow {
+        request_id: identity.request_id.clone(),
+        operation_id: Some(identity.operation_id.clone()),
+        principal_id: Some(identity.principal.clone()),
+        payload_digest: Some(identity.payload_digest.clone()),
+        request_class: Some(identity.request_class.clone()),
+        catalog_revision: Some(request.catalog_revision.0.to_string()),
+        received_at_us: i64::try_from(now_ms.saturating_mul(1000)).unwrap_or(i64::MAX),
+        ingress: "uds".to_owned(),
+        route: "served".to_owned(),
+        attribution: serde_json::to_string(&identity.attribution).ok(),
+        ..Default::default()
+    };
+    let state = state.clone();
+    let committed = tokio::task::spawn_blocking(move || state.commit_native_record(&row, display)).await;
+    if !matches!(committed, Ok(Ok(()))) {
+        // A failed acknowledgement can follow a successful commit. Keep the
+        // claim uncertain, so even that window cannot produce a second call.
+        return Err(operations::Decision::RecordUnavailable);
+    }
+    #[cfg(feature = "test-support")]
+    if let Ok(marker) = std::env::var("HV_CP17_PAUSE_AFTER_COMMIT") {
+        std::fs::write(marker, identity.request_id.as_bytes()).expect("proof marker");
+        std::future::pending::<()>().await;
+    }
+    Ok(claim)
 }
 
 /// The row a native-route request refused before dispatch leaves: route
@@ -863,6 +914,10 @@ pub fn operation_response(
             state.record_request(row);
             return reconciled_response(request, identity, &request_id, &lines);
         }
+        Decision::RecordUnavailable => (
+            NativeRefusal::RecordUnavailable,
+            "the durable request record is unavailable; no dispatch occurred".to_owned(),
+        ),
         Decision::Conflict { request_id } => (
             NativeRefusal::OperationConflict,
             format!(

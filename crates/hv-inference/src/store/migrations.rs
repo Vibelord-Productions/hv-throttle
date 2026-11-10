@@ -86,7 +86,7 @@ impl Migration {
 }
 
 /// Every pair, in order.
-pub const MIGRATIONS: [Migration; 7] = [
+pub const MIGRATIONS: [Migration; 8] = [
     Migration {
         version: 1,
         slug: "usage_facts_baseline",
@@ -135,12 +135,18 @@ pub const MIGRATIONS: [Migration; 7] = [
             "../../migrations/postgres/0007_signer_audit_and_client_journal.sql"
         ),
     },
+    Migration {
+        version: 8,
+        slug: "native_request_claim",
+        sqlite: include_str!("../../migrations/sqlite/0008_native_request_claim.sql"),
+        postgres: include_str!("../../migrations/postgres/0008_native_request_claim.sql"),
+    },
 ];
 
 /// The writer schema this build moves a store to: the highest pair.
 pub const WRITER_SCHEMA: u64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
-const _: () = assert!(WRITER_SCHEMA == 7, "0001..0007 set the writer schema to 7");
+const _: () = assert!(WRITER_SCHEMA == 8, "0001..0008 set the writer schema to 8");
 
 /// One journal row as an adapter read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -280,13 +286,13 @@ mod tests {
             let all = pending(dialect, &[], WRITER_SCHEMA).expect("plan");
             assert_eq!(
                 all.iter().map(|m| m.version).collect::<Vec<_>>(),
-                vec![1, 2, 3, 4, 5, 6, 7]
+                vec![1, 2, 3, 4, 5, 6, 7, 8]
             );
-            let journal: Vec<JournalRow> = (1..=7).map(|v| row(v, dialect)).collect();
+            let journal: Vec<JournalRow> = (1..=8).map(|v| row(v, dialect)).collect();
             assert!(pending(dialect, &journal, WRITER_SCHEMA)
                 .expect("plan")
                 .is_empty());
-            assert_eq!(writer_schema(&journal), 7);
+            assert_eq!(writer_schema(&journal), 8);
             let partial = pending(dialect, &journal[..1], 2).expect("plan");
             assert_eq!(
                 partial.iter().map(|m| m.version).collect::<Vec<_>>(),

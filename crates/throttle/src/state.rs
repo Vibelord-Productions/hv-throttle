@@ -6147,6 +6147,61 @@ impl StateStore {
     // Request log
     // -----------------------------------------------------------------------
 
+    /// Open the native request authority in the durable SQLite file.
+    /// A null or non-SQLite store cannot acknowledge native custody.
+    #[cfg(feature = "sqlite")]
+    fn native_records(&self) -> Result<hv_inference::store::sqlite::SqliteStore> {
+        let Durable::Sqlite(backend) = self.durable.as_ref() else {
+            anyhow::bail!("native request records require a durable SQLite store");
+        };
+        let mut records = hv_inference::store::sqlite::SqliteStore::open(
+            &SqliteBackend::sqlite_path(&backend.json_path),
+        )?;
+        records.migrate()?;
+        Ok(records)
+    }
+
+    /// Read custody from committed request rows, never the display ring.
+    pub fn native_record(
+        &self,
+        principal: &str,
+        operation: &str,
+    ) -> Result<Option<hv_inference::store::request::RequestRow>> {
+        #[cfg(feature = "sqlite")]
+        {
+            let _disk = self.disk_lock.lock();
+            Ok(self.native_records()?.native_claim(principal, operation)?)
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            let _ = (principal, operation);
+            anyhow::bail!("native request records require SQLite")
+        }
+    }
+
+    /// Commit custody, then acknowledge its display projection. Write errors
+    /// propagate to admission; a failed acknowledgement never dispatches.
+    pub fn commit_native_record(
+        &self,
+        request: &hv_inference::store::request::RequestRow,
+        display: RequestLog,
+    ) -> Result<()> {
+        #[cfg(feature = "sqlite")]
+        {
+            {
+                let _disk = self.disk_lock.lock();
+                self.native_records()?.insert_request(request, None, None)?;
+            }
+            self.record_request(display);
+            self.flush_sync_checked()
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            let _ = (request, display);
+            anyhow::bail!("native request records require SQLite")
+        }
+    }
+
     pub fn record_request(&self, mut log: RequestLog) {
         let mut data = self.inner.lock();
         data.model_usage.record(&log);
@@ -6185,7 +6240,7 @@ impl StateStore {
 
     /// The newest request-log row `pick` maps to `Some`, read in place under
     /// the log's lock (no copy of the log): the native route's operation
-    /// index reads the durable request record through it (L24 A02).
+    /// display cache uses it. Custody reads `native_record` instead.
     pub fn latest_request_where<T>(&self, pick: impl FnMut(&RequestLog) -> Option<T>) -> Option<T> {
         let data = self.inner.lock();
         data.recent_requests.iter().rev().find_map(pick)

@@ -551,6 +551,9 @@ impl PgStore {
             settings_revision: row.get(17),
             capacity_cause: row.get(18),
             capacity_scope: row.get(19),
+            payload_digest: row.get(20),
+            request_class: row.get(21),
+            catalog_revision: row.get(22),
         }))
     }
 
@@ -861,11 +864,16 @@ async fn insert_row(
         .enumerate()
         .map(|(index, (_, value))| placeholder(index + 1, value))
         .collect();
-    let sql = format!(
+    let mut sql = format!(
         "INSERT INTO {table} ({}) VALUES ({})",
         names.join(", "),
         placeholders.join(", ")
     );
+    if table == "hv_inference.requests" {
+        sql.push_str(" ON CONFLICT (request_id) DO UPDATE SET route = excluded.route, refusal = excluded.refusal, capacity_cause = excluded.capacity_cause, capacity_scope = excluded.capacity_scope");
+    } else if table == "hv_inference.introspection_verdicts" {
+        sql.push_str(" ON CONFLICT (request_id) DO NOTHING");
+    }
     let owned: Vec<Box<dyn ToSql + Sync + Send + '_>> =
         columns.iter().map(|(_, value)| boxed(*value)).collect();
     let params: Vec<&(dyn ToSql + Sync)> = owned

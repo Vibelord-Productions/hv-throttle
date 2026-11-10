@@ -167,12 +167,13 @@ mod tests {
                 .map(|v| format!("{}@{v}", registration.store))
                 .collect();
             assert_eq!(steps, expected);
-            assert_eq!(registration.writer_schema(), 7);
+            assert_eq!(registration.writer_schema(), 8);
             assert_eq!(registration.step_kind(1), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(6), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(7), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(0), None);
-            assert_eq!(registration.step_kind(8), None);
+            assert_eq!(registration.step_kind(8), Some(StepKind::Expand));
+            assert_eq!(registration.step_kind(9), None);
             assert_eq!(registration.migration_digest().len(), 64);
         }
         assert_ne!(

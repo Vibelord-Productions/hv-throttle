@@ -63,7 +63,9 @@ redb = ["dep:redb"]
 # (no system libsqlite; cross-compile unchanged). Unlike redb, SQLite in WAL mode
 # supports one writer + N reader PROCESSES with no cross-process exclusive lock,
 # so the CLI/monitor read path is safe (see `SqliteBackend::open_read_only`).
-sqlite = ["dep:rusqlite"]
+sqlite = ["dep:rusqlite", "hv-inference/sqlite"]
+# Only proof tests enable this seam. No release feature may enable it.
+test-support = []
 # The HEAVY proving tier. Its live inventory is every `[[test]]` with the exact
 # `required-features = ["sqlite", "heavy"]` declaration below;
 # `scripts/verify.sh:heavy_targets` derives that inventory rather than copying a
@@ -351,3 +353,8 @@ opt-level = 3
 [[test]]
 name = "throughput_latency"
 required-features = ["sqlite", "heavy"]
+
+# CP17 process-loss proofs; this feature is never part of a release.
+[[test]]
+name = "native_inference_durability"
+required-features = ["sqlite", "test-support"]

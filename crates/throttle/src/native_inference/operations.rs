@@ -99,6 +99,8 @@ impl Custody {
 /// The route's answer to a repeat of an operation it already holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
+    /// The request authority could not confirm a read or commit.
+    RecordUnavailable,
     /// Same operation, another payload digest: refused `operation_conflict`.
     Conflict {
         /// The original's request id.
@@ -165,7 +167,7 @@ impl Default for NativeOperations {
 fn decide(
     entry: Option<&Entry>,
     payload_digest: &str,
-    durable: impl FnOnce() -> Option<DurableMatch>,
+    durable: impl FnOnce() -> Result<Option<DurableMatch>, String>,
 ) -> Option<Decision> {
     match entry {
         Some(entry) if entry.payload_digest != payload_digest => Some(Decision::Conflict {
@@ -187,14 +189,15 @@ fn decide(
             State::Released => None,
         },
         None => match durable() {
-            Some(found) if found.payload_digest != payload_digest => Some(Decision::Conflict {
+            Err(_) => Some(Decision::RecordUnavailable),
+            Ok(Some(found)) if found.payload_digest != payload_digest => Some(Decision::Conflict {
                 request_id: found.request_id,
             }),
-            Some(found) => Some(Decision::InCustody {
+            Ok(Some(found)) => Some(Decision::InCustody {
                 request_id: found.request_id,
                 custody: Custody::RecordOnly,
             }),
-            None => None,
+            Ok(None) => None,
         },
     }
 }
@@ -217,7 +220,7 @@ impl NativeOperations {
         &self,
         key: &OperationKey,
         payload_digest: &str,
-        durable: impl FnOnce() -> Option<DurableMatch>,
+        durable: impl FnOnce() -> Result<Option<DurableMatch>, String>,
     ) -> Option<Decision> {
         let index = self.index.lock();
         decide(index.entries.get(key), payload_digest, durable)
@@ -231,7 +234,7 @@ impl NativeOperations {
         key: OperationKey,
         payload_digest: &str,
         request_id: &str,
-        durable: impl FnOnce() -> Option<DurableMatch>,
+        durable: impl FnOnce() -> Result<Option<DurableMatch>, String>,
     ) -> Result<OperationClaim, Decision> {
         let mut index = self.index.lock();
         if let Some(decision) = decide(index.entries.get(&key), payload_digest, durable) {
@@ -341,8 +344,8 @@ mod tests {
         }
     }
 
-    fn none() -> Option<DurableMatch> {
-        None
+    fn none() -> Result<Option<DurableMatch>, String> {
+        Ok(None)
     }
 
     #[test]
@@ -470,10 +473,10 @@ mod tests {
             .peek(&key("op-held"), "sha256:h", || panic!("not asked"))
             .is_some());
         let record = || {
-            Some(DurableMatch {
+            Ok(Some(DurableMatch {
                 request_id: "req-1".to_owned(),
                 payload_digest: "sha256:a".to_owned(),
-            })
+            }))
         };
         assert_eq!(
             operations.peek(&key("op-1"), "sha256:a", record),
