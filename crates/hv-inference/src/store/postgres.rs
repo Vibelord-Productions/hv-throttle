@@ -476,7 +476,7 @@ impl PgStore {
             .query_opt(
                 "SELECT request_id::text, organization_id::text, principal_id,
                         in_flight_before, cap, cap_source, verdict, cause, scope, detail,
-                        retry_after_ms
+                        retry_after_ms, budget_domain, reserved_micros, burn_before_micros
                    FROM hv_inference.admissions
                   WHERE request_id = $1::text::uuid",
                 &[&request_id],
@@ -496,6 +496,9 @@ impl PgStore {
             scope: row.get(8),
             detail: row.get(9),
             retry_after_ms: row.get(10),
+            budget_domain: row.get(11),
+            reserved_micros: row.get(12),
+            burn_before_micros: row.get(13),
         }))
     }
 

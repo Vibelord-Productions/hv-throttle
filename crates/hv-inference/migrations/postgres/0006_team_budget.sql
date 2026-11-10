@@ -218,3 +218,12 @@ ALTER TABLE hv_inference.team_budget_burn FORCE ROW LEVEL SECURITY;
 CREATE POLICY org_isolation ON hv_inference.team_budget_burn FOR ALL
   USING (organization_id = nullif(current_setting('app.current_org', true), '')::uuid)
   WITH CHECK (organization_id = nullif(current_setting('app.current_org', true), '')::uuid);
+
+-- PART 4: the budget decision, in the same transaction as its hold.
+-- budget_domain is a JSON object encoded as text with pool, kind, utc_day.
+ALTER TABLE hv_inference.admissions ADD COLUMN budget_domain TEXT
+  CONSTRAINT admissions_budget_domain_check CHECK (length(budget_domain) >= 1);
+ALTER TABLE hv_inference.admissions ADD COLUMN reserved_micros bigint
+  CONSTRAINT admissions_reserved_micros_check CHECK (reserved_micros >= 0);
+ALTER TABLE hv_inference.admissions ADD COLUMN burn_before_micros bigint
+  CONSTRAINT admissions_burn_before_micros_check CHECK (burn_before_micros >= 0);

@@ -219,6 +219,12 @@ pub struct AdmissionRow {
     pub detail: Option<String>,
     /// When to retry, milliseconds, only when known.
     pub retry_after_ms: Option<i64>,
+    /// The budget domain as a JSON object with pool, kind and UTC day (0006).
+    pub budget_domain: Option<String>,
+    /// The conservative reservation requested by this decision (0006).
+    pub reserved_micros: Option<i64>,
+    /// The domain's burn before this decision (0006).
+    pub burn_before_micros: Option<i64>,
 }
 
 impl AdmissionRow {
@@ -245,6 +251,9 @@ impl AdmissionRow {
             ("scope", text(&self.scope)),
             ("detail", text(&self.detail)),
             ("retry_after_ms", Value::Int64(self.retry_after_ms)),
+            ("budget_domain", text(&self.budget_domain)),
+            ("reserved_micros", Value::Int64(self.reserved_micros)),
+            ("burn_before_micros", Value::Int64(self.burn_before_micros)),
         ]
     }
 

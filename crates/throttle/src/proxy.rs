@@ -21390,7 +21390,17 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             let cached = cached.clone();
             Arc::new(move |model: &str| native::team_budget::catalog_lists(&cached, model))
         };
-        let admitted = gate.admit(organization, reserve, lists_model).await;
+        let admitted = gate
+            .admit_request(
+                organization,
+                reserve,
+                lists_model,
+                hv_inference::team_budget::AdmissionContext {
+                    request_id: request_id.clone(),
+                    principal_id: principal.principal.clone(),
+                },
+            )
+            .await;
         match admitted {
             Ok(hold) => {
                 team_hold = Some(native::team_budget::TeamHold::new(

@@ -165,6 +165,54 @@ impl Basis {
     }
 }
 
+/// The authenticated person and request whose budget decision is recorded.
+#[derive(Clone, Debug)]
+pub struct AdmissionContext {
+    /// Throttle's request id, preserved into the serve loop.
+    pub request_id: String,
+    /// The admitted principal, never a body claim.
+    pub principal_id: String,
+}
+
+impl AdmissionContext {
+    /// A budget decision written atomically with its domain's hold.
+    pub fn row(
+        &self,
+        budget: &BudgetRow,
+        policy: &PolicyApplication,
+        reserve_micros: i64,
+        refusal: Option<&BudgetRefusal>,
+    ) -> crate::store::request::AdmissionRow {
+        crate::store::request::AdmissionRow {
+            request_id: self.request_id.clone(),
+            organization_id: budget.organization_id.clone(),
+            principal_id: self.principal_id.clone(),
+            cap: Some(policy.per_person_concurrency.unwrap_or(2)),
+            cap_source: Some(policy.cap_source.clone()),
+            verdict: if refusal.is_some() {
+                "refused_budget"
+            } else {
+                "admitted"
+            }
+            .to_owned(),
+            cause: refusal.map(|_| "budget".to_owned()),
+            scope: refusal.map(|_| "team".to_owned()),
+            retry_after_ms: refusal
+                .and_then(|r| r.retry_after_ms)
+                .and_then(|n| i64::try_from(n).ok()),
+            budget_domain: Some(
+                serde_json::json!({
+                    "pool": budget.pool, "kind": budget.kind, "utc_day": budget.utc_day,
+                })
+                .to_string(),
+            ),
+            reserved_micros: Some(reserve_micros),
+            burn_before_micros: Some(budget.burn_micros),
+            ..Default::default()
+        }
+    }
+}
+
 /// How much of a valuation is settled (L24 A09/A10): a fact's, or each
 /// call a burn row counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -336,7 +384,7 @@ pub struct PolicyApplication {
     /// `hv_control`.
     pub source: String,
     /// [`MODEL_NOT_IN_CATALOG`] when the revision's default model is not an
-    /// id or alias the catalogue lists: the refusal is recorded on the
+    /// id the catalogue publishes: the refusal is recorded on the
     /// application, and the default model is not in force.
     pub default_model_refusal: Option<String>,
     /// [`VALUATION_BASIS`] when the revision carries a budget: the basis its
@@ -349,7 +397,7 @@ impl PolicyApplication {
     /// `observed_at_us`. An absent or `null` member is "no team value"; a
     /// present member of the wrong shape refuses the whole revision. The
     /// default model is a catalogue id string, checked with `lists_model`
-    /// (the catalogue's ids and aliases): one it does not list is recorded
+    /// (the catalogue document's model ids): one it does not list is recorded
     /// with [`MODEL_NOT_IN_CATALOG`], while the rest of the revision applies.
     pub fn observe(
         document: &TeamSettingsDocument,
@@ -369,7 +417,7 @@ impl PolicyApplication {
             Some(_) => {
                 return Err(PolicyError::DefaultModel(
                     "not a non-empty string".to_owned(),
-                ))
+                ));
             }
         };
         let budget = member(DAILY_BUDGET_KEY)

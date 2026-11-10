@@ -430,7 +430,8 @@ impl SqliteStore {
         self.conn
             .query_row(
                 "SELECT request_id, organization_id, principal_id, in_flight_before, cap,
-                        cap_source, verdict, cause, scope, detail, retry_after_ms
+                        cap_source, verdict, cause, scope, detail, retry_after_ms,
+                        budget_domain, reserved_micros, burn_before_micros
                    FROM hv_inference_admissions
                   WHERE request_id = ?1 AND organization_id = ?2",
                 params![request_id, organization_id],
@@ -447,6 +448,9 @@ impl SqliteStore {
                         scope: row.get(8)?,
                         detail: row.get(9)?,
                         retry_after_ms: row.get(10)?,
+                        budget_domain: row.get(11)?,
+                        reserved_micros: row.get(12)?,
+                        burn_before_micros: row.get(13)?,
                     })
                 },
             )

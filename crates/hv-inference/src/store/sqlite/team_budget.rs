@@ -5,7 +5,7 @@
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
-use super::{insert_facts_in, map_err, SqliteStore};
+use super::{insert_facts_in, insert_row, map_err, SqliteStore};
 use crate::store::fact::{validate_uuids, FactRow};
 use crate::store::{require_uuid, StoreError};
 use crate::team_budget::{
@@ -241,6 +241,17 @@ impl SqliteStore {
         reserve_micros: u64,
         now_ms: u64,
     ) -> Result<Admission, StoreError> {
+        self.admit_team_budget_request(organization_id, reserve_micros, now_ms, None)
+    }
+
+    /// Admit and record this request's budget decision in the same transaction.
+    pub fn admit_team_budget_request(
+        &mut self,
+        organization_id: &str,
+        reserve_micros: u64,
+        now_ms: u64,
+        context: Option<&crate::team_budget::AdmissionContext>,
+    ) -> Result<Admission, StoreError> {
         require_uuid("organization", organization_id)?;
         let reserve = signed("reservation", reserve_micros)?;
         let now_us = micros(now_ms);
@@ -257,14 +268,17 @@ impl SqliteStore {
         seed_if_absent(&tx, &BudgetRow::seeded(&policy, &day, now_us))?;
         let row = read_day(&tx, organization_id, &day)?
             .ok_or_else(|| StoreError::Backend("the seeded row is not readable".to_owned()))?;
-        if !row.admits(reserve_micros) {
+        let refusal = (!row.admits(reserve_micros)).then(|| {
+            BudgetRefusal::spent(&row, policy.seed_amount_micros(), reserve_micros, now_ms)
+        });
+        if let Some(context) = context {
+            require_uuid("request", &context.request_id)?;
+            let decision = context.row(&row, &policy, reserve, refusal.as_ref());
+            insert_row(&tx, "hv_inference_admissions", &decision.columns())?;
+        }
+        if let Some(refusal) = refusal {
             tx.commit().map_err(map_err)?;
-            return Ok(Admission::Refused(BudgetRefusal::spent(
-                &row,
-                policy.seed_amount_micros(),
-                reserve_micros,
-                now_ms,
-            )));
+            return Ok(Admission::Refused(refusal));
         }
         tx.execute(
             "UPDATE hv_inference_team_budget_burn
@@ -501,5 +515,111 @@ impl SqliteStore {
             )
             .map_err(map_err)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+    use crate::team_budget::{AdmissionContext, TeamSettingsDocument, DAILY_BUDGET_KEY};
+
+    const ORG: &str = "22222222-2222-4222-8222-222222222222";
+    const REQUEST: &str = "11111111-1111-4111-8111-111111111111";
+    const REFUSED: &str = "33333333-3333-4333-8333-333333333333";
+
+    fn store() -> SqliteStore {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        store.migrate().unwrap();
+        let policy = PolicyApplication::observe(
+            &TeamSettingsDocument {
+                organization_id: ORG.to_owned(),
+                revision: 7,
+                values: serde_json::from_value(serde_json::json!({
+                    DAILY_BUDGET_KEY: {"pool": "overflow", "kind": "daily", "amount_micros": 100}
+                }))
+                .unwrap(),
+            },
+            0,
+            &|_| true,
+        )
+        .unwrap();
+        store.record_policy_proposal(&policy).unwrap();
+        store.apply_policy(ORG, 7, 1).unwrap();
+        store
+    }
+
+    fn context(id: &str) -> AdmissionContext {
+        AdmissionContext {
+            request_id: id.to_owned(),
+            principal_id: "oidc-person".to_owned(),
+        }
+    }
+
+    fn assert_decision(store: &SqliteStore, id: &str, verdict: &str) {
+        let row = store
+            .admission(ORG, id)
+            .unwrap()
+            .expect("budget decision recorded");
+        assert_eq!(row.verdict, verdict);
+        assert_eq!(row.reserved_micros, Some(100));
+        assert_eq!(row.burn_before_micros, Some(0));
+        let domain: serde_json::Value =
+            serde_json::from_str(row.budget_domain.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            domain,
+            serde_json::json!({"pool": "overflow", "kind": "daily", "utc_day": "1970-01-01"})
+        );
+        assert_eq!(row.principal_id, "oidc-person");
+    }
+
+    #[test]
+    fn budget_admission_and_refusal_record_the_domain_before_any_debit() {
+        let mut store = store();
+        assert!(matches!(
+            store
+                .admit_team_budget_request(ORG, 100, 2, Some(&context(REQUEST)))
+                .unwrap(),
+            Admission::Admitted(_)
+        ));
+        assert_decision(&store, REQUEST, "admitted");
+        let before = store.team_budget_rows(ORG, 1).unwrap();
+        assert!(matches!(
+            store
+                .admit_team_budget_request(ORG, 100, 3, Some(&context(REFUSED)))
+                .unwrap(),
+            Admission::Refused(_)
+        ));
+        assert_decision(&store, REFUSED, "refused_budget");
+        let refused = store.admission(ORG, REFUSED).unwrap().unwrap();
+        assert_eq!(refused.cause.as_deref(), Some("budget"));
+        assert_eq!(refused.scope.as_deref(), Some("team"));
+        assert_eq!(refused.retry_after_ms, Some(86_400_000 - 3));
+        assert_eq!(store.team_budget_rows(ORG, 1).unwrap(), before);
+    }
+
+    #[test]
+    fn a_failed_decision_insert_rolls_back_the_hold() {
+        let mut store = store();
+        store
+            .admit_team_budget_request(ORG, 10, 2, Some(&context(REQUEST)))
+            .unwrap();
+        let before = store.team_budget_rows(ORG, 1).unwrap();
+        assert!(store
+            .admit_team_budget_request(ORG, 10, 3, Some(&context(REQUEST)))
+            .is_err());
+        assert_eq!(store.team_budget_rows(ORG, 1).unwrap(), before);
+    }
+
+    #[test]
+    fn sabotage_omitting_the_budget_decision_turns_the_record_check_red() {
+        let mut store = store();
+        store.admit_team_budget(ORG, 100, 2).unwrap();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert_decision(&store, REQUEST, "admitted")
+        }));
+        assert!(
+            caught.is_err(),
+            "the check must see a hold without a decision record"
+        );
     }
 }

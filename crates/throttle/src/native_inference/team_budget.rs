@@ -60,7 +60,7 @@ pub const FACT_SOURCE: &str = "hv-inferenced";
 /// mounted budget gate (cause `pool`, scope `team`).
 pub const GATE_UNMOUNTED_DETAIL: &str = "the team budget is not mounted on this composition";
 
-/// Whether the catalogue lists a model id or alias: what a settings
+/// Whether the catalogue publishes a model id: what a settings
 /// revision's default model is checked against when it is applied.
 pub type ModelListing = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
@@ -79,6 +79,17 @@ pub trait TeamBudgetGate: Send + Sync + 'static {
         reserve_micros: u64,
         lists_model: ModelListing,
     ) -> GateFuture<'_, Result<Hold, BudgetRefusal>>;
+
+    /// Admit an authenticated request and persist its budget decision.
+    fn admit_request(
+        &self,
+        organization_id: &str,
+        reserve_micros: u64,
+        lists_model: ModelListing,
+        _context: hv_inference::team_budget::AdmissionContext,
+    ) -> GateFuture<'_, Result<Hold, BudgetRefusal>> {
+        self.admit(organization_id, reserve_micros, lists_model)
+    }
 
     /// Settle `hold` at `cost`: write `call`'s usage facts (the request fact
     /// and an attempt fact per provider attempt that did not serve it) and
@@ -319,29 +330,24 @@ impl SettledCall {
     }
 }
 
-/// Whether `catalog` lists `model` as the id of an enabled row or as an
-/// alias of the inference catalogue document: the check a revision's
-/// default model takes.
+/// Whether the inference catalogue document publishes this exact model id.
+/// An alias or an enabled internal row omitted from that document does not
+/// qualify as `inference.team.default_model`.
 pub fn catalog_lists(catalog: &crate::model_catalog::CachedCatalog, model: &str) -> bool {
-    if catalog
-        .snapshot()
-        .models
-        .iter()
-        .any(|row| row.enabled && row.id == model)
-    {
-        return true;
-    }
     catalog
         .inference_catalog_body()
         .and_then(|body| {
             serde_json::from_slice::<hv_contracts::ports::inference::CatalogDocument>(&body).ok()
         })
-        .is_some_and(|document| {
-            document.models.iter().any(|entry| {
-                entry.model.model.as_str() == model
-                    || entry.aliases.iter().any(|alias| alias.as_str() == model)
-            })
-        })
+        .is_some_and(|document| document_lists(&document, model))
+}
+
+/// The exact id check used when applying a team settings revision.
+fn document_lists(document: &hv_contracts::ports::inference::CatalogDocument, model: &str) -> bool {
+    document
+        .models
+        .iter()
+        .any(|entry| entry.model.model.as_str() == model)
 }
 
 /// A recorded attempt as the budget sees it: settled micros only when the
@@ -543,6 +549,57 @@ mod tests {
     use hv_inference::team_budget::{BudgetRefusalKind, MS_PER_DAY};
 
     const ORG: &str = "22222222-2222-4222-8222-222222222222";
+
+    fn catalogue_with_alias() -> hv_contracts::ports::inference::CatalogDocument {
+        let mut document: hv_contracts::ports::inference::CatalogDocument =
+            serde_json::from_str(include_str!(
+                "../../../hv-contracts/tests/fixtures/ports/inference/catalog.capabilities.json"
+            ))
+            .unwrap();
+        let mut models = document.models.into_inner();
+        models[0].aliases =
+            hv_contracts::ident::BoundedVec::new(vec![hv_contracts::ident::Name::new(
+                "alias-only",
+            )
+            .unwrap()])
+            .unwrap();
+        document.models = hv_contracts::ident::BoundedVec::new(models).unwrap();
+        document
+    }
+
+    fn assert_catalogue_ids(
+        lists: impl Fn(&hv_contracts::ports::inference::CatalogDocument, &str) -> bool,
+    ) {
+        let document = catalogue_with_alias();
+        assert!(lists(&document, document.models[0].model.model.as_str()));
+        assert!(
+            !lists(&document, "alias-only"),
+            "an alias is not a published model id"
+        );
+        assert!(!lists(&document, "unknown-model"));
+    }
+
+    #[test]
+    fn a_default_model_must_be_a_published_id_never_an_alias() {
+        assert_catalogue_ids(document_lists);
+    }
+
+    #[test]
+    fn sabotage_accepting_aliases_turns_the_default_model_check_red() {
+        let caught = std::panic::catch_unwind(|| {
+            assert_catalogue_ids(|document, model| {
+                document_lists(document, model)
+                    || document
+                        .models
+                        .iter()
+                        .any(|entry| entry.aliases.iter().any(|alias| alias.as_str() == model))
+            })
+        });
+        assert!(
+            caught.is_err(),
+            "the check must see an alias admitted as an id"
+        );
+    }
 
     fn hold() -> Hold {
         Hold {

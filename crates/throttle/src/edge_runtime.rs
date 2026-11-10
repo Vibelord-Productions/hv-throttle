@@ -1267,9 +1267,14 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                             listener: remote_listener,
                             forwarder,
                             admission,
+                            team_budget,
                             store_root: _,
                             path_lock,
                         } = mount;
+                        let services = std::sync::Arc::new(crate::native_inference::NativeServices {
+                            custody: services.custody.clone(),
+                            team_budget,
+                        });
                         remote_listener
                             .set_nonblocking(true)
                             .context("remote inference socket: set non-blocking")?;

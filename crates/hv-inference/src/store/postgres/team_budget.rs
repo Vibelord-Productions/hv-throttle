@@ -7,7 +7,7 @@
 
 use tokio_postgres::Row;
 
-use super::{insert_facts_in, map_err, PgStore};
+use super::{insert_facts_in, insert_row, map_err, PgStore};
 use crate::store::fact::{validate_uuids, FactRow};
 use crate::store::{require_uuid, StoreError};
 use crate::team_budget::{
@@ -263,6 +263,18 @@ impl PgStore {
         reserve_micros: u64,
         now_ms: u64,
     ) -> Result<Admission, StoreError> {
+        self.admit_team_budget_request(organization_id, reserve_micros, now_ms, None)
+            .await
+    }
+
+    /// Admit and record this request's budget decision in the same transaction.
+    pub async fn admit_team_budget_request(
+        &mut self,
+        organization_id: &str,
+        reserve_micros: u64,
+        now_ms: u64,
+        context: Option<&crate::team_budget::AdmissionContext>,
+    ) -> Result<Admission, StoreError> {
         require_uuid("organization", organization_id)?;
         let reserve = signed("reservation", reserve_micros)?;
         let now_us = micros(now_ms);
@@ -277,14 +289,17 @@ impl PgStore {
         let row = read_day_for_update(&tx, organization_id, &day)
             .await?
             .ok_or_else(|| StoreError::Backend("the seeded row is not readable".to_owned()))?;
-        if !row.admits(reserve_micros) {
+        let refusal = (!row.admits(reserve_micros)).then(|| {
+            BudgetRefusal::spent(&row, policy.seed_amount_micros(), reserve_micros, now_ms)
+        });
+        if let Some(context) = context {
+            require_uuid("request", &context.request_id)?;
+            let decision = context.row(&row, &policy, reserve, refusal.as_ref());
+            insert_row(&tx, "hv_inference.admissions", &decision.columns()).await?;
+        }
+        if let Some(refusal) = refusal {
             tx.commit().await.map_err(map_err)?;
-            return Ok(Admission::Refused(BudgetRefusal::spent(
-                &row,
-                policy.seed_amount_micros(),
-                reserve_micros,
-                now_ms,
-            )));
+            return Ok(Admission::Refused(refusal));
         }
         tx.execute(
             &format!(

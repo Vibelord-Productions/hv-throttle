@@ -107,3 +107,12 @@ CREATE TABLE hv_inference_team_budget_burn (
     CHECK (burn_micros = burn_known_micros + burn_unknown_micros),
   CONSTRAINT team_budget_burn_pkey PRIMARY KEY (organization_id, pool, kind, utc_day)
 ) STRICT;
+
+-- PART 4: the budget decision, in the same transaction as its hold.
+-- budget_domain is a JSON object encoded as text with pool, kind, utc_day.
+ALTER TABLE hv_inference_admissions ADD COLUMN budget_domain TEXT
+  CONSTRAINT admissions_budget_domain_check CHECK (length(budget_domain) >= 1);
+ALTER TABLE hv_inference_admissions ADD COLUMN reserved_micros INTEGER
+  CONSTRAINT admissions_reserved_micros_check CHECK (reserved_micros >= 0);
+ALTER TABLE hv_inference_admissions ADD COLUMN burn_before_micros INTEGER
+  CONSTRAINT admissions_burn_before_micros_check CHECK (burn_before_micros >= 0);

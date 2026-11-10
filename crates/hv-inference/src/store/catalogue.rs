@@ -309,6 +309,9 @@ const ADMISSION_COLUMNS: &[ColumnSpec] = &[
     col("scope", Text, true, 5),
     col("detail", Text, true, 5),
     col("retry_after_ms", Int64, true, 5),
+    col("budget_domain", Text, true, 6),
+    col("reserved_micros", Int64, true, 6),
+    col("burn_before_micros", Int64, true, 6),
 ];
 
 // This store's 0006 (team wave PR 6): the policy application record
@@ -519,6 +522,9 @@ pub const TABLES: [TableSpec; 9] = [
             ("admissions_retry_after_ms_check", 5),
             ("admissions_refusal_check", 5),
             ("admissions_detail_pair_check", 5),
+            ("admissions_budget_domain_check", 6),
+            ("admissions_reserved_micros_check", 6),
+            ("admissions_burn_before_micros_check", 6),
         ],
     },
     TableSpec {

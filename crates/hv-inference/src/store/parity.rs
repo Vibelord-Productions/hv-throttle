@@ -671,6 +671,7 @@ fn cap_refusal(n: u32) -> AdmissionRow {
         scope: some("person"),
         detail: None,
         retry_after_ms: None,
+        ..Default::default()
     }
 }
 
@@ -688,6 +689,7 @@ fn revision_refusal(n: u32) -> AdmissionRow {
         scope: some("team"),
         detail: some("settings_revision_missing"),
         retry_after_ms: None,
+        ..Default::default()
     }
 }
 
@@ -817,6 +819,33 @@ fn request_cases() -> Vec<RequestCase> {
                 ..revision_refusal(0x512)
             },
             check("admissions_detail_pair_check"),
+        ),
+        admitted(
+            "a budget decision with invalid budget_domain",
+            admission_refused_request(0x513, "concurrency", "concurrency", "person"),
+            AdmissionRow {
+                budget_domain: some(""),
+                ..cap_refusal(0x513)
+            },
+            check("admissions_budget_domain_check"),
+        ),
+        admitted(
+            "a budget decision with invalid reserved_micros",
+            admission_refused_request(0x514, "concurrency", "concurrency", "person"),
+            AdmissionRow {
+                reserved_micros: Some(-1),
+                ..cap_refusal(0x514)
+            },
+            check("admissions_reserved_micros_check"),
+        ),
+        admitted(
+            "a budget decision with invalid burn_before_micros",
+            admission_refused_request(0x515, "concurrency", "concurrency", "person"),
+            AdmissionRow {
+                burn_before_micros: Some(-1),
+                ..cap_refusal(0x515)
+            },
+            check("admissions_burn_before_micros_check"),
         ),
         case(
             "an ingress outside the set",
