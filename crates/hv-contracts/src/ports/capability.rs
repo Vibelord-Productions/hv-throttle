@@ -26,11 +26,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ident::{CONTENT_MAX_BYTES, OperationId};
+use crate::ident::{Generation, OperationId, CONTENT_MAX_BYTES};
 use crate::model::wire_enum;
 use crate::ports::inference::ToolSpec;
 use crate::ports::policy::Layer;
-use crate::ports::work::ApprovalRef;
+use crate::ports::work::{ApprovalRef, WorkScope};
+use crate::tools::effect::ExecutionContext;
 use crate::tools::footprint::RequestFootprint;
 use crate::tools::result::{
     ArtifactRef, ElicitationAnswer, McpElicitationRequest, StructuredResult,
@@ -283,6 +284,20 @@ pub struct Invocation {
     /// The invocation's operation id, stable across retries (harness model
     /// HC-3 item 7).
     pub operation_id: OperationId,
+    /// The scope the operation id lives in, as in
+    /// [`crate::ports::work::AttemptSpec::scope`]. Required so Work can
+    /// look it up and tell it apart from another caller's.
+    pub scope: WorkScope,
+    /// The engine generation that submitted it, as in
+    /// [`crate::ports::work::AttemptSpec::generation`]. It is not part of
+    /// the scope.
+    pub generation: Generation,
+    /// The `rocket.app/1` thread id, as text, as in
+    /// [`crate::ports::work::AttemptSpec::thread`].
+    pub thread: String,
+    /// The `rocket.app/1` turn id, as text, as in
+    /// [`crate::ports::work::AttemptSpec::turn`].
+    pub turn: String,
     /// The descriptor revision that admitted the call.
     pub descriptor: DescriptorRef,
     /// The model's call id.
@@ -302,6 +317,12 @@ pub struct Invocation {
     /// the digest of the raw text otherwise), which the adapter recomputes.
     #[serde(default)]
     pub arguments_digest: Option<String>,
+    /// The execution context the effect declared, as in
+    /// [`crate::ports::work::AttemptSpec::context`]. None when the policy
+    /// snapshot names no workspace root; Work then refuses the read as
+    /// `execution_context_missing`, as it does an attempt.
+    #[serde(default)]
+    pub context: Option<ExecutionContext>,
     /// The approval that admitted the call, when policy asked: the same
     /// shape as [`crate::ports::work::AttemptSpec::approval`]. With one, a
     /// read outside the workspace root may run when policy allows it;
