@@ -148,6 +148,8 @@
               "completed",
               "failed",
               "interrupted",
+              "cancelled",
+              "denied",
               "refused",
               "substituted",
               "awaiting_approval",
