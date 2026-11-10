@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ids::ThreadId;
 use crate::ident::{BoundedVec, LIST_MAX};
-use crate::model::{wire_enum, RequestClass};
+use crate::model::{RequestClass, wire_enum};
 
 /// Token counts of one call, one item or a sum of them. `None` means
 /// unknown, never zero.
