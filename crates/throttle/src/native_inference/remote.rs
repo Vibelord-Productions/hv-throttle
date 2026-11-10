@@ -360,6 +360,14 @@ pub trait RemoteAdmission: Send + Sync + 'static {
     /// Decide `call`.
     fn admit(&self, call: RemoteCall) -> AdmitFuture<'_>;
 
+    /// The authenticated team usage reader, when this listener serves it.
+    fn team_usage(&self) -> Option<Arc<dyn super::usage::TeamUsageReader>> {
+        None
+    }
+
+    /// Update the route of an already recorded admission after a handler refusal.
+    fn update_projection(&self, request: RequestRow) -> Result<(), String>;
+
     /// Write one request record, its introspection verdict when the socket
     /// was asked, and its admission row when the per-person cap refused it
     /// (DM-HVI-ADMISSION). Called once per request, served or refused, off the
@@ -369,7 +377,7 @@ pub trait RemoteAdmission: Send + Sync + 'static {
         request: RequestRow,
         verdict: Option<IntrospectionVerdictRow>,
         admission: Option<AdmissionRow>,
-    );
+    ) -> Result<(), String>;
 }
 
 /// What a remote listener's mount needs: the bound socket, who may forward
@@ -522,6 +530,12 @@ fn error_word(error: &InferenceError) -> String {
 /// and the route.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pending {
+    /// The immutable frame digest, when the body is available.
+    pub payload_digest: Option<String>,
+    /// The decoded request class.
+    pub request_class: Option<String>,
+    /// The decoded catalogue revision.
+    pub catalog_revision: Option<String>,
     /// The record's id.
     pub request_id: String,
     /// When the listener received it, microseconds since the epoch.
@@ -552,6 +566,10 @@ impl Pending {
             LeaseActorKind::Machine => None,
         });
         let row = RequestRow {
+            outcome: Some("admitted".to_owned()),
+            payload_digest: self.payload_digest.clone(),
+            request_class: self.request_class.clone(),
+            catalog_revision: self.catalog_revision.clone(),
             request_id: self.request_id.clone(),
             operation_id: self.operation_id.clone(),
             received_at_us: self.received_at_us,
@@ -656,15 +674,18 @@ struct Gate {
 
 impl Gate {
     /// Write the record off the runtime's workers, and wait for it.
-    async fn record(&self, pending: &Pending, stamp: &RemoteStamp, route: &RemoteRoute) {
+    async fn record(
+        &self,
+        pending: &Pending,
+        stamp: &RemoteStamp,
+        route: &RemoteRoute,
+    ) -> Result<(), String> {
         let (row, verdict) = pending.complete(stamp, route);
         let refusal = pending.admission(stamp, route);
         let admission = self.admission.clone();
-        if let Err(error) =
-            tokio::task::spawn_blocking(move || admission.record(row, verdict, refusal)).await
-        {
-            tracing::warn!(%error, "the remote request record writer failed");
-        }
+        tokio::task::spawn_blocking(move || admission.record(row, verdict, refusal))
+            .await
+            .map_err(|error| error.to_string())?
     }
 
     /// Refuse with one of the native route's rows, recorded.
@@ -679,7 +700,7 @@ impl Gate {
             code: refusal.code().to_owned(),
             capacity: None,
         };
-        self.record(pending, stamp, &route).await;
+        let _ = self.record(pending, stamp, &route).await;
         refusal_response(refusal, None, None, detail)
     }
 
@@ -694,7 +715,7 @@ impl Gate {
                 .capacity()
                 .map(|(cause, scope)| (cause.wire(), scope.wire())),
         };
-        self.record(pending, &stamp, &route).await;
+        let _ = self.record(pending, &stamp, &route).await;
         remote_refusal_response(refused)
     }
 }
@@ -729,13 +750,22 @@ async fn remote_gate(State(gate): State<Gate>, request: Request, next: Next) -> 
     let path = request.uri().path().to_owned();
     let infer = path == NATIVE_ROUTE_PATH && request.method() == Method::POST;
     let catalog = path == CATALOG_PATH && request.method() == Method::GET;
+    if path == super::usage::TEAM_USAGE_PATH && request.method() == Method::GET {
+        return super::usage::serve_remote(
+            gate.admission.clone(),
+            request,
+            received_ms,
+            gate.forwarder_uid,
+        )
+        .await;
+    }
     if !infer && !catalog {
         return gate
             .refuse_native(
                 &pending,
                 &nothing,
                 NativeRefusal::UnknownPath,
-                "this listener serves POST /hv.inference/1/infer and GET /hv.inference/1/catalog only",
+                "this listener serves POST /hv.inference/1/infer GET /hv.inference/1/catalog and GET /hv.inference/1/usage/team",
             )
             .await;
     }
@@ -817,13 +847,40 @@ async fn remote_gate(State(gate): State<Gate>, request: Request, next: Next) -> 
             pending.operation_id = Some(claims.operation_id.as_str().to_owned());
             pending.attribution = serde_json::to_string(&claims.attribution).ok();
         }
+        pending.payload_digest = Some(super::payload_digest(&bytes));
+        if let Ok(decoded) =
+            serde_json::from_slice::<hv_contracts::ports::inference::InferenceRequest>(&bytes)
+        {
+            pending.request_class =
+                Some(hv_contracts::model::WireEnum::wire(decoded.request_class).to_owned());
+            pending.catalog_revision = Some(decoded.catalog_revision.0.to_string());
+        }
         Body::from(bytes)
     } else {
         body
     };
+    if gate
+        .record(&pending, &stamp, &RemoteRoute::Served)
+        .await
+        .is_err()
+    {
+        return refusal_response(
+            NativeRefusal::RecordUnavailable,
+            None,
+            None,
+            "the remote request record is unavailable; no dispatch occurred",
+        );
+    }
+    // The listener record is admission evidence. The common handler's
+    // acknowledged daemon row below is the restart custody authority.
+    // Catalog reads have no operation identity and are outside this seam.
+    #[cfg(feature = "test-support")]
+    if let (true, Ok(marker)) = (infer, std::env::var("HV_CP17_PAUSE_AFTER_LISTENER_COMMIT")) {
+        std::fs::write(marker, pending.request_id.as_bytes()).expect("listener proof marker");
+        std::future::pending::<()>().await;
+    }
     let response = next.run(Request::from_parts(parts, body)).await;
     if response.status() == StatusCode::OK {
-        gate.record(&pending, &stamp, &RemoteRoute::Served).await;
         return hold_until_body_ends(response, hold);
     }
     // Refused by the handler: its body is a small `InferenceError`; read it
@@ -835,7 +892,9 @@ async fn remote_gate(State(gate): State<Gate>, request: Request, next: Next) -> 
         .await
         .unwrap_or_default();
     let route = handler_refusal(parts.status, &bytes);
-    gate.record(&pending, &stamp, &route).await;
+    let (projection, _) = pending.complete(&stamp, &route);
+    let admission = gate.admission.clone();
+    let _ = tokio::task::spawn_blocking(move || admission.update_projection(projection)).await;
     Response::from_parts(parts, Body::from(bytes))
 }
 
@@ -1183,6 +1242,7 @@ mod tests {
             operation_id: Some("01890a5d-ac96-774b-bcce-b302099a8057".to_owned()),
             attribution: Some("{}".to_owned()),
             lane: None,
+            ..Default::default()
         };
         let stamp = RemoteStamp {
             principal_id: Some("oidc-ana".to_owned()),
