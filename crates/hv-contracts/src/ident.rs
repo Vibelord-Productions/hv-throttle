@@ -713,3 +713,17 @@ where
 {
     Option::<T>::deserialize(deserializer)
 }
+
+/// Deserialize an additive `Option` member whose one spelling of `None` is
+/// absence: with `#[serde(default, skip_serializing_if = "Option::is_none")]`
+/// a missing member reads `None`, a present member must hold a value, and a
+/// present `null` is refused, so the member has exactly one encoding. A
+/// document written before the member decodes unchanged and re-encodes byte
+/// for byte (the wave-1 contract's additive members on `hv.inference/1`).
+pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
