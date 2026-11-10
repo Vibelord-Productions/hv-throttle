@@ -852,8 +852,7 @@ pub enum Unit {
     Bytes,
     /// Milliseconds.
     Milliseconds,
-    /// Seconds, also accepted as the SI abbreviation `s`.
-    #[serde(alias = "s")]
+    /// Seconds.
     Seconds,
     /// Days.
     Days,
