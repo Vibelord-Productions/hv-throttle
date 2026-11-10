@@ -104,7 +104,10 @@ pub enum Tier {
     /// declarative. No Node host exists; a Node worker tier needs a decision
     /// row of its own.
     Script,
-    /// A process speaking `rocket.app/1` (PRD RKT-PL-3).
+    /// An isolated process under hv-node containment (PRD RKT-PL-3). A
+    /// process tool speaks `hypervibe.capability/1` and reaches the engine
+    /// only through `CapabilityPort` (ruling R2, A49). Only an engine speaks
+    /// `rocket.app/1`.
     Process,
     /// WASM components. A decision row comes first (PRD RKT-PL-4, A45); until
     /// it exists the tier allows nothing.
