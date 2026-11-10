@@ -322,6 +322,7 @@ hv_integration_test(
         "//apps/hv-service:Cargo.toml",
         "//apps/hv:Cargo.toml",
         "//apps/throttle-rc:Cargo.toml",
+        "//crates/hv-capabilities:Cargo.toml",
         "//crates/hv-client:Cargo.toml",
         "//crates/hv-contracts:Cargo.toml",
         "//crates/hv-contracts:package_files",
@@ -370,6 +371,7 @@ hv_integration_test(
         "//apps/hv-service:Cargo.toml",
         "//apps/hv:Cargo.toml",
         "//apps/throttle-rc:Cargo.toml",
+        "//crates/hv-capabilities:Cargo.toml",
         "//crates/hv-client:Cargo.toml",
         "//crates/hv-contracts:Cargo.toml",
         "//crates/hv-contracts:package_files",
@@ -395,6 +397,39 @@ hv_integration_test(
         "//crates/throttle-providers:Cargo.toml",
         "//crates/throttle-workspace:Cargo.toml",
         "//crates/throttle:Cargo.toml",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "effect",
+    package = "crates/hv-contracts",
+    crate_name = "effect",
+    crate_root = "effect.rs",
+    srcs = ["effect.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "effect__hv_all",
+    package = "crates/hv-contracts",
+    crate_name = "effect",
+    crate_root = "effect.rs",
+    srcs = ["effect.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
+    data = [
+        "//crates/hv-contracts:package_files",
         ":all_files",
     ],
     size = "medium",
