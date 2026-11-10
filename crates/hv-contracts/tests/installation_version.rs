@@ -121,3 +121,25 @@ fn the_contract_constants() {
     assert!(is_full_commit("0123456789abcdef0123456789abcdef01234567"));
     assert!(!is_full_commit("0123456789abcdef0123456789abcdef0123456"));
 }
+
+#[test]
+fn a_supervisor_observation_is_optional_bounded_and_closed() {
+    use hv_contracts::ident::NAME_MAX_BYTES;
+    use serde_json::json;
+
+    let report = VersionReport::new("hyper", "0.1.0", None, &[], None).unwrap();
+    let mut value = serde_json::to_value(&report).unwrap();
+    assert!(value.get("supervisor").is_none());
+    value["supervisor"] = json!({"incarnation": "x".repeat(NAME_MAX_BYTES), "current": false});
+    let read = VersionReport::parse(&value.to_string()).unwrap();
+    let observed = read.supervisor.as_ref().unwrap();
+    assert_eq!(observed.incarnation.as_str().len(), NAME_MAX_BYTES);
+    assert!(!observed.current);
+    assert_eq!(VersionReport::parse(&read.to_json()).unwrap(), read);
+    value["supervisor"]["incarnation"] = json!("x".repeat(NAME_MAX_BYTES + 1));
+    assert!(VersionReport::parse(&value.to_string()).is_err());
+    value["supervisor"] = json!({"incarnation": "sup-a", "current": true, "extra": false});
+    assert!(VersionReport::parse(&value.to_string()).is_err());
+    value["supervisor"] = json!({"incarnation": "sup-a"});
+    assert!(VersionReport::parse(&value.to_string()).is_err());
+}

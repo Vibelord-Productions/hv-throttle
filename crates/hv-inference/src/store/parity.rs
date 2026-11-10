@@ -30,6 +30,7 @@
 use super::catalogue::{expected, Catalogue};
 use super::fact::{FactDimensions, FactRow};
 use super::migrations::{Dialect, JournalRow, MIGRATIONS, WRITER_SCHEMA};
+use super::request::{AdmissionRow, IntrospectionVerdictRow, RequestRow};
 use super::rollup::{day_bounds_us, GrainCounts, RequestClassDailyRow, RequestClassRead};
 use super::sqlite::SqliteStore;
 use super::{Refusal, StoreError};
@@ -572,6 +573,311 @@ fn numbered(ids: &[u32]) -> Vec<(String, i64)> {
     (1_i64..).zip(ids).map(|(seq, n)| (uuid(*n), seq)).collect()
 }
 
+// ---------------------------------------------------------------------------
+// 0005: the remote path's request record and introspection verdict
+// ---------------------------------------------------------------------------
+
+/// The engine's operation id the retried request carries (a UUIDv7).
+const OPERATION: &str = "01890a5d-ac96-774b-bcce-b302099a8057";
+const OTHER_OPERATION: &str = "01890a5d-ac96-774b-bcce-b302099a8058";
+/// A person's principal id, as the introspection answer names it.
+const PERSON: &str = "oidc-6b1e0c5a";
+/// RFC 7638's example thumbprint: 43 base64url characters.
+const THUMBPRINT: &str = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs";
+
+/// A served remote request of `ORG`, stamped from a live answer.
+fn served_request(n: u32) -> RequestRow {
+    RequestRow {
+        request_id: uuid(n),
+        operation_id: some(OPERATION),
+        received_at_us: at(10, 0) + i64::from(n),
+        ingress: "remote".to_owned(),
+        route: "served".to_owned(),
+        refusal: None,
+        principal_kind: some("person"),
+        principal_id: some(PERSON),
+        organization_id: some(ORG),
+        machine_id: some("machine-a"),
+        session_method: some("browser_pkce"),
+        key_thumbprint: some(THUMBPRINT),
+        actor_kind: some("person"),
+        actor_id: some(PERSON),
+        role: some("member"),
+        lane: None,
+        attribution: some(r#"{"session":null,"agent":null}"#),
+        settings_revision: Some(7),
+        capacity_cause: None,
+        capacity_scope: None,
+    }
+}
+
+/// A remote request refused before any identity was known.
+fn refused_request(n: u32, refusal: &str) -> RequestRow {
+    RequestRow {
+        request_id: uuid(n),
+        received_at_us: at(10, 30) + i64::from(n),
+        ingress: "remote".to_owned(),
+        route: "refused".to_owned(),
+        refusal: some(refusal),
+        ..RequestRow::default()
+    }
+}
+
+fn verdict(n: u32, organization_id: Option<&str>, verdict: &str) -> IntrospectionVerdictRow {
+    IntrospectionVerdictRow {
+        request_id: uuid(n),
+        organization_id: organization_id.map(str::to_owned),
+        verdict: verdict.to_owned(),
+        answered_ms: 3,
+    }
+}
+
+/// The per-person cap's refusal row for request `n` of `ORG`.
+fn cap_refusal(n: u32) -> AdmissionRow {
+    AdmissionRow {
+        request_id: uuid(n),
+        organization_id: ORG.to_owned(),
+        principal_id: PERSON.to_owned(),
+        in_flight_before: Some(2),
+        cap: Some(2),
+        cap_source: some("team:7"),
+        verdict: "refused_cap".to_owned(),
+        cause: some("concurrency"),
+        scope: some("person"),
+        detail: None,
+        retry_after_ms: None,
+    }
+}
+
+/// The missing-revision refusal row for request `n` of `ORG`.
+fn revision_refusal(n: u32) -> AdmissionRow {
+    AdmissionRow {
+        request_id: uuid(n),
+        organization_id: ORG.to_owned(),
+        principal_id: PERSON.to_owned(),
+        in_flight_before: None,
+        cap: None,
+        cap_source: None,
+        verdict: "refused_unknown_revision".to_owned(),
+        cause: some("pool"),
+        scope: some("team"),
+        detail: some("settings_revision_missing"),
+        retry_after_ms: None,
+    }
+}
+
+/// A request of `ORG`'s person refused by the cap or the settings read.
+fn admission_refused_request(n: u32, refusal: &str, cause: &str, scope: &str) -> RequestRow {
+    let mut row = served_request(n);
+    row.operation_id = some(OTHER_OPERATION);
+    row.route = "refused".to_owned();
+    row.refusal = some(refusal);
+    row.capacity_cause = some(cause);
+    row.capacity_scope = some(scope);
+    row
+}
+
+type RequestCase = (
+    String,
+    RequestRow,
+    Option<IntrospectionVerdictRow>,
+    Option<AdmissionRow>,
+    Verdict,
+);
+
+/// The 0005 fixture: every row with the verdict both stores must reach.
+/// Each refused row breaks exactly one constraint; rows apply in order (the
+/// last repeats the first row's key).
+fn request_cases() -> Vec<RequestCase> {
+    let case = |label: &str,
+                row: RequestRow,
+                answer: Option<IntrospectionVerdictRow>,
+                want: Verdict| (label.to_owned(), row, answer, None, want);
+    let admitted = |label: &str, row: RequestRow, admission: AdmissionRow, want: Verdict| {
+        let answer = IntrospectionVerdictRow {
+            request_id: row.request_id.clone(),
+            organization_id: some(ORG),
+            verdict: "live".to_owned(),
+            answered_ms: 3,
+        };
+        (label.to_owned(), row, Some(answer), Some(admission), want)
+    };
+    let mut capacity = served_request(0x505);
+    capacity.operation_id = some(OTHER_OPERATION);
+    capacity.route = "refused".to_owned();
+    capacity.refusal = some("concurrency");
+    capacity.capacity_cause = some("concurrency");
+    capacity.capacity_scope = some("person");
+    let mut not_live = refused_request(0x504, "not_live");
+    not_live.key_thumbprint = some(THUMBPRINT);
+    let mut bad_ingress = refused_request(0x506, "proof_invalid");
+    bad_ingress.ingress = "tcp".to_owned();
+    let mut bad_route = refused_request(0x507, "proof_invalid");
+    bad_route.route = "dropped".to_owned();
+    let mut served_with_refusal = served_request(0x508);
+    served_with_refusal.refusal = some("not_live");
+    let mut unstamped = served_request(0x509);
+    unstamped.principal_id = None;
+    unstamped.actor_kind = None;
+    unstamped.actor_id = None;
+    let mut machine = served_request(0x50a);
+    machine.session_method = some("machine_standing");
+    let mut half_capacity = refused_request(0x50b, "concurrency");
+    half_capacity.capacity_cause = some("concurrency");
+    let mut half_actor = refused_request(0x50c, "not_live");
+    half_actor.actor_kind = some("person");
+    let mut short_thumbprint = refused_request(0x50d, "not_live");
+    short_thumbprint.key_thumbprint = some("abc");
+    vec![
+        case(
+            "a served remote request with its live verdict",
+            served_request(0x501),
+            Some(verdict(0x501, Some(ORG), "live")),
+            Verdict::Accepted,
+        ),
+        case(
+            "a retry of the same operation: its own request id",
+            served_request(0x502),
+            Some(verdict(0x502, Some(ORG), "live")),
+            Verdict::Accepted,
+        ),
+        case(
+            "refused before any identity: no organization, no verdict",
+            refused_request(0x503, "malformed_credential"),
+            None,
+            Verdict::Accepted,
+        ),
+        case(
+            "refused not_live with its verdict",
+            not_live,
+            Some(verdict(0x504, None, "not_live")),
+            Verdict::Accepted,
+        ),
+        admitted(
+            "a capacity refusal carries its cause, scope and admission row",
+            capacity,
+            cap_refusal(0x505),
+            Verdict::Accepted,
+        ),
+        admitted(
+            "a missing settings revision carries its admission row",
+            admission_refused_request(0x50f, "settings_revision_missing", "pool", "team"),
+            revision_refusal(0x50f),
+            Verdict::Accepted,
+        ),
+        admitted(
+            "an admission verdict outside the set refuses its request too",
+            admission_refused_request(0x510, "concurrency", "concurrency", "person"),
+            AdmissionRow {
+                verdict: "maybe".to_owned(),
+                ..cap_refusal(0x510)
+            },
+            check("admissions_verdict_check"),
+        ),
+        admitted(
+            "a refused admission without its cause",
+            admission_refused_request(0x511, "concurrency", "concurrency", "person"),
+            AdmissionRow {
+                cause: None,
+                scope: None,
+                ..cap_refusal(0x511)
+            },
+            check("admissions_refusal_check"),
+        ),
+        admitted(
+            "an unknown revision without its closed detail",
+            admission_refused_request(0x512, "settings_revision_missing", "pool", "team"),
+            AdmissionRow {
+                detail: None,
+                ..revision_refusal(0x512)
+            },
+            check("admissions_detail_pair_check"),
+        ),
+        case(
+            "an ingress outside the set",
+            bad_ingress,
+            None,
+            check("requests_ingress_check"),
+        ),
+        case(
+            "a route outside the set",
+            bad_route,
+            None,
+            check("requests_route_check"),
+        ),
+        case(
+            "a served request with a refusal",
+            served_with_refusal,
+            None,
+            check("requests_refusal_check"),
+        ),
+        case(
+            "a served remote request without its stamp",
+            unstamped,
+            None,
+            check("requests_remote_stamp_check"),
+        ),
+        case(
+            "a machine actor's session method",
+            machine,
+            None,
+            check("requests_session_method_check"),
+        ),
+        case(
+            "a cause without its scope",
+            half_capacity,
+            None,
+            check("requests_capacity_pair_check"),
+        ),
+        case(
+            "an actor kind without its id",
+            half_actor,
+            None,
+            check("requests_actor_check"),
+        ),
+        case(
+            "a thumbprint that is not 43 characters",
+            short_thumbprint,
+            None,
+            check("requests_key_thumbprint_check"),
+        ),
+        case(
+            "a verdict outside the set refuses its request too",
+            refused_request(0x50e, "unreachable"),
+            Some(verdict(0x50e, None, "maybe")),
+            check("introspection_verdicts_verdict_check"),
+        ),
+        case(
+            "a request id recorded twice",
+            refused_request(0x501, "proof_invalid"),
+            None,
+            unique(&["request_id"]),
+        ),
+    ]
+}
+
+/// What a store did with the 0005 fixture, comparable across dialects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RequestBehaviour {
+    verdicts: Vec<(String, Verdict)>,
+    /// The request ids `OPERATION` was recorded under, oldest first.
+    retried_operation: Vec<String>,
+    /// The first served request, read back.
+    stored_request: Option<RequestRow>,
+    /// The not_live verdict, read back with no organization.
+    stored_verdict: Option<IntrospectionVerdictRow>,
+    /// The identity-less refusal, read as `ORG`: never visible.
+    unscoped_as_org: Option<RequestRow>,
+    /// The identity-less refusal, read with no organization.
+    unscoped: Option<RequestRow>,
+    /// The request whose verdict was refused: rolled back with it.
+    rolled_back: Option<RequestRow>,
+    /// The cap's refusal row, read back.
+    stored_admission: Option<AdmissionRow>,
+    /// The request whose admission row was refused: rolled back with it.
+    admission_rolled_back: Option<RequestRow>,
+}
+
 /// What a store did with the fixture set, comparable across dialects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Behaviour {
@@ -595,6 +901,8 @@ struct Behaviour {
     other_org_seqs: Vec<(String, i64)>,
     /// `ORG`'s facts after the watermark of its rollup facts.
     org_seqs_after_watermark: Vec<(String, i64)>,
+    /// The 0005 request records.
+    requests: RequestBehaviour,
 }
 
 /// One half's record.
@@ -626,6 +934,22 @@ fn observe_sqlite() -> Result<Observation, StoreError> {
         .map(|(_, seq)| seq)
         .collect();
     let check_cursor = store.fact_seq_cursor(ORG)?;
+    let mut request_verdicts = Vec::new();
+    for (label, row, answer, admission, _) in request_cases() {
+        let result = store.insert_request(&row, answer.as_ref(), admission.as_ref());
+        request_verdicts.push((label, Verdict::from(result)));
+    }
+    let requests = RequestBehaviour {
+        verdicts: request_verdicts,
+        retried_operation: store.request_ids_for_operation(Some(ORG), OPERATION)?,
+        stored_request: store.request(Some(ORG), &uuid(0x501))?,
+        stored_verdict: store.introspection_verdict(None, &uuid(0x504))?,
+        unscoped_as_org: store.request(Some(ORG), &uuid(0x503))?,
+        unscoped: store.request(None, &uuid(0x503))?,
+        rolled_back: store.request(None, &uuid(0x50e))?,
+        stored_admission: store.admission(ORG, &uuid(0x505))?,
+        admission_rolled_back: store.request(Some(ORG), &uuid(0x510))?,
+    };
 
     let mut store = SqliteStore::open_in_memory()?;
     store.migrate()?;
@@ -673,6 +997,7 @@ fn observe_sqlite() -> Result<Observation, StoreError> {
             org_seqs,
             other_org_seqs,
             org_seqs_after_watermark,
+            requests,
         },
     })
 }
@@ -700,6 +1025,26 @@ async fn observe_postgres(
         .map(|(_, seq)| seq)
         .collect();
     let check_cursor = checks.fact_seq_cursor(ORG).await?;
+    let mut request_verdicts = Vec::new();
+    for (label, row, answer, admission, _) in request_cases() {
+        let result = checks
+            .insert_request(&row, answer.as_ref(), admission.as_ref())
+            .await;
+        request_verdicts.push((label, Verdict::from(result)));
+    }
+    let requests = RequestBehaviour {
+        verdicts: request_verdicts,
+        retried_operation: checks
+            .request_ids_for_operation(Some(ORG), OPERATION)
+            .await?,
+        stored_request: checks.request(Some(ORG), &uuid(0x501)).await?,
+        stored_verdict: checks.introspection_verdict(None, &uuid(0x504)).await?,
+        unscoped_as_org: checks.request(Some(ORG), &uuid(0x503)).await?,
+        unscoped: checks.request(None, &uuid(0x503)).await?,
+        rolled_back: checks.request(None, &uuid(0x50e)).await?,
+        stored_admission: checks.admission(ORG, &uuid(0x505)).await?,
+        admission_rolled_back: checks.request(Some(ORG), &uuid(0x510)).await?,
+    };
 
     store.migrate().await?;
     for row in rollup_facts() {
@@ -752,6 +1097,7 @@ async fn observe_postgres(
             org_seqs,
             other_org_seqs,
             org_seqs_after_watermark,
+            requests,
         },
     })
 }
@@ -914,6 +1260,62 @@ fn assert_fact_seq(behaviour: &Behaviour, dialect: Dialect) {
     );
 }
 
+/// The request record (0005): every fixture row reaches its verdict; a
+/// retried operation keeps one `operation_id` under two request ids; the
+/// stamp reads back as written; a record with no organization is never an
+/// organization's to read; a refused verdict rolls back its request.
+fn assert_requests(behaviour: &Behaviour, dialect: Dialect) {
+    let requests = &behaviour.requests;
+    let cases = request_cases();
+    assert_eq!(requests.verdicts.len(), cases.len());
+    for ((label, verdict), (_, _, _, _, want)) in requests.verdicts.iter().zip(&cases) {
+        assert_eq!(verdict, want, "{dialect:?}: {label}");
+    }
+    assert_eq!(
+        requests.retried_operation,
+        vec![uuid(0x501), uuid(0x502)],
+        "{dialect:?}: one operation id, a request id per attempt"
+    );
+    assert_eq!(
+        requests.stored_request,
+        Some(served_request(0x501)),
+        "{dialect:?}: the stamp reads back as written"
+    );
+    assert_eq!(
+        requests.stored_verdict,
+        Some(verdict(0x504, None, "not_live")),
+        "{dialect:?}"
+    );
+    assert_eq!(
+        requests.unscoped_as_org, None,
+        "{dialect:?}: an organization never reads a record with no organization"
+    );
+    assert_eq!(
+        requests.unscoped,
+        Some(refused_request(0x503, "malformed_credential")),
+        "{dialect:?}"
+    );
+    assert_eq!(
+        requests.rolled_back, None,
+        "{dialect:?}: a refused verdict rolls its request back"
+    );
+    assert_eq!(
+        requests.stored_admission,
+        Some(cap_refusal(0x505)),
+        "{dialect:?}: the cap's refusal row reads back as written"
+    );
+    assert_eq!(
+        requests.admission_rolled_back, None,
+        "{dialect:?}: a refused admission row rolls its request back"
+    );
+}
+
+#[test]
+fn parity_sqlite_request_records_keep_the_stamp_and_refuse_by_name() {
+    let observation = observe_sqlite().expect("the SQLite half runs");
+    assert_requests(&observation.behaviour, Dialect::Sqlite);
+}
+
 #[test]
 fn parity_sqlite_fact_seq_is_strictly_monotonic_per_organization() {
     let observation = observe_sqlite().expect("the SQLite half runs");
@@ -1042,6 +1444,7 @@ fn parity_postgres_half_matches_the_sqlite_half() {
     assert_checks(&postgres.behaviour, Dialect::Postgres);
     assert_rollup(&postgres.behaviour, Dialect::Postgres);
     assert_fact_seq(&postgres.behaviour, Dialect::Postgres);
+    assert_requests(&postgres.behaviour, Dialect::Postgres);
     assert_eq!(
         postgres
             .catalogue

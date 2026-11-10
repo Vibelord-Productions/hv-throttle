@@ -172,6 +172,10 @@ pub struct JobRecord {
     pub error_class: Option<ErrorClass>,
     /// The receipt's `error_cause`, when it carries one the reader knows.
     pub error_cause: Option<ErrorCause>,
+    /// The receipt's `error_cause`, verbatim, when it carries a word the
+    /// reader does not know ([`ErrorCause::read`]); the class then stands
+    /// alone.
+    pub error_cause_raw: Option<Name>,
     /// What a billing owner settled for the job's resources, when one did.
     pub settled_micros: Option<MicroDollars>,
     /// The job's measured resource use at the economics owner's machine
@@ -190,7 +194,7 @@ impl JobRecord {
                 micros,
                 basis: EstimateBasis::ResourceRate,
             },
-            (None, None) if self.state == JobState::Pending => LineCost::Unknown {
+            (None, None) if !self.state.is_terminal() => LineCost::Unknown {
                 reason: UnknownReason::Pending,
             },
             (None, None) => LineCost::Unknown {
@@ -200,17 +204,22 @@ impl JobRecord {
     }
 
     /// The outcome: the receipt's own class and cause when it reports them
-    /// (checked against the cause map), else the ones [`derive_error`] reads
-    /// from the state, `exit_code`, `oom_killed` and `memory.events`.
+    /// (checked against the cause map; a raw word needs a class and is kept
+    /// beside it), else the ones [`derive_error`] reads from the state,
+    /// `exit_code`, `oom_killed` and `memory.events`.
     pub fn outcome(&self) -> Result<JobOutcome, ReceiptError> {
-        let (error_class, error_cause) = match (self.error_class, self.error_cause) {
-            (None, None) => derive_error(
-                self.state,
-                self.exit_code,
-                self.oom_killed,
-                self.memory_events.as_ref(),
-            ),
-            reported => reported,
+        let reported = (self.error_class, self.error_cause, &self.error_cause_raw);
+        let (error_class, error_cause, error_cause_raw) = match reported {
+            (None, None, None) => {
+                let (class, cause) = derive_error(
+                    self.state,
+                    self.exit_code,
+                    self.oom_killed,
+                    self.memory_events.as_ref(),
+                );
+                (class, cause, None)
+            }
+            (class, cause, raw) => (class, cause, raw.clone()),
         };
         let outcome = JobOutcome {
             state: self.state,
@@ -219,6 +228,7 @@ impl JobRecord {
             memory_events: self.memory_events.clone(),
             error_class,
             error_cause,
+            error_cause_raw,
         };
         outcome.check()?;
         Ok(outcome)
@@ -229,7 +239,7 @@ impl JobRecord {
 /// reports none (one written before `error_cause` existed). Conservative: it
 /// names only what the fields show.
 ///
-/// - Pending, passed, cancelled and rejected jobs have no error (a
+/// - Nonterminal, passed, inspected, cancelled and rejected jobs have no error (a
 ///   cancellation is not an error).
 /// - A timeout is class `timeout` and a lost job class `lost`; these fields
 ///   cannot tell a prepare timeout from an execution timeout.
@@ -245,9 +255,22 @@ pub fn derive_error(
 ) -> (Option<ErrorClass>, Option<ErrorCause>) {
     let oom = oom_killed == Some(true) || memory_events.is_some_and(MemoryEvents::shows_oom_kill);
     match state {
-        JobState::Pending | JobState::Passed | JobState::Cancelled | JobState::Rejected => {
-            (None, None)
-        }
+        JobState::Pending
+        | JobState::Reconciling
+        | JobState::Queued
+        | JobState::Staging
+        | JobState::Ready
+        | JobState::Dispatching
+        | JobState::Starting
+        | JobState::Preparing
+        | JobState::Running
+        | JobState::Cancelling
+        | JobState::Draining
+        | JobState::IntegrityError
+        | JobState::Inspected
+        | JobState::Passed
+        | JobState::Cancelled
+        | JobState::Rejected => (None, None),
         JobState::Timeout => (Some(ErrorClass::Timeout), None),
         JobState::Lost => (Some(ErrorClass::Lost), None),
         JobState::Failed if oom => (Some(ErrorClass::Exit), Some(ErrorCause::Oom)),
