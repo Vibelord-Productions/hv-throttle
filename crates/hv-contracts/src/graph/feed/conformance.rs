@@ -78,7 +78,7 @@ pub trait Harness {
 /// One named case's result. This is test evidence, not a wire contract.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Case {
-    /// The frozen name from [`CASE_NAMES`](crate::graph::feed::conformance::CASE_NAMES).
+    /// The frozen name from [`CASE_NAMES`].
     pub name: &'static str,
     /// The existing verification vocabulary; setup errors use `Error`.
     pub outcome: Outcome,
