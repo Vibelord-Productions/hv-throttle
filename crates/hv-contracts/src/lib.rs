@@ -40,6 +40,8 @@
 //!   [`identity::introspection`] (S2, BEY-7637);
 //! * [`model`], model references, engine kinds, request classes and the other
 //!   contract enums the ports and protocols name;
+//! * [`mention`], typed mention references, their origins, reserved prefixes,
+//!   and refusals (RKT-UX-26, A36), with labels excluded from identity;
 //! * [`eval`], the evaluation contracts for one candidate: the
 //!   [`eval::EvalCase`] pinned before the check, the [`eval::EvalRun`] that
 //!   executed it and the independent [`eval::Verdict`] bound to the candidate
@@ -98,6 +100,7 @@ pub mod eval;
 pub mod ident;
 pub mod identity;
 pub mod installation;
+pub mod mention;
 pub mod model;
 pub mod money;
 pub mod ports;
