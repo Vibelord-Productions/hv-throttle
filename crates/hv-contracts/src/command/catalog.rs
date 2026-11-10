@@ -3611,7 +3611,7 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         args: &[Arg::positional("session", true, false), Arg::flag("remote", false), Arg::flag("plain", false)],
         cli: "hyper session attach <session> [--remote] [--plain]",
         label: "Open agent session",
-        summary: "Attach to the native agent conversation with its existing identity and cursor. With --remote, it attaches to a session on another machine through the Lanes relay (L1), using hv-inferenced's attach-remote session lease and sign operations.",
+        summary: "Attach to the native agent conversation with its existing identity and cursor. With --plain, local attach writes a linear transcript; redirected stdout and TERM=dumb select it automatically. With --remote, it attaches to a session on another machine through the Lanes relay (L1), using hv-inferenced's attach-remote session lease and sign operations. The remote PTY attach does not support --plain.",
         family: "session",
         effect: "View",
         owner: "hv-client.presentation",
