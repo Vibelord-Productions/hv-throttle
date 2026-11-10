@@ -37,7 +37,9 @@
 //!
 //! The expected revision is the layer's, which
 //! [`SettingsWritePort::revision`] reads; it is not the read port's chain
-//! revision. A write based on an older revision is rebased only where that
+//! revision or the store's commit sequence. Every layer revision uses
+//! [`Revision`]; `Revision(0)` names a layer never
+//! written. A write based on an older revision is rebased only where that
 //! layer's merge rule allows it ([`SettingsWritten::rebased`]), and some
 //! layers allow none: the profile layers the in-process writer holds rebase
 //! field by field under each key's edit merge, while the team layer (S3) is
@@ -51,7 +53,7 @@ use std::fmt;
 
 use serde_json::Value;
 
-use crate::ident::OperationId;
+use crate::ident::{OperationId, Revision};
 use crate::settings::{Chain, Registry, Scope, SettingKey, ValueError};
 
 /// The effective value of one key.
@@ -165,7 +167,8 @@ pub struct SettingsWrite {
     /// The layer written.
     pub layer: SettingsLayer,
     /// The layer revision the caller read: the compare-and-set.
-    pub expected_revision: u64,
+    /// `Revision(0)` names a layer never written.
+    pub expected_revision: Revision,
     /// The values to set, each key at most once. All or nothing.
     pub entries: Vec<SettingEntry>,
 }
@@ -174,7 +177,7 @@ pub struct SettingsWrite {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SettingsWritten {
     /// The layer's revision after the write.
-    pub revision: u64,
+    pub revision: Revision,
     /// True when this was a retry, answered with its first revision.
     pub replayed: bool,
     /// True when the expected revision was older than the layer's and the
@@ -191,9 +194,9 @@ pub enum SettingsWriteRefusal {
     /// write sets changed since and its edit merge did not resolve it.
     StaleRevision {
         /// The revision the write named.
-        expected: u64,
+        expected: Revision,
         /// The layer's revision now.
-        current: u64,
+        current: Revision,
         /// The keys that changed since and could not be merged; empty when
         /// nothing could be rebased at all.
         conflicting: Vec<SettingKey>,
@@ -244,7 +247,8 @@ impl fmt::Display for SettingsWriteRefusal {
                 expected, current, ..
             } => write!(
                 f,
-                "the write expected revision {expected}, but the layer is at {current}; read it again"
+                "the write expected revision {}, but the layer is at {}; read it again",
+                expected.0, current.0
             ),
             Self::UnknownKey(key) => write!(f, "{key} is not a registered setting"),
             Self::OutOfRange { key, error } => write!(f, "{key}: {error}"),
@@ -272,13 +276,13 @@ impl std::error::Error for SettingsWriteRefusal {}
 /// The settings write port: the one way to write a stored settings layer.
 pub trait SettingsWritePort {
     /// The current revision of `layer`, the expected revision a write
-    /// names; 0 for a layer never written.
+    /// names; `Revision(0)` for a layer never written.
     ///
     /// # Errors
     ///
     /// [`SettingsWriteRefusal::NotAuthorized`] or
     /// [`SettingsWriteRefusal::Unavailable`].
-    fn revision(&self, layer: &SettingsLayer) -> Result<u64, SettingsWriteRefusal>;
+    fn revision(&self, layer: &SettingsLayer) -> Result<Revision, SettingsWriteRefusal>;
 
     /// Set every entry of `write` in its layer, all or nothing, and answer
     /// the layer's new revision.

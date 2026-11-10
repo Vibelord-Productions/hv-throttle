@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::Path;
 
+use hv_contracts::ident::Revision;
 use hv_contracts::ports::settings::{
     ResolvedValue, SettingsLayer, SettingsReadError, SettingsReadPort, SettingsWriteRefusal,
 };
@@ -161,4 +162,17 @@ fn the_write_ports_layer_has_no_public_constructor_but_new() {
     let body = &source[start + header.len()..];
     let body = &body[..body.find("\n}").expect("the struct ends")];
     assert!(!body.contains("pub "), "a public field on SettingsLayer");
+}
+
+#[test]
+fn a_stale_write_reports_the_expected_and_current_layer_revisions() {
+    let refusal = SettingsWriteRefusal::StaleRevision {
+        expected: Revision(0),
+        current: Revision(2),
+        conflicting: Vec::new(),
+    };
+    assert_eq!(
+        refusal.to_string(),
+        "the write expected revision 0, but the layer is at 2; read it again"
+    );
 }
