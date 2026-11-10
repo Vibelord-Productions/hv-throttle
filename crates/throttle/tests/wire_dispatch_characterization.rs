@@ -236,7 +236,9 @@ fn cfg(accounts: Vec<AccountConfig>, server_upstream: String) -> Config {
 #[cfg(target_os = "linux")]
 #[test]
 fn wire_dispatch_tests_never_touch_the_production_install_identity_path() {
-    isolated_install_identity::detect_concurrent_app_starts("wire_dispatch_identity_detector_child");
+    isolated_install_identity::detect_concurrent_app_starts(
+        "wire_dispatch_identity_detector_child",
+    );
 }
 
 /// Runs only when the guard starts this test binary with redirected paths.
