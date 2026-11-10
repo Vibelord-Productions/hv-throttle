@@ -1655,7 +1655,7 @@
         "max": 4,
         "min": 1
       },
-      "unit": "candidates"
+      "unit": "items"
     },
     {
       "default": null,
