@@ -466,7 +466,8 @@ fn decision_fields_are_checked_against_the_options_on_decode() {
 
 #[test]
 fn error_reasons_are_sorted_unique_names() {
-    assert_eq!(ERROR_REASONS.len(), 29);
+    // e2e's 28, plus one each from train GG and #563 (recounted at composition).
+    assert_eq!(ERROR_REASONS.len(), 30);
     for reason in ERROR_REASONS {
         assert!(Name::new(reason).is_ok(), "{reason}");
     }
