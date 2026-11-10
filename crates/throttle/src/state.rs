@@ -10957,8 +10957,9 @@ mod tests {
                 && production.contains("sampled_now_ms.is_some_and(|now_ms|")
                 && production.matches("None => true,").count() == 2
                 && production.contains("fn reserve_budget_at(")
-                && production
-                    .contains("let now_ms = sampled_now_ms.filter(|&now_ms| now_ms != u64::MAX)?;")
+                && production.contains(
+                    "let now_ms = sampled_now_ms\n            .filter(|&now_ms| now_ms != u64::MAX)\n            .ok_or(CeilingBudgetRefusal::ClockUnavailable)?;",
+                )
                 && production
                     .contains("let ttl_cutoff = now_ms.saturating_sub(RESERVATION_TTL_MS);")
                 && production.contains("created_ms: now_ms,")
@@ -10996,7 +10997,7 @@ mod tests {
             (".checked_add(duration_ms)", ".saturating_add(duration_ms)"),
             ("fn reserve_budget_at(", "fn reserve_budget_unchecked_at("),
             (
-                "let now_ms = sampled_now_ms.filter(|&now_ms| now_ms != u64::MAX)?;",
+                "let now_ms = sampled_now_ms\n            .filter(|&now_ms| now_ms != u64::MAX)\n            .ok_or(CeilingBudgetRefusal::ClockUnavailable)?;",
                 "let now_ms = now_ms_pub();",
             ),
             ("created_ms: now_ms,", "created_ms: now_ms_pub(),"),
