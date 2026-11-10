@@ -1988,6 +1988,8 @@ struct RawInference {
     /// `[inference.client]` (team wave PR 7).
     #[serde(default)]
     client: Option<RawInferenceClient>,
+    #[serde(default)]
+    usage: Option<RawInferenceUsage>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2006,6 +2008,14 @@ struct RawInferenceAccountConnect {
 #[serde(deny_unknown_fields)]
 struct RawInferenceOperations {
     settled_max: Option<usize>,
+}
+
+/// Raw team usage read bounds; unknown settings are refused.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceUsage {
+    team_window_max: Option<u64>,
+    allocation_meter: Option<String>,
 }
 
 /// Raw `[inference.remote]` table (team wave PR 5). Every key is refused
@@ -2157,6 +2167,27 @@ fn resolve_inference_remote(raw: Option<&RawInferenceRemote>) -> Result<RemoteIn
     })
 }
 
+fn resolve_inference_usage(
+    raw: Option<&RawInferenceUsage>,
+) -> Result<hv_inference::usage::UsageLimits> {
+    let mut limits = hv_inference::usage::UsageLimits::default();
+    if let Some(raw) = raw {
+        if let Some(value) = raw.team_window_max {
+            if !(3600..=31622400).contains(&value) {
+                bail!("inference.usage.team_window_max = {value} is outside [3600, 31622400]");
+            }
+            limits.window_max_seconds = value;
+        }
+        if let Some(meter) = &raw.allocation_meter {
+            if !hv_inference::usage::ALLOCATION_METERS.contains(&meter.as_str()) {
+                bail!("inference.usage.allocation_meter must be five_hour or seven_day");
+            }
+            limits.allocation_meter = meter.clone();
+        }
+    }
+    Ok(limits)
+}
+
 /// Resolve `[inference]` against the descriptor document's ranges
 /// (`docs/contracts/throttle/settings-registry.json`): absence means every
 /// default; a value outside its range is refused, never clamped.
@@ -2258,6 +2289,7 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
             InferenceConfig::JOURNAL_RETENTION_SECS_RANGE,
         )?,
         remote: resolve_inference_remote(raw.remote.as_ref())?,
+        usage: resolve_inference_usage(raw.usage.as_ref())?,
     })
 }
 
@@ -4901,6 +4933,8 @@ pub struct InferenceConfig {
     /// `[inference.remote]` (team wave PR 5): the team server's remote
     /// listener, off by default.
     pub remote: RemoteInferenceConfig,
+    /// `[inference.usage]`: the window bound and allocation meter (PR 8).
+    pub usage: hv_inference::usage::UsageLimits,
 }
 
 /// Resolved machine settings for the native operation index.
@@ -5045,6 +5079,7 @@ impl Default for InferenceConfig {
             session_lease_secs: 300,
             client_journal_retention_secs: 604_800,
             remote: RemoteInferenceConfig::default(),
+            usage: hv_inference::usage::UsageLimits::default(),
         }
     }
 }
@@ -9479,6 +9514,27 @@ mod tests {
         let raw: RawInference = toml::from_str("[account.connect]\n").unwrap();
         let resolved = resolve_inference(Some(&raw)).unwrap();
         assert_eq!(resolved.account_connect_confirmation_ttl_s, default);
+    }
+
+    #[test]
+    fn team_usage_bounds_parse_and_refuse_unknown_settings_without_clamping() {
+        let raw: RawInferenceUsage =
+            toml::from_str("team_window_max = 3600\nallocation_meter = 'five_hour'\n").unwrap();
+        let limits = resolve_inference_usage(Some(&raw)).unwrap();
+        assert_eq!(limits.window_max_seconds, 3600);
+        assert_eq!(limits.allocation_meter, "five_hour");
+        for declaration in [
+            "team_window_max = 3599",
+            "team_window_max = 31622401",
+            "allocation_meter = 'tokens'",
+        ] {
+            let raw: RawInferenceUsage = toml::from_str(declaration).unwrap();
+            assert!(
+                resolve_inference_usage(Some(&raw)).is_err(),
+                "{declaration}"
+            );
+        }
+        assert!(toml::from_str::<RawInferenceUsage>("team_windows_max = 3600").is_err());
     }
 
     /// BEY-7522 wave 1 PR 3: the root `[inference]` table. Absent means every
