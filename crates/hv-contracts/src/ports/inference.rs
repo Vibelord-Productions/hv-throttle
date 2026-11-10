@@ -1985,6 +1985,9 @@ wire_enum! {
     /// refusal-site registry when the daemon emits it; unification with the
     /// other taxonomies is a reviewed follow-up.
     pub enum InferenceRefusal {
+        /// No provider account is connected. A person must connect an account;
+        /// waiting for capacity cannot resolve this refusal.
+        NoAccountConnected = "no_account_connected",
         /// The call carries reasoning parts or a reasoning control, and the
         /// family has only a translated route that would drop the
         /// reasoning.
@@ -2980,5 +2983,23 @@ wire_enum! {
         Discovery = "discovery",
         /// The provider's documentation corpus.
         ProviderCorpus = "provider_corpus",
+    }
+}
+
+#[cfg(test)]
+mod connect_refusal_fixture {
+    use super::{InferenceError, InferenceRefusal};
+
+    #[test]
+    fn no_account_connected_is_a_closed_refusal_fixture() {
+        let fixture = r#"{"refused":{"refusal":"no_account_connected","control":null,"part_index":null}}"#;
+        let error: InferenceError = serde_json::from_str(fixture).unwrap();
+        assert_eq!(error, InferenceError::Refused {
+            refusal: InferenceRefusal::NoAccountConnected,
+            control: None,
+            part_index: None,
+        });
+        assert_eq!(serde_json::to_string(&error).unwrap(), fixture);
+        assert!(serde_json::from_str::<InferenceRefusal>(r#""no_account""#).is_err());
     }
 }

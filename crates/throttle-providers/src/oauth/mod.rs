@@ -27,7 +27,8 @@ pub use anthropic::{
     bounded_plan_token, fetch_account_email, fetch_oauth_profile, fetch_oauth_profile_at,
     parse_error_evidence, refresh_scope_request, refresh_token, refresh_token_at, revoke_token,
     run_oauth_flow, AnthropicErrorEvidence, AnthropicProfile, AnthropicProfileError,
-    AnthropicSubscriptionStatus, OAUTH_AUTHORIZE_URL, OAUTH_CLIENT_ID,
+    AnthropicSubscriptionStatus, ConnectRefusal, PasteBackFlow, OAUTH_AUTHORIZE_URL,
+    OAUTH_CLIENT_ID,
     OAUTH_NOT_ALLOWED_FOR_ORGANIZATION, OAUTH_PLUGINS_SCOPE, OAUTH_PROFILE_URL, OAUTH_REDIRECT_URI,
     OAUTH_REFRESH_BASE_SCOPES, OAUTH_REVOKE_URL, OAUTH_TOKEN_URL, PLAN_TOKEN_MAX_BYTES,
 };

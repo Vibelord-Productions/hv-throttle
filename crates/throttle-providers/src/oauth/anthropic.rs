@@ -311,27 +311,13 @@ pub async fn fetch_oauth_profile_at(
 pub async fn run_oauth_flow() -> Result<OAuthCredential> {
     use std::io::{self, Write};
 
-    let pkce = generate_pkce();
-    let state = random_state();
-
-    let auth_url = format!(
-        "{OAUTH_AUTHORIZE_URL}?response_type=code\
-         &client_id={client_id}\
-         &redirect_uri={redirect}\
-         &scope={scope}\
-         &state={state}\
-         &code_challenge={challenge}\
-         &code_challenge_method=S256",
-        client_id = OAUTH_CLIENT_ID,
-        redirect = urlencoding::encode(OAUTH_REDIRECT_URI),
-        scope = urlencoding::encode(OAUTH_SCOPE),
-        state = state,
-        challenge = pkce.challenge,
-    );
-
-    println!("\nClaude sign-in: open this link in a browser (another device is fine):");
+    let flow = PasteBackFlow::begin();
+    let auth_url = flow.authorization_url();
+    println!("\nConnect a Claude account: open this link in a browser (another device is fine):");
     println!("  {auth_url}\n");
-    open_browser(&auth_url);
+    if open_browser(&auth_url) {
+        println!("Asked your browser to open it…");
+    }
 
     println!("After you authorize, the page will show an authorization code.");
     println!("Copy it and paste it here.");
@@ -339,21 +325,118 @@ pub async fn run_oauth_flow() -> Result<OAuthCredential> {
     print!("Paste code: ");
     io::stdout().flush()?;
 
-    let mut pasted = String::new();
-    io::stdin().read_line(&mut pasted)?;
+    let pasted = rpassword::read_password()
+        .context("cannot read the authorization code without echo")?;
     let pasted = pasted.trim();
 
     // The callback page renders "code#state"; a bare paste keeps the local state.
     let (code, exchanged_state) = match pasted.split_once('#') {
         Some((c, s)) => (c.trim(), s.trim()),
-        None => (pasted, state.as_str()),
+        None => (pasted, flow.state.as_str()),
     };
     if code.is_empty() {
         bail!("No code entered.");
     }
 
-    exchange_code(code, exchanged_state, OAUTH_REDIRECT_URI, &pkce.verifier).await
+    exchange_code(code, exchanged_state, OAUTH_REDIRECT_URI, &flow.verifier).await
 }
+
+/// A paste-back session shared by the imported CLI and hv-inferenced's presenter.
+/// The verifier never leaves the provider flow. Debug and serialization are absent.
+pub struct PasteBackFlow {
+    verifier: zeroize::Zeroizing<String>,
+    state: String,
+    authorization_url: String,
+}
+
+impl PasteBackFlow {
+    /// Begin Throttle's own PKCE flow; never read a foreign CLI credential.
+    pub fn begin() -> Self {
+        let pkce = generate_pkce();
+        let state = random_state();
+
+        let auth_url = format!(
+            "{OAUTH_AUTHORIZE_URL}?response_type=code\
+             &client_id={client_id}\
+             &redirect_uri={redirect}\
+             &scope={scope}\
+             &state={state}\
+             &code_challenge={challenge}\
+             &code_challenge_method=S256",
+            client_id = OAUTH_CLIENT_ID,
+            redirect = urlencoding::encode(OAUTH_REDIRECT_URI),
+            scope = urlencoding::encode(OAUTH_SCOPE),
+            state = state,
+            challenge = pkce.challenge,
+        );
+
+        Self {
+            verifier: zeroize::Zeroizing::new(pkce.verifier),
+            state,
+            authorization_url: auth_url,
+        }
+    }
+
+    /// Public browser URL. It contains a challenge, never the verifier or code.
+    pub fn authorization_url(&self) -> &str {
+        &self.authorization_url
+    }
+
+    /// Validate the paste locally before sending its code to the token endpoint.
+    pub fn accepts(&self, pasted: &str) -> bool {
+        let Some((code, state)) = pasted.trim().split_once('#') else {
+            return false;
+        };
+        !code.is_empty()
+            && pasted.len() <= 8192
+            && code.bytes().all(|byte| byte.is_ascii_graphic() && byte != b'#')
+            && state == self.state
+    }
+
+    /// Exchange one validated paste. Errors expose only the closed refusal code.
+    pub async fn finish(
+        self,
+        pasted: &str,
+    ) -> std::result::Result<OAuthCredential, ConnectRefusal> {
+        if pasted.trim().is_empty() {
+            return Err(ConnectRefusal::NoCode);
+        }
+        if !self.accepts(pasted) {
+            return Err(ConnectRefusal::CodeNotAccepted);
+        }
+        let (code, state) = pasted.trim().split_once('#').expect("validated paste");
+        exchange_code(code, state, OAUTH_REDIRECT_URI, &self.verifier)
+            .await
+            .map_err(|error| {
+                error
+                    .downcast_ref::<ConnectRefusal>()
+                    .copied()
+                    .unwrap_or(ConnectRefusal::Unreachable)
+            })
+    }
+}
+
+/// Provider failures safe for a receipt. Never carry the provider's raw response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectRefusal {
+    CodeNotAccepted,
+    NoCode,
+    OauthNotAllowedForOrganization,
+    Unreachable,
+}
+
+impl std::fmt::Display for ConnectRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::CodeNotAccepted => "code_not_accepted",
+            Self::NoCode => "no_code",
+            Self::OauthNotAllowedForOrganization => "oauth_not_allowed_for_organization",
+            Self::Unreachable => "unreachable",
+        })
+    }
+}
+
+impl std::error::Error for ConnectRefusal {}
 
 /// Exchange an authorization code for tokens. Anthropic's exchange takes a
 /// **JSON** body, as refresh does.
@@ -381,11 +464,15 @@ async fn exchange_code(
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let detail = match bounded_response_text(resp, "Anthropic token exchange error").await {
-            Ok(body) => parse_error_body(&body),
-            Err(error) => format!("unreadable bounded error body: {error:#}"),
+        let body = bounded_response_text(resp, "Anthropic token exchange error").await?;
+        let refusal = if parse_error_evidence(body.as_bytes()).organization_oauth_blocked() {
+            ConnectRefusal::OauthNotAllowedForOrganization
+        } else if status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS {
+            ConnectRefusal::CodeNotAccepted
+        } else {
+            ConnectRefusal::Unreachable
         };
-        bail!("token exchange failed ({status}): {detail}");
+        return Err(refusal.into());
     }
 
     let body: serde_json::Value = bounded_response_json(resp, "Anthropic token exchange").await?;
