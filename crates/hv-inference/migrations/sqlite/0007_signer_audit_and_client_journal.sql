@@ -1,5 +1,5 @@
--- hv-inference store, SQLite edition, migration 0005_signer_audit_and_client_journal.
--- Paired with postgres/0005_signer_audit_and_client_journal.sql, which carries
+-- hv-inference store, SQLite edition, migration 0007_signer_audit_and_client_journal.
+-- Paired with postgres/0007_signer_audit_and_client_journal.sql, which carries
 -- the provenance and the rules (Throttle's team wave PR 7, BEY-7685).
 --
 -- This edition is the one a `remote-client` machine writes: DM-HVI-SIGN and

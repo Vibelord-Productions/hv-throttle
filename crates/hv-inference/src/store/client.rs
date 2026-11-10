@@ -1,5 +1,5 @@
 //! The machine-local rows of a `remote-client` machine (store migration
-//! 0005; Throttle's team wave spec, section 3, "Stores", PR 7).
+//! 0007; Throttle's team wave spec, section 3, "Stores", PR 7).
 //!
 //! hv-inferenced in the `remote-client` composition keeps two rows in its
 //! own SQLite edition of this store, beside no money and no usage:

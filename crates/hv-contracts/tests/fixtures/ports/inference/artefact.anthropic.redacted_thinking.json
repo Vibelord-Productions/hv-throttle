@@ -1,0 +1,1 @@
+{"kind":"anthropic.redacted_thinking","payload":"art_anth_red_01","provenance":{"provider":"anthropic","api":"anthropic.messages","served_model":{"pool":"claude","model":"fable","effort":"high"},"account_ref":"acct-hk-0b7e33d2","prefix_digest":"sha256:c796ccdd1e218dd60368ed759cba6ab27f1d85e26cb196acecbdc30d669b8051","catalog_revision":7,"produced_at_unix_ms":1762560000000}}

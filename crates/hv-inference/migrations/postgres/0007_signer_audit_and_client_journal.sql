@@ -1,5 +1,5 @@
--- hv-inference store, PostgreSQL edition, migration 0005_signer_audit_and_client_journal.
--- Paired with sqlite/0005_signer_audit_and_client_journal.sql.
+-- hv-inference store, PostgreSQL edition, migration 0007_signer_audit_and_client_journal.
+-- Paired with sqlite/0007_signer_audit_and_client_journal.sql.
 --
 -- THE MEMBER MACHINE'S TWO ROWS (Throttle's team wave spec, section 3,
 -- "Stores": PR 7, owner @hypervibe.throttle-runtime, Linear BEY-7685).
@@ -27,9 +27,8 @@
 -- Both rows are kept for `inference.client.journal_retention` (Throttle's
 -- descriptor document) and pruned by their own time column.
 --
--- NUMBERING. The next free number in the one forward-only `hv_inference`
--- chain at this pair's open (team wave spec section 5): if another pull
--- request merges a 0005 first, this pair renumbers before it merges.
+-- NUMBERING. Integration assigns this pair 0007 after PR 5's 0005 remote
+-- requests and PR 6's 0006 team budget in the contiguous hv_inference chain.
 --
 -- THIS EDITION carries the same logical tables so the one parity test holds
 -- (one logical schema, one journal). No team or hosted server writes them:

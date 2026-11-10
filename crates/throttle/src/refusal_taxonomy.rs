@@ -848,8 +848,7 @@ mod tests {
         // in both directions.
         RegisteredSite {
             file: "src/execution_grant.rs",
-            line:
-                "Self::CapacityWait | Self::BudgetExhausted => http::StatusCode::TOO_MANY_REQUESTS,",
+            line: "Self::CapacityWait | Self::BudgetExhausted => http::StatusCode::TOO_MANY_REQUESTS,",
             count: 1,
             status: SiteStatus::Typed,
         },
@@ -1465,7 +1464,7 @@ mod tests {
         (403, "native_peer_not_admitted", "src/native_inference.rs"),
         (
             400,
-            "native_credential_presented",
+            "local_socket_credential_presented",
             "src/native_inference.rs",
         ),
         (415, "native_media_type_required", "src/native_inference.rs"),
@@ -1563,24 +1562,10 @@ mod tests {
             "purpose_mismatch",
             "apps/hv-inferenced/src/remote_client.rs",
         ),
+        (401, "not_live", "apps/hv-inferenced/src/remote_client.rs"),
         (
             401,
-            "session_absent",
-            "apps/hv-inferenced/src/remote_client.rs",
-        ),
-        (
-            401,
-            "lease_absent",
-            "apps/hv-inferenced/src/remote_client.rs",
-        ),
-        (
-            401,
-            "store_session_key_mismatch",
-            "apps/hv-inferenced/src/remote_client.rs",
-        ),
-        (
-            401,
-            "store_session_server_mismatch",
+            "unauthenticated",
             "apps/hv-inferenced/src/remote_client.rs",
         ),
         (
@@ -1590,7 +1575,7 @@ mod tests {
         ),
         (
             400,
-            "native_credential_presented",
+            "local_socket_credential_presented",
             "apps/hv-inferenced/src/remote_client.rs",
         ),
         (
@@ -1615,12 +1600,12 @@ mod tests {
         ),
         (
             503,
-            "identity_store_unavailable",
+            "authority_unavailable",
             "apps/hv-inferenced/src/remote_client.rs",
         ),
         (
             503,
-            "remote_unreachable",
+            "unreachable",
             "apps/hv-inferenced/src/remote_client.rs",
         ),
     ];
@@ -1652,6 +1637,57 @@ mod tests {
                 assert_eq!(status, native, "{code}");
             }
         }
+    }
+
+    // The native route's remote listener (team wave PR 5): the remote
+    // admission's refusals, each `(status, code, file)`, one status per
+    // code. A `401` is `InferenceError::NotAdmitted` (not retried), a `503`
+    // is `Unreachable` or `Capacity`; never a `429`, and an authentication
+    // fault is never `Capacity`. The listener's transport refusals (unknown
+    // path, media type, too large, forwarder not admitted) are the native
+    // route's own rows above.
+    // ------------------------------------------------------------------
+
+    /// Every remote-admission refusal `(status, code, file)`, exactly once.
+    const REGISTERED_NATIVE_INFERENCE_REMOTE_REFUSALS: &[(u16, &str, &str)] = &[
+        (
+            401,
+            "malformed_credential",
+            "src/native_inference/remote.rs",
+        ),
+        (401, "proof_stale", "src/native_inference/remote.rs"),
+        (401, "proof_invalid", "src/native_inference/remote.rs"),
+        (401, "not_live", "src/native_inference/remote.rs"),
+        (401, "scoped_session", "src/native_inference/remote.rs"),
+        (401, "authority_forbidden", "src/native_inference/remote.rs"),
+        (503, "unreachable", "src/native_inference/remote.rs"),
+        (503, "concurrency", "src/native_inference/remote.rs"),
+        (
+            503,
+            "settings_revision_missing",
+            "src/native_inference/remote.rs",
+        ),
+    ];
+
+    #[test]
+    fn native_inference_remote_refusals_are_registered_in_the_root_registry_and_never_429() {
+        let problems = native_registry_diff(
+            crate::native_inference::remote::REMOTE_REFUSALS,
+            REGISTERED_NATIVE_INFERENCE_REMOTE_REFUSALS,
+        );
+        assert!(problems.is_empty(), "{problems:#?}");
+        // Sabotage: an unregistered remote row goes red.
+        let mut planted = crate::native_inference::remote::REMOTE_REFUSALS.to_vec();
+        planted.push(crate::native_inference::NativeRefusalRow {
+            status: 403,
+            code: "remote_planted",
+            file: "src/native_inference/remote.rs",
+        });
+        let findings = native_registry_diff(&planted, REGISTERED_NATIVE_INFERENCE_REMOTE_REFUSALS);
+        assert!(
+            findings.iter().any(|f| f.contains("remote_planted")),
+            "{findings:?}"
+        );
     }
 
     /// Prove the detector: an unregistered row, a 429, a changed status, a
@@ -2035,8 +2071,9 @@ mod tests {
                 .any(|finding| finding.contains("first argument")),
             "{local:?}"
         );
-        let unregistered =
-            scan("fn bad() { let _ = crate::lane_bus::refuse(crate::lane_bus::http::NOT_A_SITE, \"x\"); }\n");
+        let unregistered = scan(
+            "fn bad() { let _ = crate::lane_bus::refuse(crate::lane_bus::http::NOT_A_SITE, \"x\"); }\n",
+        );
         assert!(
             unregistered
                 .iter()

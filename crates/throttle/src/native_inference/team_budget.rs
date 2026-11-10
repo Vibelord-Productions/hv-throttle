@@ -1,0 +1,916 @@
+//! The team daily budget on the native route (team wave PR 6; owner
+//! @hypervibe.throttle-runtime, BEY-7684; spec
+//! `docs/implementation/inference/team-prs-5-8.md` section 2).
+//!
+//! A call whose principal speaks for a team ([`NativePrincipal::organization`],
+//! the person the team server's remote listener introspected) passes the
+//! team's budget authority after it is validated and rendered and **before any
+//! upstream byte**: the composition root's [`TeamBudgetGate`] admits it,
+//! holding the overflow lane's own conservative reservation for the rendered
+//! body against the day's row, or refuses it. A refusal is the port's
+//! `InferenceError::Capacity` with cause `budget` (or `pool` with the closed
+//! detail `settings_revision_missing` when no settings revision applies) and
+//! scope `team`, answered with HTTP 503 ([`CAPACITY_STATUS`]) and never 429,
+//! with `Retry-After` only when the next UTC boundary resets the budget.
+//!
+//! The hold settles once ([`TeamHold`]): when the response stream ends, from
+//! the attempts the serve loop recorded (a known cost, or the reserved micros
+//! when the price or the record is unknown); at once when the serve loop
+//! answered without a stream; and, when the caller hangs up, conservatively
+//! at the reserved micros once anything was dispatched, never at zero. The
+//! gate writes the call's usage facts and moves its burn in one transaction:
+//! the request fact, and one attempt fact, cost basis unknown, for every
+//! provider attempt that did not serve the call, keyed by the serve loop's
+//! request id and the attempt's ordinal. So the attempts made before a
+//! `Capacity` refusal that followed real provider attempts, and before a
+//! caller's hang-up before the head, are recorded independent of any usage
+//! sink (the #339 follow-up, Rocket! and Throttle); an admission refusal
+//! makes no provider call and records none.
+//!
+//! A local person (Just me) has no organization and passes no team budget. A
+//! team principal on a composition that mounted no gate is refused, fail
+//! closed: overflow money for a team never moves without its authority.
+//!
+//! [`NativePrincipal::organization`]: super::NativePrincipal::organization
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{header, HeaderValue};
+use axum::response::Response;
+use futures_util::StreamExt as _;
+use hv_contracts::ports::inference::InferenceRequest;
+use hv_inference::store::fact::FactRow;
+use hv_inference::store::is_canonical_uuid;
+use hv_inference::team_budget::{
+    cost_of, Basis, BudgetRefusal, BudgetRow, Cost, Coverage, Hold, ObservedAttempt,
+};
+
+use super::{NativeAttempt, NativeRouteContext, CAPACITY_STATUS};
+
+/// The future a [`TeamBudgetGate`] method returns.
+pub type GateFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The `source` of the usage facts a settlement writes.
+pub const FACT_SOURCE: &str = "hv-inferenced";
+
+/// The `Capacity` detail of a team principal on a composition without a
+/// mounted budget gate (cause `pool`, scope `team`).
+pub const GATE_UNMOUNTED_DETAIL: &str = "the team budget is not mounted on this composition";
+
+/// Whether the catalogue publishes a model id: what a settings
+/// revision's default model is checked against when it is applied.
+pub type ModelListing = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The team budget authority as the native route sees it. The composition
+/// root implements it over hv-inference's store (`hv-inferenced`'s team
+/// budget service): it reads the team settings by revision, records and
+/// applies each new revision, and runs the store's admission and settlement
+/// transactions.
+pub trait TeamBudgetGate: Send + Sync + 'static {
+    /// Admit one call of `organization_id` reserving `reserve_micros`, or
+    /// refuse it before any debit. A new settings revision is recorded and
+    /// applied first, its default model checked with `lists_model`.
+    fn admit(
+        &self,
+        organization_id: &str,
+        reserve_micros: u64,
+        lists_model: ModelListing,
+    ) -> GateFuture<'_, Result<Hold, BudgetRefusal>>;
+
+    /// Admit an authenticated request and persist its budget decision.
+    fn admit_request(
+        &self,
+        organization_id: &str,
+        reserve_micros: u64,
+        lists_model: ModelListing,
+        _context: hv_inference::team_budget::AdmissionContext,
+    ) -> GateFuture<'_, Result<Hold, BudgetRefusal>> {
+        self.admit(organization_id, reserve_micros, lists_model)
+    }
+
+    /// Settle `hold` at `cost`: write `call`'s usage facts (the request fact
+    /// and an attempt fact per provider attempt that did not serve it) and
+    /// move the burn, in one transaction.
+    fn settle(&self, hold: Hold, cost: Cost, call: SettledCall) -> GateFuture<'_, ()>;
+
+    /// The doctor rows: the latest day of each organization this process
+    /// admitted for.
+    fn state(&self) -> GateFuture<'_, Vec<BudgetRow>>;
+}
+
+/// The gate a composition mounts on the native route's shared services.
+#[derive(Clone)]
+pub struct TeamBudgetMount(pub Arc<dyn TeamBudgetGate>);
+
+impl std::fmt::Debug for TeamBudgetMount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TeamBudgetMount")
+    }
+}
+
+/// One provider attempt the serve loop recorded for a call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttemptRecord {
+    /// The serve loop's request id.
+    pub request_id: String,
+    /// The attempt's number, from 1: the serve loop's ordinal plus one.
+    pub number: u32,
+    /// Its HTTP status; 0 when no response head arrived.
+    pub status: u16,
+    /// Dispatched on the overflow lane.
+    pub paid: bool,
+    /// It served the call: the 2xx body the route read
+    /// ([`NativeAttempt::serves`]).
+    pub serving: bool,
+    /// Why it ended without serving, as the serve loop reported it:
+    /// `http_<status>`, `timeout` or `transport` at the header stage,
+    /// `replaced_before_content` for an attempt replaced before content.
+    pub reason: Option<String>,
+}
+
+impl AttemptRecord {
+    /// Whether it served the call.
+    pub fn served(&self) -> bool {
+        self.serving
+    }
+
+    /// The record of one attempt the serve loop recorded, numbered `number`.
+    pub fn of(attempt: &NativeAttempt, number: u32) -> Self {
+        let reason = attempt.header_stage.clone().or_else(|| {
+            if attempt.parked {
+                Some("replaced_before_content".to_owned())
+            } else if attempt.serves() {
+                None
+            } else {
+                Some(format!("http_{}", attempt.status))
+            }
+        });
+        Self {
+            request_id: attempt.request_id.clone(),
+            number,
+            status: attempt.status,
+            paid: attempt.paid,
+            serving: attempt.serves(),
+            reason,
+        }
+    }
+
+    /// The attempt fact's `source_event_id`: `<request id>/a<ordinal>`, the
+    /// forwarder's key for the same attempt.
+    pub fn event_id(&self) -> String {
+        format!("{}/a{}", self.request_id, self.number.saturating_sub(1))
+    }
+}
+
+/// What a settled call's usage facts carry besides its cost: the R5 join
+/// keys (Throttle's request id and the engine's operation id), the turn key
+/// for display, the model asked for, and the provider attempts the serve
+/// loop recorded.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SettledCall {
+    /// The serve loop's request id, once an attempt recorded one.
+    pub request_id: Option<String>,
+    /// The engine's operation id.
+    pub operation_id: Option<String>,
+    /// `Attribution.turn_key`: display and grouping only.
+    pub turn_key: Option<String>,
+    /// The model the request named.
+    pub model: Option<String>,
+    /// Every provider attempt the serve loop recorded, in order.
+    pub attempts: Vec<AttemptRecord>,
+}
+
+impl SettledCall {
+    /// The call `request` makes.
+    pub fn of(request: &InferenceRequest) -> Self {
+        let operation_id = request.operation_id.as_str();
+        Self {
+            request_id: None,
+            operation_id: is_canonical_uuid(operation_id).then(|| operation_id.to_owned()),
+            turn_key: request.attribution.turn_key.clone(),
+            model: Some(request.model.model.as_str().to_owned()),
+            attempts: Vec::new(),
+        }
+    }
+
+    /// Every usage fact a settlement of `hold` at `cost` writes: the request
+    /// fact ([`SettledCall::fact`]), then one attempt fact for each recorded
+    /// attempt that did not serve the call ([`SettledCall::attempt_fact`]).
+    pub fn facts(
+        &self,
+        hold: &Hold,
+        cost: &Cost,
+        deployment_id: &str,
+        now_ms: u64,
+    ) -> Vec<FactRow> {
+        let mut facts: Vec<FactRow> = self
+            .fact(hold, cost, deployment_id, now_ms)
+            .into_iter()
+            .collect();
+        facts.extend(
+            self.attempts
+                .iter()
+                .filter(|attempt| !attempt.served())
+                .map(|attempt| self.attempt_fact(attempt, hold, deployment_id, now_ms)),
+        );
+        facts
+    }
+
+    /// The attempt fact of a provider attempt that did not serve the call: a
+    /// `refusal` row keyed `<request id>/a<ordinal>`, with its number and
+    /// status, and cost basis unknown (no basis, no cost): never free.
+    pub fn attempt_fact(
+        &self,
+        attempt: &AttemptRecord,
+        hold: &Hold,
+        deployment_id: &str,
+        now_ms: u64,
+    ) -> FactRow {
+        let id = uuid::Uuid::new_v4().to_string();
+        let occurred_at_us = i64::try_from(now_ms)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(1_000);
+        let mut fact = FactRow::new(
+            &id,
+            occurred_at_us,
+            deployment_id,
+            &hold.organization_id,
+            "refusal",
+            FACT_SOURCE,
+            &attempt.event_id(),
+        );
+        fact.team_id = Some(hold.organization_id.clone());
+        fact.provider = Some("anthropic".to_owned());
+        fact.model = self.model.clone();
+        fact.attempt = i32::try_from(attempt.number).ok();
+        fact.http_status = i16::try_from(attempt.status)
+            .ok()
+            .filter(|status| *status != 0);
+        fact.refusal_reason = Some(
+            attempt
+                .reason
+                .clone()
+                .unwrap_or_else(|| format!("http_{}", attempt.status)),
+        );
+        let (lane, capacity_class) = if attempt.paid {
+            ("paid", "overflow")
+        } else {
+            ("subscription", "subscription")
+        };
+        fact.lane = Some(lane.to_owned());
+        fact.capacity_class = Some(capacity_class.to_owned());
+        fact.turn_key = self.turn_key.clone();
+        fact.request_id =
+            is_canonical_uuid(&attempt.request_id).then(|| attempt.request_id.clone());
+        // Its cost basis is unknown and never settles: no quota observation
+        // values it (L24 A09/A10).
+        fact.settlement_coverage = Some(Coverage::Unknown.wire().to_owned());
+        fact.operation_id = self.operation_id.clone();
+        fact
+    }
+
+    /// The usage fact a settlement of `hold` at `cost` writes, or `None` when
+    /// nothing was attempted (a known zero with no basis: the call was
+    /// answered before any attempt). The fact carries both join keys, the
+    /// basis and the cost the settlement knows (an unknown cost stays NULL,
+    /// never zero), the turn key, and no commission until the port carries
+    /// one.
+    pub fn fact(
+        &self,
+        hold: &Hold,
+        cost: &Cost,
+        deployment_id: &str,
+        now_ms: u64,
+    ) -> Option<FactRow> {
+        if *cost
+            == (Cost::Known {
+                micros: 0,
+                basis: None,
+            })
+        {
+            return None;
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let occurred_at_us = i64::try_from(now_ms)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(1_000);
+        let mut fact = FactRow::new(
+            &id,
+            occurred_at_us,
+            deployment_id,
+            &hold.organization_id,
+            "request",
+            FACT_SOURCE,
+            &id,
+        );
+        // On the team server the team is the organization.
+        fact.team_id = Some(hold.organization_id.clone());
+        fact.provider = Some("anthropic".to_owned());
+        fact.model = self.model.clone();
+        let (lane, capacity_class) = match cost.basis() {
+            Some(Basis::OverflowListPrice) => (Some("paid"), Some("overflow")),
+            Some(Basis::Subscription) => (Some("subscription"), Some("subscription")),
+            None => (None, None),
+        };
+        fact.lane = lane.map(str::to_owned);
+        fact.capacity_class = capacity_class.map(str::to_owned);
+        fact.basis = cost.basis().map(|basis| basis.wire().to_owned());
+        fact.settled_cost_micros = cost.fact_cost_micros();
+        fact.settlement_coverage = Some(cost.coverage().wire().to_owned());
+        fact.turn_key = self.turn_key.clone();
+        fact.request_id = self
+            .request_id
+            .clone()
+            .filter(|request_id| is_canonical_uuid(request_id));
+        fact.operation_id = self.operation_id.clone();
+        Some(fact)
+    }
+}
+
+/// Whether the inference catalogue document publishes this exact model id.
+/// An alias or an enabled internal row omitted from that document does not
+/// qualify as `inference.team.default_model`.
+pub fn catalog_lists(catalog: &crate::model_catalog::CachedCatalog, model: &str) -> bool {
+    catalog
+        .inference_catalog_body()
+        .and_then(|body| {
+            serde_json::from_slice::<hv_contracts::ports::inference::CatalogDocument>(&body).ok()
+        })
+        .is_some_and(|document| document_lists(&document, model))
+}
+
+/// The exact id check used when applying a team settings revision.
+fn document_lists(document: &hv_contracts::ports::inference::CatalogDocument, model: &str) -> bool {
+    document
+        .models
+        .iter()
+        .any(|entry| entry.model.model.as_str() == model)
+}
+
+/// A recorded attempt as the budget sees it: settled micros only when the
+/// serve loop settled it exactly or conservatively.
+pub fn observed(attempt: &NativeAttempt) -> ObservedAttempt {
+    use crate::inference_outcome::SettlementStatus as Observed;
+    ObservedAttempt {
+        paid: attempt.paid,
+        served: attempt.serves(),
+        settled_micros: match attempt.settlement {
+            Observed::Exact | Observed::Conservative => attempt.settled_micros,
+            _ => None,
+        },
+    }
+}
+
+/// An admitted call's hold, settled exactly once: by [`TeamHold::settle`], or
+/// when dropped (the caller hung up), at the reserved micros once the call
+/// was dispatched and at zero before.
+pub struct TeamHold {
+    gate: Arc<dyn TeamBudgetGate>,
+    hold: Option<Hold>,
+    context: Arc<NativeRouteContext>,
+    call: SettledCall,
+    dispatched: bool,
+}
+
+impl std::fmt::Debug for TeamHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TeamHold")
+            .field("hold", &self.hold)
+            .field("call", &self.call)
+            .field("dispatched", &self.dispatched)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TeamHold {
+    /// The hold `gate` admitted for a call whose serve loop records into
+    /// `context`.
+    pub fn new(
+        gate: Arc<dyn TeamBudgetGate>,
+        hold: Hold,
+        context: Arc<NativeRouteContext>,
+        call: SettledCall,
+    ) -> Self {
+        Self {
+            gate,
+            hold: Some(hold),
+            context,
+            call,
+            dispatched: false,
+        }
+    }
+
+    /// The hold.
+    pub fn hold(&self) -> Option<&Hold> {
+        self.hold.as_ref()
+    }
+
+    /// The call is about to be dispatched: from here a drop is unknown.
+    pub fn dispatching(&mut self) {
+        self.dispatched = true;
+    }
+
+    /// What the serve loop recorded: each attempt's money, whether a serving
+    /// attempt was recorded, the request id the request fact takes, and each
+    /// attempt's record.
+    fn recorded(&self) -> Recorded {
+        let attempts = self.context.attempts.lock().clone();
+        let serving = attempts.iter().rev().find(|attempt| attempt.serves());
+        let request_id = serving
+            .or_else(|| attempts.last())
+            .map(|attempt| attempt.request_id.clone())
+            .filter(|request_id| !request_id.is_empty());
+        let records = attempts
+            .iter()
+            .enumerate()
+            .map(|(index, attempt)| {
+                let number = if attempt.upstream_attempt == 0 {
+                    u32::try_from(index + 1).unwrap_or(u32::MAX)
+                } else {
+                    u32::from(attempt.upstream_attempt)
+                };
+                AttemptRecord::of(attempt, number)
+            })
+            .collect();
+        Recorded {
+            money: attempts.iter().map(observed).collect(),
+            served: serving.is_some(),
+            request_id,
+            records,
+        }
+    }
+
+    /// Settle now, from what the serve loop recorded. `answered` says the
+    /// serve loop answered the call without a stream, so its record is
+    /// whole; otherwise the record is whole only once the serving attempt is
+    /// in it.
+    pub async fn settle(mut self, answered: bool) {
+        let Some(hold) = self.hold.take() else {
+            return;
+        };
+        let recorded = self.recorded();
+        let cost = cost_of(&recorded.money, recorded.served || answered);
+        let mut call = std::mem::take(&mut self.call);
+        call.request_id = recorded.request_id;
+        call.attempts = recorded.records;
+        self.gate.settle(hold, cost, call).await;
+    }
+}
+
+/// What [`TeamHold`] reads from the serve loop's record of a call.
+struct Recorded {
+    money: Vec<ObservedAttempt>,
+    served: bool,
+    request_id: Option<String>,
+    records: Vec<AttemptRecord>,
+}
+
+impl Drop for TeamHold {
+    fn drop(&mut self) {
+        let Some(hold) = self.hold.take() else {
+            return;
+        };
+        let recorded = self.recorded();
+        let cost = if self.dispatched {
+            Cost::Unknown
+        } else {
+            Cost::Known {
+                micros: 0,
+                basis: None,
+            }
+        };
+        let mut call = std::mem::take(&mut self.call);
+        call.request_id = recorded.request_id;
+        call.attempts = recorded.records;
+        let gate = self.gate.clone();
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                let _detached = runtime.spawn(async move { gate.settle(hold, cost, call).await });
+            }
+            Err(_) => tracing::warn!(
+                organization = %hold.organization_id,
+                day = %hold.utc_day,
+                reserved_micros = hold.reserved_micros,
+                "a team budget hold was dropped outside a runtime; it stays held and counts against its day"
+            ),
+        }
+    }
+}
+
+/// `response` with its body's end settling `hold`: after the last line, the
+/// serve loop has recorded the serving attempt (or the record stays
+/// incomplete and the cost unknown). A body dropped early drops the hold,
+/// which settles at the reserved micros.
+pub fn settle_when_body_ends(response: Response, hold: TeamHold) -> Response {
+    let (parts, body) = response.into_parts();
+    let mut data = body.into_data_stream();
+    let stream = async_stream::stream! {
+        while let Some(chunk) = data.next().await {
+            yield chunk;
+        }
+        hold.settle(false).await;
+    };
+    Response::from_parts(parts, Body::from_stream(stream))
+}
+
+/// A refused admission as a response: [`CAPACITY_STATUS`] (503, never 429),
+/// the port's `InferenceError::Capacity` as the body, and `Retry-After` in
+/// seconds only when the refusal knows when the budget resets.
+pub fn refusal_response(refusal: &BudgetRefusal) -> Response {
+    let body = serde_json::to_vec(&refusal.error()).unwrap_or_default();
+    let mut response = Response::new(Body::from(body));
+    *response.status_mut() = CAPACITY_STATUS;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    if let Some(ms) = refusal.retry_after_ms {
+        let seconds = ms.div_ceil(1_000).max(1);
+        if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+    }
+    response
+}
+
+/// The doctor row `inference.team-budget`: each organization's latest day,
+/// with its budget, burn, held micros and the next UTC boundary.
+pub fn doctor_verdict(rows: &[BudgetRow], now_ms: u64) -> (bool, String) {
+    hv_inference::team_budget::doctor_verdict(rows, now_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hv_contracts::ports::inference::{CapacityCause, CapacityScope, InferenceError};
+    use hv_inference::team_budget::{BudgetRefusalKind, MS_PER_DAY};
+
+    const ORG: &str = "22222222-2222-4222-8222-222222222222";
+
+    fn catalogue_with_alias() -> hv_contracts::ports::inference::CatalogDocument {
+        let mut document: hv_contracts::ports::inference::CatalogDocument =
+            serde_json::from_str(include_str!(
+                "../../../hv-contracts/tests/fixtures/ports/inference/catalog.capabilities.json"
+            ))
+            .unwrap();
+        let mut models = document.models.into_inner();
+        models[0].aliases =
+            hv_contracts::ident::BoundedVec::new(vec![hv_contracts::ident::Name::new(
+                "alias-only",
+            )
+            .unwrap()])
+            .unwrap();
+        document.models = hv_contracts::ident::BoundedVec::new(models).unwrap();
+        document
+    }
+
+    fn assert_catalogue_ids(
+        lists: impl Fn(&hv_contracts::ports::inference::CatalogDocument, &str) -> bool,
+    ) {
+        let document = catalogue_with_alias();
+        assert!(lists(&document, document.models[0].model.model.as_str()));
+        assert!(
+            !lists(&document, "alias-only"),
+            "an alias is not a published model id"
+        );
+        assert!(!lists(&document, "unknown-model"));
+    }
+
+    #[test]
+    fn a_default_model_must_be_a_published_id_never_an_alias() {
+        assert_catalogue_ids(document_lists);
+    }
+
+    #[test]
+    fn sabotage_accepting_aliases_turns_the_default_model_check_red() {
+        let caught = std::panic::catch_unwind(|| {
+            assert_catalogue_ids(|document, model| {
+                document_lists(document, model)
+                    || document
+                        .models
+                        .iter()
+                        .any(|entry| entry.aliases.iter().any(|alias| alias.as_str() == model))
+            })
+        });
+        assert!(
+            caught.is_err(),
+            "the check must see an alias admitted as an id"
+        );
+    }
+
+    fn hold() -> Hold {
+        Hold {
+            organization_id: ORG.to_owned(),
+            pool: "overflow".to_owned(),
+            kind: "daily".to_owned(),
+            utc_day: "1970-01-01".to_owned(),
+            reserved_micros: 700,
+            settings_revision: 3,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_team_budget_refusal_is_503_with_cause_budget_and_scope_team_never_429() {
+        let refusal = BudgetRefusal {
+            kind: BudgetRefusalKind::Spent,
+            organization_id: ORG.to_owned(),
+            utc_day: "1970-01-01".to_owned(),
+            retry_after_ms: Some(MS_PER_DAY - 1_500),
+            detail: hv_inference::team_budget::BUDGET_SPENT_DETAIL.to_owned(),
+            settings_revision: Some(3),
+        };
+        let response = refusal_response(&refusal);
+        assert_eq!(response.status().as_u16(), 503);
+        assert_eq!(
+            response.headers()[header::RETRY_AFTER],
+            ((MS_PER_DAY - 1_500).div_ceil(1_000)).to_string()
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("a body");
+        match serde_json::from_slice::<InferenceError>(&body).expect("the port's error") {
+            InferenceError::Capacity {
+                cause,
+                scope,
+                retry_after_ms,
+                ..
+            } => {
+                assert_eq!(cause, CapacityCause::Budget);
+                assert_eq!(scope, CapacityScope::Team);
+                assert_eq!(retry_after_ms, Some(MS_PER_DAY - 1_500));
+            }
+            other => panic!("{other:?}"),
+        }
+        // No boundary known: no header and no member, never "now".
+        let unknown = BudgetRefusal {
+            retry_after_ms: None,
+            ..refusal
+        };
+        let response = refusal_response(&unknown);
+        assert_eq!(response.status().as_u16(), 503);
+        assert!(response.headers().get(header::RETRY_AFTER).is_none());
+    }
+
+    #[test]
+    fn a_settled_fact_carries_both_join_keys_and_never_a_zero_for_an_unknown() {
+        let call = SettledCall {
+            request_id: Some("0b9d1c2e-5a6f-4c3d-9e8f-001122334455".to_owned()),
+            operation_id: Some("01890a5d-ac96-774b-bcce-b302099a8057".to_owned()),
+            turn_key: Some("turn-9".to_owned()),
+            model: Some("claude-sonnet-4-6".to_owned()),
+            attempts: Vec::new(),
+        };
+        let deployment = "11111111-1111-4111-8111-111111111111";
+        let unknown = call
+            .fact(&hold(), &Cost::Unknown, deployment, 5)
+            .expect("a fact");
+        assert_eq!(unknown.basis, None);
+        assert_eq!(unknown.settled_cost_micros, None, "unknown is never zero");
+        assert_eq!(unknown.request_id, call.request_id);
+        assert_eq!(unknown.operation_id, call.operation_id);
+        assert_eq!(unknown.turn_key.as_deref(), Some("turn-9"));
+        assert_eq!(unknown.commission, None);
+        let paid = call
+            .fact(
+                &hold(),
+                &Cost::Known {
+                    micros: 420,
+                    basis: Some(Basis::OverflowListPrice),
+                },
+                deployment,
+                5,
+            )
+            .expect("a fact");
+        assert_eq!(paid.basis.as_deref(), Some("overflow_list_price"));
+        assert_eq!(paid.settled_cost_micros, Some(420));
+        assert_eq!(paid.lane.as_deref(), Some("paid"));
+        assert_eq!(paid.capacity_class.as_deref(), Some("overflow"));
+        let nothing = call.fact(
+            &hold(),
+            &Cost::Known {
+                micros: 0,
+                basis: None,
+            },
+            deployment,
+            5,
+        );
+        assert!(nothing.is_none(), "nothing attempted, no fact");
+        let not_a_uuid = SettledCall {
+            request_id: Some("req-1".to_owned()),
+            ..call
+        };
+        let fact = not_a_uuid
+            .fact(&hold(), &Cost::Unknown, deployment, 5)
+            .expect("a fact");
+        assert_eq!(
+            fact.request_id, None,
+            "a non-uuid request id is not a join key"
+        );
+    }
+
+    // The provider attempts a call made before a `Capacity` refusal that
+    // followed real attempts, and before a caller's hang-up before the head,
+    // are recorded as attempt facts with cost basis unknown, under the serve
+    // loop's request id (the #339 follow-up, Rocket! and Throttle).
+
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    use hv_contracts::ports::inference::ControlsReceipt;
+
+    const REQUEST: &str = "0b9d1c2e-5a6f-4c3d-9e8f-001122334455";
+    const DEPLOYMENT: &str = "11111111-1111-4111-8111-111111111111";
+
+    #[derive(Default)]
+    struct RecordingGate {
+        settled: parking_lot::Mutex<Vec<(Hold, Cost, SettledCall)>>,
+        settled_once: tokio::sync::Notify,
+    }
+
+    impl TeamBudgetGate for RecordingGate {
+        fn admit(
+            &self,
+            _organization_id: &str,
+            _reserve_micros: u64,
+            _lists_model: ModelListing,
+        ) -> GateFuture<'_, Result<Hold, BudgetRefusal>> {
+            Box::pin(async { Ok(hold()) })
+        }
+
+        fn settle(&self, hold: Hold, cost: Cost, call: SettledCall) -> GateFuture<'_, ()> {
+            Box::pin(async move {
+                self.settled.lock().push((hold, cost, call));
+                self.settled_once.notify_one();
+            })
+        }
+
+        fn state(&self) -> GateFuture<'_, Vec<BudgetRow>> {
+            Box::pin(async { Vec::new() })
+        }
+    }
+
+    fn context() -> Arc<NativeRouteContext> {
+        Arc::new(NativeRouteContext::new(
+            ControlsReceipt::default(),
+            HashMap::new(),
+            None,
+        ))
+    }
+
+    /// The serve loop's record of one provider attempt that ended at the
+    /// header stage with `status` (BEY-7675's report to the route).
+    fn header_stage(context: &NativeRouteContext, attempt: u16, status: u16, paid: bool) {
+        context.observe_header_stage(
+            &super::super::HeaderStageEnd {
+                request_id: REQUEST,
+                attempt_ordinal: usize::from(attempt) - 1,
+                account: "acct-1",
+                paid,
+                model: "claude-sonnet-4-6",
+                status: Some(status),
+                timed_out: false,
+                started_ms: 1,
+            },
+            2,
+        );
+    }
+
+    fn call() -> SettledCall {
+        SettledCall {
+            operation_id: Some("01890a5d-ac96-774b-bcce-b302099a8057".to_owned()),
+            model: Some("claude-sonnet-4-6".to_owned()),
+            ..SettledCall::default()
+        }
+    }
+
+    /// The attempt facts a settlement writes: one per provider attempt that
+    /// did not serve the call, keyed `<request id>/a<ordinal>`, its cost
+    /// unknown (no basis, no cost), under the serve loop's request id.
+    fn attempt_facts(call: &SettledCall, cost: &Cost) -> Vec<FactRow> {
+        call.facts(&hold(), cost, DEPLOYMENT, 5)
+            .into_iter()
+            .filter(|fact| fact.kind == "refusal")
+            .collect()
+    }
+
+    fn assert_unknown_attempt_facts(facts: &[FactRow], statuses: &[u16]) {
+        assert_eq!(facts.len(), statuses.len(), "{facts:?}");
+        for (index, (fact, status)) in facts.iter().zip(statuses).enumerate() {
+            assert_eq!(fact.source_event_id, format!("{REQUEST}/a{index}"));
+            assert_eq!(fact.attempt, Some(i32::try_from(index + 1).unwrap()));
+            assert_eq!(fact.http_status, Some(i16::try_from(*status).unwrap()));
+            assert_eq!(fact.request_id.as_deref(), Some(REQUEST));
+            assert_eq!(
+                fact.operation_id.as_deref(),
+                Some("01890a5d-ac96-774b-bcce-b302099a8057")
+            );
+            assert_eq!(fact.basis, None, "the attempt's cost basis is unknown");
+            assert_eq!(fact.settled_cost_micros, None, "never free");
+            assert_eq!(fact.settlement_coverage.as_deref(), Some("unknown"));
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_attempts_before_a_capacity_refusal_are_recorded_as_unknown_cost_attempt_facts(
+    ) {
+        let gate = Arc::new(RecordingGate::default());
+        let context = context();
+        let mut held = TeamHold::new(gate.clone(), hold(), context.clone(), call());
+        held.dispatching();
+        // Two provider 429s, then the serve loop's own capacity refusal.
+        header_stage(&context, 1, 429, false);
+        header_stage(&context, 2, 429, true);
+        held.settle(true).await;
+        let settled = gate.settled.lock().clone();
+        assert_eq!(settled.len(), 1, "one settlement");
+        let (_, cost, call) = &settled[0];
+        assert_eq!(*cost, Cost::Unknown, "a paid attempt without a price");
+        assert_eq!(call.request_id.as_deref(), Some(REQUEST));
+        assert_unknown_attempt_facts(&attempt_facts(call, cost), &[429, 429]);
+    }
+
+    /// The twin: a settlement that kept only the serving attempt's record
+    /// would drop both provider attempts, and the attempt-fact check sees it.
+    #[tokio::test]
+    async fn sabotage_dropping_the_attempts_before_a_capacity_refusal_turns_the_test_red() {
+        let gate = Arc::new(RecordingGate::default());
+        let context = context();
+        let held = TeamHold::new(gate.clone(), hold(), context.clone(), call());
+        header_stage(&context, 1, 429, false);
+        header_stage(&context, 2, 429, true);
+        held.settle(true).await;
+        let (_, cost, mut call) = gate.settled.lock()[0].clone();
+        call.attempts.retain(AttemptRecord::served);
+        let facts = attempt_facts(&call, &cost);
+        let caught = std::panic::catch_unwind(|| assert_unknown_attempt_facts(&facts, &[429, 429]));
+        assert!(caught.is_err(), "the check must see the dropped attempts");
+    }
+
+    #[tokio::test]
+    async fn provider_attempts_before_a_hang_up_before_the_head_are_recorded_as_unknown_cost_attempt_facts(
+    ) {
+        let gate = Arc::new(RecordingGate::default());
+        let context = context();
+        let mut held = TeamHold::new(gate.clone(), hold(), context.clone(), call());
+        held.dispatching();
+        header_stage(&context, 1, 529, false);
+        // The caller hangs up before the head: the handler's future drops
+        // the hold, which settles from a spawned task.
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), gate.settled_once.notified())
+            .await
+            .expect("the dropped hold settles");
+        let settled = gate.settled.lock().clone();
+        let (hold, cost, call) = &settled[0];
+        assert_eq!(*cost, Cost::Unknown, "a dispatched call's cost is unknown");
+        assert_eq!(
+            cost.burn_micros(hold),
+            hold.reserved_micros,
+            "booked at the reserved micros"
+        );
+        assert_unknown_attempt_facts(&attempt_facts(call, cost), &[529]);
+    }
+
+    /// The twin: a drop that settled as if nothing had been dispatched would
+    /// book zero and record no attempt.
+    #[tokio::test]
+    async fn sabotage_settling_a_hang_up_as_undispatched_turns_the_test_red() {
+        let gate = Arc::new(RecordingGate::default());
+        let context = context();
+        // Never marked dispatching: the drop path a sabotaged handler takes.
+        let held = TeamHold::new(gate.clone(), hold(), context.clone(), call());
+        header_stage(&context, 1, 529, false);
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), gate.settled_once.notified())
+            .await
+            .expect("the dropped hold settles");
+        let (hold, cost, _) = gate.settled.lock()[0].clone();
+        assert_ne!(
+            cost.burn_micros(&hold),
+            hold.reserved_micros,
+            "an undispatched drop books zero: the hang-up test's assert would go red"
+        );
+    }
+
+    /// A pure admission refusal makes no provider call and records none.
+    #[test]
+    fn an_admission_refusal_makes_no_provider_call_and_records_no_attempt() {
+        let call = call();
+        assert!(call.attempts.is_empty());
+        assert!(attempt_facts(&call, &Cost::Unknown).is_empty());
+        assert!(call
+            .facts(
+                &hold(),
+                &Cost::Known {
+                    micros: 0,
+                    basis: None
+                },
+                DEPLOYMENT,
+                5
+            )
+            .is_empty());
+    }
+}

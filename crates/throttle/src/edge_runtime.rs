@@ -335,6 +335,14 @@ pub struct EdgeBoot {
     /// listener. `None` for the production `throttle` binary and the RC: the
     /// shipped daemon serves exactly what it served before.
     pub native_inference: Option<crate::native_inference::NativeInferenceMount>,
+    /// The native route's remote mount (team wave PR 5): the socket Caddy
+    /// forwards the team origin's `/hv.inference/1/` prefix to, its
+    /// forwarder admission and its per-request admission (bearer, DPoP
+    /// proof, session introspection, the person's cap). `serve` answers the
+    /// route there from the same Claude listener's app, sharing the local
+    /// mount's reasoning custody. `None` everywhere but a team server's
+    /// `hv-inferenced` with `inference.remote.enabled = true`.
+    pub native_inference_remote: Option<crate::native_inference::remote::RemoteInferenceMount>,
 }
 
 impl EdgeBoot {
@@ -384,6 +392,7 @@ impl EdgeBoot {
             on_engine_attached: None,
             // The shipped daemon mounts no native socket.
             native_inference: None,
+            native_inference_remote: None,
         })
     }
 }
@@ -410,10 +419,15 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
         #[cfg(feature = "sqlite")]
         on_engine_attached,
         native_inference,
+        native_inference_remote,
     } = boot;
     // Taken by the Claude listener below when the route is on; dropped (the
     // socket closed) otherwise.
     let mut native_inference = native_inference.filter(|_| config.inference().native_route);
+    // The remote mount serves the same route: on only with it, and only when
+    // `inference.remote.enabled` (team wave PR 5).
+    let mut native_inference_remote = native_inference_remote
+        .filter(|_| config.inference().native_route && config.inference().remote.enabled);
     let host = host_owned.as_str();
 
     // Refusal before anything is opened. A boot that DECLARES one identity
@@ -1181,13 +1195,15 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
             // app answers the native route on the composition root's socket,
             // through the socket's own admission and gate.
             if provider == Provider::Anthropic && provider_str == "claude" {
-                if let Some(mount) = native_inference.take() {
-                    let crate::native_inference::NativeInferenceMount {
-                        listener: native_listener,
-                        admission,
-                        store_root,
-                        path_lock,
-                    } = mount;
+                let local_mount = native_inference.take();
+                let remote_mount = native_inference_remote.take();
+                // One reasoning custody for both mounts: the local mount's
+                // store root, else the remote mount's (team wave PR 5).
+                let store_root = local_mount
+                    .as_ref()
+                    .map(|mount| mount.store_root.clone())
+                    .or_else(|| remote_mount.as_ref().map(|mount| mount.store_root.clone()));
+                if let Some(store_root) = store_root {
                     let custody_path =
                         store_root.join(crate::reasoning_custody::FILE_NAME);
                     let custody = match crate::reasoning_custody::ReasoningCustody::open(
@@ -1207,35 +1223,85 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                             None
                         }
                     };
-                    native_listener
-                        .set_nonblocking(true)
-                        .context("native inference socket: set non-blocking")?;
-                    let native_listener = tokio::net::UnixListener::from_std(native_listener)
-                        .context("native inference socket: adopt into the runtime")?;
                     let services = std::sync::Arc::new(crate::native_inference::NativeServices {
                         custody,
+                        team_budget: None,
                     });
-                    let native_app = app.clone();
-                    let sd = shutdown.clone();
-                    let mut activation = serve_activation_rx.clone();
-                    tracing::info!("native inference route (hv.inference/1) serving on its local socket");
-                    handles.push(tokio::spawn(async move {
-                        // The socket path stays this daemon's while it serves.
-                        let _path_lock = path_lock;
-                        if !crate::cli::await_serve_activation_or_shutdown(&mut activation, &sd)
-                            .await
-                        {
-                            return Ok(());
-                        }
-                        crate::native_inference::socket::serve(
-                            native_listener,
-                            native_app,
+                    if let Some(mount) = local_mount {
+                        let crate::native_inference::NativeInferenceMount {
+                            listener: native_listener,
                             admission,
-                            services,
-                            sd,
-                        )
-                        .await
-                    }));
+                            store_root: _,
+                            path_lock,
+                        } = mount;
+                        native_listener
+                            .set_nonblocking(true)
+                            .context("native inference socket: set non-blocking")?;
+                        let native_listener = tokio::net::UnixListener::from_std(native_listener)
+                            .context("native inference socket: adopt into the runtime")?;
+                        let native_app = app.clone();
+                        let services = services.clone();
+                        let sd = shutdown.clone();
+                        let mut activation = serve_activation_rx.clone();
+                        tracing::info!("native inference route (hv.inference/1) serving on its local socket");
+                        handles.push(tokio::spawn(async move {
+                            // The socket path stays this daemon's while it serves.
+                            let _path_lock = path_lock;
+                            if !crate::cli::await_serve_activation_or_shutdown(&mut activation, &sd)
+                                .await
+                            {
+                                return Ok(());
+                            }
+                            crate::native_inference::socket::serve(
+                                native_listener,
+                                native_app,
+                                admission,
+                                services,
+                                sd,
+                            )
+                            .await
+                        }));
+                    }
+                    if let Some(mount) = remote_mount {
+                        let crate::native_inference::remote::RemoteInferenceMount {
+                            listener: remote_listener,
+                            forwarder,
+                            admission,
+                            team_budget,
+                            store_root: _,
+                            path_lock,
+                        } = mount;
+                        let services = std::sync::Arc::new(crate::native_inference::NativeServices {
+                            custody: services.custody.clone(),
+                            team_budget,
+                        });
+                        remote_listener
+                            .set_nonblocking(true)
+                            .context("remote inference socket: set non-blocking")?;
+                        let remote_listener = tokio::net::UnixListener::from_std(remote_listener)
+                            .context("remote inference socket: adopt into the runtime")?;
+                        let remote_app = app.clone();
+                        let sd = shutdown.clone();
+                        let mut activation = serve_activation_rx.clone();
+                        tracing::info!("native inference route (hv.inference/1) serving on its remote listener");
+                        handles.push(tokio::spawn(async move {
+                            let _path_lock = path_lock;
+                            if !crate::cli::await_serve_activation_or_shutdown(&mut activation, &sd)
+                                .await
+                            {
+                                return Ok(());
+                            }
+                            crate::native_inference::remote::serve(
+                                remote_listener,
+                                remote_app,
+                                forwarder,
+                                admission,
+                                services,
+                                sd,
+                            )
+                            .await
+                        }));
+                    }
                 }
             }
             if provider == Provider::Anthropic {
