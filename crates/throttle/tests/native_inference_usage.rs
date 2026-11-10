@@ -350,8 +350,8 @@ fn now_us() -> i64 {
 }
 
 fn seed_budget(store: &mut SqliteStore) {
-    let now = now_us();
-    let now_ms = (now / 1000) as u64;
+    let now_ms = (now_us() / 1000) as u64;
+    let now = i64::try_from(now_ms).unwrap() * 1000;
     let policy = PolicyApplication::observe(
         &TeamSettingsDocument {
             organization_id: ORG.to_owned(),
