@@ -29,7 +29,7 @@ const LANES_FIXTURE: &str = include_str!("fixtures/lanes.settings.json");
 /// The Lanes settings registry manifest the projection is generated from.
 const LANES_MANIFEST: &str = include_str!("../../../docs/contracts/lanes2/manifests/settings.json");
 /// The number of Lanes keys in revision 2 of the registry.
-const LANES_KEYS: usize = 100;
+const LANES_KEYS: usize = 102;
 /// The presentation keys: the Lanes shared preference set.
 const PRESENTATION: &str = "lanes.presentation.";
 
