@@ -54,14 +54,14 @@
       "kind": "error",
       "must_hide": [],
       "must_show": [
-        "Effect unresolved",
+        "not confirmed yet",
         "owner: work",
         "Retain the original effect",
         "recovery: reconcile"
       ],
       "risk_flags": [],
       "status": "failed",
-      "status_role": "status-error"
+      "status_role": "warning"
     },
     {
       "actions": [
