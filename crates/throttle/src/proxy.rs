@@ -26,7 +26,7 @@ use crate::plan_health::PlanHealth;
 use crate::pricing::TokenSpendFromUsage;
 use crate::provider::{KimiDeviceIdentity, Provider};
 use crate::quota;
-use crate::refusal_taxonomy::{local_429_reason_snapshot, record_local_429_reason, Local429Reason};
+use crate::refusal_taxonomy::{local_429_reason_snapshot, Local429Reason};
 use crate::router;
 use crate::state::{
     BillingStatus, BudgetActualUsage, BudgetSettlement, PricingDecision, RateLimitInfo, StateStore,
@@ -7865,7 +7865,8 @@ async fn acquire_pool_permit(
         .acquire_admitted_until(&parking.ticket, trace, parking.deadline)
         .await
         .map_err(|_| {
-            record_local_429_reason(&s.pool_name, Local429Reason::QueueOverload);
+            s.state
+                .record_local_429_reason(&s.pool_name, Local429Reason::QueueOverload);
             s.state.record_throughput_client_error(&s.pool_name);
             ProxyError::AllAccountsUnavailable(Some(3))
         })
@@ -7893,7 +7894,7 @@ fn honest_429(
     if raise_pressure {
         s.pool_controller.record_pool_exhausted();
     }
-    record_local_429_reason(&s.pool_name, reason);
+    s.state.record_local_429_reason(&s.pool_name, reason);
     s.state.record_throughput_client_error(&s.pool_name);
     ProxyError::AllAccountsUnavailable(Some(retry_after))
 }
@@ -7917,7 +7918,7 @@ fn codex_honest_429(
     if raise_pressure {
         s.pool_controller.record_pool_exhausted();
     }
-    record_local_429_reason(&s.pool_name, reason);
+    s.state.record_local_429_reason(&s.pool_name, reason);
     s.state.record_throughput_client_error(&s.pool_name);
     let now = now_ms();
     let pool_reset_secs = codex_pool_usage_limit_reset(s, now);
@@ -7959,7 +7960,7 @@ fn codex_pool_usage_limit_reset(s: &AppState, now: u64) -> Option<u64> {
 /// terminal counted, but a model-lane-dry pool is not capacity pressure, so
 /// the paid-spill controller is not trained on it.
 fn codex_model_refused(s: &AppState, reason: Local429Reason) -> ProxyError {
-    record_local_429_reason(&s.pool_name, reason);
+    s.state.record_local_429_reason(&s.pool_name, reason);
     s.state.record_throughput_client_error(&s.pool_name);
     ProxyError::CodexUnavailable(crate::refusal_taxonomy::CodexLocalRefusal::model_not_found(
         reason,
@@ -8042,7 +8043,8 @@ fn honest_access_blocked(s: &AppState) -> ProxyError {
 /// `None` makes `IntoResponse` omit the header so the client's own retry
 /// budget governs. Wire bytes are unchanged from the pre-taxonomy mint.
 fn honest_429_fast_fail(s: &AppState) -> ProxyError {
-    record_local_429_reason(&s.pool_name, Local429Reason::ClassifierFastFail);
+    s.state
+        .record_local_429_reason(&s.pool_name, Local429Reason::ClassifierFastFail);
     s.state.record_throughput_client_error(&s.pool_name);
     ProxyError::AllAccountsUnavailable(None)
 }
@@ -11071,7 +11073,8 @@ fn lanes_aggregate_ceiling_admission_under(
             crate::execution_grant::DispatchRefusal::BudgetExhausted
                 | crate::execution_grant::DispatchRefusal::CapacityWait
         ) {
-            record_local_429_reason(&s.pool_name, Local429Reason::LanesBindingWait);
+            s.state
+                .record_local_429_reason(&s.pool_name, Local429Reason::LanesBindingWait);
         }
         warn!(
             code = refusal.code.code(),
@@ -11397,7 +11400,8 @@ fn render_lanes_refusal(
     refusal: &crate::execution_grant::DispatchRefusalDoc,
 ) -> Response {
     if refusal.code == crate::execution_grant::DispatchRefusal::CapacityWait {
-        record_local_429_reason(&s.pool_name, Local429Reason::LanesBindingWait);
+        s.state
+            .record_local_429_reason(&s.pool_name, Local429Reason::LanesBindingWait);
     }
     render_dispatch_refusal(refusal)
 }
@@ -13866,7 +13870,8 @@ impl Dialect for AnthropicDialect {
             if !allowed {
                 // DEF-585: typed client-policy provenance; the wire stays the
                 // untouched `RateLimited` render (429 + fixed Retry-After 60).
-                record_local_429_reason(&s.pool_name, Local429Reason::ClientRateLimit);
+                s.state
+                    .record_local_429_reason(&s.pool_name, Local429Reason::ClientRateLimit);
                 return Err(ProxyError::RateLimited);
             }
         }

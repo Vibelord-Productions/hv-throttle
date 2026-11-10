@@ -2247,7 +2247,7 @@ fn validate_override_value(key: &str, val: &str) -> Result<(), OverrideError> {
 
 /// The `StateData` mutex plus a monotonic MUTATION STAMP (DEF-609).
 ///
-/// The stamp advances exactly when a lock guard that was dereferenced mutably
+/// The stamp advances when a lock guard that was dereferenced mutably
 /// is released, so it is complete BY CONSTRUCTION over every present and
 /// future `StateData` mutation — no per-mutator bookkeeping to forget. Guarded
 /// status readers (`proxy.rs` `StatusBodyCache`) compare stamps to decide
@@ -2257,7 +2257,8 @@ fn validate_override_value(key: &str, val: &str) -> Result<(), OverrideError> {
 /// direction (a spurious rebuild, never a stale serve).
 struct StampedStateData {
     data: Mutex<StateData>,
-    /// Monotonic count of released mutable-access guards. `Release` on bump,
+    /// Monotonic count of released mutable-access guards and local refusals.
+    /// `Release` on increment,
     /// `Acquire` on read: a reader that observes stamp N also observes every
     /// mutation the N-th guard published.
     stamp: AtomicU64,
@@ -2811,11 +2812,25 @@ impl StateStore {
     /// released mutable lock on the shared state, and is shared across every
     /// `scoped()` clone. Guarded status caching compares stamps so N pollers
     /// against an unchanged store cost O(1) compositions, while any state
-    /// mutation invalidates the cached body immediately. Ephemeral inputs
+    /// mutation invalidates the cached body immediately. Local refusal counters
+    /// also advance it through `record_local_429_reason`. Other ephemeral inputs
     /// that live OUTSIDE `StateData` (admission/pressure/tap atomics) are
     /// deliberately not stamped; their staleness is bounded by the cache TTL.
     pub fn mutation_stamp(&self) -> u64 {
         self.inner.stamp()
+    }
+
+    /// Record a local refusal and invalidate the shared status body cache.
+    /// These counters live outside `StateData`, so no mutable guard advances
+    /// the stamp. Publish the counter before advancing it, including for
+    /// refusals that return before account selection or any state mutation.
+    pub(crate) fn record_local_429_reason(
+        &self,
+        pool: &str,
+        reason: crate::refusal_taxonomy::Local429Reason,
+    ) {
+        crate::refusal_taxonomy::record_local_429_reason(pool, reason);
+        self.inner.stamp.fetch_add(1, Ordering::Release);
     }
 
     /// Returns a snapshot of all account states for the status endpoint.
@@ -8311,6 +8326,126 @@ impl SqliteBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn assert_status_body_cache_counter_fresh(sabotage_unstamped_wait: bool) {
+        use crate::refusal_taxonomy::{local_429_reason_snapshot, Local429Reason};
+        use axum::body::Body;
+        use axum::http::Request;
+        use throttle_base::product::{RuntimePaths, PRODUCTION_IDENTITY};
+        use tower::ServiceExt;
+
+        // Keep the two twins from sharing their process-global counter changes.
+        static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _serial = SERIAL.lock().await;
+        let directory = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::from_roots(
+            &PRODUCTION_IDENTITY,
+            directory.path().join("config"),
+            directory.path().join("data"),
+        );
+        let tokens =
+            throttle_base::ManagedLocalClientTokens::establish_for(&PRODUCTION_IDENTITY, &paths)
+                .unwrap();
+        let config = crate::config::Config {
+            schema_version: crate::config::CONFIG_SCHEMA_VERSION,
+            server: crate::config::ServerConfig {
+                remote_key: Some("status-cache-test".into()),
+                ..Default::default()
+            },
+            accounts: Vec::new(),
+            config_file: "/dev/null".into(),
+            model_mapping: Default::default(),
+            api_overflow: Default::default(),
+            pools: Default::default(),
+            secrets: Default::default(),
+            classifier: Default::default(),
+            bridge: Default::default(),
+            capacity: Default::default(),
+            budgets: Default::default(),
+            context: Default::default(),
+            tier_targets: Default::default(),
+        };
+        let state = StateStore::new_empty();
+        let runtime = Arc::new(crate::proxy::Runtime::new());
+        let app =
+            crate::proxy::create_control_app_with_tokens(config, state.clone(), &runtime, &tokens)
+                .unwrap();
+        let poll = |path: &'static str| {
+            let app = app.clone();
+            async move {
+                let response = app
+                    .oneshot(
+                        Request::builder()
+                            .uri(path)
+                            .header("authorization", "Bearer status-cache-test")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), axum::http::StatusCode::OK);
+                let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+            }
+        };
+        let counter = |body: &serde_json::Value| {
+            body["local_429_reasons"]["lanes_binding_wait"]
+                .as_u64()
+                .unwrap()
+        };
+        // Exercise both cache keys through the real authenticated handlers.
+        // A cached body must change on the next poll, without waiting for TTL.
+        for path in ["/status", "/pools/claude/status"] {
+            let start = std::time::Instant::now();
+            let before = poll(path).await;
+            let stamp = state.mutation_stamp();
+            let raw_before =
+                local_429_reason_snapshot("claude")[Local429Reason::LanesBindingWait.index()];
+            if sabotage_unstamped_wait {
+                // The pre-repair call: publishes the real counter but leaves
+                // the cache stamp unchanged. No production sabotage switch.
+                crate::refusal_taxonomy::record_local_429_reason(
+                    "claude",
+                    Local429Reason::LanesBindingWait,
+                );
+            } else {
+                state
+                    .scoped("claude")
+                    .record_local_429_reason("claude", Local429Reason::LanesBindingWait);
+            }
+            let raw_after =
+                local_429_reason_snapshot("claude")[Local429Reason::LanesBindingWait.index()];
+            assert!(raw_after > raw_before, "the wait was recorded");
+            let after = poll(path).await;
+            // Refuse an expired-cache run rather than letting TTL hide the
+            // sabotage. This is a deadline check, never a sleep or retry.
+            assert!(
+                start.elapsed() < Duration::from_secs(1),
+                "cache TTL expired during the detector"
+            );
+            assert!(
+                counter(&after) > counter(&before) && counter(&after) >= raw_after,
+                "status body cache served a counter older than the last wait"
+            );
+            assert!(
+                state.mutation_stamp() > stamp,
+                "the wait advances the stamp"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_status_body_cache_never_serves_a_counter_older_than_the_last_wait() {
+        assert_status_body_cache_counter_fresh(false).await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "status body cache served a counter older than the last wait")]
+    async fn sabotage_an_unstamped_wait_makes_the_status_body_cache_detector_red() {
+        assert_status_body_cache_counter_fresh(true).await;
+    }
 
     #[test]
     fn model_usage_survives_request_ring_eviction_and_durable_reload() {
