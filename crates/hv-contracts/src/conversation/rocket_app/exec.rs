@@ -16,11 +16,16 @@
 //! proposed one, owner rocket-cli: `unresolved_effects`,
 //! `session_name_taken` and `inference_refused` exit 77 (a person must act),
 //! and `output_schema_unmet` exits 1, as a failed required validation does.
+//! A fifth is proposed by Rocket! (PRD RKT-OD-38): `tool_call_too_large`, a
+//! model's tool call whose arguments pass
+//! `ports::inference::TOOL_CALL_ARGUMENTS_MAX_BYTES`, so the stream ends
+//! before the call runs; it fails the execution axis and exits 1, because
+//! neither a wait nor a person changes what the model wrote.
 //! One more has its code by ruling: `budget_refused`, a capacity refusal
 //! whose cause is `budget` (`ports::inference::CapacityCause`), exits 77,
 //! while the causes `pool` and `concurrency` stay `pool_refused` at 75
 //! (coordinator ruling, 9 November 2026). Its word is ahead of the bw-tools
-//! registry, as `inference_refused` is.
+//! registry, as `inference_refused` and `tool_call_too_large` are.
 
 use serde::{Deserialize, Serialize};
 
@@ -55,12 +60,13 @@ pub const EXIT_IO_ERROR: i32 = 74;
 pub const EXIT_CONFIG: i32 = 78;
 
 wire_enum! {
-    /// Why a `rocket exec` run did not succeed: the thirteen words of the
+    /// Why a `rocket exec` run did not succeed: the fourteen words of the
     /// contract value `exec.exit_reasons`, the eight keys of
     /// `exec.outcome_exits`, and `cancelled` (`exec.exit_codes.cancelled`),
-    /// spelled exactly as the registry has them. Two of the thirteen,
-    /// `inference_refused` and `budget_refused`, are ahead of the bw-tools
-    /// registry; the drift tests read them from an amendments overlay.
+    /// spelled exactly as the registry has them. Three of the fourteen,
+    /// `inference_refused`, `budget_refused` and `tool_call_too_large`, are
+    /// ahead of the bw-tools registry; the drift tests read them from an
+    /// amendments overlay.
     pub enum ExitReason {
         /// An effect's outcome is unknown after reconciliation (PRD section
         /// 5B.20).
@@ -80,6 +86,11 @@ wire_enum! {
         /// Throttle refused the request as asked, with a typed inference
         /// refusal (`ports::inference::InferenceRefusal`) in the detail.
         InferenceRefused = "inference_refused",
+        /// The model wrote a tool call whose arguments pass
+        /// `ports::inference::TOOL_CALL_ARGUMENTS_MAX_BYTES` encoded, which
+        /// the inference port does not carry: the stream ended before the
+        /// call ran (PRD RKT-OD-38).
+        ToolCallTooLarge = "tool_call_too_large",
         /// Throttle does not admit this client's class (T9, a typed 403).
         ClientNotAdmitted = "client_not_admitted",
         /// The plan's composition was refused (PRD RKT-UC-18).
@@ -148,6 +159,7 @@ pub fn axis_of(reason: ExitReason) -> Axis {
         | R::PoolRefused
         | R::BudgetRefused
         | R::InferenceRefused
+        | R::ToolCallTooLarge
         | R::ClientNotAdmitted
         | R::CompositionRefused
         | R::PinnedRouteUnavailable
@@ -195,6 +207,10 @@ pub fn exit_code(outcome: &TurnOutcome, reason: Option<ExitReason>) -> i32 {
             // person, so it exits at once instead of waiting out the bound.
             R::BudgetRefused => EXIT_NO_PERMISSION,
             R::OutputSchemaUnmet => EXIT_VALIDATION_FAILED,
+            // Proposed code, owner Rocket! (PRD RKT-OD-38): the same call
+            // would write the same arguments, and no person can widen the
+            // line, so it exits 1 at once.
+            R::ToolCallTooLarge => EXIT_VALIDATION_FAILED,
         },
     }
 }
