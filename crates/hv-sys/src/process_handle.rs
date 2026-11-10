@@ -20,8 +20,9 @@ impl ProcessHandle {
         if fd == -1 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: the successful syscall returned a new descriptor.
         Ok(Self {
+            // SAFETY: the successful syscall returned a new descriptor that
+            // nothing else owns.
             fd: unsafe { OwnedFd::from_raw_fd(fd as i32) },
         })
     }
