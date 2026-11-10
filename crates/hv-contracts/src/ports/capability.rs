@@ -26,7 +26,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ident::{Generation, OperationId, CONTENT_MAX_BYTES};
+use crate::ident::{CONTENT_MAX_BYTES, Generation, OperationId};
 use crate::model::wire_enum;
 use crate::ports::inference::ToolSpec;
 use crate::ports::policy::Layer;

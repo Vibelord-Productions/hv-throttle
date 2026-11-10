@@ -9,7 +9,7 @@
 mod contract_values;
 
 use contract_values::{keys_of, list, set, values, variant_name};
-use hv_contracts::ident::{Generation, OperationId, CONTENT_MAX_BYTES};
+use hv_contracts::ident::{CONTENT_MAX_BYTES, Generation, OperationId};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::WireEnum;
 use hv_contracts::ports::capability::{
