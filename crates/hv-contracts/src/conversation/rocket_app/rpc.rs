@@ -34,6 +34,9 @@ pub const ROCKET_ERROR: i64 = -32000;
 /// and echoes that id in [`ErrorData::operation_id`]; `operation_not_found`
 /// refuses an operation id another scope holds and carries nothing of it
 /// (BEY-7551; hypervibe #135, "Retry means the same request").
+/// `store_unavailable` refuses a mutating call while the journal cannot
+/// commit: new effects wait for the store, never run unjournaled (PRD
+/// section 5B.20; SPEC-TURN T3).
 pub const ERROR_REASONS: &[&str] = &[
     "agent_not_found",
     "body_too_large",
@@ -57,6 +60,7 @@ pub const ERROR_REASONS: &[&str] = &[
     "revision_conflict",
     "run_not_found",
     "session_name_taken",
+    "store_unavailable",
     "thread_archived",
     "thread_not_found",
     "turn_active",
