@@ -21515,13 +21515,14 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         if let Some(hold) = team_hold {
             hold.settle(true).await;
         }
-        claim.release_refused(status);
         if status == StatusCode::TOO_MANY_REQUESTS {
+            claim.release_refused();
             return native::capacity_response(
                 response.headers(),
                 "the pool has no capacity for this call now",
             );
         }
+        claim.release();
         return native::failed_response(status, &request, &context);
     }
     let streamed = native::stream_response(

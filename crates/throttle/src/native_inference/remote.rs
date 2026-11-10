@@ -873,8 +873,9 @@ async fn remote_gate(State(gate): State<Gate>, request: Request, next: Next) -> 
     }
     // The listener record is admission evidence. The common handler's
     // acknowledged daemon row below is the restart custody authority.
+    // Catalog reads have no operation identity and are outside this seam.
     #[cfg(feature = "test-support")]
-    if let Ok(marker) = std::env::var("HV_CP17_PAUSE_AFTER_LISTENER_COMMIT") {
+    if let (true, Ok(marker)) = (infer, std::env::var("HV_CP17_PAUSE_AFTER_LISTENER_COMMIT")) {
         std::fs::write(marker, pending.request_id.as_bytes()).expect("listener proof marker");
         std::future::pending::<()>().await;
     }
