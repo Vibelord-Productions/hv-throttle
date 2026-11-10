@@ -9,12 +9,6 @@
 //! by the same pairs, so both share the writer schema, the step ids
 //! (`<store>@<to_schema>`) and the step kinds; each has its own migration
 //! digest, over its own dialect's files.
-//!
-//! TODO(BEY-7531): the `hv-inferenced` root does not exist yet. When it lands
-//! it answers `hv-inferenced migration <op> --json` from these facts and the
-//! adapters' journals, and the release set gains these two `state_owners`
-//! entries (A38; the release packaging spec adds an entry when a root's
-//! migration contract ships). Nothing here invents that root.
 
 use hv_contracts::ident::{BoundError, Id};
 use hv_contracts::installation::migration::{step_id, Composition, StepKind};
