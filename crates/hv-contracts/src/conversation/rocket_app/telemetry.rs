@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ids::ThreadId;
 use crate::ident::{BoundedVec, LIST_MAX};
-use crate::model::{RequestClass, wire_enum};
+use crate::model::{wire_enum, RequestClass};
 
 /// Token counts of one call, one item or a sum of them. `None` means
 /// unknown, never zero.
@@ -90,6 +90,10 @@ pub struct ClassUsage {
     /// Their tokens.
     pub tokens: TokenUsage,
 }
+
+/// Thousandths in one whole: the scale of
+/// [`UsageReport::cache_read_share_permille`].
+pub const PERMILLE_WHOLE: u64 = 1_000;
 
 /// Run usage as owner telemetry (hypervibe PR #50, "Run usage": input,
 /// output, cache and context tokens and call classes). Tokens only: no
