@@ -6,9 +6,9 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{fixtures, BODY_MAX};
+use common::{BODY_MAX, fixtures};
 use hv_contracts::conversation::rocket_app::codec::{
-    decode, decode_notification, decode_request, decode_response, encode, DecodeError,
+    DecodeError, decode, decode_notification, decode_request, decode_response, encode,
 };
 use hv_contracts::conversation::rocket_app::*;
 
@@ -220,11 +220,13 @@ fn whitespace_and_member_order_do_not_matter() {
 fn outcome_success_needs_every_axis_clean() {
     let clean = common::success();
     assert!(clean.is_success());
-    assert!(TurnOutcome {
-        validation: Validation::Passed,
-        ..clean.clone()
-    }
-    .is_success());
+    assert!(
+        TurnOutcome {
+            validation: Validation::Passed,
+            ..clean.clone()
+        }
+        .is_success()
+    );
     let dirty = [
         TurnOutcome {
             execution: Execution::Interrupted,

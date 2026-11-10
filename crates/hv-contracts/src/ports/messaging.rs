@@ -26,8 +26,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::ident::Generation;
-use crate::ports::context::ContextStorePort;
 use crate::ports::GrammarError;
+use crate::ports::context::ContextStorePort;
 
 /// The most characters one lane address segment may have.
 const SEGMENT_MAX_CHARS: usize = 64;
