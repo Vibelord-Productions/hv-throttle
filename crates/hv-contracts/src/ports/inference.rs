@@ -3155,6 +3155,30 @@ pub struct AccountConnectReceipt {
     pub connected_unix_ms: u64,
 }
 
+wire_enum! {
+    /// Account authority refusals never permit an automatic retry.
+    pub enum AccountConnectRetryability {
+        /// A person must resolve the refusal.
+        Final = "final",
+    }
+}
+
+/// A native refusal row with the same operation identity as the incoming message.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountConnectRefusal {
+    /// The registered owner word.
+    pub code: InferenceRefusal,
+    /// Status from the native refusal registry.
+    pub status: u16,
+    /// The daemon's retry rule.
+    pub retryability: AccountConnectRetryability,
+    /// Absent only before the daemon issues an operation identity.
+    pub operation_id: Option<OperationId>,
+    /// Public guidance without provider response text or secret material.
+    pub message: ShortText,
+}
+
 /// Responses contain public flow state or a closed refusal.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -3166,5 +3190,5 @@ pub enum AccountConnectResponse {
     /// Durable custody acknowledged the account.
     Connected(AccountConnectReceipt),
     /// The operation did not complete; transport adds the native refusal row.
-    Refused(InferenceRefusal),
+    Refused(AccountConnectRefusal),
 }

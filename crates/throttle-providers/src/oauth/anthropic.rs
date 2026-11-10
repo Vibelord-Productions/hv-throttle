@@ -843,7 +843,7 @@ mod tests {
         let capture = Arc::new(Mutex::new(String::new()));
         let endpoint = mock_token_endpoint(
             "400 Bad Request",
-            r#"{"error":{"message":"expired test-private-code"}}"#,
+            r#"{"error_description":"expired test-private-code"}"#,
             capture,
         )
         .await;

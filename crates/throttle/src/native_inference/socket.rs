@@ -110,25 +110,12 @@ async fn account_connect(request: Request) -> Response {
                 )
             }
         };
-    use hv_contracts::ports::inference::{AccountConnectMessage, AccountConnectResponse};
-    let operation_id = match &message {
-        AccountConnectMessage::Start(_) => None,
-        AccountConnectMessage::Confirm(message) => Some(message.operation_id.clone()),
-        AccountConnectMessage::Finish(message) => Some(message.operation_id.clone()),
-    };
     let response = session.0.handle(message).await;
-    if let AccountConnectResponse::Refused(refusal) = response {
-        let native = NativeRefusal::Inference(refusal);
-        let row = native.site();
-        // Final is the daemon's retry policy, independent of the registry class.
-        return axum::response::IntoResponse::into_response((
-            native.status(),
-            axum::Json(serde_json::json!({
-                "refused": { "code": refusal, "status": row.status, "retryability": "final", "operation_id": operation_id }
-            })),
-        ));
-    }
-    axum::response::IntoResponse::into_response(axum::Json(response))
+    let status = match &response {
+        hv_contracts::ports::inference::AccountConnectResponse::Refused(row) => NativeRefusal::Inference(row.code).status(),
+        _ => axum::http::StatusCode::OK,
+    };
+    axum::response::IntoResponse::into_response((status, axum::Json(response)))
 }
 
 /// The gate every request of an admitted connection passes.
