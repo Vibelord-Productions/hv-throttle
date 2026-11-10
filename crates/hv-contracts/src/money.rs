@@ -77,7 +77,13 @@ impl std::error::Error for PricingError {}
 /// distinct published cache stickers use an explicit five-class value. Every
 /// money API consumes this one table. There is deliberately no parallel float
 /// table for the compatibility/display helpers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// It is also the wire shape of a catalogue row's tariff
+/// (`ports::inference::CatalogModel::tariff`, L11 wave 1): integers only,
+/// every member present, `cache_creation_1h` `null` where the provider
+/// publishes no one-hour write, and an unknown member refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ApiPriceRates {
     /// Uncached-input microdollars per million tokens.
     pub input: u64,
@@ -89,6 +95,7 @@ pub struct ApiPriceRates {
     /// `None` when the provider publishes no one-hour write for this row
     /// (every OpenAI row): a one-hour write on it is unpriced, so the strict
     /// money functions refuse it rather than charging a guessed rate.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub cache_creation_1h: Option<u64>,
     /// Output microdollars per million tokens.
     pub output: u64,
