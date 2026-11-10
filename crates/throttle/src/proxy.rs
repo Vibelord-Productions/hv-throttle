@@ -24117,7 +24117,8 @@ mod tests {
             );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+            let server =
+                tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
             let mut config = if openai {
                 codex_paid_config(&url)
             } else {
@@ -24149,7 +24150,7 @@ mod tests {
             if openai {
                 let _ = run_pipeline(state, request, CodexDialect).await;
             } else {
-                let _ = run_pipeline(state, request, ClaudeDialect).await;
+                let _ = run_pipeline(state, request, AnthropicDialect::CLAUDE).await;
             }
             server.abort();
             let received = captured.lock();
