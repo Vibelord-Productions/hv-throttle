@@ -493,6 +493,32 @@ fn a_bootstrap_selects_one_of_its_own_contexts() {
 }
 
 #[test]
+fn absent_required_evidence_never_supports_a_usable_claim() {
+    let resolved = resolve_all(&example("activation-receipt"));
+    let mut receipt: ActivationReceipt = parse(&resolved);
+    receipt.state = "usable".into();
+    receipt.usable_claim().expect("complete evidence");
+    let original = serde_json::to_value(&receipt).unwrap();
+    for path in [
+        "/selected_closure_digest",
+        "/resolved_bindings_digest",
+        "/preflight/publisher_verification",
+        "/preflight/active_peer_compatibility",
+        "/preflight/dependency_readiness",
+        "/preflight/checkpoint",
+        "/preflight/checkpoint_watermark",
+    ] {
+        let mut value = original.clone();
+        *value.pointer_mut(path).unwrap() = hv_contracts::installation::NONE.into();
+        let receipt: ActivationReceipt = serde_json::from_value(value).unwrap();
+        receipt.check_resolved().expect("absence is a fact");
+        assert!(
+            matches!(receipt.usable_claim(), Err(ContractError::Unresolved { paths, .. }) if paths == [path])
+        );
+    }
+}
+
+#[test]
 fn a_receipt_supports_a_usable_claim_only_when_resolved_and_usable() {
     let receipt = example("activation-receipt");
     let open: ActivationReceipt = parse(&receipt);

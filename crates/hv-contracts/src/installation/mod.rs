@@ -60,6 +60,9 @@ pub const UNRESOLVED: &str = "UNRESOLVED";
 /// manifest digest pinned out of band (`docs/operations/release-packaging.md`).
 pub const UNSIGNED: &str = "none";
 
+/// States an absence and is never a placeholder.
+pub const NONE: &str = "none";
+
 /// The prefix of an artifact digest: `sha256:` and 64 lowercase hex digits.
 pub const SHA256_DIGEST_PREFIX: &str = "sha256:";
 
@@ -87,7 +90,7 @@ pub enum ContractError {
     #[error("{document}: {} unresolved values block it (first at {})", .paths.len(), .paths.first().map_or("", String::as_str))]
     Unresolved {
         document: &'static str,
-        /// JSON-pointer paths of every value holding [`UNRESOLVED`].
+        /// JSON-pointer paths of unresolved values or required evidence stated absent.
         paths: Vec<String>,
     },
     #[error("{document}: {detail}")]
@@ -989,6 +992,9 @@ crate::model::wire_enum! {
 }
 
 /// One role's step, with readiness evidence and a typed result.
+/// An artifact that declares state with a named owner is refused until the owner's
+/// migration step is composed into activation, so no role step ever carries an
+/// unobserved schema; the PR that first adds artifact `state` must also compose that migration step.
 /// A retry observes and reconciles this same
 /// `step_operation_id` before dispatching another effect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1047,6 +1053,43 @@ impl ActivationReceipt {
     /// custody and evidence; it is never reported as success.
     pub fn usable_claim(&self) -> Result<(), ContractError> {
         self.check_resolved()?;
+        let paths: Vec<String> = [
+            (
+                "/selected_closure_digest",
+                self.selected_closure_digest.as_str(),
+            ),
+            (
+                "/resolved_bindings_digest",
+                self.resolved_bindings_digest.as_str(),
+            ),
+            (
+                "/preflight/publisher_verification",
+                self.preflight.publisher_verification.as_str(),
+            ),
+            (
+                "/preflight/active_peer_compatibility",
+                self.preflight.active_peer_compatibility.as_str(),
+            ),
+            (
+                "/preflight/dependency_readiness",
+                self.preflight.dependency_readiness.as_str(),
+            ),
+            ("/preflight/checkpoint", self.preflight.checkpoint.as_str()),
+            (
+                "/preflight/checkpoint_watermark",
+                self.preflight.checkpoint_watermark.as_str(),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, value)| *value == NONE)
+        .map(|(path, _)| path.to_owned())
+        .collect();
+        if !paths.is_empty() {
+            return Err(ContractError::Unresolved {
+                document: Self::NAME,
+                paths,
+            });
+        }
         match self.activation_state() {
             Some(ActivationState::Usable) => Ok(()),
             _ => Err(invalid(
