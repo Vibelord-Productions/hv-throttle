@@ -26,7 +26,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ident::{CONTENT_MAX_BYTES, Generation, OperationId};
+use crate::ident::{CONTENT_MAX_BYTES, Generation, Id, OperationId};
 use crate::model::wire_enum;
 use crate::ports::inference::ToolSpec;
 use crate::ports::policy::Layer;
@@ -292,12 +292,12 @@ pub struct Invocation {
     /// [`crate::ports::work::AttemptSpec::generation`]. It is not part of
     /// the scope.
     pub generation: Generation,
-    /// The `rocket.app/1` thread id, as text, as in
+    /// The bounded `rocket.app/1` thread id, as in
     /// [`crate::ports::work::AttemptSpec::thread`].
-    pub thread: String,
-    /// The `rocket.app/1` turn id, as text, as in
+    pub thread: Id,
+    /// The bounded `rocket.app/1` turn id, as in
     /// [`crate::ports::work::AttemptSpec::turn`].
-    pub turn: String,
+    pub turn: Id,
     /// The descriptor revision that admitted the call.
     pub descriptor: DescriptorRef,
     /// The model's call id.
@@ -320,8 +320,13 @@ pub struct Invocation {
     /// The execution context the effect declared, as in
     /// [`crate::ports::work::AttemptSpec::context`]. None when the policy
     /// snapshot names no workspace root; Work then refuses the read as
-    /// `execution_context_missing`, as it does an attempt.
-    #[serde(default)]
+    /// `execution_context_missing`, as it does an attempt. Absence means
+    /// `None`; an explicit `null` is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
     pub context: Option<ExecutionContext>,
     /// The approval that admitted the call, when policy asked: the same
     /// shape as [`crate::ports::work::AttemptSpec::approval`]. With one, a
