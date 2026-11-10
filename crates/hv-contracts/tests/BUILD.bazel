@@ -249,6 +249,78 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "graph_fact",
+    package = "crates/hv-contracts",
+    crate_name = "graph_fact",
+    crate_root = "graph_fact.rs",
+    srcs = [
+        "graph_fact.rs",
+        "graph_fixtures/mod.rs",
+    ],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "graph_feed_seal",
+    package = "crates/hv-contracts",
+    crate_name = "graph_feed_seal",
+    crate_root = "graph_feed_seal.rs",
+    srcs = [
+        "graph_feed_seal.rs",
+        "graph_fixtures/mod.rs",
+    ],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "graph_read",
+    package = "crates/hv-contracts",
+    crate_name = "graph_read",
+    crate_root = "graph_read.rs",
+    srcs = [
+        "graph_fixtures/mod.rs",
+        "graph_read.rs",
+    ],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "graph_vocab",
+    package = "crates/hv-contracts",
+    crate_name = "graph_vocab",
+    crate_root = "graph_vocab.rs",
+    srcs = [
+        "graph_fixtures/mod.rs",
+        "graph_vocab.rs",
+    ],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "identity",
     package = "crates/hv-contracts",
     crate_name = "identity",
