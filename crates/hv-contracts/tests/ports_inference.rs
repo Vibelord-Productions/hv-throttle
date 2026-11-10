@@ -6,7 +6,9 @@
 //! document, each as a round-trip fixture under
 //! `tests/fixtures/ports/inference/`; the frozen tables of the new wire
 //! enums; and the largest legal document of each new shape against its
-//! bound.
+//! bound. The L11 wave-1 contract adds provider artefacts (one golden per
+//! kind), replay dispositions, the catalogue's capability record and
+//! tool-call finality, with a refused twin for each closed vocabulary.
 //!
 //! The pool, model, tool, beta and option names in the fixtures are
 //! illustrative fixture values (PRD section 10.1, class 5), not catalogue
@@ -18,11 +20,14 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
+use hv_contracts::account_identity::AccountRef;
 use hv_contracts::ident::{
-    BoundError, BoundedVec, CONTENT_MAX_BYTES, Content, ID_MAX_BYTES, Name, OPAQUE_MAX_BYTES,
-    OperationId, ShortText, TEXT_MAX_BYTES, Text, Token,
+    BoundError, BoundedVec, CONTENT_MAX_BYTES, Content, Digest, ID_MAX_BYTES, Id, LABEL_MAX_BYTES,
+    Label, NAME_MAX_BYTES, Name, OPAQUE_MAX_BYTES, OperationId, ShortText, TEXT_MAX_BYTES, Text,
+    Token,
 };
 use hv_contracts::model::{Engine, ModelRef, ReasoningForm, RequestClass, WireEnum};
+use hv_contracts::money::ApiPriceRates;
 use hv_contracts::ports::inference::*;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -201,9 +206,14 @@ fn multi_part_messages_round_trip() {
                 scope,
                 block_ref,
                 bytes,
+                artefact: None,
             },
             Part::Text { .. },
-            Part::ToolUse { tool, .. },
+            Part::ToolUse {
+                tool,
+                artefact: None,
+                ..
+            },
         ] => {
             assert_eq!(*form, ReasoningForm::Opaque);
             assert_eq!(origin.engine, Engine::Native);
@@ -380,13 +390,33 @@ fn outcomes_carry_the_controls_receipt() {
         receipt.reasoning.as_slice(),
         [
             ReasoningDisposition::ForwardedVerbatim { .. },
-            ReasoningDisposition::Wrapped { .. },
             ReasoningDisposition::Refused {
                 reason: InferenceRefusal::ReasoningBlockUnavailable,
                 ..
             }
         ]
     ));
+    // An outcome that reports no replay decision omits the member.
+    assert!(outcome.replay.is_empty());
+}
+
+#[test]
+fn the_wrapped_disposition_is_refused() {
+    // L11 ruling Q1: nothing produced `wrapped`, so the row is removed
+    // without a schema-id bump and its word is refused. The fixture is the
+    // receipt golden as it stood with the row.
+    let error = refused::<InferenceOutcome>("outcome.wrapped_disposition.json");
+    assert!(error.contains("unknown variant `wrapped`"), "{error}");
+    let row = r#"{"wrapped":{"block_ref":"blk-2"}}"#;
+    assert!(serde_json::from_str::<ReasoningDisposition>(row).is_err());
+    // The same document without the row decodes: only the word is refused.
+    let without = fixture("refused/outcome.wrapped_disposition.json").replacen(
+        r#"{"wrapped":{"block_ref":"blk-2"}},"#,
+        "",
+        1,
+    );
+    assert_eq!(without, fixture("outcome.receipt.json"));
+    serde_json::from_str::<InferenceOutcome>(&without).expect("decode");
 }
 
 #[test]
@@ -463,6 +493,170 @@ fn a_refusal_is_a_typed_row() {
     // The free-text form the port carried before no longer decodes.
     let free_text = refused::<InferenceError>("error.free_text_reason.json");
     assert!(free_text.contains("unknown field `reason`"), "{free_text}");
+}
+
+#[test]
+fn a_redelivery_names_both_requests_and_has_a_closed_bounded_shape() {
+    assert!(
+        refused::<InferenceEvent>("event.redelivered_unknown_content.json")
+            .contains("content_replay")
+    );
+    assert!(
+        refused::<InferenceEvent>("event.redelivered_content_field.json")
+            .contains("unknown field `text`")
+    );
+    let event: InferenceEvent = round_trip("event.redelivered.json");
+    let InferenceEvent::Redelivered {
+        original_request_id,
+        request_id,
+        operation_id,
+        content,
+    } = event
+    else {
+        panic!("not redelivered")
+    };
+    assert_eq!(original_request_id.as_str(), "req-original");
+    assert_eq!(request_id.as_str(), "req-redelivery");
+    assert_eq!(
+        operation_id.as_str(),
+        "01932384-7190-7000-8000-000000000001"
+    );
+    assert_eq!(content, RedeliveredContent::MetadataOnly);
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fixture("event.redelivered.json")).unwrap();
+    for field in [
+        "original_request_id",
+        "request_id",
+        "operation_id",
+        "content",
+    ] {
+        let mut missing = json.clone();
+        missing["redelivered"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(
+            serde_json::from_value::<InferenceEvent>(missing).is_err(),
+            "{field}"
+        );
+    }
+    json["redelivered"]["content"] = serde_json::json!("content_replay");
+    assert!(serde_json::from_value::<InferenceEvent>(json.clone()).is_err());
+    json["redelivered"]["content"] = serde_json::json!("metadata_only");
+    json["redelivered"]["text"] = serde_json::json!("unrecorded content");
+    assert!(serde_json::from_value::<InferenceEvent>(json.clone()).is_err());
+    json["redelivered"].as_object_mut().unwrap().remove("text");
+    for field in ["original_request_id", "request_id"] {
+        json["redelivered"][field] = serde_json::json!("r".repeat(ID_MAX_BYTES));
+    }
+    let max: InferenceEvent = serde_json::from_value(json.clone()).unwrap();
+    assert!(serde_json::to_vec(&max).unwrap().len() + 1 < INFERENCE_EVENT_LINE_MAX_BYTES);
+    for field in ["original_request_id", "request_id"] {
+        let mut over = json.clone();
+        over["redelivered"][field] = serde_json::json!("r".repeat(ID_MAX_BYTES + 1));
+        assert!(
+            serde_json::from_value::<InferenceEvent>(over).is_err(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn request_refusal_fixtures_carry_typed_rows_and_bounded_detail() {
+    assert!(
+        refused::<InferenceRequestRefusal>("error.request_unknown_refusal.json")
+            .contains("unregistered")
+    );
+    for (file, row, request_id) in [
+        (
+            "error.operation_conflict.json",
+            InferenceRefusal::OperationConflict,
+            "req-original",
+        ),
+        (
+            "error.operation_in_custody.json",
+            InferenceRefusal::OperationInCustody,
+            "req-running",
+        ),
+        (
+            "error.request_invalid.json",
+            InferenceRefusal::RequestInvalid,
+            "tool `read`",
+        ),
+    ] {
+        let refusal: InferenceRequestRefusal = round_trip(file);
+        assert_eq!(refusal.refusal, row);
+        assert!(refusal.detail.as_str().contains(request_id));
+        let mut json = serde_json::to_value(&refusal).unwrap();
+        json["unregistered"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<InferenceRequestRefusal>(json).is_err());
+        let mut json = serde_json::to_value(&refusal).unwrap();
+        json["refusal"] = serde_json::json!("unregistered");
+        assert!(serde_json::from_value::<InferenceRequestRefusal>(json).is_err());
+        let mut json = serde_json::to_value(&refusal).unwrap();
+        json["detail"] = serde_json::json!("x".repeat(TEXT_MAX_BYTES));
+        let max: InferenceRequestRefusal = serde_json::from_value(json.clone()).unwrap();
+        assert!(serde_json::to_vec(&max).unwrap().len() < BODY_MAX);
+        json["detail"] = serde_json::json!("x".repeat(TEXT_MAX_BYTES + 1));
+        assert!(serde_json::from_value::<InferenceRequestRefusal>(json).is_err());
+    }
+}
+
+#[test]
+fn request_refused_errors_preserve_the_typed_row_and_detail() {
+    let unknown = refused::<InferenceError>("error.request_refused.unknown_row.json");
+    assert!(
+        unknown.contains("unknown variant `unregistered`"),
+        "{unknown}"
+    );
+    for (file, row, detail) in [
+        (
+            "error.request_refused.request_invalid.json",
+            InferenceRefusal::RequestInvalid,
+            "tool `read` input schema is not a JSON object",
+        ),
+        (
+            "error.request_refused.operation_conflict.json",
+            InferenceRefusal::OperationConflict,
+            "operation 01932384-7190-7000-8000-000000000001 is held by request req-original with another payload digest",
+        ),
+        (
+            "error.request_refused.operation_in_custody.json",
+            InferenceRefusal::OperationInCustody,
+            "operation 01932384-7190-7000-8000-000000000001 is still running as request req-running; it is not dispatched again",
+        ),
+    ] {
+        let error: InferenceError = round_trip(file);
+        assert_eq!(
+            error,
+            InferenceError::RequestRefused(InferenceRequestRefusal {
+                refusal: row,
+                detail: ShortText::new(detail).unwrap(),
+            })
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("inference request refused: {row}: {detail}")
+        );
+        let json = serde_json::to_value(&error).unwrap();
+        let mut unknown_field = json.clone();
+        unknown_field["request_refused"]["extra"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<InferenceError>(unknown_field).is_err());
+        for field in ["refusal", "detail"] {
+            let mut missing = json.clone();
+            missing["request_refused"]
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            assert!(serde_json::from_value::<InferenceError>(missing).is_err());
+        }
+        let mut max = json;
+        max["request_refused"]["detail"] = serde_json::json!("x".repeat(TEXT_MAX_BYTES));
+        let accepted: InferenceError = serde_json::from_value(max.clone()).unwrap();
+        assert!(serde_json::to_vec(&accepted).unwrap().len() < BODY_MAX);
+        max["request_refused"]["detail"] = serde_json::json!("x".repeat(TEXT_MAX_BYTES + 1));
+        assert!(serde_json::from_value::<InferenceError>(max).is_err());
+    }
 }
 
 #[test]
@@ -951,19 +1145,31 @@ fn every_new_wire_enum_has_its_frozen_table() {
             "catalogue_unknown",
         ]
     );
-    // Five rows: a spent budget is a capacity cause below, never a sixth
-    // row (coordinator ruling, 9 November 2026).
+    // Request-level rows are typed too; a spent budget stays a capacity cause.
     agrees::<InferenceRefusal>();
     assert_eq!(
         wires::<InferenceRefusal>(),
         [
+            "no_account_connected",
+            "custody_not_attached",
+            "provider_unreachable",
+            "confirmation_required",
+            "confirmation_expired",
+            "code_not_accepted",
+            "no_code",
+            "oauth_not_allowed_for_organization",
             "reasoning_route_unavailable",
             "reasoning_block_unavailable",
             "control_unsupported_by_model",
             "control_unsupported_by_route",
             "family_options_invalid",
+            "request_invalid",
+            "operation_conflict",
+            "operation_in_custody",
         ]
     );
+    agrees::<RedeliveredContent>();
+    assert_eq!(wires::<RedeliveredContent>(), ["metadata_only"]);
     agrees::<CapacityCause>();
     assert_eq!(wires::<CapacityCause>(), ["pool", "concurrency", "budget"]);
     agrees::<CapacityScope>();
@@ -1053,6 +1259,10 @@ fn the_family_maximum_is_spelled_hyperthink_only() {
         (
             "src/ports/inference.rs",
             include_str!("../src/ports/inference.rs").to_owned(),
+        ),
+        (
+            "src/ports/inference/artefact.rs",
+            include_str!("../src/ports/inference/artefact.rs").to_owned(),
         ),
         (
             "tests/ports_inference.rs",
@@ -1189,6 +1399,7 @@ fn largest_message_parts() -> Vec<Part> {
             call_id: token(n),
             tool: token(n),
             arguments: text::<CONTENT_MAX_BYTES>(),
+            artefact: None,
         }))
         .collect();
     let sum: usize = parts.iter().map(size).sum();
@@ -1206,7 +1417,8 @@ fn largest_message() -> PromptMessage {
     PromptMessage::new(tool_role(), parts, Provenance::LaneMessage).expect("at the cap")
 }
 
-/// The largest legal catalogue entry.
+/// The largest legal catalogue entry: every capability-record member set
+/// (L11 wave 1), each at its longest spelling and every list full.
 fn largest_catalog_model() -> CatalogModel {
     CatalogModel {
         model: full_model(),
@@ -1216,6 +1428,26 @@ fn largest_catalog_model() -> CatalogModel {
         output_reserve: Some(u64::MAX),
         admitted: false,
         controls: largest_model_controls(),
+        replay_rule: Some(ReplayRule::AllTurnsWhenTools),
+        binding_scope: Some(BindingScope::ModelSet),
+        cache_mechanism: Some(CacheMechanism::ExplicitBreakpoints {
+            max: u32::MAX,
+            ttls: full(|_| u64::MAX),
+        }),
+        thinking_modes: Some(full(|_| ThinkingMode::BudgetTokens)),
+        tool_choice_under_thinking: Some(ToolChoiceUnderThinking::AutoAndNone),
+        tariff: Some(ApiPriceRates {
+            input: u64::MAX,
+            cache_read: u64::MAX,
+            cache_creation: u64::MAX,
+            cache_creation_1h: Some(u64::MAX),
+            output: u64::MAX,
+        }),
+        interleaved_field: Some(InterleavedField::ReasoningContent),
+        reasoning_mode: Some(ReasoningMode::Summarized),
+        tool_style: Some(ToolStyle::Native),
+        strict_schema: Some(false),
+        parallel_tools: Some(false),
     }
 }
 
@@ -1242,11 +1474,13 @@ fn largest_parts() -> Vec<Part> {
             scope: Some(token(0)),
             block_ref: token(0),
             bytes: u64::MAX,
+            artefact: None,
         },
         Part::ToolUse {
             call_id: token(0),
             tool: token(0),
             arguments: text::<CONTENT_MAX_BYTES>(),
+            artefact: None,
         },
         Part::ToolResult {
             call_id: token(0),
@@ -1436,6 +1670,7 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         settlement: None,
         turn_key: None,
         controls: largest_receipt(),
+        replay: Vec::new(),
     };
     decodes_back(&outcome);
     assert_eq!(size(&outcome), 25_693);
@@ -1462,14 +1697,15 @@ fn every_new_document_fits_its_bound_at_its_worst() {
     let entry = largest_catalog_model();
     decodes_back(&entry);
     assert_eq!(size(&entry.controls), 21_391);
-    assert_eq!(size(&entry), 26_580);
+    // 26,580 bytes before the capability record; its eleven members add 732.
+    assert_eq!(size(&entry), 27_312);
     assert!(size(&entry) <= BODY_MAX);
     let document = CatalogDocument {
         revision: CatalogRevision(u64::MAX),
         models: full(|_| entry.clone()),
     };
     decodes_back(&document);
-    assert_eq!(size(&document), 13_290_544);
+    assert_eq!(size(&document), 13_656_544);
 }
 
 #[test]
@@ -1477,6 +1713,204 @@ fn the_event_line_bound_is_the_one_bus_codec_line_cap() {
     // One MiB, newline included; the request frame is the larger bound.
     assert_eq!(INFERENCE_EVENT_LINE_MAX_BYTES, 1_048_576);
     const { assert!(INFERENCE_EVENT_LINE_MAX_BYTES < INFERENCE_REQUEST_MAX_BYTES) };
+}
+
+/// A tool call built through each member's checked type.
+fn tool_call(
+    call_id: &str,
+    tool: &str,
+    arguments: String,
+    summary: &str,
+) -> Result<InferenceEvent, BoundError> {
+    Ok(InferenceEvent::ToolCall {
+        call_id: Id::new(call_id)?,
+        tool: Name::new(tool)?,
+        arguments: ToolCallArguments::new(arguments)?,
+        summary: Label::new(summary)?,
+    })
+}
+
+/// Decode a tool call event whose members are as given, unchecked.
+fn decode_tool_call(
+    call_id: &str,
+    tool: &str,
+    arguments: &str,
+    summary: &str,
+) -> Result<InferenceEvent, String> {
+    let members = serde_json::json!({
+        "call_id": call_id,
+        "tool": tool,
+        "arguments": arguments,
+        "summary": summary,
+    });
+    let line = serde_json::to_string(&serde_json::json!({ "tool_call": members })).expect("json");
+    serde_json::from_str(&line).map_err(|error| error.to_string())
+}
+
+/// The refusal one byte past `max`.
+fn one_past(max: usize) -> BoundError {
+    BoundError::TooLong { max, len: max + 1 }
+}
+
+#[test]
+fn a_tool_call_within_its_bounds_is_one_event_line() {
+    assert_eq!(TOOL_CALL_RESERVE_BYTES, 1024);
+    assert_eq!(
+        TOOL_CALL_ARGUMENTS_MAX_BYTES,
+        INFERENCE_EVENT_LINE_MAX_BYTES - TOOL_CALL_RESERVE_BYTES
+    );
+    assert_eq!(TOOL_CALL_ARGUMENTS_MAX_BYTES, 1_047_552);
+    // The largest legal tool call: every member at its bound, and a summary
+    // of quotes, each of which the encoding escapes into two bytes.
+    let largest = tool_call(
+        &"c".repeat(ID_MAX_BYTES),
+        &"n".repeat(NAME_MAX_BYTES),
+        "x".repeat(TOOL_CALL_ARGUMENTS_MAX_BYTES - 2),
+        &"\"".repeat(LABEL_MAX_BYTES),
+    )
+    .expect("within every bound");
+    decodes_back(&largest);
+    let InferenceEvent::ToolCall { arguments, .. } = &largest else {
+        unreachable!("a tool call")
+    };
+    assert_eq!(arguments.encoded_len(), TOOL_CALL_ARGUMENTS_MAX_BYTES);
+    // The line, newline included: the rest of it fits the reserve.
+    let line = size(&largest) + 1;
+    assert_eq!(line - arguments.encoded_len(), 769);
+    assert!(line - arguments.encoded_len() <= TOOL_CALL_RESERVE_BYTES);
+    assert!(line <= INFERENCE_EVENT_LINE_MAX_BYTES, "{line}");
+    // The wire shape is the one the event had before its bounds.
+    let json = r#"{"tool_call":{"call_id":"toolu_01","tool":"read_file","arguments":"{\"path\":\"src/lib.rs\"}","summary":"read_file src/lib.rs"}}"#;
+    let event: InferenceEvent = serde_json::from_str(json).expect("a tool call");
+    assert_eq!(serde_json::to_string(&event).expect("encode"), json);
+}
+
+#[test]
+fn tool_call_arguments_are_bounded_by_their_encoding_when_built() {
+    let max = TOOL_CALL_ARGUMENTS_MAX_BYTES;
+    // At the bound: the text and its two quotes.
+    let at = ToolCallArguments::new("x".repeat(max - 2)).expect("at the bound");
+    assert_eq!(at.encoded_len(), max);
+    assert_eq!(at.as_str().len(), max - 2);
+    // One byte past it.
+    assert_eq!(
+        ToolCallArguments::new("x".repeat(max - 1)),
+        Err(one_past(max))
+    );
+    // The bound is on the encoding, not the text: an escaped quote is two
+    // bytes, so half as many quotes reach it.
+    let quotes = "\"".repeat((max - 2) / 2);
+    let escaped = ToolCallArguments::new(quotes.clone()).expect("escaped, at the bound");
+    assert_eq!(escaped.encoded_len(), max);
+    assert_eq!(escaped.as_str().len(), (max - 2) / 2);
+    assert_eq!(
+        ToolCallArguments::new(format!("{quotes}x")),
+        Err(one_past(max))
+    );
+    // A control character without a short escape is six bytes, `\u0001`.
+    let control = ToolCallArguments::new("\u{1}").expect("a control character");
+    assert_eq!(control.encoded_len(), 8);
+    // The model may send none; the type keeps them as given.
+    assert_eq!(ToolCallArguments::new("").expect("empty").encoded_len(), 2);
+    assert_eq!(control.into_string(), "\u{1}");
+    // The refusal reads back from its text, as every bound error does.
+    let refusal = one_past(max);
+    assert_eq!(
+        BoundError::from_message(&refusal.to_string()),
+        Some(refusal)
+    );
+}
+
+#[test]
+fn a_tool_call_member_past_its_bound_is_refused_when_built() {
+    let call_id = |text: &str| tool_call(text, "shell", "{}".to_owned(), "shell");
+    let tool = |text: &str| tool_call("toolu_01", text, "{}".to_owned(), "shell");
+    let summary = |text: &str| tool_call("toolu_01", "shell", "{}".to_owned(), text);
+    // At each bound.
+    assert!(call_id(&"c".repeat(ID_MAX_BYTES)).is_ok());
+    assert!(tool(&"n".repeat(NAME_MAX_BYTES)).is_ok());
+    assert!(summary(&"s".repeat(LABEL_MAX_BYTES)).is_ok());
+    // One byte past each.
+    assert_eq!(
+        call_id(&"c".repeat(ID_MAX_BYTES + 1)),
+        Err(one_past(ID_MAX_BYTES))
+    );
+    assert_eq!(
+        tool(&"n".repeat(NAME_MAX_BYTES + 1)),
+        Err(one_past(NAME_MAX_BYTES))
+    );
+    assert_eq!(
+        summary(&"s".repeat(LABEL_MAX_BYTES + 1)),
+        Err(one_past(LABEL_MAX_BYTES))
+    );
+    // Each member's type keeps its other rules: no empty value, and its
+    // alphabet (a token has no space; a label has no carriage return).
+    assert_eq!(call_id(""), Err(BoundError::Empty));
+    assert!(matches!(
+        tool("read file"),
+        Err(BoundError::Alphabet { .. })
+    ));
+    assert!(matches!(
+        summary("read\rfile"),
+        Err(BoundError::Alphabet { .. })
+    ));
+}
+
+#[test]
+fn a_tool_call_past_a_bound_is_refused_when_decoded() {
+    let max = TOOL_CALL_ARGUMENTS_MAX_BYTES;
+    // At every bound, it decodes.
+    let at = decode_tool_call(
+        &"c".repeat(ID_MAX_BYTES),
+        &"n".repeat(NAME_MAX_BYTES),
+        &"x".repeat(max - 2),
+        &"s".repeat(LABEL_MAX_BYTES),
+    )
+    .expect("at every bound");
+    let InferenceEvent::ToolCall { arguments, .. } = &at else {
+        unreachable!("a tool call")
+    };
+    assert_eq!(arguments.encoded_len(), max);
+    // One byte past the arguments' bound, in plain text and escaped.
+    let past = decode_tool_call("toolu_01", "shell", &"x".repeat(max - 1), "shell")
+        .expect_err("past the arguments' bound");
+    assert!(past.contains(&one_past(max).to_string()), "{past}");
+    let quotes = "\"".repeat((max - 2) / 2);
+    assert!(decode_tool_call("toolu_01", "shell", &quotes, "shell").is_ok());
+    let past = decode_tool_call("toolu_01", "shell", &format!("{quotes}x"), "shell")
+        .expect_err("past the arguments' bound, escaped");
+    assert!(past.contains(&one_past(max).to_string()), "{past}");
+    // One byte past the call id's, the tool's and the summary's bounds.
+    let cases = [
+        (
+            "call_id",
+            "c".repeat(ID_MAX_BYTES + 1),
+            "shell".to_owned(),
+            "shell".to_owned(),
+            ID_MAX_BYTES,
+        ),
+        (
+            "tool",
+            "toolu_01".to_owned(),
+            "n".repeat(NAME_MAX_BYTES + 1),
+            "shell".to_owned(),
+            NAME_MAX_BYTES,
+        ),
+        (
+            "summary",
+            "toolu_01".to_owned(),
+            "shell".to_owned(),
+            "s".repeat(LABEL_MAX_BYTES + 1),
+            LABEL_MAX_BYTES,
+        ),
+    ];
+    for (member, call_id, tool, summary, bound) in cases {
+        let refused = decode_tool_call(&call_id, &tool, "{}", &summary).expect_err(member);
+        assert!(
+            refused.contains(&one_past(bound).to_string()),
+            "{member}: {refused}"
+        );
+    }
 }
 
 #[test]
@@ -1554,4 +1988,609 @@ fn an_attempt_reports_its_cost_basis_and_unknown_is_never_zero() {
     )
     .unwrap();
     assert_eq!(attempt.cost_basis, None);
+}
+
+// L11 wave 1: provider artefacts, replay dispositions, the capability
+// record and tool-call finality. The account references, prices and model
+// names in these fixtures are illustrative fixture values, not catalogue
+// data.
+
+/// One golden per provider artefact kind: `artefact.<kind>.json`.
+const ARTEFACT_KINDS: [(ArtefactKind, ProviderApi); 8] = [
+    (
+        ArtefactKind::AnthropicThinkingSignature,
+        ProviderApi::AnthropicMessages,
+    ),
+    (
+        ArtefactKind::AnthropicRedactedThinking,
+        ProviderApi::AnthropicMessages,
+    ),
+    (
+        ArtefactKind::AnthropicCompaction,
+        ProviderApi::AnthropicMessages,
+    ),
+    (
+        ArtefactKind::OpenaiEncryptedReasoning,
+        ProviderApi::OpenaiResponses,
+    ),
+    (ArtefactKind::OpenaiCompaction, ProviderApi::OpenaiResponses),
+    (
+        ArtefactKind::GeminiThoughtSignature,
+        ProviderApi::GeminiGenerateContent,
+    ),
+    (
+        ArtefactKind::OpenaiCompatReasoningContent,
+        ProviderApi::OpenaiCompatChat,
+    ),
+    (
+        ArtefactKind::OpenrouterReasoningDetails,
+        ProviderApi::OpenaiCompatChat,
+    ),
+];
+
+#[test]
+fn every_wave1_wire_enum_has_its_frozen_table() {
+    agrees::<ArtefactKind>();
+    assert_eq!(
+        wires::<ArtefactKind>(),
+        [
+            "anthropic.thinking_signature",
+            "anthropic.redacted_thinking",
+            "anthropic.compaction",
+            "openai.encrypted_reasoning",
+            "openai.compaction",
+            "gemini.thought_signature",
+            "openai_compat.reasoning_content",
+            "openrouter.reasoning_details",
+        ]
+    );
+    agrees::<ProviderApi>();
+    assert_eq!(
+        wires::<ProviderApi>(),
+        [
+            "anthropic.messages",
+            "openai.responses",
+            "openai_compat.chat",
+            "gemini.generate_content",
+        ]
+    );
+    agrees::<ReplayRule>();
+    assert_eq!(
+        wires::<ReplayRule>(),
+        ["never", "current_turn", "all_turns_when_tools", "all_turns"]
+    );
+    agrees::<BindingScope>();
+    assert_eq!(
+        wires::<BindingScope>(),
+        ["none", "model_set", "prefix", "account"]
+    );
+    agrees::<ThinkingMode>();
+    assert_eq!(
+        wires::<ThinkingMode>(),
+        [
+            "disabled",
+            "budget_tokens",
+            "effort",
+            "adaptive",
+            "always_on"
+        ]
+    );
+    agrees::<ToolChoiceUnderThinking>();
+    assert_eq!(
+        wires::<ToolChoiceUnderThinking>(),
+        ["all", "auto_and_none", "no_tools"]
+    );
+    agrees::<InterleavedField>();
+    assert_eq!(
+        wires::<InterleavedField>(),
+        ["reasoning_content", "reasoning_details", "none"]
+    );
+    agrees::<ReasoningMode>();
+    assert_eq!(
+        wires::<ReasoningMode>(),
+        ["none", "readable", "summarized", "opaque"]
+    );
+    agrees::<ToolStyle>();
+    assert_eq!(wires::<ToolStyle>(), ["native", "none"]);
+}
+
+#[test]
+fn every_provider_artefact_kind_has_its_golden() {
+    for (kind, api) in ARTEFACT_KINDS {
+        let artefact: ProviderArtefact = round_trip(&format!("artefact.{kind}.json"));
+        assert_eq!(artefact.kind, kind);
+        assert_eq!(artefact.provenance.api, api, "{kind}");
+        assert_eq!(artefact.provenance.catalog_revision, CatalogRevision(7));
+    }
+    // The table names every kind exactly once.
+    let named: BTreeSet<&str> = ARTEFACT_KINDS.iter().map(|(kind, _)| kind.wire()).collect();
+    assert_eq!(named.len(), ArtefactKind::ALL.len());
+}
+
+#[test]
+fn an_unknown_artefact_kind_and_unknown_members_are_refused() {
+    let error = refused::<ProviderArtefact>("artefact.unknown_kind.json");
+    assert!(
+        error.contains("unknown variant `anthropic.thinking`"),
+        "{error}"
+    );
+    let golden = fixture("artefact.gemini.thought_signature.json");
+    // Provider bytes never cross the port: a bytes member is refused.
+    let json = mutate(
+        &golden,
+        r#""payload":"art_gem_sig_01","#,
+        r#""payload":"art_gem_sig_01","bytes":"c2ln","#,
+    );
+    let error = serde_json::from_str::<ProviderArtefact>(&json).expect_err("bytes");
+    assert!(
+        error.to_string().contains("unknown field `bytes`"),
+        "{error}"
+    );
+    // Provenance is strict and complete.
+    let json = mutate(
+        &golden,
+        r#""provider":"gemini","#,
+        r#""provider":"gemini","account":"me","#,
+    );
+    let error = serde_json::from_str::<ProviderArtefact>(&json).expect_err("account");
+    assert!(
+        error.to_string().contains("unknown field `account`"),
+        "{error}"
+    );
+    let json = mutate(&golden, r#""account_ref":"acct-hk-2d6f8810","#, "");
+    let error = serde_json::from_str::<ProviderArtefact>(&json).expect_err("no account_ref");
+    assert!(
+        error.to_string().contains("missing field `account_ref`"),
+        "{error}"
+    );
+    // The prefix digest is the crate's payload digest, nothing looser.
+    let json = mutate(
+        &golden,
+        r#""prefix_digest":"sha256:"#,
+        r#""prefix_digest":"md5:"#,
+    );
+    assert!(serde_json::from_str::<ProviderArtefact>(&json).is_err());
+}
+
+#[test]
+fn artefacts_attach_to_reasoning_tool_use_and_the_assistant_message() {
+    let message: PromptMessage = round_trip("message.assistant_artefacts.json");
+    match message.parts() {
+        [
+            Part::Reasoning {
+                artefact: Some(reasoning),
+                block_ref,
+                ..
+            },
+            Part::Text { .. },
+            Part::ToolUse {
+                artefact: Some(tool),
+                ..
+            },
+        ] => {
+            assert_eq!(reasoning.kind, ArtefactKind::AnthropicThinkingSignature);
+            assert_eq!(block_ref.as_str(), "blk-1");
+            assert_eq!(tool.kind, ArtefactKind::GeminiThoughtSignature);
+        }
+        other => panic!("unexpected parts {other:?}"),
+    }
+    assert_eq!(
+        message.artefact().map(|artefact| artefact.kind),
+        Some(ArtefactKind::OpenaiCompatReasoningContent)
+    );
+    // The one-text shortcut keeps its spelling with a message artefact.
+    let text: PromptMessage = round_trip("message.assistant_text_artefact.json");
+    assert_eq!(
+        text.text().map(|text| text.as_str()),
+        Some("The answer is 42.")
+    );
+    assert!(text.artefact().is_some());
+    // Built, it encodes the same bytes.
+    let artefact: ProviderArtefact = round_trip("artefact.openai_compat.reasoning_content.json");
+    let built = PromptMessage::from_text(
+        PromptRole::Assistant,
+        content("The answer is 42."),
+        Provenance::Model,
+    )
+    .with_artefact(artefact.clone())
+    .expect("an assistant message");
+    assert_eq!(
+        serde_json::to_string(&built).expect("encode"),
+        fixture("message.assistant_text_artefact.json")
+    );
+    // Only an assistant message carries one.
+    let user = PromptMessage::from_text(PromptRole::User, content("go"), Provenance::Human);
+    assert_eq!(
+        user.with_artefact(artefact),
+        Err(MessageArtefactError::NotAssistant)
+    );
+    let error = refused::<PromptMessage>("message.artefact_on_user.json");
+    assert!(error.contains("only on an assistant message"), "{error}");
+}
+
+#[test]
+fn every_earlier_document_decodes_and_reencodes_unchanged() {
+    // The wave-1 members are additive: absent, they are not written, so
+    // every earlier golden is byte for byte what it was.
+    let assistant: PromptMessage = round_trip("message.assistant_parts.json");
+    assert_eq!(assistant.artefact(), None);
+    for name in [
+        "message.user_text.json",
+        "message.tool_text.json",
+        "message.user_results.json",
+        "message.one_tool_result.json",
+    ] {
+        let message: PromptMessage = round_trip(name);
+        assert_eq!(message.artefact(), None, "{name}");
+    }
+    let _: InferenceRequest = round_trip("request.controls.json");
+    let _: InferenceRequest = round_trip("request.unset_controls.json");
+    let outcome: InferenceOutcome = round_trip("outcome.receipt.json");
+    assert!(outcome.replay.is_empty());
+    let catalog: CatalogDocument = round_trip("catalog.json");
+    let model = &catalog.models[0];
+    assert_eq!(model.replay_rule, None);
+    assert_eq!(model.tariff, None);
+    assert_eq!(model.parallel_tools, None);
+    let _: InferenceEvent = round_trip("event.opaque_reasoning.json");
+}
+
+#[test]
+fn an_absent_artefact_has_one_spelling() {
+    // `null` is not a second spelling of an absent artefact.
+    let error = refused::<PromptMessage>("message.artefact_null.json");
+    assert!(error.contains("invalid type: null"), "{error}");
+    let json = mutate(
+        &fixture("message.assistant_parts.json"),
+        r#""bytes":3100"#,
+        r#""bytes":3100,"artefact":null"#,
+    );
+    let error = serde_json::from_str::<PromptMessage>(&json).expect_err("null");
+    assert!(error.to_string().contains("invalid type: null"), "{error}");
+    let json = mutate(
+        &fixture("message.assistant_parts.json"),
+        r#""arguments":"{\"command\":\"cargo test\"}""#,
+        r#""arguments":"{\"command\":\"cargo test\"}","artefact":null"#,
+    );
+    assert!(serde_json::from_str::<PromptMessage>(&json).is_err());
+}
+
+#[test]
+fn replay_dispositions_round_trip_and_name_their_artefact() {
+    let rows: Vec<ReplayDisposition> = round_trip("replay.dispositions.json");
+    let names: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let json = serde_json::to_value(row).expect("encode");
+            json.as_object()
+                .and_then(|object| object.keys().next().cloned())
+                .unwrap_or_default()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "sent",
+            "dropped_unreadable",
+            "dropped_prefix_changed",
+            "dropped_account_bound",
+            "substituted",
+            "refused_open_turn",
+        ]
+    );
+    let artefacts: Vec<&str> = rows.iter().map(|row| row.artefact().as_str()).collect();
+    assert_eq!(
+        artefacts,
+        [
+            "art_anth_sig_01",
+            "art_anth_red_01",
+            "art_anth_cmp_01",
+            "art_oai_enc_01",
+            "art_or_rd_01",
+            "art_gem_sig_01",
+        ]
+    );
+    let outcome: InferenceOutcome = round_trip("outcome.replay.json");
+    assert_eq!(outcome.replay, rows);
+}
+
+#[test]
+fn a_substitution_names_what_was_sent_by_type() {
+    let row: ReplayDisposition = round_trip("replay.substituted.json");
+    assert_eq!(
+        row,
+        ReplayDisposition::Substituted {
+            artefact: Token::new("art_or_rd_01").expect("a token"),
+            with: ReplaySubstitute::Artefact {
+                kind: ArtefactKind::OpenaiCompatReasoningContent,
+                payload: Token::new("art_compat_rc_02").expect("a token"),
+            },
+        }
+    );
+    let neutral: ReplayDisposition = round_trip("replay.substituted_neutral.json");
+    assert!(matches!(
+        neutral,
+        ReplayDisposition::Substituted {
+            with: ReplaySubstitute::Neutral,
+            ..
+        }
+    ));
+    // `with` is typed: a free word, or no `with`, is refused.
+    let error = refused::<ReplayDisposition>("replay.substituted_untyped.json");
+    assert!(
+        error.contains("unknown variant `reasoning_content`"),
+        "{error}"
+    );
+    let error = refused::<ReplayDisposition>("replay.substituted_without_with.json");
+    assert!(error.contains("missing field `with`"), "{error}");
+}
+
+#[test]
+fn an_unknown_replay_disposition_is_refused() {
+    let error = refused::<ReplayDisposition>("replay.unknown_disposition.json");
+    assert!(error.contains("unknown variant `dropped`"), "{error}");
+    // The removed reasoning row's word is not a replay row either.
+    assert!(serde_json::from_str::<ReplayDisposition>(r#"{"wrapped":{"artefact":"a"}}"#).is_err());
+    let json = mutate(
+        &fixture("replay.substituted.json"),
+        r#""kind":"openai_compat.reasoning_content""#,
+        r#""kind":"openai_compat.reasoning""#,
+    );
+    assert!(serde_json::from_str::<ReplayDisposition>(&json).is_err());
+    let json = mutate(
+        &fixture("replay.substituted_neutral.json"),
+        r#""neutral""#,
+        r#""summary""#,
+    );
+    assert!(serde_json::from_str::<ReplayDisposition>(&json).is_err());
+    let json = mutate(
+        &fixture("replay.substituted.json"),
+        r#""artefact":"art_or_rd_01""#,
+        r#""artefact":"art_or_rd_01","reason":"x""#,
+    );
+    let error = serde_json::from_str::<ReplayDisposition>(&json).expect_err("member");
+    assert!(
+        error.to_string().contains("unknown field `reason`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_catalogue_carries_the_capability_record() {
+    let document: CatalogDocument = round_trip("catalog.capabilities.json");
+    let [claude, compat] = document.models.as_slice() else {
+        panic!("two models");
+    };
+    assert_eq!(claude.replay_rule, Some(ReplayRule::AllTurnsWhenTools));
+    assert_eq!(claude.binding_scope, Some(BindingScope::ModelSet));
+    match &claude.cache_mechanism {
+        Some(CacheMechanism::ExplicitBreakpoints { max, ttls }) => {
+            assert_eq!(*max, 4);
+            assert_eq!(ttls.as_slice(), [300, 3600]);
+        }
+        other => panic!("unexpected mechanism {other:?}"),
+    }
+    assert_eq!(
+        claude.tool_choice_under_thinking,
+        Some(ToolChoiceUnderThinking::AutoAndNone)
+    );
+    // The tariff is the money module's integer rates, with the cache-write
+    // TTL split.
+    let tariff = claude.tariff.expect("a tariff");
+    assert_eq!(tariff.cache_creation, 6_250_000);
+    assert_eq!(tariff.cache_creation_1h, Some(10_000_000));
+    // An unstated cell is absent, never defaulted.
+    assert_eq!(claude.interleaved_field, None);
+    assert_eq!(
+        compat.cache_mechanism,
+        Some(CacheMechanism::AutomaticPrefix)
+    );
+    assert_eq!(
+        compat.interleaved_field,
+        Some(InterleavedField::ReasoningContent)
+    );
+    assert_eq!(compat.tariff.and_then(|t| t.cache_creation_1h), None);
+    assert_eq!(compat.strict_schema, Some(false));
+    // A stated cell is never `null`.
+    let error = refused::<CatalogDocument>("catalog.capability_null.json");
+    assert!(error.contains("invalid type: null"), "{error}");
+}
+
+#[test]
+fn the_capability_vocabularies_refuse_unknown_spellings() {
+    let golden = fixture("catalog.capabilities.json");
+    for (from, to) in [
+        (
+            r#""replay_rule":"current_turn""#,
+            r#""replay_rule":"sometimes""#,
+        ),
+        (r#""binding_scope":"none""#, r#""binding_scope":"org""#),
+        (
+            r#""cache_mechanism":"automatic_prefix""#,
+            r#""cache_mechanism":"implicit""#,
+        ),
+        (
+            r#""thinking_modes":["always_on"]"#,
+            r#""thinking_modes":["on"]"#,
+        ),
+        (
+            r#""tool_choice_under_thinking":"all""#,
+            r#""tool_choice_under_thinking":"any""#,
+        ),
+        (
+            r#""interleaved_field":"reasoning_content""#,
+            r#""interleaved_field":"reasoning""#,
+        ),
+        (
+            r#""reasoning_mode":"readable""#,
+            r#""reasoning_mode":"visible""#,
+        ),
+        (r#""strict_schema":false"#, r#""strict_schema":"no""#),
+        (
+            r#""output":1680000}"#,
+            r#""output":1680000,"cache_creation_30m":1}"#,
+        ),
+        (r#""input":560000"#, r#""input":0.56"#),
+    ] {
+        let json = mutate(&golden, from, to);
+        assert!(
+            serde_json::from_str::<CatalogDocument>(&json).is_err(),
+            "{to} decoded"
+        );
+    }
+    let json = mutate(
+        &golden,
+        r#""tool_style":"native","strict_schema":false"#,
+        r#""tool_style":"prompted","strict_schema":false"#,
+    );
+    assert!(serde_json::from_str::<CatalogDocument>(&json).is_err());
+    let over = ["300"; CACHE_TTLS_MAX + 1].join(",");
+    let json = mutate(
+        &golden,
+        r#""ttls":[300,3600]"#,
+        &format!(r#""ttls":[{over}]"#),
+    );
+    assert!(serde_json::from_str::<CatalogDocument>(&json).is_err());
+}
+
+#[test]
+fn a_tool_call_is_final_and_a_delta_is_provisional() {
+    let delta: InferenceEvent = round_trip("event.tool_call_delta.json");
+    assert_eq!(
+        delta,
+        InferenceEvent::ToolCallDelta {
+            call_id: "toolu_01".to_owned(),
+            tool: "shell".to_owned(),
+            arguments_delta: r#"{"command":"car"#.to_owned(),
+        }
+    );
+    let call: InferenceEvent = round_trip("event.tool_call.json");
+    let InferenceEvent::ToolCall {
+        call_id, arguments, ..
+    } = call
+    else {
+        panic!("a tool call");
+    };
+    assert_eq!(call_id.as_str(), "toolu_01");
+    assert_eq!(arguments.as_str(), r#"{"command":"cargo test"}"#);
+    // The delta carries no final arguments, and the final event no delta.
+    let json = mutate(
+        &fixture("event.tool_call_delta.json"),
+        r#""arguments_delta""#,
+        r#""arguments""#,
+    );
+    assert!(serde_json::from_str::<InferenceEvent>(&json).is_err());
+    let json = mutate(
+        &fixture("event.tool_call.json"),
+        r#""summary":"shell: cargo test""#,
+        r#""summary":"shell: cargo test","arguments_delta":"x""#,
+    );
+    assert!(serde_json::from_str::<InferenceEvent>(&json).is_err());
+}
+
+/// The largest legal provider artefact: the longest kind and wire, every
+/// token at its bound.
+fn largest_artefact() -> ProviderArtefact {
+    ProviderArtefact {
+        kind: ArtefactKind::OpenaiCompatReasoningContent,
+        payload: token::<OPAQUE_MAX_BYTES>(0),
+        provenance: ArtefactProvenance {
+            provider: token(0),
+            api: ProviderApi::GeminiGenerateContent,
+            served_model: full_model(),
+            account_ref: AccountRef::new(token::<OPAQUE_MAX_BYTES>(0).as_str()).expect("a ref"),
+            prefix_digest: Digest::new(&format!("sha256:{}", "0".repeat(64))).expect("a digest"),
+            catalog_revision: CatalogRevision(u64::MAX),
+            produced_at_unix_ms: u64::MAX,
+        },
+    }
+}
+
+#[test]
+fn artefact_bearing_documents_fit_their_bounds_at_their_worst() {
+    let artefact = largest_artefact();
+    decodes_back(&artefact);
+    assert_eq!(size(&artefact), 1_636);
+    // A part with the largest artefact: 12 bytes of member name beside it.
+    let mut parts = largest_parts();
+    for part in &mut parts {
+        if let Part::Reasoning { artefact: slot, .. } | Part::ToolUse { artefact: slot, .. } = part
+        {
+            *slot = Some(artefact.clone());
+        }
+    }
+    let sizes: Vec<usize> = parts.iter().map(size).collect();
+    assert_eq!(sizes, [327_700, 2_809, 329_572, 327_851, 6_990_697]);
+    for part in &parts {
+        assert!(size(part) <= PROMPT_PART_MAX_BYTES);
+        decodes_back(part);
+    }
+
+    // A message-level artefact counts in the message's encoded sum: on the
+    // largest parts it is refused, and on parts short of the cap by its size
+    // it fits, within the message bound.
+    let at_cap = PromptMessage::new(
+        PromptRole::Assistant,
+        BoundedVec::new(largest_message_parts()).expect("22 parts"),
+        Provenance::Model,
+    )
+    .expect("at the cap");
+    assert!(matches!(
+        at_cap.with_artefact(artefact.clone()),
+        Err(MessageArtefactError::Bound(BoundError::TooLong { .. }))
+    ));
+    let mut short = largest_message_parts();
+    let Some(Part::Text { text: filler }) = short.pop() else {
+        panic!("the filler is the last part");
+    };
+    short.push(Part::Text {
+        text: content(&filler.as_str()[size(&artefact)..]),
+    });
+    let sum: usize = short.iter().map(size).sum();
+    assert_eq!(sum + size(&artefact), PROMPT_MESSAGE_ENCODED_MAX);
+    let message = PromptMessage::new(
+        PromptRole::Assistant,
+        BoundedVec::new(short).expect("22 parts"),
+        Provenance::Model,
+    )
+    .expect("short of the cap")
+    .with_artefact(artefact)
+    .expect("at the cap with the artefact");
+    decodes_back(&message);
+    assert_eq!(size(&message), 33_554_517);
+    assert!(size(&message) <= PROMPT_MESSAGE_MAX_BYTES);
+}
+
+#[test]
+fn account_connect_wire_matches_the_ruled_shape_and_bounds() {
+    use hv_contracts::ports::inference::*;
+    for size in [0, ACCOUNT_CONNECT_CODE_MAX] {
+        let json = serde_json::to_string(&"x".repeat(size)).unwrap();
+        let paste: PastedCode = serde_json::from_str(&json).unwrap();
+        assert_eq!(paste.as_str().len(), size);
+        assert_eq!(serde_json::to_string(&paste).unwrap(), json);
+        assert_eq!(format!("{paste:?}"), "PastedCode([REDACTED])");
+    }
+    let too_long = serde_json::to_string(&"x".repeat(ACCOUNT_CONNECT_CODE_MAX + 1)).unwrap();
+    assert!(serde_json::from_str::<PastedCode>(&too_long).is_err());
+    assert!(serde_json::from_str::<PastedCode>(r#"{"code":"secret"}"#).is_err());
+    assert!(
+        serde_json::from_str::<AccountConnectStart>(r#"{"provider":"claude","confirmed":true}"#)
+            .is_err()
+    );
+    assert!(serde_json::from_str::<AccountConnectStart>(r#"{"provider":"codex"}"#).is_err());
+    let op = OperationId::from_fields(1_800_000_000_000, 7, 11);
+    let finish = serde_json::json!({"operation_id":op,"paste":"code#state"});
+    let decoded: AccountConnectFinish = serde_json::from_value(finish.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), finish);
+    let mut with_confirmation = finish;
+    with_confirmation["confirmed_unix_ms"] = serde_json::json!(1_800_000_000_001_u64);
+    assert!(serde_json::from_value::<AccountConnectFinish>(with_confirmation).is_err());
+    let confirmation =
+        serde_json::json!({"operation_id":op,"confirmed_unix_ms":1_800_000_000_001_u64});
+    let decoded: PersonPresentConfirmation = serde_json::from_value(confirmation.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), confirmation);
+    let receipt = serde_json::json!({"provider":"claude","account_id":"acct-local-1","email_present":true,"connected_unix_ms":1_800_000_000_002_u64});
+    let decoded: AccountConnectReceipt = serde_json::from_value(receipt.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), receipt);
 }

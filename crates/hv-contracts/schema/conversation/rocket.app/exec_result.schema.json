@@ -22,6 +22,84 @@
         }
       ]
     },
+    "inference_refusal": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "control": {
+              "oneOf": [
+                {
+                  "enum": [
+                    "effort",
+                    "thinking_budget",
+                    "reasoning_summary",
+                    "verbosity",
+                    "temperature_milli",
+                    "top_p_milli",
+                    "top_k",
+                    "max_output_tokens",
+                    "stop",
+                    "tool_choice",
+                    "parallel_tool_calls",
+                    "response_format",
+                    "service_tier",
+                    "betas",
+                    "family_options"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "part_index": {
+              "oneOf": [
+                {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "refusal": {
+              "enum": [
+                "no_account_connected",
+                "custody_not_attached",
+                "provider_unreachable",
+                "confirmation_required",
+                "confirmation_expired",
+                "code_not_accepted",
+                "no_code",
+                "oauth_not_allowed_for_organization",
+                "reasoning_route_unavailable",
+                "reasoning_block_unavailable",
+                "control_unsupported_by_model",
+                "control_unsupported_by_route",
+                "family_options_invalid",
+                "request_invalid",
+                "operation_conflict",
+                "operation_in_custody"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "refusal",
+            "control",
+            "part_index"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "outcome": {
       "additionalProperties": false,
       "properties": {
@@ -127,6 +205,7 @@
             "pool_refused",
             "budget_refused",
             "inference_refused",
+            "tool_call_too_large",
             "client_not_admitted",
             "composition_refused",
             "pinned_route_unavailable",
@@ -453,6 +532,7 @@
   },
   "required": [
     "outcome",
+    "inference_refusal",
     "exit_code",
     "reason",
     "thread",

@@ -2,6 +2,7 @@
   "claims": [
     "C3"
   ],
+  "client_render_cases": [],
   "final_turn_state": "completed",
   "gaps": [],
   "hidden_text": [],
@@ -42,7 +43,7 @@
         "network"
       ],
       "status": "interrupted",
-      "status_role": "status-error"
+      "status_role": "warning"
     },
     {
       "actions": [

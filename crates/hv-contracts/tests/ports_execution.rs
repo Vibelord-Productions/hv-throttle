@@ -5,11 +5,13 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use hv_contracts::ident::{Generation, OperationId};
+use hv_contracts::ident::{Generation, Id, OperationId};
+use hv_contracts::model::WireEnum;
+use hv_contracts::ports::execution::{ExecutionFact, ExecutionFactKind};
 use hv_contracts::ports::identity::NativeSessionId;
 use hv_contracts::ports::work::{
     AttemptControl, AttemptId, AttemptSpec, AttemptStatus, DispatchError, ExecutionError,
-    ExecutionPort, Observation, Taken, WorkScope,
+    ExecutionPort, ExecutorId, Observation, Taken, WorkScope,
 };
 use hv_contracts::tools::effect::IsolationMechanism;
 
@@ -88,8 +90,8 @@ fn spec(command: &str) -> AttemptSpec {
             session: NativeSessionId::parse("rk_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("session"),
         },
         generation: Generation(1),
-        thread: "t-1".into(),
-        turn: "u-1".into(),
+        thread: Id::new("t-1").unwrap(),
+        turn: Id::new("u-1").unwrap(),
         call_id: "c-1".into(),
         tool: "shell".into(),
         command: command.into(),
@@ -161,4 +163,133 @@ fn the_port_is_shared_behind_an_arc_across_threads() {
         executor.observe(&AttemptId("a-3".into())),
         Ok(Observation::Status(AttemptStatus::Unknown))
     );
+}
+
+fn fact_goldens() -> [(ExecutionFactKind, &'static str); 4] {
+    [
+        (
+            ExecutionFactKind::CancellationRequested,
+            include_str!("fixtures/ports/execution/fact.cancellation_requested.json"),
+        ),
+        (
+            ExecutionFactKind::InterruptionReported,
+            include_str!("fixtures/ports/execution/fact.interruption_reported.json"),
+        ),
+        (
+            ExecutionFactKind::ExecutionStopped,
+            include_str!("fixtures/ports/execution/fact.execution_stopped.json"),
+        ),
+        (
+            ExecutionFactKind::ResourcesReleased,
+            include_str!("fixtures/ports/execution/fact.resources_released.json"),
+        ),
+    ]
+}
+
+#[test]
+fn every_execution_fact_kind_has_a_round_trip_golden() {
+    let goldens = fact_goldens();
+    assert_eq!(ExecutionFactKind::ALL, goldens.map(|(kind, _)| kind));
+    for (kind, text) in goldens {
+        let fact: ExecutionFact = serde_json::from_str(text).expect("decode fact");
+        assert_eq!(
+            fact,
+            ExecutionFact {
+                operation_id: spec("ls").operation_id,
+                attempt_id: AttemptId("a-1".into()),
+                generation: Generation(7),
+                kind,
+            }
+        );
+        assert_eq!(
+            format!("{}\n", serde_json::to_string(&fact).expect("encode fact")),
+            text
+        );
+    }
+}
+
+#[test]
+fn an_unknown_execution_fact_kind_is_refused() {
+    let text = include_str!("fixtures/ports/execution/refused/fact.unknown_kind.json");
+    let error = serde_json::from_str::<ExecutionFact>(text).expect_err("unknown kind");
+    assert!(error.to_string().contains("unknown variant `cancelled`"));
+    assert!(serde_json::from_str::<ExecutionFactKind>("\"cancelled\"").is_err());
+}
+
+#[test]
+fn execution_facts_refuse_extra_or_missing_fields_and_invalid_identities() {
+    let value: serde_json::Value = serde_json::from_str(fact_goldens()[0].1).expect("JSON");
+    for field in ["operation_id", "attempt_id", "generation", "kind"] {
+        let mut missing = value.clone();
+        missing.as_object_mut().expect("object").remove(field);
+        assert!(
+            serde_json::from_value::<ExecutionFact>(missing).is_err(),
+            "{field}"
+        );
+    }
+    for (field, invalid) in [
+        ("time", serde_json::json!(0)),
+        ("operation_id", serde_json::json!("not-an-operation")),
+        ("attempt_id", serde_json::Value::Null),
+        ("generation", serde_json::json!(-1)),
+    ] {
+        let mut forged = value.clone();
+        forged[field] = invalid;
+        assert!(
+            serde_json::from_value::<ExecutionFact>(forged).is_err(),
+            "{field}"
+        );
+    }
+    let mut maximum = value;
+    maximum["generation"] = serde_json::json!(u64::MAX);
+    let fact: ExecutionFact = serde_json::from_value(maximum.clone()).expect("maximum generation");
+    assert_eq!(fact.generation, Generation(u64::MAX));
+    assert_eq!(serde_json::to_value(fact).expect("encode maximum"), maximum);
+}
+
+#[test]
+fn an_existing_executor_reports_no_facts_by_default() {
+    let executor: Arc<dyn ExecutionPort> = Arc::new(Toy::default());
+    let attempt = AttemptId("a-4".into());
+    executor.dispatch(&attempt, &spec("ls")).expect("taken");
+    assert_eq!(executor.facts(&attempt), Ok(Vec::new()));
+    assert_eq!(
+        executor.observe(&attempt),
+        Ok(Observation::Status(AttemptStatus::Unknown))
+    );
+}
+
+/// A ledger id as the node executor writes it: 32 hex characters.
+const LEDGER: &str = "6f1c2a9e4b7d40e8a3c5f0d2b9e81c47";
+
+#[test]
+fn executor_ids_are_short_tokens() {
+    assert_eq!(
+        ExecutorId::new(LEDGER).expect("a ledger id").as_str(),
+        LEDGER
+    );
+    assert!(ExecutorId::new(&"f".repeat(64)).is_ok());
+    for refused in [String::new(), "f".repeat(65), "node 1".to_owned()] {
+        assert!(ExecutorId::new(&refused).is_err(), "{refused:?} accepted");
+    }
+}
+
+#[test]
+fn the_executor_id_is_one_type_at_both_paths() {
+    let id: hv_contracts::ports::execution::ExecutorId = ExecutorId::new(LEDGER).expect("an id");
+    assert_eq!(id, ExecutorId::new(LEDGER).expect("an id"));
+}
+
+#[test]
+fn the_executor_id_keeps_works_persisted_string_form() {
+    let id = ExecutorId::new(LEDGER).expect("an id");
+    let encoded = format!("\"{LEDGER}\"");
+    assert_eq!(serde_json::to_string(&id).expect("encoded"), encoded);
+    assert_eq!(
+        serde_json::from_str::<ExecutorId>(&encoded).expect("decoded"),
+        id
+    );
+    for refused in ["\"\"", "\"node 1\"", "{\"id\":\"ledger\"}"] {
+        assert!(serde_json::from_str::<ExecutorId>(refused).is_err());
+    }
 }

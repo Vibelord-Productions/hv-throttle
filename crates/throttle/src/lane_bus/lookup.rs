@@ -336,86 +336,56 @@ pub fn source_revision() -> String {
 /// A caller operation id: a UUIDv7 (RFC 9562), canonical lowercase
 /// hyphenated form only (one spelling per id, so no case alias can become a
 /// second operation). Its first 48 bits are the issue time in Unix ms.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct OperationId {
-    canonical: String,
-    issued_ms: u64,
-}
+///
+/// The type is `hv_contracts::ident::OperationId`, the one definition of an
+/// operation id (AR-3, BEY-7629), re-exported here; it accepts exactly this
+/// grammar and its canonical text is what the store keeps. The bus's
+/// constructors and its retry-horizon checks are [`OperationIdExt`].
+pub use hv_contracts::ident::OperationId;
 
-impl OperationId {
-    pub fn parse(raw: &str) -> Option<Self> {
-        let bytes = raw.as_bytes();
-        if bytes.len() != 36 {
-            return None;
-        }
-        for (index, byte) in bytes.iter().enumerate() {
-            let valid = if matches!(index, 8 | 13 | 18 | 23) {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_digit() || (b'a'..=b'f').contains(byte)
-            };
-            if !valid {
-                return None;
-            }
-        }
-        // Version 7 at the first nibble of the third group; RFC 9562 variant
-        // (0b10xx) at the first nibble of the fourth.
-        if bytes[14] != b'7' || !matches!(bytes[19], b'8' | b'9' | b'a' | b'b') {
-            return None;
-        }
-        let millis = [&raw[..8], &raw[9..13]].concat();
-        let issued_ms = u64::from_str_radix(&millis, 16).ok()?;
-        Some(Self {
-            canonical: raw.to_owned(),
-            issued_ms,
-        })
-    }
+/// The lane bus's constructors and horizon checks of an [`OperationId`].
+/// Bring the trait into scope to call `OperationId::parse`,
+/// `OperationId::compose` and the horizon methods.
+pub trait OperationIdExt: Sized {
+    /// The id `raw` spells, or `None` unless it is the canonical lowercase
+    /// hyphenated form of a UUIDv7 of the RFC 9562 variant.
+    fn parse(raw: &str) -> Option<Self>;
 
     /// A UUIDv7 with the given issue time and entropy (callers mint their
-    /// own ids; this is the conformance and test constructor).
-    pub fn compose(issued_ms: u64, entropy: u128) -> Self {
-        let millis = issued_ms & 0xFFFF_FFFF_FFFF;
-        let rand_a = ((entropy >> 64) as u16) & 0x0FFF;
-        let rand_b = (entropy as u64) & 0x3FFF_FFFF_FFFF_FFFF;
-        let value: u128 = (u128::from(millis) << 80)
-            | (0x7_u128 << 76)
-            | (u128::from(rand_a) << 64)
-            | (0b10_u128 << 62)
-            | u128::from(rand_b);
-        let hex = format!("{value:032x}");
-        let canonical = format!(
-            "{}-{}-{}-{}-{}",
-            &hex[..8],
-            &hex[8..12],
-            &hex[12..16],
-            &hex[16..20],
-            &hex[20..]
-        );
-        Self {
-            canonical,
-            issued_ms: millis,
-        }
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.canonical
-    }
-
-    pub fn issued_ms(&self) -> u64 {
-        self.issued_ms
-    }
+    /// own ids; this is the conformance and test constructor): the low 48
+    /// bits of `issued_ms`, then bits 64 to 75 of `entropy` as `rand_a` and
+    /// its low 62 bits as `rand_b`.
+    fn compose(issued_ms: u64, entropy: u128) -> Self;
 
     /// The last instant a create with this id is honoured.
-    pub fn retry_until_ms(&self) -> u64 {
-        self.issued_ms.saturating_add(OPERATION_RETRY_HORIZON_MS)
+    fn retry_until_ms(&self) -> u64;
+
+    fn within_retry_horizon(&self, now_ms: u64) -> bool;
+
+    fn issued_in_the_future(&self, now_ms: u64) -> bool;
+}
+
+impl OperationIdExt for OperationId {
+    fn parse(raw: &str) -> Option<Self> {
+        OperationId::new(raw).ok()
     }
 
-    pub fn within_retry_horizon(&self, now_ms: u64) -> bool {
+    fn compose(issued_ms: u64, entropy: u128) -> Self {
+        let rand_a = ((entropy >> 64) as u16) & 0x0FFF;
+        let rand_b = (entropy as u64) & 0x3FFF_FFFF_FFFF_FFFF;
+        OperationId::from_fields(issued_ms, rand_a, rand_b)
+    }
+
+    fn retry_until_ms(&self) -> u64 {
+        self.issued_ms().saturating_add(OPERATION_RETRY_HORIZON_MS)
+    }
+
+    fn within_retry_horizon(&self, now_ms: u64) -> bool {
         now_ms <= self.retry_until_ms()
     }
 
-    pub fn issued_in_the_future(&self, now_ms: u64) -> bool {
-        self.issued_ms > now_ms.saturating_add(OPERATION_MAX_FUTURE_SKEW_MS)
+    fn issued_in_the_future(&self, now_ms: u64) -> bool {
+        self.issued_ms() > now_ms.saturating_add(OPERATION_MAX_FUTURE_SKEW_MS)
     }
 }
 
@@ -1008,6 +978,18 @@ mod tests {
         assert_eq!(id.as_str(), "01a3185c-5000-7def-8123-456789abcdef");
         assert_eq!(id.issued_ms(), NOW);
         assert_eq!(OperationId::parse(id.as_str()), Some(id.clone()));
+        // AR-3 (BEY-7629): the id is hv-contracts' one definition, and the
+        // bytes the store keeps (`as_str`) and the JSON string a receipt
+        // carries are the canonical text, as before the dedupe.
+        let home: hv_contracts::ident::OperationId = id.clone();
+        assert_eq!(
+            home.as_str().as_bytes(),
+            b"01a3185c-5000-7def-8123-456789abcdef"
+        );
+        assert_eq!(
+            serde_json::to_string(&id).unwrap(),
+            "\"01a3185c-5000-7def-8123-456789abcdef\""
+        );
         for refused in [
             "01A3185C-5000-7DEF-8123-456789ABCDEF", // uppercase alias
             "01a3185c-5000-4def-8123-456789abcdef", // version 4

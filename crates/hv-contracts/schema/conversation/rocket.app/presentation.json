@@ -28,6 +28,7 @@
         "completed",
         "failed",
         "interrupted",
+        "cancelled",
         "substituted"
       ]
     },
@@ -52,7 +53,8 @@
         "pending",
         "running",
         "completed",
-        "interrupted"
+        "interrupted",
+        "cancelled"
       ]
     },
     {
@@ -84,7 +86,9 @@
         "completed",
         "failed",
         "interrupted",
+        "cancelled",
         "refused",
+        "denied",
         "awaiting_approval"
       ]
     },
@@ -109,7 +113,9 @@
         "completed",
         "failed",
         "interrupted",
+        "cancelled",
         "refused",
+        "denied",
         "awaiting_approval"
       ]
     },
@@ -131,7 +137,9 @@
         "awaiting_input",
         "completed",
         "refused",
-        "interrupted"
+        "denied",
+        "interrupted",
+        "cancelled"
       ]
     },
     {
@@ -173,7 +181,8 @@
         "running",
         "completed",
         "failed",
-        "interrupted"
+        "interrupted",
+        "cancelled"
       ]
     },
     {
@@ -220,6 +229,7 @@
         "completed",
         "failed",
         "interrupted",
+        "cancelled",
         "awaiting_approval"
       ]
     },
@@ -241,7 +251,8 @@
       "statuses": [
         "awaiting_input",
         "completed",
-        "interrupted"
+        "interrupted",
+        "cancelled"
       ]
     },
     {
@@ -384,7 +395,9 @@
         "awaiting_approval",
         "completed",
         "refused",
-        "interrupted"
+        "denied",
+        "interrupted",
+        "cancelled"
       ]
     }
   ],

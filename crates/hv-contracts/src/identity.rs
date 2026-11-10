@@ -35,8 +35,16 @@
 //! applies at the next check, and nothing snapshots a member list into a
 //! grant.
 //!
-//! A [`MembershipRole`] is a person's role in the organization a session
-//! acts in: `member`, `admin` or `owner`, the platform's closed set.
+//! A [`TeamRef`] is a grant subject that names a team and nothing else: the
+//! one team reference a record carries for its team scope (AR-3). Its wire
+//! form is the subject's.
+//!
+//! A [`MembershipRole`] is the role in an organization's membership, as the
+//! S2 introspection answer reports it: `member`, `admin` or `owner`, the
+//! platform's closed set, ordered `member < admin < owner`. It is the one
+//! organization role (AR-3): a crate that cannot depend on the platform
+//! names this type instead of copying the order. A spelling outside the set
+//! is refused with [`UnknownRole`].
 //!
 //! [`introspection`] holds the documents of the session-introspection socket
 //! (`hypervibe.session-introspection/1`): who a team-server session is, as
@@ -287,7 +295,91 @@ impl fmt::Display for GrantSubject {
     }
 }
 
+/// One human team of one organization, as a record names it: a
+/// [`GrantSubject`] whose kind is [`SubjectKind::Team`]. Its wire form is
+/// the subject's, `{"kind": "team", "id": …, "org": …}`; a subject of any
+/// other kind is refused.
+///
+/// A reference is not a credential and grants nothing: a holder uses it to
+/// decide who may see a record and to attribute the record, never as an
+/// authority of its own. Team membership lives in the service's tenancy and
+/// is asked at check time; nothing here holds a member list.
+///
+/// This is the one team reference (AR-3). Work's team scope (S4,
+/// HVS-FR-64) defined it first in `hv-control::work`; it moved here
+/// unchanged, with its validation and wire form.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "GrantSubject", into = "GrantSubject")]
+pub struct TeamRef(GrantSubject);
+
+impl TeamRef {
+    /// The team `id` of organization `org`, refusing an out-of-bound `id` or
+    /// `org`.
+    ///
+    /// # Errors
+    ///
+    /// A [`BoundError`].
+    pub fn new(id: &str, org: &str) -> Result<Self, BoundError> {
+        GrantSubject::new(SubjectKind::Team, id, org).map(Self)
+    }
+
+    /// The team as a grant subject.
+    pub fn subject(&self) -> &GrantSubject {
+        &self.0
+    }
+
+    /// The team's id.
+    pub fn id(&self) -> &Id {
+        &self.0.id
+    }
+
+    /// The organization the team belongs to.
+    pub fn org(&self) -> &Id {
+        &self.0.org
+    }
+}
+
+impl TryFrom<GrantSubject> for TeamRef {
+    type Error = NotATeam;
+
+    fn try_from(subject: GrantSubject) -> Result<Self, NotATeam> {
+        if subject.kind == SubjectKind::Team {
+            Ok(Self(subject))
+        } else {
+            Err(NotATeam(subject.kind))
+        }
+    }
+}
+
+impl From<TeamRef> for GrantSubject {
+    fn from(team: TeamRef) -> Self {
+        team.0
+    }
+}
+
+impl fmt::Display for TeamRef {
+    /// The subject's display, `team:<id>@<org>`. Not a wire spelling.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+/// A [`GrantSubject`] that names no team, refused as a [`TeamRef`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotATeam(pub SubjectKind);
+
+impl fmt::Display for NotATeam {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a team reference names kind team, not {}", self.0)
+    }
+}
+
+impl std::error::Error for NotATeam {}
+
 wire_enum! {
+    /// The role in an organization's membership, as the S2 introspection
+    /// answer reports it. It is the one organization role (AR-3).
+    ///
     /// A person's role in the organization a session acts in: the platform's
     /// closed set of membership roles (`authz.rs` `Role` and
     /// `ROLE_PERMISSIONS`, bw-tools `41f65476ab`), lowest authority first.
@@ -304,3 +396,70 @@ wire_enum! {
         Owner = "owner",
     }
 }
+
+wire_enum! {
+    /// What a caller asks Throttle's local signer for (decision A48): the
+    /// purposes of the `session` and `sign` operations on hv-inferenced's
+    /// remote-client socket. The set is closed; an unknown purpose is refused.
+    ///
+    /// The five purposes are those of Throttle's team specification,
+    /// revision 6. The signer admits a purpose only for an executable the installed
+    /// ReleaseSet names for it ([`crate::installation::Artifact::signer_purposes`]),
+    /// identified by its digest, and only for the route prefixes its route
+    /// table gives that purpose. Peer uid alone admits nothing: every process
+    /// of one user shares it.
+    pub enum SigningPurpose {
+        /// Model calls to the team server's inference route.
+        Inference = "inference",
+        /// Attaching to a session on another machine through the Lanes
+        /// relay (`hyper session attach --remote`).
+        AttachRemote = "attach-remote",
+        /// Reading the team's usage from the team server's usage routes.
+        Usage = "usage",
+        /// Team administration on the team server through the
+        /// `throttle-rc` helper: teams, organizations, devices, worker
+        /// tokens, and `config set` and `config show`.
+        PlatformAdmin = "platform-admin",
+        /// The session's own routes: read, renew and delete the current
+        /// session, the user, and its authorization and permissions. Only
+        /// Throttle's own processes declare it.
+        Session = "session",
+    }
+}
+
+impl MembershipRole {
+    /// The role spelled `text`, exactly: `member`, `admin` or `owner`.
+    ///
+    /// # Errors
+    ///
+    /// [`UnknownRole`] for any other spelling, which admits nothing.
+    pub fn parse(text: &str) -> Result<Self, UnknownRole> {
+        <Self as crate::model::WireEnum>::from_wire(text)
+            .ok_or_else(|| UnknownRole(text.to_owned()))
+    }
+}
+
+impl std::str::FromStr for MembershipRole {
+    type Err = UnknownRole;
+
+    fn from_str(text: &str) -> Result<Self, UnknownRole> {
+        Self::parse(text)
+    }
+}
+
+/// A role spelling outside [`MembershipRole`]'s closed set. It admits
+/// nothing: a caller that meets one refuses, never falls back to a role.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownRole(pub String);
+
+impl fmt::Display for UnknownRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{:?} is not an organization role: member, admin or owner",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnknownRole {}
