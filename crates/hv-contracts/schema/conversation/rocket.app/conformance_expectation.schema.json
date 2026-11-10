@@ -22,12 +22,24 @@
       "maxItems": 64,
       "type": "array"
     },
+    "client_render_cases": {
+      "items": {
+        "maxLength": 64,
+        "minLength": 1,
+        "type": "string",
+        "x-lanes-alphabet": "token",
+        "x-lanes-max-bytes": 64
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
     "final_turn_state": {
       "enum": [
         "running",
         "steering",
         "awaiting_approval",
         "awaiting_input",
+        "paused",
         "completed",
         "interrupted",
         "failed"
@@ -217,6 +229,7 @@
   "required": [
     "stream",
     "claims",
+    "client_render_cases",
     "items",
     "hidden_text",
     "gaps",

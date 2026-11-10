@@ -17,6 +17,12 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::ident::OwnerCode;
 
+/// Shared refusal spellings for transports outside the contracts §8 worker table.
+pub mod codes {
+    /// A bearer or proof was presented to a socket admitted by OS credentials.
+    pub const LOCAL_SOCKET_CREDENTIAL_PRESENTED: &str = "local_socket_credential_presented";
+}
+
 /// The refusal codes of contracts §8, with their HTTP status and retryability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
