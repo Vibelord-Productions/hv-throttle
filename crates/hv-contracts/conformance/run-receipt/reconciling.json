@@ -1,0 +1,301 @@
+{
+  "schema": "hypervibe.run-receipt/1",
+  "run": {
+    "task": "task-7611",
+    "run": "run-1",
+    "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000100"
+  },
+  "base_revision": "277102c8a1f0e3b4c5d6e7f8091a2b3c4d5e6f70",
+  "candidate_revision": null,
+  "verdict": null,
+  "unverified_reason": "no_candidate",
+  "disposition": null,
+  "facts_through": 40,
+  "attempts": [
+    {
+      "attempt": "att-1",
+      "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000001",
+      "number": 1,
+      "state": "failed",
+      "operations": [
+        "018f6b1e-7c3a-7d4e-9f00-00000000100b",
+        "018f6b1e-7c3a-7d4e-9f00-00000000100c"
+      ],
+      "lines": [
+        {
+          "kind": "inference",
+          "operation_id": "018f6b1e-7c3a-7d4e-9f00-00000000100b",
+          "request_id": "req-0011",
+          "fact_seq": 11,
+          "sent": null,
+          "request_class": "main",
+          "model": "fable-5.1",
+          "tokens": {
+            "input_tokens": 1200,
+            "output_tokens": 340,
+            "cache_read_tokens": 48000,
+            "cache_write_tokens": 2100,
+            "reasoning_tokens": null
+          },
+          "cost": {
+            "state": "settled",
+            "micros": 96000
+          }
+        },
+        {
+          "kind": "inference",
+          "operation_id": "018f6b1e-7c3a-7d4e-9f00-00000000100c",
+          "request_id": "req-0012",
+          "fact_seq": 12,
+          "sent": null,
+          "request_class": "main",
+          "model": null,
+          "tokens": {
+            "input_tokens": null,
+            "output_tokens": null,
+            "cache_read_tokens": null,
+            "cache_write_tokens": null,
+            "reasoning_tokens": null
+          },
+          "cost": {
+            "state": "unknown",
+            "reason": "not_priced"
+          }
+        },
+        {
+          "kind": "job",
+          "job": "job-build-1",
+          "purpose": "build",
+          "outcome": {
+            "state": "failed",
+            "exit_code": 137,
+            "oom_killed": true,
+            "memory_events": {
+              "low": 0,
+              "high": 12,
+              "max": 40,
+              "oom": 1,
+              "oom_kill": 1,
+              "oom_group_kill": 0
+            },
+            "error_class": "exit",
+            "error_cause": "oom"
+          },
+          "cost": {
+            "state": "estimated",
+            "micros": 7200,
+            "basis": "resource_rate"
+          }
+        }
+      ],
+      "totals": {
+        "settled_micros": 96000,
+        "settled_lines": 1,
+        "estimated_micros": 7200,
+        "estimated_lines": 1,
+        "unknown_lines": 1,
+        "complete": false
+      }
+    },
+    {
+      "attempt": "att-2",
+      "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000002",
+      "number": 2,
+      "state": "completed",
+      "operations": [],
+      "lines": [
+        {
+          "kind": "inference",
+          "operation_id": null,
+          "request_id": null,
+          "fact_seq": null,
+          "sent": null,
+          "request_class": null,
+          "model": null,
+          "tokens": {
+            "input_tokens": null,
+            "output_tokens": null,
+            "cache_read_tokens": null,
+            "cache_write_tokens": null,
+            "reasoning_tokens": null
+          },
+          "cost": {
+            "state": "unknown",
+            "reason": "no_usage_fact"
+          }
+        },
+        {
+          "kind": "job",
+          "job": "job-build-2",
+          "purpose": "build",
+          "outcome": {
+            "state": "passed",
+            "exit_code": 0,
+            "oom_killed": false,
+            "memory_events": {
+              "low": 0,
+              "high": 0,
+              "max": 0,
+              "oom": 0,
+              "oom_kill": 0,
+              "oom_group_kill": 0
+            },
+            "error_class": null,
+            "error_cause": null
+          },
+          "cost": {
+            "state": "unknown",
+            "reason": "not_rated"
+          }
+        },
+        {
+          "kind": "job",
+          "job": "job-verify-2",
+          "purpose": "verification",
+          "outcome": null,
+          "cost": {
+            "state": "unknown",
+            "reason": "no_job_receipt"
+          }
+        }
+      ],
+      "totals": {
+        "settled_micros": null,
+        "settled_lines": 0,
+        "estimated_micros": null,
+        "estimated_lines": 0,
+        "unknown_lines": 3,
+        "complete": false
+      }
+    },
+    {
+      "attempt": "att-3",
+      "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000003",
+      "number": 3,
+      "state": "running",
+      "operations": [
+        "018f6b1e-7c3a-7d4e-9f00-00000000101f",
+        "018f6b1e-7c3a-7d4e-9f00-000000001020",
+        "018f6b1e-7c3a-7d4e-9f00-000000001021"
+      ],
+      "lines": [
+        {
+          "kind": "inference",
+          "operation_id": "018f6b1e-7c3a-7d4e-9f00-00000000101f",
+          "request_id": "req-0031",
+          "fact_seq": 31,
+          "sent": null,
+          "request_class": "main",
+          "model": "fable-5.1",
+          "tokens": {
+            "input_tokens": 1200,
+            "output_tokens": 340,
+            "cache_read_tokens": 48000,
+            "cache_write_tokens": 2100,
+            "reasoning_tokens": null
+          },
+          "cost": {
+            "state": "estimated",
+            "micros": 20500,
+            "basis": "list_price"
+          }
+        },
+        {
+          "kind": "inference",
+          "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000001020",
+          "request_id": "req-0032",
+          "fact_seq": null,
+          "sent": "completed",
+          "request_class": null,
+          "model": null,
+          "tokens": {
+            "input_tokens": null,
+            "output_tokens": null,
+            "cache_read_tokens": null,
+            "cache_write_tokens": null,
+            "reasoning_tokens": null
+          },
+          "cost": {
+            "state": "unknown",
+            "reason": "pending_fact"
+          }
+        },
+        {
+          "kind": "inference",
+          "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000001021",
+          "request_id": null,
+          "fact_seq": null,
+          "sent": null,
+          "request_class": null,
+          "model": null,
+          "tokens": {
+            "input_tokens": null,
+            "output_tokens": null,
+            "cache_read_tokens": null,
+            "cache_write_tokens": null,
+            "reasoning_tokens": null
+          },
+          "cost": {
+            "state": "unknown",
+            "reason": "no_usage_fact"
+          }
+        },
+        {
+          "kind": "job",
+          "job": "job-verify-3",
+          "purpose": "verification",
+          "outcome": {
+            "state": "reconciling",
+            "exit_code": null,
+            "oom_killed": null,
+            "memory_events": null,
+            "error_class": null,
+            "error_cause": null
+          },
+          "cost": {
+            "state": "unknown",
+            "reason": "pending"
+          }
+        }
+      ],
+      "totals": {
+        "settled_micros": null,
+        "settled_lines": 0,
+        "estimated_micros": 20500,
+        "estimated_lines": 1,
+        "unknown_lines": 3,
+        "complete": false
+      }
+    }
+  ],
+  "orphans": [
+    {
+      "kind": "inference",
+      "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000001001",
+      "request_id": "req-0001",
+      "fact_seq": 1,
+      "sent": null,
+      "request_class": "workflow",
+      "model": "fable-5.1",
+      "tokens": {
+        "input_tokens": 1200,
+        "output_tokens": 340,
+        "cache_read_tokens": 48000,
+        "cache_write_tokens": 2100,
+        "reasoning_tokens": null
+      },
+      "cost": {
+        "state": "settled",
+        "micros": 12000
+      }
+    }
+  ],
+  "totals": {
+    "settled_micros": 108000,
+    "settled_lines": 2,
+    "estimated_micros": 27700,
+    "estimated_lines": 2,
+    "unknown_lines": 7,
+    "complete": false
+  }
+}

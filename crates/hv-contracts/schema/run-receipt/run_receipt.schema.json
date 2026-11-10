@@ -504,6 +504,7 @@
                             "state": {
                               "enum": [
                                 "pending",
+                                "reconciling",
                                 "passed",
                                 "failed",
                                 "timeout",
@@ -1331,6 +1332,7 @@
                       "state": {
                         "enum": [
                           "pending",
+                          "reconciling",
                           "passed",
                           "failed",
                           "timeout",
