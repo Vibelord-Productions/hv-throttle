@@ -648,6 +648,21 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "refusal",
+    package = "crates/hv-contracts",
+    crate_name = "refusal",
+    crate_root = "refusal.rs",
+    srcs = ["refusal.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "result_card",
     package = "crates/hv-contracts",
     crate_name = "result_card",
