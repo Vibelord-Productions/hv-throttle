@@ -74,7 +74,7 @@
 //!   schemas, native descriptors, request footprint, resolved effect,
 //!   secret references and typed results (PRD RKT-TL-1), feature-free so
 //!   the node executor and `hv-policy` read them without the body protocol;
-//! * [`env_scrub`], the proposed contract prohibition `tools.env.scrub_keys`:
+//! * [`env_scrub`], the fixed contract default `tools.env.scrub_keys`:
 //!   the variable names (provider and Throttle credentials, socket paths,
 //!   device-pairing material, grant tokens and other secrets) no process an
 //!   agent starts may receive, with the one matcher every executor shares
