@@ -1,0 +1,90 @@
+//! L16 profile wire boundaries and independent examples. The store port has
+//! no schema exporter; rocket.app's schema export is a separate protocol.
+
+use hv_contracts::ident::{ID_MAX_BYTES, LABEL_MAX_BYTES, NAME_MAX_BYTES};
+use hv_contracts::ports::store::{
+    BackupMethod, CommitBeforeEffect, DurabilityProfile, EFFECT_CLASSES_MAX,
+    PROFILE_SETTINGS_MAX, StoreError, StoreSetting, SyncLevel, below_profile,
+};
+use serde_json::{Value, json};
+
+fn fixture() -> Value {
+    serde_json::from_str(include_str!("fixtures/store/durability-profile.json")).unwrap()
+}
+
+#[test]
+fn profile_round_trips_and_prints_only_qualified_covers() {
+    let value = fixture();
+    let profile: DurabilityProfile = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&profile).unwrap(), value);
+    assert_eq!(profile.to_string(), "store: control-sqlite\nsynchronous: full\nbackup: online_checked\nprocess_loss: qualified (store_crash::kill_nine_keeps_every_witnessed_commit)\npower_loss: unqualified\nstorage_loss: unqualified\njournal_mode: wal\ncontrol.work.attempts: committed");
+    let refusal = below_profile(StoreSetting::Synchronous, "2", "1");
+    assert!(refusal.wrote_nothing());
+    assert_eq!(serde_json::to_value(&refusal).unwrap(), json!({"below_profile": {
+        "setting": "synchronous", "required": "2", "found": "1"
+    }}));
+    assert_eq!(serde_json::from_value::<StoreError>(serde_json::to_value(&refusal).unwrap()).unwrap(), refusal);
+}
+
+#[test]
+fn unknown_is_explicit_and_closed_vocabularies_refuse_other_words() {
+    let mut value = fixture();
+    value["synchronous"] = json!("unknown");
+    value["backup"] = json!("unknown");
+    value["effects"][0]["commit_before_effect"] = json!("unknown");
+    let profile: DurabilityProfile = serde_json::from_value(value).unwrap();
+    assert_eq!(profile.synchronous, SyncLevel::Unknown);
+    assert_eq!(profile.backup, BackupMethod::Unknown);
+    assert_eq!(profile.effects[0].commit_before_effect, CommitBeforeEffect::Unknown);
+    for pointer in ["/synchronous", "/backup", "/covers/power_loss", "/effects/0/commit_before_effect", "/settings/0/setting"] {
+        let mut value = fixture();
+        *value.pointer_mut(pointer).unwrap() = json!("invented");
+        assert!(serde_json::from_value::<DurabilityProfile>(value).is_err(), "{pointer}");
+    }
+}
+
+#[test]
+fn every_required_field_refuses_absence_null_and_unknown_members() {
+    for pointer in ["", "/covers", "/covers/covers", "/covers/process_loss/qualified", "/effects/0", "/settings/0"] {
+        let fields: Vec<_> = fixture().pointer(pointer).unwrap().as_object().unwrap().keys().cloned().collect();
+        for field in fields {
+            let mut value = fixture();
+            value.pointer_mut(pointer).unwrap().as_object_mut().unwrap().remove(&field);
+            assert!(serde_json::from_value::<DurabilityProfile>(value).is_err(), "absent {pointer}/{field}");
+            let mut value = fixture();
+            value.pointer_mut(pointer).unwrap()[&field] = Value::Null;
+            assert!(serde_json::from_value::<DurabilityProfile>(value).is_err(), "null {pointer}/{field}");
+        }
+        let mut value = fixture();
+        value.pointer_mut(pointer).unwrap()["extra"] = json!(0);
+        assert!(serde_json::from_value::<DurabilityProfile>(value).is_err(), "extra at {pointer}");
+    }
+}
+
+#[test]
+fn profile_max_fill_and_one_over_bounds() {
+    let mut value = fixture();
+    value["store"] = json!("s".repeat(ID_MAX_BYTES));
+    value["covers"]["process_loss"]["qualified"]["test"] = json!("t".repeat(LABEL_MAX_BYTES));
+    value["effects"][0]["class"] = json!("e".repeat(ID_MAX_BYTES));
+    value["settings"][0]["required"] = json!("r".repeat(NAME_MAX_BYTES));
+    value["effects"] = json!(vec![value["effects"][0].clone(); EFFECT_CLASSES_MAX]);
+    value["settings"] = json!(vec![value["settings"][0].clone(); PROFILE_SETTINGS_MAX]);
+    let profile: DurabilityProfile = serde_json::from_value(value.clone()).unwrap();
+    // 64 bounded effect records and 64 settings plus three 256-byte test
+    // names fit below 32 KiB, including JSON field names and punctuation.
+    assert!(serde_json::to_vec(&profile).unwrap().len() < 32 * 1024);
+    for (pointer, bound) in [("/store", ID_MAX_BYTES), ("/covers/process_loss/qualified/test", LABEL_MAX_BYTES), ("/effects/0/class", ID_MAX_BYTES), ("/settings/0/required", NAME_MAX_BYTES)] {
+        for invalid in [String::new(), "x".repeat(bound + 1)] {
+            let mut bad = value.clone();
+            *bad.pointer_mut(pointer).unwrap() = json!(invalid);
+            assert!(serde_json::from_value::<DurabilityProfile>(bad).is_err(), "{pointer}");
+        }
+    }
+    for field in ["effects", "settings"] {
+        let mut bad = value.clone();
+        let list = bad[field].as_array_mut().unwrap();
+        list.push(list[0].clone());
+        assert!(serde_json::from_value::<DurabilityProfile>(bad).is_err(), "{field}");
+    }
+}
