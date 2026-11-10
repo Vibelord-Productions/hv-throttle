@@ -58,24 +58,24 @@
 //!
 //! The verdict is Reactor's [`Outcome`] (BEY-7593), the one verdict
 //! contract type; "not checked" is not a value but how a surface shows its
-//! absence ([`verdict_shown`]). The disposition and the run and task
-//! identities are receipt-side until their owners publish theirs: the
-//! Disposition record of BEY-7593 (typed here by integration ruling C-10)
-//! and Work's identities (BEY-7596). The
-//! error class is the five-value v1 vocabulary of buildctl receipts; the
-//! error cause mirrors `receipt-error-cause-v1` (BEY-7534 ruling 1).
+//! absence ([`verdict_shown`]). The disposition is [`Disposition`], the one
+//! definition of the receiver's decision (integration ruling C-10; AR-3, one
+//! definition per authority type), and an attempt is keyed by Work's
+//! [`RunAttemptId`]. The run and task identities are receipt-side until Work
+//! publishes its own (BEY-7596). The error class is the five-value v1
+//! vocabulary of buildctl receipts; the error cause mirrors
+//! `receipt-error-cause-v1` (BEY-7534 ruling 1).
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::eval::Outcome;
-use crate::ident::{BoundError, BoundedVec, Id, Name, OperationId, PAGE_MAX_ITEMS, ShortText};
-use crate::identity::PrincipalRef;
+use crate::eval::{Disposition, Outcome};
+use crate::ident::{BoundError, BoundedVec, Id, Name, OperationId, PAGE_MAX_ITEMS};
 use crate::model::{RequestClass, wire_enum};
 use crate::money::MicroDollars;
 use crate::ports::inference::Usage;
-use crate::ports::work::AttemptStatus;
+use crate::ports::work::{AttemptStatus, RunAttemptId};
 
 pub mod join;
 pub mod schema;
@@ -110,7 +110,8 @@ pub struct RunReceipt {
     /// The source revision the run started from, when it has one.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub base_revision: Option<Name>,
-    /// The revision of the candidate the run produced, when it produced one.
+    /// The revision of the candidate the run produced, when it produced one:
+    /// the text of the candidate's [`GitObjectId`](crate::ports::checkout::GitObjectId).
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub candidate_revision: Option<Name>,
     /// The independent verifier's verdict on the candidate. `null` means no
@@ -120,8 +121,9 @@ pub struct RunReceipt {
     /// Why there is no verdict; `null` exactly when there is one.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub unverified_reason: Option<UnverifiedReason>,
-    /// The named receiver's decision on the candidate. `null` means not
-    /// decided yet, which reads "awaiting acceptance".
+    /// The named receiver's decision on the candidate, the one
+    /// [`Disposition`] (tag `kind`). `null` means not decided yet, which
+    /// reads "awaiting acceptance".
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub disposition: Option<Disposition>,
     /// The watermark of the usage read the receipt was assembled from: the
@@ -146,8 +148,8 @@ pub struct RunIdentity {
     pub task: Id,
     /// The run of the task, as Work names it.
     pub run: Id,
-    /// The commission's operation id: the `task.create` invocation that
-    /// commissioned the task, kept across retries.
+    /// The commission's operation id: the operation that admitted the
+    /// commission.
     pub operation_id: OperationId,
 }
 
@@ -173,86 +175,16 @@ impl UnverifiedReason {
     }
 }
 
-/// The named receiver's decision on the exact candidate (integration ruling
-/// C-10): accepted or rejected, each naming the receiver and the candidate.
-/// The receipt's `None` reads "awaiting acceptance". Receipt-side until the
-/// Disposition record of BEY-7593 lands, with these two values only.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Disposition {
-    /// The receiver accepted the candidate.
-    Accepted {
-        /// Who decided.
-        receiver: PrincipalRef,
-        /// The exact candidate decided on.
-        candidate: Name,
-    },
-    /// The receiver rejected the candidate.
-    Rejected {
-        /// Who decided.
-        receiver: PrincipalRef,
-        /// The exact candidate decided on.
-        candidate: Name,
-        /// Why, as a closed category.
-        reason: RejectionReason,
-        /// The receiver's own words, when given.
-        #[serde(deserialize_with = "crate::ident::nullable")]
-        text: Option<ShortText>,
-    },
-}
-
-impl Disposition {
-    /// Whether the receiver accepted the candidate.
-    pub fn is_accepted(&self) -> bool {
-        matches!(self, Disposition::Accepted { .. })
-    }
-
-    /// The receiver who decided.
-    pub fn receiver(&self) -> &PrincipalRef {
-        match self {
-            Disposition::Accepted { receiver, .. } | Disposition::Rejected { receiver, .. } => {
-                receiver
-            }
-        }
-    }
-
-    /// The exact candidate decided on.
-    pub fn candidate(&self) -> &Name {
-        match self {
-            Disposition::Accepted { candidate, .. } | Disposition::Rejected { candidate, .. } => {
-                candidate
-            }
-        }
-    }
-}
-
-wire_enum! {
-    /// Why a receiver rejected a candidate (coordinator, extending C-10). A
-    /// surface that cannot pick a category sends `other`.
-    pub enum RejectionReason {
-        /// The candidate needs changes; a new revision of the commission
-        /// follows.
-        NeedsRevision = "needs_revision",
-        /// The candidate is wrong.
-        Incorrect = "incorrect",
-        /// The candidate answers another target than the one commissioned.
-        WrongTarget = "wrong_target",
-        /// The evidence does not let the receiver decide.
-        InsufficientEvidence = "insufficient_evidence",
-        /// The work is no longer needed.
-        NotNeeded = "not_needed",
-        /// None of the above.
-        Other = "other",
-    }
-}
-
 /// One attempt of the run and its cost lines.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttemptCost {
-    /// The run attempt, as Work names it ([`crate::ports::work::RunAttemptId`]).
+    /// The run attempt: the text form `<run>#<number>` of its
+    /// [`RunAttemptId`], whose run is the receipt's run and whose number is
+    /// `number`.
     pub attempt: Id,
-    /// The attempt's operation id, stable across retries of one submission.
+    /// The operation that started this run attempt: the commission's
+    /// admission for attempt 1, `begin_run_attempt` for each later one.
     pub operation_id: OperationId,
     /// The attempt's number within the run, from 1. Unique in a receipt.
     pub number: u32,
@@ -741,15 +673,20 @@ pub fn verdict_shown(verdict: Option<Outcome>) -> Shown {
     Shown { word, glyph, ascii }
 }
 
-/// A disposition as a surface shows it. No disposition shows "awaiting
+/// A disposition as a surface shows it: the word is the disposition's own
+/// reading ([`Disposition::reading_of`]), so no disposition shows "awaiting
 /// acceptance".
 pub fn disposition_shown(disposition: Option<&Disposition>) -> Shown {
-    let (word, glyph, ascii) = match disposition {
-        Some(Disposition::Accepted { .. }) => ("accepted", "\u{2713}", "+"),
-        Some(Disposition::Rejected { .. }) => ("rejected", "\u{d7}", "x"),
-        None => ("awaiting acceptance", "\u{2026}", "~"),
+    let (glyph, ascii) = match disposition {
+        Some(Disposition::Accepted { .. }) => ("\u{2713}", "+"),
+        Some(Disposition::Rejected { .. }) => ("\u{d7}", "x"),
+        None => ("\u{2026}", "~"),
     };
-    Shown { word, glyph, ascii }
+    Shown {
+        word: Disposition::reading_of(disposition),
+        glyph,
+        ascii,
+    }
 }
 
 /// Totals over a set of lines. The three states are never added together:
@@ -844,13 +781,9 @@ pub enum ReceiptError {
         /// The refused count.
         lines: usize,
     },
-    /// Two attempts carry one attempt id.
-    #[error("run receipt: attempt {attempt} appears twice")]
-    DuplicateAttempt {
-        /// The attempt id.
-        attempt: String,
-    },
-    /// Two attempts carry one number.
+    /// Two attempts carry one number. An attempt's id is derived from the
+    /// run and the number ([`RunAttemptId`]), so two attempts with one id
+    /// are this error too.
     #[error("run receipt: attempt number {number} appears twice")]
     DuplicateAttemptNumber {
         /// The number.
@@ -973,8 +906,10 @@ impl RunReceipt {
             .chain(self.orphans.iter())
     }
 
-    /// Check every rule of the receipt: the schema, the attempt order, the
-    /// line rules of [`CostLine`], the job outcomes and every total.
+    /// Check every rule of the receipt: the schema, the attempt order and
+    /// ids (each attempt's id is its [`RunAttemptId`] under the receipt's
+    /// run), the line rules of [`CostLine`], the job outcomes and every
+    /// total.
     pub fn check(&self) -> Result<(), ReceiptError> {
         if self.schema != RUN_RECEIPT_SCHEMA {
             return Err(ReceiptError::Schema {
@@ -982,7 +917,8 @@ impl RunReceipt {
             });
         }
         if let Some(disposition) = &self.disposition
-            && self.candidate_revision.as_ref() != Some(disposition.candidate())
+            && self.candidate_revision.as_ref().map(Name::as_str)
+                != Some(disposition.candidate().as_str())
         {
             return Err(ReceiptError::DispositionCandidateMismatch);
         }
@@ -1017,10 +953,11 @@ impl RunReceipt {
                 _ => {}
             }
             previous = Some(attempt.number);
-            if !seen.attempts.insert(attempt.attempt.as_str()) {
-                return Err(ReceiptError::DuplicateAttempt {
-                    attempt: attempt.attempt.to_string(),
-                });
+            if !names_attempt(&self.run.run, attempt.number, attempt.attempt.as_str()) {
+                return Err(invalid(format!(
+                    "attempt {}: not run attempt {} of run {}",
+                    attempt.attempt, attempt.number, self.run.run
+                )));
             }
             if attempt.operations.windows(2).any(|pair| pair[0] >= pair[1]) {
                 return Err(invalid(format!(
@@ -1071,10 +1008,16 @@ impl RunReceipt {
     }
 }
 
+/// Whether `text` is the text form of run attempt `number` of `run`. One
+/// run attempt has one text, so a duplicate attempt id is a duplicate
+/// number.
+fn names_attempt(run: &Id, number: u32, text: &str) -> bool {
+    RunAttemptId::parse(text).is_ok_and(|id| id.run() == run && id.number().get() == number)
+}
+
 /// The identities a check has seen, across attempts and orphans.
 #[derive(Default)]
 struct Seen<'a> {
-    attempts: BTreeSet<&'a str>,
     operations: BTreeSet<&'a str>,
     facts: BTreeSet<u64>,
     jobs: BTreeSet<&'a str>,

@@ -187,7 +187,7 @@ mod tests {
             ]
         );
         assert_eq!(COMMANDS.iter().filter(|c| c.family == "build").count(), 10);
-        assert_eq!(COMMANDS.iter().filter(|c| c.family == "job").count(), 10);
+        assert_eq!(COMMANDS.iter().filter(|c| c.family == "job").count(), 11);
         assert_eq!(
             by_path(&["job", "status"]).map(|c| c.id),
             Some("action.job.status")
