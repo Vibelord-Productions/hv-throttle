@@ -51,6 +51,10 @@ pub const PAGE_MAX_ITEMS: usize = 500;
 /// Largest option list of one server request. Source: `limits.rs`
 /// `PROMPT_OPTIONS_MAX`.
 pub const PROMPT_OPTIONS_MAX: usize = 32;
+/// Largest number of questions of one prompt (Claude Code's AskUserQuestion
+/// asks one to four). Source: `lanes-protocol` `limits.rs`
+/// `PROMPT_QUESTIONS_MAX`.
+pub const PROMPT_QUESTIONS_MAX: usize = 4;
 /// Largest number of columns of an inline table (Rocket! interface spec,
 /// part A, A-D5). Derivation: a cell is a label of at most
 /// [`LABEL_MAX_BYTES`], and JSON escapes can double it (`"` and `\` encode

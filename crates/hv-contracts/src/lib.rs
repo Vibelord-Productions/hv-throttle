@@ -91,9 +91,14 @@
 //!   outbox carries, the `FactFeed` port, the `ProjectionSeal`, and the
 //!   derived-read envelope with the v1 products `graph.explain_work`,
 //!   `graph.explain_cost` and `graph.context_refs`;
-//! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
-//!   compiled only with the cargo feature `conv-rocket-app` (PRD section
-//!   5B.22 rule 1, O-HC5 option (c)).
+//! * [`conversation`]: the Lanes-owned decision members that grow outside
+//!   the frozen `lanes-protocol::envelope` (the routing block and its
+//!   `lanes.routing/1` sibling, the `command.inbox.reassign` payload and
+//!   the single home of the lane identity, `LaneIdentity`;
+//!   LNS-FR-15, LNS-FR-18, LNS-FR-58), the decisions-index row with its
+//!   publisher contract (LNS-FR-16), and the Rocket!-owned `rocket.app/1`
+//!   body protocol, compiled only with the cargo feature `conv-rocket-app`
+//!   (PRD section 5B.22 rule 1, O-HC5 option (c)).
 //!
 //! The crate does no I/O and starts no process. Its root denies
 //! `clippy::disallowed_methods`, as every production crate root does.
