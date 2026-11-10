@@ -14,16 +14,19 @@ pub struct ProcessHandle {
 
 impl ProcessHandle {
     /// Pin the process currently named by `pid`. ESRCH means it is gone.
+    ///
+    /// A pidfd opened from a numeric pid is never peer identity (L24 A06): it
+    /// is only a handle on a child we own or on a pid we already hold through
+    /// another kernel-bound relationship. Peer admission uses `SO_PEERPIDFD`.
     pub fn open(pid: u32) -> io::Result<Self> {
-        // SAFETY: pidfd_open takes integers and returns a new owned fd.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-        if fd == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: the successful syscall returned a new descriptor.
         Ok(Self {
-            fd: unsafe { OwnedFd::from_raw_fd(fd as i32) },
+            fd: open_pidfd(pid)?,
         })
+    }
+
+    /// Transfer the owned pidfd to another hv-sys primitive in this crate.
+    pub(crate) fn into_owned_fd(self) -> OwnedFd {
+        self.fd
     }
 
     /// Whether the kernel has witnessed this incarnation's exit.
@@ -62,6 +65,19 @@ impl ProcessHandle {
         }
         Ok(())
     }
+}
+
+/// The one raw `pidfd_open(2)` implementation in hv-sys. A numeric pid is
+/// useful for custody of a process we already own; it never establishes peer
+/// identity (L24 A06).
+fn open_pidfd(pid: u32) -> io::Result<OwnedFd> {
+    // SAFETY: pidfd_open takes integers and returns a new owned fd.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0_u32) };
+    if fd == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the successful syscall returned a new descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
 /// Pin the live members of a session. The caller owns the session's custody
