@@ -21,6 +21,10 @@
 //! with the admission's stamp; the person's permit is held while the call is
 //! in flight and returns when the connection drops.
 
+#[cfg(feature = "test-support")]
+#[path = "support/cp17_probe.rs"]
+mod cp17_probe;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -96,11 +100,7 @@ impl Upstream {
     async fn handle(&self, request: Request) -> Response {
         #[cfg(feature = "test-support")]
         if let Ok(root) = std::env::var("HV_CP17_ROOT") {
-            use std::io::Write as _;
-            let mut calls = std::fs::OpenOptions::new().create(true).append(true)
-                .open(Path::new(&root).join("calls")).unwrap();
-            writeln!(calls, "dispatch").unwrap();
-            calls.sync_all().unwrap();
+            cp17_probe::observe_dispatch(Path::new(&root));
         }
         if let Some(admission) = &self.admission {
             self.rows_at_dispatch.lock().unwrap().push(
@@ -1016,5 +1016,7 @@ async fn cp17_process_helper() {
     } else if mode == "fail" {
         assert_eq!(reply.status, 503);
         assert!(String::from_utf8_lossy(&reply.body).contains("native_record_unavailable"));
+     } else {
+        assert_eq!(reply.status, 200);
     }
 }

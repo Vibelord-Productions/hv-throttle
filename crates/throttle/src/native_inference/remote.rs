@@ -852,6 +852,13 @@ async fn remote_gate(State(gate): State<Gate>, request: Request, next: Next) -> 
             "the remote request record is unavailable; no dispatch occurred",
         );
     }
+    // The listener record is admission evidence. The common handler's
+    // acknowledged daemon row below is the restart custody authority.
+    #[cfg(feature = "test-support")]
+    if let Ok(marker) = std::env::var("HV_CP17_PAUSE_AFTER_LISTENER_COMMIT") {
+        std::fs::write(marker, pending.request_id.as_bytes()).expect("listener proof marker");
+        std::future::pending::<()>().await;
+    }
     let response = next.run(Request::from_parts(parts, body)).await;
     if response.status() == StatusCode::OK {
         return hold_until_body_ends(response, hold);

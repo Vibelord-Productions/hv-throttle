@@ -19,6 +19,9 @@ fn child(path: &str, root: &Path, mode: &str) -> Child {
     if mode == "pause" {
         command.env("HV_CP17_PAUSE_AFTER_COMMIT", root.join("committed"));
     }
+    if mode == "listener_pause" {
+        command.env("HV_CP17_PAUSE_AFTER_LISTENER_COMMIT", root.join("listener_committed"));
+    }
     if mode == "sabotage" {
         command.env("HV_CP17_SEAM", "dispatch_before_commit");
     }
@@ -42,14 +45,13 @@ fn finish(child: &mut Child) {
 }
 
 fn committed(root: &Path) -> bool {
-    let connection = rusqlite::Connection::open_with_flags(
-        root.join("state.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ).unwrap();
-    let rows: i64 = connection.query_row(
-        "SELECT count(*) FROM hv_inference_requests WHERE payload_digest IS NOT NULL AND operation_id IS NOT NULL AND principal_id IS NOT NULL AND request_class IS NOT NULL AND catalog_revision IS NOT NULL",
-        [], |row| row.get(0),
-    ).unwrap();
-    rows == 1
+    local::cp17_probe::committed(root)
+}
+
+fn assert_dispatch_followed_commit(root: &Path) {
+    let observations = std::fs::read_to_string(root.join("calls")).unwrap();
+    assert_eq!(observations, "committed\n",
+        "CP17: the complete custody row must be committed before the provider receives the call");
 }
 
 fn killed_after_commit(path: &str, root: &Path) {
@@ -115,12 +117,57 @@ fn a_failed_record_commit_refuses_typed_and_never_dispatches() {
 }
 
 #[test]
+fn production_dispatch_follows_the_acknowledged_commit() {
+    for path in ["local", "remote"] {
+        let root = tempfile::tempdir().unwrap();
+        finish(&mut child(path, root.path(), "observe"));
+        assert!(committed(root.path()));
+        assert_dispatch_followed_commit(root.path());
+    }
+}
+
+#[test]
+fn a_process_lost_between_listener_record_and_daemon_claim_can_retry_without_duplicate_dispatch() {
+    let root = tempfile::tempdir().unwrap();
+    let mut process = child("remote", root.path(), "listener_pause");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !root.path().join("listener_committed").exists() {
+        assert!(process.try_wait().unwrap().is_none(), "child exited before listener commit");
+        if Instant::now() >= deadline {
+            process.kill().unwrap();
+            process.wait().unwrap();
+            panic!("no listener commit acknowledgement");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let connection = rusqlite::Connection::open_with_flags(
+        root.path().join("remote.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ).unwrap();
+    let rows: i64 = connection.query_row(
+        "SELECT count(*) FROM hv_inference_requests WHERE operation_id IS NOT NULL AND payload_digest IS NOT NULL",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(rows, 1, "the listener sink committed");
+    assert!(!committed(root.path()), "the daemon has not acknowledged custody");
+    assert!(!root.path().join("calls").exists());
+    process.kill().unwrap();
+    process.wait().unwrap();
+    assert!(!committed(root.path()));
+    assert!(!root.path().join("calls").exists());
+    finish(&mut child("remote", root.path(), "observe"));
+    assert!(committed(root.path()));
+    assert_dispatch_followed_commit(root.path());
+}
+
+#[test]
 fn sabotage_dispatching_before_the_row_commit_turns_the_test_red() {
     for path in ["local", "remote"] {
         let root = tempfile::tempdir().unwrap();
         finish(&mut child(path, root.path(), "sabotage"));
         assert!(root.path().join("calls").exists(), "the actual pipeline dispatched");
-        assert!(!committed(root.path()), "the production proof checker detects the reorder");
+        assert!(committed(root.path()), "the sabotage performs its deferred commit after dispatch");
+        assert!(std::panic::catch_unwind(|| assert_dispatch_followed_commit(root.path())).is_err(),
+            "the production detector must fail against the actual reorder");
     }
 }
 

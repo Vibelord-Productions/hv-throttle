@@ -256,6 +256,8 @@ impl NativeOperations {
             key,
             generation,
             resolved: false,
+            #[cfg(feature = "test-support")]
+            deferred_commit: None,
         })
     }
 
@@ -303,12 +305,51 @@ pub struct OperationClaim {
     key: OperationKey,
     generation: u64,
     resolved: bool,
+    #[cfg(feature = "test-support")]
+    deferred_commit: Option<DeferredClaimCommit>,
+}
+
+// The sabotage arm carries the same write as production, but performs it
+// after the serve loop returns. This type is absent from release features.
+#[cfg(feature = "test-support")]
+struct DeferredClaimCommit {
+    state: crate::state::StateStore,
+    row: hv_inference::store::request::RequestRow,
+    display: crate::state::RequestLog,
+}
+
+#[cfg(feature = "test-support")]
+impl std::fmt::Debug for DeferredClaimCommit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("DeferredClaimCommit").finish_non_exhaustive()
+    }
 }
 
 impl OperationClaim {
+    #[cfg(feature = "test-support")]
+    pub(super) fn defer_commit(
+        mut self,
+        state: crate::state::StateStore,
+        row: hv_inference::store::request::RequestRow,
+        display: crate::state::RequestLog,
+    ) -> Self {
+        self.deferred_commit = Some(DeferredClaimCommit { state, row, display });
+        self
+    }
+
+    #[cfg(feature = "test-support")]
+    fn commit_after_dispatch(&mut self) {
+        if let Some(commit) = self.deferred_commit.take() {
+            commit.state.commit_native_record(&commit.row, commit.display)
+                .expect("sabotage must perform the deferred commit");
+        }
+    }
+
     /// The stream ended: `lines` are its `ServedModel`, `Attempt` and
     /// terminal lines, which an identical repeat is answered with.
     pub fn settle(mut self, lines: Vec<u8>) {
+        #[cfg(feature = "test-support")]
+        self.commit_after_dispatch();
         self.resolved = true;
         self.operations
             .resolve(&self.key, self.generation, State::Settled(Arc::new(lines)));
@@ -318,6 +359,8 @@ impl OperationClaim {
     /// non-2xx status): nothing was generated, and an identical repeat may
     /// be dispatched again.
     pub fn release(mut self) {
+        #[cfg(feature = "test-support")]
+        self.commit_after_dispatch();
         self.resolved = true;
         self.operations
             .resolve(&self.key, self.generation, State::Released);

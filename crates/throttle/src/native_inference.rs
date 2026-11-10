@@ -779,10 +779,6 @@ pub async fn claim_before_dispatch(
         key.clone(), &identity.payload_digest, &identity.request_id,
         || durable_match(state, &key),
     )?;
-    #[cfg(feature = "test-support")]
-    if std::env::var("HV_CP17_SEAM").as_deref() == Ok("dispatch_before_commit") {
-        return Ok(claim);
-    }
     let mut display = refused_row(request, identity, 0, ControlsReceipt::default(), now_ms);
     let lineage = display.lineage.as_mut().expect("native lineage");
     lineage.route = crate::inference_outcome::RouteReason::Unknown;
@@ -800,6 +796,10 @@ pub async fn claim_before_dispatch(
         attribution: serde_json::to_string(&identity.attribution).ok(),
         ..Default::default()
     };
+    #[cfg(feature = "test-support")]
+    if std::env::var("HV_CP17_SEAM").as_deref() == Ok("dispatch_before_commit") {
+        return Ok(claim.defer_commit(state.clone(), row, display));
+    }
     let state = state.clone();
     let committed = tokio::task::spawn_blocking(move || state.commit_native_record(&row, display)).await;
     if !matches!(committed, Ok(Ok(()))) {

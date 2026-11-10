@@ -51,6 +51,10 @@
 //! (the upstream counter sees a second dispatch), and a row whose request
 //! id the guard minted afresh is unbound.
 
+#[cfg(feature = "test-support")]
+#[path = "support/cp17_probe.rs"]
+pub(crate) mod cp17_probe;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -191,11 +195,7 @@ impl Upstream {
     async fn handle(&self, request: Request) -> Response {
         #[cfg(feature = "test-support")]
         if let Ok(root) = std::env::var("HV_CP17_ROOT") {
-            use std::io::Write as _;
-            let mut calls = std::fs::OpenOptions::new().create(true).append(true)
-                .open(Path::new(&root).join("calls")).unwrap();
-            writeln!(calls, "dispatch").unwrap();
-            calls.sync_all().unwrap();
+            cp17_probe::observe_dispatch(Path::new(&root));
         }
         if let Some(path) = &self.durable_state {
             self.rows_at_dispatch
@@ -3275,6 +3275,8 @@ async fn cp17_process_helper() {
     } else if mode == "fail" {
         assert_eq!(reply.status, 503);
         assert!(String::from_utf8_lossy(&reply.body).contains("native_record_unavailable"));
+     } else {
+        assert_eq!(reply.status, 200);
     }
 }
 
