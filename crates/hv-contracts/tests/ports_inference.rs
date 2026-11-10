@@ -22,8 +22,9 @@ use std::path::PathBuf;
 
 use hv_contracts::account_identity::AccountRef;
 use hv_contracts::ident::{
-    BoundError, BoundedVec, CONTENT_MAX_BYTES, Content, Digest, ID_MAX_BYTES, Name,
-    OPAQUE_MAX_BYTES, OperationId, ShortText, TEXT_MAX_BYTES, Text, Token,
+    BoundError, BoundedVec, CONTENT_MAX_BYTES, Content, Digest, ID_MAX_BYTES, Id, LABEL_MAX_BYTES,
+    Label, NAME_MAX_BYTES, Name, OPAQUE_MAX_BYTES, OperationId, ShortText, TEXT_MAX_BYTES, Text,
+    Token,
 };
 use hv_contracts::model::{Engine, ModelRef, ReasoningForm, RequestClass, WireEnum};
 use hv_contracts::money::ApiPriceRates;
@@ -1538,6 +1539,204 @@ fn the_event_line_bound_is_the_one_bus_codec_line_cap() {
     const { assert!(INFERENCE_EVENT_LINE_MAX_BYTES < INFERENCE_REQUEST_MAX_BYTES) };
 }
 
+/// A tool call built through each member's checked type.
+fn tool_call(
+    call_id: &str,
+    tool: &str,
+    arguments: String,
+    summary: &str,
+) -> Result<InferenceEvent, BoundError> {
+    Ok(InferenceEvent::ToolCall {
+        call_id: Id::new(call_id)?,
+        tool: Name::new(tool)?,
+        arguments: ToolCallArguments::new(arguments)?,
+        summary: Label::new(summary)?,
+    })
+}
+
+/// Decode a tool call event whose members are as given, unchecked.
+fn decode_tool_call(
+    call_id: &str,
+    tool: &str,
+    arguments: &str,
+    summary: &str,
+) -> Result<InferenceEvent, String> {
+    let members = serde_json::json!({
+        "call_id": call_id,
+        "tool": tool,
+        "arguments": arguments,
+        "summary": summary,
+    });
+    let line = serde_json::to_string(&serde_json::json!({ "tool_call": members })).expect("json");
+    serde_json::from_str(&line).map_err(|error| error.to_string())
+}
+
+/// The refusal one byte past `max`.
+fn one_past(max: usize) -> BoundError {
+    BoundError::TooLong { max, len: max + 1 }
+}
+
+#[test]
+fn a_tool_call_within_its_bounds_is_one_event_line() {
+    assert_eq!(TOOL_CALL_RESERVE_BYTES, 1024);
+    assert_eq!(
+        TOOL_CALL_ARGUMENTS_MAX_BYTES,
+        INFERENCE_EVENT_LINE_MAX_BYTES - TOOL_CALL_RESERVE_BYTES
+    );
+    assert_eq!(TOOL_CALL_ARGUMENTS_MAX_BYTES, 1_047_552);
+    // The largest legal tool call: every member at its bound, and a summary
+    // of quotes, each of which the encoding escapes into two bytes.
+    let largest = tool_call(
+        &"c".repeat(ID_MAX_BYTES),
+        &"n".repeat(NAME_MAX_BYTES),
+        "x".repeat(TOOL_CALL_ARGUMENTS_MAX_BYTES - 2),
+        &"\"".repeat(LABEL_MAX_BYTES),
+    )
+    .expect("within every bound");
+    decodes_back(&largest);
+    let InferenceEvent::ToolCall { arguments, .. } = &largest else {
+        unreachable!("a tool call")
+    };
+    assert_eq!(arguments.encoded_len(), TOOL_CALL_ARGUMENTS_MAX_BYTES);
+    // The line, newline included: the rest of it fits the reserve.
+    let line = size(&largest) + 1;
+    assert_eq!(line - arguments.encoded_len(), 769);
+    assert!(line - arguments.encoded_len() <= TOOL_CALL_RESERVE_BYTES);
+    assert!(line <= INFERENCE_EVENT_LINE_MAX_BYTES, "{line}");
+    // The wire shape is the one the event had before its bounds.
+    let json = r#"{"tool_call":{"call_id":"toolu_01","tool":"read_file","arguments":"{\"path\":\"src/lib.rs\"}","summary":"read_file src/lib.rs"}}"#;
+    let event: InferenceEvent = serde_json::from_str(json).expect("a tool call");
+    assert_eq!(serde_json::to_string(&event).expect("encode"), json);
+}
+
+#[test]
+fn tool_call_arguments_are_bounded_by_their_encoding_when_built() {
+    let max = TOOL_CALL_ARGUMENTS_MAX_BYTES;
+    // At the bound: the text and its two quotes.
+    let at = ToolCallArguments::new("x".repeat(max - 2)).expect("at the bound");
+    assert_eq!(at.encoded_len(), max);
+    assert_eq!(at.as_str().len(), max - 2);
+    // One byte past it.
+    assert_eq!(
+        ToolCallArguments::new("x".repeat(max - 1)),
+        Err(one_past(max))
+    );
+    // The bound is on the encoding, not the text: an escaped quote is two
+    // bytes, so half as many quotes reach it.
+    let quotes = "\"".repeat((max - 2) / 2);
+    let escaped = ToolCallArguments::new(quotes.clone()).expect("escaped, at the bound");
+    assert_eq!(escaped.encoded_len(), max);
+    assert_eq!(escaped.as_str().len(), (max - 2) / 2);
+    assert_eq!(
+        ToolCallArguments::new(format!("{quotes}x")),
+        Err(one_past(max))
+    );
+    // A control character without a short escape is six bytes, `\u0001`.
+    let control = ToolCallArguments::new("\u{1}").expect("a control character");
+    assert_eq!(control.encoded_len(), 8);
+    // The model may send none; the type keeps them as given.
+    assert_eq!(ToolCallArguments::new("").expect("empty").encoded_len(), 2);
+    assert_eq!(control.into_string(), "\u{1}");
+    // The refusal reads back from its text, as every bound error does.
+    let refusal = one_past(max);
+    assert_eq!(
+        BoundError::from_message(&refusal.to_string()),
+        Some(refusal)
+    );
+}
+
+#[test]
+fn a_tool_call_member_past_its_bound_is_refused_when_built() {
+    let call_id = |text: &str| tool_call(text, "shell", "{}".to_owned(), "shell");
+    let tool = |text: &str| tool_call("toolu_01", text, "{}".to_owned(), "shell");
+    let summary = |text: &str| tool_call("toolu_01", "shell", "{}".to_owned(), text);
+    // At each bound.
+    assert!(call_id(&"c".repeat(ID_MAX_BYTES)).is_ok());
+    assert!(tool(&"n".repeat(NAME_MAX_BYTES)).is_ok());
+    assert!(summary(&"s".repeat(LABEL_MAX_BYTES)).is_ok());
+    // One byte past each.
+    assert_eq!(
+        call_id(&"c".repeat(ID_MAX_BYTES + 1)),
+        Err(one_past(ID_MAX_BYTES))
+    );
+    assert_eq!(
+        tool(&"n".repeat(NAME_MAX_BYTES + 1)),
+        Err(one_past(NAME_MAX_BYTES))
+    );
+    assert_eq!(
+        summary(&"s".repeat(LABEL_MAX_BYTES + 1)),
+        Err(one_past(LABEL_MAX_BYTES))
+    );
+    // Each member's type keeps its other rules: no empty value, and its
+    // alphabet (a token has no space; a label has no carriage return).
+    assert_eq!(call_id(""), Err(BoundError::Empty));
+    assert!(matches!(
+        tool("read file"),
+        Err(BoundError::Alphabet { .. })
+    ));
+    assert!(matches!(
+        summary("read\rfile"),
+        Err(BoundError::Alphabet { .. })
+    ));
+}
+
+#[test]
+fn a_tool_call_past_a_bound_is_refused_when_decoded() {
+    let max = TOOL_CALL_ARGUMENTS_MAX_BYTES;
+    // At every bound, it decodes.
+    let at = decode_tool_call(
+        &"c".repeat(ID_MAX_BYTES),
+        &"n".repeat(NAME_MAX_BYTES),
+        &"x".repeat(max - 2),
+        &"s".repeat(LABEL_MAX_BYTES),
+    )
+    .expect("at every bound");
+    let InferenceEvent::ToolCall { arguments, .. } = &at else {
+        unreachable!("a tool call")
+    };
+    assert_eq!(arguments.encoded_len(), max);
+    // One byte past the arguments' bound, in plain text and escaped.
+    let past = decode_tool_call("toolu_01", "shell", &"x".repeat(max - 1), "shell")
+        .expect_err("past the arguments' bound");
+    assert!(past.contains(&one_past(max).to_string()), "{past}");
+    let quotes = "\"".repeat((max - 2) / 2);
+    assert!(decode_tool_call("toolu_01", "shell", &quotes, "shell").is_ok());
+    let past = decode_tool_call("toolu_01", "shell", &format!("{quotes}x"), "shell")
+        .expect_err("past the arguments' bound, escaped");
+    assert!(past.contains(&one_past(max).to_string()), "{past}");
+    // One byte past the call id's, the tool's and the summary's bounds.
+    let cases = [
+        (
+            "call_id",
+            "c".repeat(ID_MAX_BYTES + 1),
+            "shell".to_owned(),
+            "shell".to_owned(),
+            ID_MAX_BYTES,
+        ),
+        (
+            "tool",
+            "toolu_01".to_owned(),
+            "n".repeat(NAME_MAX_BYTES + 1),
+            "shell".to_owned(),
+            NAME_MAX_BYTES,
+        ),
+        (
+            "summary",
+            "toolu_01".to_owned(),
+            "shell".to_owned(),
+            "s".repeat(LABEL_MAX_BYTES + 1),
+            LABEL_MAX_BYTES,
+        ),
+    ];
+    for (member, call_id, tool, summary, bound) in cases {
+        let refused = decode_tool_call(&call_id, &tool, "{}", &summary).expect_err(member);
+        assert!(
+            refused.contains(&one_past(bound).to_string()),
+            "{member}: {refused}"
+        );
+    }
+}
+
 #[test]
 fn an_attempt_reports_its_cost_basis_and_unknown_is_never_zero() {
     agrees::<CostBasisKind>();
@@ -2096,8 +2295,8 @@ fn a_tool_call_is_final_and_a_delta_is_provisional() {
     else {
         panic!("a tool call");
     };
-    assert_eq!(call_id, "toolu_01");
-    assert_eq!(arguments, r#"{"command":"cargo test"}"#);
+    assert_eq!(call_id.as_str(), "toolu_01");
+    assert_eq!(arguments.as_str(), r#"{"command":"cargo test"}"#);
     // The delta carries no final arguments, and the final event no delta.
     let json = mutate(
         &fixture("event.tool_call_delta.json"),

@@ -1,0 +1,17 @@
+{
+  "source": "bw-tools e39a0c18 tools/buildctl/agent_build",
+  "amendments": [
+    {
+      "state": "pending",
+      "owner": "hypervibe.integration",
+      "authority": "AR-3: preserve the coarse state of existing run receipts",
+      "tracking": "BEY-7738"
+    },
+    {
+      "state": "reconciling",
+      "owner": "hypervibe.reactor",
+      "authority": "AR-3: retain the unresolved outcome and its allocation",
+      "tracking": "N12 / BEY-7738"
+    }
+  ]
+}
