@@ -26,20 +26,24 @@
 //!   is refused `operation_in_custody`; a replacement is a new operation
 //!   with causal linkage, the engine's to send.
 //!
-//! A repeat whose digest differs from the claim's is refused
-//! `operation_conflict` (the dedupe word of the #320 ruling, item 5) in every
-//! state. A request refused before dispatch never claims its operation, so
+//! A live claim refuses every repeat as `operation_in_custody`, regardless
+//! of digest. After a known terminal outcome, a different digest is refused
+//! `operation_conflict`. A request refused before dispatch never claims its operation, so
 //! the engine's re-render after a stale-revision refusal is not a conflict.
 //!
-//! The index is memory. Its resolved entries are bounded by
-//! `inference.operations.settled_max`, oldest first; an in-flight entry is
-//! never evicted. RAM
-//! eviction is not retention or deletion (L24 rule 2): on a miss the route
-//! reads the durable request record (`RequestLineage.ingress`, the rows the
-//! call left), and a dispatched row for the same operation is refused
-//! `operation_in_custody` (identical) or `operation_conflict` (different
-//! digest), never dispatched again. That read is the only reconstruction
-//! path and it makes no external effect and no model call (L24 rule 3).
+//! The process-local mutex is a fast path only. The partial unique indexes
+//! in migration 0011 are the custody authority across processes. Every read
+//! checks durable live custody before using cached metadata. Eviction does
+//! not delete durable evidence. A dropped stream keeps its effect unknown.
+//!
+//! one claim per `request_id` (the primary key); `operation_id` legitimately
+//! repeats across retried requests of the same operation (AR-3 and the request
+//! journal key `(operation_id, started_at)`), but at most one request per
+//! operation is live at a time; a new request under an operation whose prior
+//! request is terminal is accepted when its `payload_digest` equals the prior
+//! one (a retry) and refused `operation_conflict` (409, Final) when the digest
+//! differs; a new request while a prior one is live is refused
+//! `operation_in_custody` by the index, regardless of digest.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -53,6 +57,8 @@ pub const SETTLED_MAX: usize = 4096;
 /// One operation: the principal it is scoped to and its `operation_id`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct OperationKey {
+    /// The admitted organization; NULL is the Just me scope.
+    pub organization: Option<String>,
     /// The admitted connection's principal (`local:<uid>`, or the remote
     /// listener's `<kind>:<id>@<org>`).
     pub principal: String,
@@ -99,6 +105,10 @@ impl Custody {
 /// The route's answer to a repeat of an operation it already holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
+    /// The database unique index refused a concurrent live claim.
+    DurableInCustody,
+    /// A terminal request in the database has another payload digest.
+    DurableConflict,
     /// The request authority could not confirm a read or commit.
     RecordUnavailable,
     /// Same operation, another payload digest: refused `operation_conflict`.
@@ -169,7 +179,23 @@ fn decide(
     payload_digest: &str,
     durable: impl FnOnce() -> Result<Option<DurableMatch>, String>,
 ) -> Option<Decision> {
+    match durable() {
+        Err(_) => return Some(Decision::RecordUnavailable),
+        Ok(Some(found)) => return Some(Decision::InCustody {
+            request_id: found.request_id,
+            custody: match entry.map(|entry| &entry.state) {
+                Some(State::InFlight) => Custody::Running,
+                Some(State::Unknown) => Custody::EffectUnknown,
+                _ => Custody::RecordOnly,
+            },
+        }),
+        Ok(None) => {}
+    }
     match entry {
+        Some(entry) if matches!(entry.state, State::InFlight | State::Unknown) => Some(Decision::InCustody {
+            request_id: entry.request_id.clone(),
+            custody: if matches!(entry.state, State::InFlight) { Custody::Running } else { Custody::EffectUnknown },
+        }),
         Some(entry) if entry.payload_digest != payload_digest => Some(Decision::Conflict {
             request_id: entry.request_id.clone(),
         }),
@@ -188,17 +214,7 @@ fn decide(
             }),
             State::Released => None,
         },
-        None => match durable() {
-            Err(_) => Some(Decision::RecordUnavailable),
-            Ok(Some(found)) if found.payload_digest != payload_digest => Some(Decision::Conflict {
-                request_id: found.request_id,
-            }),
-            Ok(Some(found)) => Some(Decision::InCustody {
-                request_id: found.request_id,
-                custody: Custody::RecordOnly,
-            }),
-            Ok(None) => None,
-        },
+        None => None,
     }
 }
 
@@ -213,9 +229,8 @@ impl NativeOperations {
     }
 
     /// The answer to a request of `key` with `payload_digest`, without
-    /// claiming: `None` when it may be dispatched. `durable` reads the
-    /// durable request record and is asked only when the index holds no
-    /// entry for `key`.
+    /// claiming: `None` when it may be dispatched. `durable` checks live
+    /// database custody before any cached metadata answer.
     pub fn peek(
         &self,
         key: &OperationKey,
@@ -256,6 +271,7 @@ impl NativeOperations {
             key,
             generation,
             resolved: false,
+            durable_record: None,
             #[cfg(feature = "test-support")]
             deferred_commit: None,
         })
@@ -305,8 +321,20 @@ pub struct OperationClaim {
     key: OperationKey,
     generation: u64,
     resolved: bool,
+    durable_record: Option<DurableClaim>,
     #[cfg(feature = "test-support")]
     deferred_commit: Option<DeferredClaimCommit>,
+}
+
+struct DurableClaim {
+    state: crate::state::StateStore,
+    request_id: String,
+}
+
+impl std::fmt::Debug for DurableClaim {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("DurableClaim").field("request_id", &self.request_id).finish_non_exhaustive()
+    }
 }
 
 // The sabotage arm carries the same write as production, but performs it
@@ -328,6 +356,28 @@ impl std::fmt::Debug for DeferredClaimCommit {
 }
 
 impl OperationClaim {
+    /// Remove a provisional memory claim after the database refused its INSERT.
+    /// No durable claim exists for this generation, so it has no effect to retain.
+    pub(super) fn reject(mut self) {
+        let mut index = self.operations.index.lock();
+        if index.entries.get(&self.key).is_some_and(|entry| entry.generation == self.generation) {
+            index.entries.remove(&self.key);
+        }
+        self.resolved = true;
+    }
+
+    pub(super) fn with_durable_record(mut self, state: crate::state::StateStore, request_id: String) -> Self {
+        self.durable_record = Some(DurableClaim { state, request_id });
+        self
+    }
+
+    fn finish_record(&self) -> bool {
+        match &self.durable_record {
+            Some(record) => record.state.finish_native_record(&record.request_id).is_ok(),
+            None => true,
+        }
+    }
+
     #[cfg(feature = "test-support")]
     pub(super) fn defer_commit(
         mut self,
@@ -358,6 +408,10 @@ impl OperationClaim {
     pub fn settle(mut self, lines: Vec<u8>) {
         #[cfg(feature = "test-support")]
         self.commit_after_dispatch();
+        if !self.finish_record() {
+            // A failed terminal write retains unknown custody in both stores.
+            return;
+        }
         self.resolved = true;
         self.operations
             .resolve(&self.key, self.generation, State::Settled(Arc::new(lines)));
@@ -369,6 +423,10 @@ impl OperationClaim {
     pub fn release(mut self) {
         #[cfg(feature = "test-support")]
         self.commit_after_dispatch();
+        if !self.finish_record() {
+            // A failed terminal write retains unknown custody in both stores.
+            return;
+        }
         self.resolved = true;
         self.operations
             .resolve(&self.key, self.generation, State::Released);
@@ -390,6 +448,7 @@ mod tests {
 
     fn key(operation: &str) -> OperationKey {
         OperationKey {
+            organization: None,
             principal: "local:1000".to_owned(),
             operation_id: operation.to_owned(),
         }
@@ -458,15 +517,17 @@ mod tests {
                 custody: Custody::Running,
             }
         );
-        // Another digest: a conflict naming the original.
+        // Another digest while live: custody still wins (round 4 ruling).
         assert_eq!(
             operations.peek(&key("op-1"), "sha256:b", none),
-            Some(Decision::Conflict {
-                request_id: "req-1".to_owned()
+            Some(Decision::InCustody {
+                request_id: "req-1".to_owned(),
+                custody: Custody::Running,
             })
         );
         // Another principal's same operation id is another operation.
         let other = OperationKey {
+            organization: None,
             principal: "local:1001".to_owned(),
             operation_id: "op-1".to_owned(),
         };
@@ -521,7 +582,7 @@ mod tests {
         // Resolved and over the bound: gone from memory; in flight: kept.
         assert_eq!(operations.peek(&key("op-1"), "sha256:a", none), None);
         assert!(operations
-            .peek(&key("op-held"), "sha256:h", || panic!("not asked"))
+            .peek(&key("op-held"), "sha256:h", none)
             .is_some());
         let record = || {
             Ok(Some(DurableMatch {
@@ -538,8 +599,9 @@ mod tests {
         );
         assert_eq!(
             operations.peek(&key("op-1"), "sha256:b", record),
-            Some(Decision::Conflict {
-                request_id: "req-1".to_owned()
+            Some(Decision::InCustody {
+                request_id: "req-1".to_owned(),
+                custody: Custody::RecordOnly,
             })
         );
         drop(held);

@@ -458,6 +458,21 @@ impl PgStore {
             .scoped_transaction(request.organization_id.as_deref())
             .await?;
         insert_row(&tx, "hv_inference.requests", &request.columns()).await?;
+        // The partial unique index arbitrates concurrent claims before the
+        // terminal digest check. A mismatch rolls this transaction back.
+        if request.is_live_claim() {
+            let conflict: bool = tx.query_one(
+                "SELECT EXISTS(SELECT 1 FROM hv_inference.requests
+                 WHERE organization_id IS NOT DISTINCT FROM $1::text::uuid
+                   AND operation_id = $2::text::uuid AND request_id <> $3::text::uuid
+                   AND route = 'served' AND outcome = 'terminal' AND payload_digest <> $4)",
+                &[&request.organization_id, &request.operation_id, &request.request_id,
+                  &request.payload_digest],
+            ).await.map_err(map_err)?.get(0);
+            if conflict {
+                return Err(StoreError::Refused(Refusal::OperationConflict));
+            }
+        }
         if let Some(verdict) = verdict {
             insert_row(
                 &tx,
@@ -471,6 +486,21 @@ impl PgStore {
         }
         tx.commit().await.map_err(map_err)?;
         Ok(())
+    }
+
+    /// Release one request's custody after a known terminal outcome.
+    pub async fn finish_native_claim(
+        &mut self,
+        organization_id: Option<&str>,
+        request_id: &str,
+    ) -> Result<(), StoreError> {
+        let tx = self.scoped_transaction(organization_id).await?;
+        tx.execute(
+            "UPDATE hv_inference.requests SET outcome = 'terminal'
+             WHERE request_id = $1::text::uuid AND route = 'served' AND outcome IS NULL",
+            &[&request_id],
+        ).await.map_err(map_err)?;
+        tx.commit().await.map_err(map_err)
     }
 
     /// One request's admission row, when the per-person cap decided it.
@@ -531,7 +561,7 @@ impl PgStore {
                         ingress, route, refusal, principal_kind, principal_id,
                         organization_id::text, machine_id, session_method, key_thumbprint,
                         actor_kind, actor_id, role, lane, attribution, settings_revision,
-                        capacity_cause, capacity_scope
+                        capacity_cause, capacity_scope, payload_digest, request_class, catalog_revision, outcome
                    FROM hv_inference.requests
                   WHERE request_id = $1::text::uuid",
                 &[&request_id],
@@ -563,6 +593,7 @@ impl PgStore {
             payload_digest: row.get(20),
             request_class: row.get(21),
             catalog_revision: row.get(22),
+            outcome: row.get(23),
         }))
     }
 
@@ -938,6 +969,10 @@ fn map_err(error: tokio_postgres::Error) -> StoreError {
         if *code == SqlState::UNIQUE_VIOLATION {
             let table = db.table().unwrap_or_default();
             let constraint = db.constraint().unwrap_or_default();
+            if table == "requests" && matches!(constraint,
+                "requests_live_operation_key" | "requests_live_local_operation_key") {
+                return StoreError::Refused(Refusal::OperationInCustody);
+            }
             return StoreError::Refused(match key_columns(table, constraint) {
                 Some(columns) => Refusal::Unique(columns),
                 None => Refusal::Other(format!("unique {constraint} on {table}")),

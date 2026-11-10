@@ -649,6 +649,7 @@ const THUMBPRINT: &str = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs";
 /// A served remote request of `ORG`, stamped from a live answer.
 fn served_request(n: u32) -> RequestRow {
     RequestRow {
+        outcome: some("admitted"),
         payload_digest: Some(format!("sha256:{n:064x}")),
         request_class: Some("interactive".to_owned()),
         catalog_revision: Some("17".to_owned()),
@@ -673,6 +674,22 @@ fn served_request(n: u32) -> RequestRow {
         capacity_cause: None,
         capacity_scope: None,
     }
+}
+
+
+/// Claims exercise both the team key and the NULL organization key.
+fn native_claim_rows(organization: Option<&str>) -> (RequestRow, RequestRow, RequestRow) {
+    let mut original = served_request(if organization.is_some() { 0x1701 } else { 0x1711 });
+    original.organization_id = organization.map(str::to_owned);
+    original.ingress = "uds".to_owned();
+    original.operation_id = Some(uuid(0x1700));
+    original.outcome = None;
+    let mut retry = original.clone();
+    retry.request_id = uuid(if organization.is_some() { 0x1702 } else { 0x1712 });
+    let mut conflict = retry.clone();
+    conflict.request_id = uuid(if organization.is_some() { 0x1703 } else { 0x1713 });
+    conflict.payload_digest = Some("sha256:another".to_owned());
+    (original, retry, conflict)
 }
 
 /// A remote request refused before any identity was known.
@@ -1176,6 +1193,22 @@ fn observe_sqlite() -> Result<Observation, StoreError> {
         admission_rolled_back: store.request(Some(ORG), &uuid(0x510))?,
     };
 
+    for organization in [Some(ORG), None] {
+        let (original, retry, conflict) = native_claim_rows(organization);
+        store.insert_request(&original, None, None)?;
+        for contender in [&retry, &conflict] {
+            assert_eq!(store.insert_request(contender, None, None),
+                Err(StoreError::Refused(Refusal::OperationInCustody)));
+        }
+        store.finish_native_claim(&original.request_id)?;
+        store.insert_request(&retry, None, None)?;
+        store.finish_native_claim(&retry.request_id)?;
+        assert_eq!(store.insert_request(&conflict, None, None),
+            Err(StoreError::Refused(Refusal::OperationConflict)));
+        assert_eq!(store.request(organization, &conflict.request_id)?, None,
+            "the terminal conflict leaves no custody row");
+    }
+
     let mut store = SqliteStore::open_in_memory()?;
     store.migrate()?;
     for row in rollup_facts() {
@@ -1316,6 +1349,22 @@ async fn observe_postgres(
         stored_admission: checks.admission(ORG, &uuid(0x505)).await?,
         admission_rolled_back: checks.request(Some(ORG), &uuid(0x510)).await?,
     };
+
+    for organization in [Some(ORG), None] {
+        let (original, retry, conflict) = native_claim_rows(organization);
+        checks.insert_request(&original, None, None).await?;
+        for contender in [&retry, &conflict] {
+            assert_eq!(checks.insert_request(contender, None, None).await,
+                Err(StoreError::Refused(Refusal::OperationInCustody)));
+        }
+        checks.finish_native_claim(organization, &original.request_id).await?;
+        checks.insert_request(&retry, None, None).await?;
+        checks.finish_native_claim(organization, &retry.request_id).await?;
+        assert_eq!(checks.insert_request(&conflict, None, None).await,
+            Err(StoreError::Refused(Refusal::OperationConflict)));
+        assert_eq!(checks.request(organization, &conflict.request_id).await?, None,
+            "the terminal conflict leaves no custody row");
+    }
 
     store.migrate().await?;
     for row in rollup_facts() {

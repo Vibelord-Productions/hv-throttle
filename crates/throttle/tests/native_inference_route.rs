@@ -1979,6 +1979,7 @@ fn test_identity() -> NativeIdentity {
         request_id: "0b9d1c2e-5a6f-4c3d-9e8f-001122334455".to_owned(),
         request_class: "main".to_owned(),
         principal: "local:1000".to_owned(),
+                organization: None,
         attribution: Attribution::default(),
         payload_digest: sha256_of(b"{}"),
     }
@@ -3058,7 +3059,7 @@ async fn operation_conflict_and_operation_in_custody_carry_their_typed_rows_and_
     conflict.messages = vec![text(PromptRole::User, "different payload")];
     let conflicting = infer(&daemon.socket, &encode(&conflict)).await;
     assert_eq!(conflicting.status, 409);
-    let detail = request_refusal_reason(&conflicting, InferenceRefusal::OperationConflict);
+    let detail = request_refusal_reason(&conflicting, InferenceRefusal::OperationInCustody);
     drop(original);
     wait_until("original interrupted", || {
         !interrupted_rows(&daemon).is_empty()
@@ -3152,45 +3153,28 @@ async fn an_identical_repeat_while_the_original_runs_is_refused_with_no_second_d
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn with_the_memory_entry_gone_the_durable_record_refuses_the_repeat_with_no_model_call() {
-    // The index keeps no resolved operation in memory: every repeat after
-    // the call ends is answered from the durable request record.
+async fn with_the_memory_entry_gone_terminal_retry_accepts_only_the_original_digest() {
     let daemon = start_daemon_keeping(0).await;
     let call = attributed(&daemon, "list files");
     let frame = encode(&call);
     let first = infer(&daemon.socket, &frame).await;
     assert_eq!(first.status, 200);
-    let request_id = completed(&decode_events(&first))
-        .request_id
-        .unwrap()
-        .as_str()
-        .to_owned();
-    let operation = call.operation_id.as_str().to_owned();
-    wait_until("the call's rows", || {
-        !rows_of_operation(&daemon, &operation).is_empty()
-    })
-    .await;
+    let original = completed(&decode_events(&first)).request_id.unwrap();
     let calls = daemon.upstream.len();
-    let facts = daemon.sink.count();
-
     let repeat = infer(&daemon.socket, &frame).await;
-    assert_eq!(repeat.status, 409);
-    let reason = request_refusal_reason(&repeat, InferenceRefusal::OperationInCustody);
-    assert!(reason.starts_with("operation_in_custody:"), "{reason}");
-    assert!(reason.contains("durable request record"), "{reason}");
-    assert!(reason.contains(&request_id), "{reason}");
-
+    assert_eq!(repeat.status, 200);
+    let retried = completed(&decode_events(&repeat)).request_id.unwrap();
+    assert_ne!(original, retried, "terminal retry has a new request id");
+    assert_eq!(daemon.upstream.len(), calls + 1, "exactly one retry dispatch");
+    let facts = daemon.sink.count();
     let mut conflicting = call.clone();
     conflicting.messages = vec![text(PromptRole::User, "list other files")];
     let refused = infer(&daemon.socket, &encode(&conflicting)).await;
     assert_eq!(refused.status, 409);
     let reason = request_refusal_reason(&refused, InferenceRefusal::OperationConflict);
     assert!(reason.starts_with("operation_conflict:"), "{reason}");
-    assert!(reason.contains(&request_id), "{reason}");
-
-    // The read made no external effect and no model call.
-    assert_eq!(daemon.upstream.len(), calls, "zero upstream calls");
-    assert_eq!(daemon.sink.count(), facts, "zero usage facts");
+    assert_eq!(daemon.upstream.len(), calls + 1, "no dispatch for a conflict");
+    assert_eq!(daemon.sink.count(), facts, "no usage for a conflict");
 }
 
 // CP17: the provider reads the committed database through an independent,
@@ -3258,22 +3242,43 @@ async fn cp17_process_helper() {
         std::fs::write(&frame_path, &frame).unwrap();
         frame
     };
+    if mode == "prepare" {
+        let mut store = hv_inference::store::sqlite::SqliteStore::open(&root.join("state.sqlite")).unwrap();
+        store.migrate().unwrap();
+        return;
+    }
+    let frame = if mode == "race" || mode == "terminal_conflict" {
+        let mut call: InferenceRequest = serde_json::from_slice(&frame).unwrap();
+        let racer = std::env::var("HV_CP17_RACER").unwrap_or_else(|_| "conflict".to_owned());
+        call.messages = vec![text(PromptRole::User, &format!("race payload {racer}"))];
+        let frame = encode(&call);
+        std::fs::write(root.join(format!("frame-{racer}.json")), &frame).unwrap();
+        frame
+    } else { frame };
     if mode == "fail" {
         let call: InferenceRequest = serde_json::from_slice(&frame).unwrap();
         daemon
             .state
-            .native_record("local:0", call.operation_id.as_str())
+            .native_record(None, call.operation_id.as_str())
             .unwrap();
         let conn = rusqlite::Connection::open(root.join("state.sqlite")).unwrap();
         conn.execute_batch("CREATE TRIGGER refuse_claim BEFORE INSERT ON hv_inference_requests BEGIN SELECT RAISE(ABORT, 'proof commit failure'); END;").unwrap();
     }
     let reply = infer(&daemon.socket, &frame).await;
     std::fs::write(
-        root.join("reply"),
+        root.join(std::env::var("HV_CP17_RACER").map(|id| format!("reply-{id}")).unwrap_or_else(|_| "reply".to_owned())),
         format!("{}\n{}", reply.status, String::from_utf8_lossy(&reply.body)),
     )
     .unwrap();
-    if mode == "replay" {
+    if mode == "race" {
+        assert!(reply.status == 200 || reply.status == 409);
+        if reply.status == 409 {
+            assert!(String::from_utf8_lossy(&reply.body).contains("operation_in_custody"));
+        }
+    } else if mode == "terminal_conflict" {
+        assert_eq!(reply.status, 409);
+        assert!(String::from_utf8_lossy(&reply.body).contains("operation_conflict"));
+    } else if mode == "replay" {
         assert_eq!(reply.status, 409);
         let reason = request_refusal_reason(&reply, InferenceRefusal::OperationInCustody);
         assert!(reason.contains("durable request record"));
@@ -3281,7 +3286,7 @@ async fn cp17_process_helper() {
         conflict.messages = vec![text(PromptRole::User, "another payload")];
         let refused = infer(&daemon.socket, &encode(&conflict)).await;
         assert_eq!(refused.status, 409);
-        request_refusal_reason(&refused, InferenceRefusal::OperationConflict);
+        request_refusal_reason(&refused, InferenceRefusal::OperationInCustody);
     } else if mode == "fail" {
         assert_eq!(reply.status, 503);
         assert!(String::from_utf8_lossy(&reply.body).contains("native_record_unavailable"));

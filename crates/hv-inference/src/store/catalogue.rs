@@ -290,6 +290,7 @@ const REQUEST_COLUMNS: &[ColumnSpec] = &[
     col("payload_digest", Text, true, 11),
     col("request_class", Text, true, 11),
     col("catalog_revision", Text, true, 11),
+    col("outcome", Text, true, 11),
 ];
 
 const INTROSPECTION_VERDICT_COLUMNS: &[ColumnSpec] = &[
@@ -523,7 +524,10 @@ pub const TABLES: [TableSpec; 13] = [
         since: 5,
         columns: REQUEST_COLUMNS,
         primary_key: Some(("requests_pkey", &["request_id"])),
-        uniques: &[],
+        uniques: &[
+            ("requests_live_operation_key", &["organization_id", "operation_id"], 11),
+            ("requests_live_local_operation_key", &["operation_id"], 11),
+        ],
         indexes: &[
             ("requests_operation_ix", &["operation_id"]),
             (
@@ -545,6 +549,7 @@ pub const TABLES: [TableSpec; 13] = [
             ("requests_actor_check", 5),
             ("requests_capacity_pair_check", 5),
             ("requests_remote_stamp_check", 5),
+            ("requests_outcome_check", 11),
         ],
     },
     TableSpec {

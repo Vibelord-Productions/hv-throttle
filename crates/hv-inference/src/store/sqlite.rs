@@ -417,6 +417,22 @@ impl SqliteStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_err)?;
         insert_row(&tx, "hv_inference_requests", &request.columns())?;
+        // Insert first: the partial unique index wins over digest checking.
+        // The IMMEDIATE transaction keeps the claim and retry check atomic.
+        if request.is_live_claim() {
+            let conflict: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM hv_inference_requests
+                 WHERE organization_id IS ?1 AND operation_id = ?2
+                   AND request_id <> ?3 AND route = 'served' AND outcome = 'terminal'
+                   AND payload_digest <> ?4)",
+                params![request.organization_id, request.operation_id, request.request_id,
+                        request.payload_digest],
+                |row| row.get(0),
+            ).map_err(map_err)?;
+            if conflict {
+                return Err(StoreError::Refused(Refusal::OperationConflict));
+            }
+        }
         if let Some(verdict) = verdict {
             insert_row(
                 &tx,
@@ -434,19 +450,29 @@ impl SqliteStore {
     /// Read a committed native claim by its principal and operation.
     pub fn native_claim(
         &self,
-        principal: &str,
+        organization: Option<&str>,
         operation: &str,
     ) -> Result<Option<RequestRow>, StoreError> {
         let sql = format!(
-            "SELECT {} FROM hv_inference_requests WHERE principal_id = ?1 \
-             AND operation_id = ?2 AND route = 'served' AND payload_digest IS NOT NULL \
+            "SELECT {} FROM hv_inference_requests WHERE organization_id IS ?1 \
+             AND operation_id = ?2 AND route = 'served' AND outcome IS NULL AND payload_digest IS NOT NULL \
              ORDER BY received_at DESC LIMIT 1",
             request_column_names().join(", ")
         );
         self.conn
-            .query_row(&sql, params![principal, operation], read_request)
+            .query_row(&sql, params![organization, operation], read_request)
             .optional()
             .map_err(map_err)
+    }
+
+    /// Release custody only after a known terminal outcome, by request id.
+    pub fn finish_native_claim(&mut self, request_id: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE hv_inference_requests SET outcome = 'terminal'
+             WHERE request_id = ?1 AND route = 'served' AND outcome IS NULL",
+            [request_id],
+        ).map_err(map_err)?;
+        Ok(())
     }
 
     /// One request's admission row, when the per-person cap decided it.
@@ -988,6 +1014,7 @@ fn read_request(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestRow> {
         payload_digest: row.get(20)?,
         request_class: row.get(21)?,
         catalog_revision: row.get(22)?,
+        outcome: row.get(23)?,
     })
 }
 
@@ -1039,7 +1066,15 @@ fn map_err(error: rusqlite::Error) -> StoreError {
                         .unwrap_or_default(),
                 ),
                 ffi::SQLITE_CONSTRAINT_UNIQUE | ffi::SQLITE_CONSTRAINT_PRIMARYKEY => {
-                    Refusal::Unique(constraint_columns(&message))
+                    let columns = constraint_columns(&message);
+                    if message.contains("hv_inference_requests.")
+                        && (columns == ["organization_id", "operation_id"]
+                        || columns == ["operation_id"])
+                    {
+                        Refusal::OperationInCustody
+                    } else {
+                        Refusal::Unique(columns)
+                    }
                 }
                 _ => Refusal::Other(message),
             });

@@ -223,6 +223,10 @@ use std::fmt;
 /// both dialects share.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Refusal {
+    /// Another live request holds this operation, regardless of its digest.
+    OperationInCustody,
+    /// A terminal request of this operation has another immutable digest.
+    OperationConflict,
     /// A CHECK refused the row; the constraint name.
     Check(String),
     /// A NOT NULL column was absent; the column.

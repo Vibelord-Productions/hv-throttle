@@ -563,6 +563,7 @@ impl Pending {
             LeaseActorKind::Machine => None,
         });
         let row = RequestRow {
+            outcome: Some("admitted".to_owned()),
             payload_digest: self.payload_digest.clone(),
             request_class: self.request_class.clone(),
             catalog_revision: self.catalog_revision.clone(),

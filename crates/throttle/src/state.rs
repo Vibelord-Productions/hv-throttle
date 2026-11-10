@@ -6164,17 +6164,31 @@ impl StateStore {
     /// Read custody from committed request rows, never the display ring.
     pub fn native_record(
         &self,
-        principal: &str,
+        organization: Option<&str>,
         operation: &str,
     ) -> Result<Option<hv_inference::store::request::RequestRow>> {
         #[cfg(feature = "sqlite")]
         {
             let _disk = self.disk_lock.lock();
-            Ok(self.native_records()?.native_claim(principal, operation)?)
+            Ok(self.native_records()?.native_claim(organization, operation)?)
         }
         #[cfg(not(feature = "sqlite"))]
         {
-            let _ = (principal, operation);
+            let _ = (organization, operation);
+            anyhow::bail!("native request records require SQLite")
+        }
+    }
+
+    /// Persist a confirmed terminal outcome before releasing native custody.
+    pub fn finish_native_record(&self, request_id: &str) -> Result<()> {
+        #[cfg(feature = "sqlite")]
+        {
+            let _disk = self.disk_lock.lock();
+            Ok(self.native_records()?.finish_native_claim(request_id)?)
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            let _ = request_id;
             anyhow::bail!("native request records require SQLite")
         }
     }

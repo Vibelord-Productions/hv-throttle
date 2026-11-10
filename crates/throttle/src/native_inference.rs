@@ -690,6 +690,8 @@ pub struct NativeIdentity {
     pub request_class: String,
     /// The principal the admitted connection speaks for.
     pub principal: String,
+    /// The admitted organization; absent on Just me.
+    pub organization: Option<String>,
     /// The request's unsigned attribution members.
     pub attribution: hv_contracts::ports::inference::Attribution,
     /// [`payload_digest`] of the request frame.
@@ -710,6 +712,7 @@ impl NativeIdentity {
             request_id,
             request_class: hv_contracts::model::WireEnum::wire(request.request_class).to_owned(),
             principal: principal.principal.clone(),
+            organization: principal.organization.clone(),
             attribution: request.attribution.clone(),
             payload_digest,
         }
@@ -719,6 +722,7 @@ impl NativeIdentity {
     /// principal.
     pub fn operation_key(&self) -> operations::OperationKey {
         operations::OperationKey {
+            organization: self.organization.clone(),
             principal: self.principal.clone(),
             operation_id: self.operation_id.clone(),
         }
@@ -760,7 +764,7 @@ pub fn durable_match(
     key: &operations::OperationKey,
 ) -> Result<Option<operations::DurableMatch>, String> {
     state
-        .native_record(&key.principal, &key.operation_id)
+        .native_record(key.organization.as_deref(), &key.operation_id)
         .map(|row| {
             row.map(|row| operations::DurableMatch {
                 request_id: row.request_id,
@@ -795,6 +799,7 @@ pub async fn claim_before_dispatch(
         request_id: identity.request_id.clone(),
         operation_id: Some(identity.operation_id.clone()),
         principal_id: Some(identity.principal.clone()),
+        organization_id: identity.organization.clone(),
         payload_digest: Some(identity.payload_digest.clone()),
         request_class: Some(identity.request_class.clone()),
         catalog_revision: Some(request.catalog_revision.0.to_string()),
@@ -808,9 +813,35 @@ pub async fn claim_before_dispatch(
     if std::env::var("HV_CP17_SEAM").as_deref() == Ok("dispatch_before_commit") {
         return Ok(claim.defer_commit(state.clone(), row, display));
     }
-    let state = state.clone();
+    // Test-only barrier: both independent processes finish their optimistic
+    // lookup before either INSERT. The database must arbitrate this race.
+    #[cfg(feature = "test-support")]
+    if let (Ok(root), Ok(racer)) = (std::env::var("HV_CP17_ROOT"), std::env::var("HV_CP17_RACER")) {
+        let root = std::path::Path::new(&root);
+        std::fs::write(root.join(format!("ready-{racer}")), b"ready").expect("race ready");
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !root.join("race-go").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.expect("race barrier released");
+    }
+    let writer = state.clone();
     let committed =
-        tokio::task::spawn_blocking(move || state.commit_native_record(&row, display)).await;
+        tokio::task::spawn_blocking(move || writer.commit_native_record(&row, display)).await;
+    if let Ok(Err(error)) = &committed {
+        use hv_inference::store::{Refusal, StoreError};
+        match error.downcast_ref::<StoreError>() {
+            Some(StoreError::Refused(Refusal::OperationInCustody)) => {
+                claim.reject();
+                return Err(operations::Decision::DurableInCustody);
+            }
+            Some(StoreError::Refused(Refusal::OperationConflict)) => {
+                claim.reject();
+                return Err(operations::Decision::DurableConflict);
+            }
+            _ => {}
+        }
+    }
     if !matches!(committed, Ok(Ok(()))) {
         // A failed acknowledgement can follow a successful commit. Keep the
         // claim uncertain, so even that window cannot produce a second call.
@@ -821,7 +852,7 @@ pub async fn claim_before_dispatch(
         std::fs::write(marker, identity.request_id.as_bytes()).expect("proof marker");
         std::future::pending::<()>().await;
     }
-    Ok(claim)
+    Ok(claim.with_durable_record(state.clone(), identity.request_id.clone()))
 }
 
 /// The row a native-route request refused before dispatch leaves: route
@@ -924,6 +955,14 @@ pub fn operation_response(
             state.record_request(row);
             return reconciled_response(request, identity, &request_id, &lines);
         }
+        Decision::DurableInCustody => (
+            NativeRefusal::OperationInCustody,
+            format!("operation {} is in durable custody; no dispatch occurred", identity.operation_id),
+        ),
+        Decision::DurableConflict => (
+            NativeRefusal::OperationConflict,
+            format!("operation {} has a prior request with another payload digest; no dispatch occurred", identity.operation_id),
+        ),
         Decision::RecordUnavailable => (
             NativeRefusal::RecordUnavailable,
             "the durable request record is unavailable; no dispatch occurred".to_owned(),
@@ -1874,6 +1913,7 @@ mod tests {
             request_id: "0b9d1c2e-5a6f-4c3d-9e8f-001122334455".to_owned(),
             request_class: "main".to_owned(),
             principal: "local:1000".to_owned(),
+            organization: None,
             attribution: hv_contracts::ports::inference::Attribution::default(),
             payload_digest: payload_digest(b"{}"),
         }

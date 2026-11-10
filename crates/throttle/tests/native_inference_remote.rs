@@ -1004,17 +1004,37 @@ async fn cp17_process_helper() {
         std::fs::write(&frame_path, serde_json::to_vec(&call).unwrap()).unwrap();
         call
     };
+    if mode == "prepare" {
+        let mut store = hv_inference::store::sqlite::SqliteStore::open(&root.join("state.sqlite")).unwrap();
+        store.migrate().unwrap();
+        return;
+    }
+    let call = if mode == "race" || mode == "terminal_conflict" {
+        let racer = std::env::var("HV_CP17_RACER").unwrap_or_else(|_| "conflict".to_owned());
+        let mut changed = request(daemon.revision, &format!("race payload {racer}"));
+        changed.operation_id = call.operation_id;
+        std::fs::write(root.join(format!("frame-{racer}.json")), serde_json::to_vec(&changed).unwrap()).unwrap();
+        changed
+    } else { call };
     if mode == "fail" {
         let conn = rusqlite::Connection::open(root.join("remote.sqlite")).unwrap();
         conn.execute_batch("CREATE TRIGGER refuse_claim BEFORE INSERT ON hv_inference_requests BEGIN SELECT RAISE(ABORT, 'proof commit failure'); END;").unwrap();
     }
     let reply = exchange(&daemon.socket, &infer_request(&credentials(LIVE), &call)).await;
     std::fs::write(
-        root.join("reply"),
+        root.join(std::env::var("HV_CP17_RACER").map(|id| format!("reply-{id}")).unwrap_or_else(|_| "reply".to_owned())),
         format!("{}\n{}", reply.status, String::from_utf8_lossy(&reply.body)),
     )
     .unwrap();
-    if mode == "replay" {
+    if mode == "race" {
+        assert!(reply.status == 200 || reply.status == 409);
+        if reply.status == 409 {
+            assert!(String::from_utf8_lossy(&reply.body).contains("operation_in_custody"));
+        }
+    } else if mode == "terminal_conflict" {
+        assert_eq!(reply.status, 409);
+        assert!(String::from_utf8_lossy(&reply.body).contains("operation_conflict"));
+    } else if mode == "replay" {
         assert_eq!(reply.status, 409);
         assert!(String::from_utf8_lossy(&reply.body).contains("operation_in_custody"));
         let mut conflict = request(daemon.revision, "another payload");
@@ -1025,7 +1045,7 @@ async fn cp17_process_helper() {
         )
         .await;
         assert_eq!(refused.status, 409);
-        assert!(String::from_utf8_lossy(&refused.body).contains("operation_conflict"));
+        assert!(String::from_utf8_lossy(&refused.body).contains("operation_in_custody"));
     } else if mode == "fail" {
         assert_eq!(reply.status, 503);
         assert!(String::from_utf8_lossy(&reply.body).contains("native_record_unavailable"));

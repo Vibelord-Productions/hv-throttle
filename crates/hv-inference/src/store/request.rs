@@ -57,6 +57,9 @@ pub const ADMISSION_VERDICTS: [&str; 4] = [
 /// One request record. `None` is "not known for this request": SQL NULL.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RequestRow {
+    /// `admitted` is listener evidence, `terminal` releases custody, and
+    /// NULL retains a running or unknown effect when a digest is present.
+    pub outcome: Option<String>,
     /// The immutable native frame digest; absent on legacy or undecoded rows.
     pub payload_digest: Option<String>,
     /// The admitted request class.
@@ -140,7 +143,13 @@ impl RequestRow {
             ("payload_digest", text(&self.payload_digest)),
             ("request_class", text(&self.request_class)),
             ("catalog_revision", text(&self.catalog_revision)),
+            ("outcome", text(&self.outcome)),
         ]
+    }
+
+    /// Whether this row claims an operation until a known terminal outcome.
+    pub fn is_live_claim(&self) -> bool {
+        self.route == "served" && self.outcome.is_none() && self.payload_digest.is_some()
     }
 
     /// Refuse, before any statement, a uuid column that is not a canonical
@@ -269,6 +278,7 @@ impl AdmissionRow {
             ("burn_before_micros", Value::Int64(self.burn_before_micros)),
             ("operation_id", Value::Uuid(self.operation_id.as_deref())),
             ("catalog_revision", text(&self.catalog_revision)),
+            ("outcome", text(&self.outcome)),
         ]
     }
 

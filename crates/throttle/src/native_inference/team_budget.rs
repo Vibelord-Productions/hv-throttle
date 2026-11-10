@@ -768,6 +768,7 @@ mod tests {
                 request_id: REQUEST.to_owned(),
                 request_class: "main".to_owned(),
                 principal: "local:1000".to_owned(),
+                organization: None,
                 attribution: Attribution::default(),
                 payload_digest:
                     "sha256:0000000000000000000000000000000000000000000000000000000000000000"
