@@ -93,7 +93,6 @@ pub struct ExecutionFact {
     pub kind: ExecutionFactKind,
 }
 
-
 /// The id of the executor ledger a Work owner hands attempts to, for
 /// example the node executor's `Executor::ledger_id()`: a random 128-bit
 /// hex id written once when the ledger root is created, so a wiped ledger
