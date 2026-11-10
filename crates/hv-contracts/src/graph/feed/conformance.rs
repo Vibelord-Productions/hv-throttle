@@ -3,14 +3,14 @@
 //! Every producer must pass this suite before it claims GraphLake coverage.
 //!
 //! Enable `hv-contracts/conformance` in the adapter's test dependencies.
-//! Implement [`Harness`] over the real producer and call [`run`] with a
+//! Implement [`Harness`](crate::graph::feed::conformance::Harness) over the real producer and call [`run`](crate::graph::feed::conformance::run) with a
 //! factory that creates an isolated, empty store for each case. Fixtures use
 //! the producer's own vocabulary; append must commit through its real write
 //! path. Prune and restore must exercise its real retention and recovery paths.
-//! The report preserves [`CASE_NAMES`] order and uses the existing [`Outcome`].
+//! The report preserves [`CASE_NAMES`](crate::graph::feed::conformance::CASE_NAMES) order and uses the existing [`Outcome`](crate::eval::Outcome).
 //! A failed case does not prevent later cases from running.
 //!
-//! [`MemFactFeed`] is a pure, bounded reference, not durable storage. It keeps
+//! [`MemFactFeed`](crate::graph::feed::conformance::MemFactFeed) is a pure, bounded reference, not durable storage. It keeps
 //! authoritative records separately from the prunable tail. A snapshot freezes
 //! those records and a tail read point; interleaved writes remain in the tail.
 //! Production adapters still need their own crash and installed-path tests.
@@ -78,7 +78,7 @@ pub trait Harness {
 /// One named case's result. This is test evidence, not a wire contract.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Case {
-    /// The frozen name from [`CASE_NAMES`].
+    /// The frozen name from [`CASE_NAMES`](crate::graph::feed::conformance::CASE_NAMES).
     pub name: &'static str,
     /// The existing verification vocabulary; setup errors use `Error`.
     pub outcome: Outcome,
