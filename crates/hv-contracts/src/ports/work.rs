@@ -796,13 +796,15 @@ pub trait WorkPort {
     fn lookup(&mut self, scope: &WorkScope, operation: &OperationId) -> Result<Lookup, WorkError>;
 
     /// Read the sealed commission in the authenticated session scope.
-    /// Unknown commissions and commissions outside that scope both return
-    /// [`WorkError::NotFound`], never `Ok(None)`. Reading changes no record.
+    /// Unknown commissions and commissions outside that scope both answer
+    /// [`WorkError::NotFound`]: the one way to say "not there". A commission
+    /// that exists but is not runnable yet answers its `state`. Reading
+    /// changes no record.
     fn commission(
         &mut self,
         scope: &WorkScope,
         commission: &CommissionId,
-    ) -> Result<Option<CommissionView>, WorkError>;
+    ) -> Result<CommissionView, WorkError>;
 
     /// Send a control to a submitted attempt.
     fn control(&mut self, attempt: &AttemptId, control: AttemptControl) -> Result<(), WorkError>;
