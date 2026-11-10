@@ -1688,3 +1688,125 @@ async fn i4_codex_overflow_draws_and_settles_the_strict_hold() {
 async fn i4_anthropic_overflow_draws_and_settles_the_strict_hold() {
     i4_serve_loop_draws_strict_liability(true).await;
 }
+
+fn cp16_config(claude: bool, upstream: &str, cap: Option<f64>) -> throttle::config::Config {
+    let account = if claude { "claude/api" } else { "codex/api" };
+    let mut config = if claude {
+        claude_config(upstream, vec![claude_paid(account, upstream)], Some(account))
+    } else {
+        codex_config(vec![paid(account, upstream)], Some(account))
+    };
+    config.api_overflow.emergency_ceiling_usd = cap;
+    if claude {
+        config.pools.claude.overflow = config.api_overflow.clone();
+    } else {
+        config.pools.codex.overflow = config.api_overflow.clone();
+    }
+    config
+}
+
+fn cp16_inline_body(claude: bool) -> serde_json::Value {
+    if claude {
+        json!({"model": "claude-sonnet-5", "max_tokens": 8,
+            "messages": [{"role": "user", "content": "hi"}]})
+    } else {
+        json!({"model": PAID_MODEL, "max_output_tokens": 8, "stream": true, "input": "hi"})
+    }
+}
+
+async fn cp16_unbounded_inputs(claude: bool) {
+    let shapes = if claude {
+        vec![
+            json!({"mcp_servers": [{"type": "url", "url": "https://example.invalid/mcp"}]}),
+            json!({"container": "container_fixture"}),
+            json!({"messages": [{"role": "user", "content": [{"type": "document", "source": {"type": "file", "file_id": "file_fixture"}}]}]}),
+            json!({"messages": [{"role": "user", "content": [{"type": "image", "source": {"type": "url", "url": "https://example.invalid/image"}}]}]}),
+            json!({"tools": [{"type": "web_search_20250305", "name": "web_search"}]}),
+            json!({"tools": [{"type": "web_fetch_20250910", "name": "web_fetch"}]}),
+            json!({"tools": [{"type": "code_execution_20250825", "name": "code_execution"}]}),
+        ]
+    } else {
+        vec![
+            json!({"previous_response_id": "resp_fixture"}),
+            json!({"conversation": "conv_fixture"}),
+            json!({"prompt": {"id": "pmpt_fixture"}}),
+            json!({"input": [{"role": "user", "content": [{"type": "input_file", "file_id": "file_fixture"}]}]}),
+            json!({"input": [{"role": "user", "content": [{"type": "input_image", "image_url": "https://example.invalid/image"}]}]}),
+            json!({"tools": [{"type": "web_search"}]}),
+        ]
+    };
+    for mode in ["emergency", "project", "uncapped"] {
+        let recorder = Recorder::bind(always_ok()).await;
+        let lanes = authority();
+        let cap = (mode == "emergency").then_some(100.0);
+        let app = App::serve(cp16_config(claude, &recorder.url(), cap), shared(&lanes)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let ceiling = Arc::new(open_ceiling(dir.path()));
+        let grant = if mode == "project" {
+            ceiling
+                .apply_policy(ceiling_policy(1, 100_000_000, 100_000_000, 0))
+                .unwrap();
+            assert!(app.state.attach_paid_ceiling(ceiling));
+            let mut claims = paid_root(Some(AUTHORITY_REF));
+            if claude {
+                claims.allowed_models = std::collections::BTreeSet::from(["claude-sonnet-5".to_owned()]);
+            }
+            Some(sign(&claims))
+        } else {
+            None
+        };
+        let path = if claude { MESSAGES_PATH } else { CODEX_PATH };
+        for shape in &shapes {
+            let mut body = cp16_inline_body(claude);
+            body.as_object_mut().unwrap().extend(shape.as_object().unwrap().clone());
+            let response = app.post(path, body, Some(CLIENT_TOKEN), grant.as_deref()).await;
+            if mode == "uncapped" {
+                assert_eq!(response.status().as_u16(), 200, "{mode}: {shape}");
+                response.bytes().await.unwrap();
+            } else {
+                assert_eq!(response.status().as_u16(), 400, "{mode}: {shape}");
+                assert!(response.headers().get("retry-after").is_none());
+                let refusal: serde_json::Value = response.json().await.unwrap();
+                assert_eq!(refusal["error"]["code"], "hard_cap_unsupported_input");
+                assert_eq!(refusal["retryability"], "final");
+                assert_eq!(recorder.paid_hits(), 0, "refusal precedes upstream");
+            }
+        }
+        assert_eq!(recorder.paid_hits(), if mode == "uncapped" { shapes.len() } else { 0 });
+        // A supported inline request proves the capped fixture has a live route.
+        let response = app.post(path, cp16_inline_body(claude), Some(CLIENT_TOKEN), grant.as_deref()).await;
+        assert_eq!(response.status().as_u16(), 200);
+        response.bytes().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn cp16_openai_provider_state_files_and_hosted_tools_refuse_only_under_a_cap() {
+    cp16_unbounded_inputs(false).await;
+}
+
+#[tokio::test]
+async fn cp16_anthropic_provider_state_files_and_server_tools_refuse_only_under_a_cap() {
+    cp16_unbounded_inputs(true).await;
+}
+
+#[tokio::test]
+async fn cp16_unpriced_beta_refuses_before_upstream_only_under_a_cap() {
+    for claude in [false, true] {
+        for capped in [false, true] {
+            let recorder = Recorder::bind(always_ok()).await;
+            let app = App::serve(cp16_config(claude, &recorder.url(), capped.then_some(100.0)), None).await;
+            let path = if claude { MESSAGES_PATH } else { CODEX_PATH };
+            let authorization = format!("Bearer {CLIENT_TOKEN}");
+            let headers = if claude {
+                vec![("x-api-key", CLIENT_TOKEN), ("anthropic-beta", "unpriced-fixture-beta")]
+            } else {
+                vec![("authorization", authorization.as_str()), ("openai-beta", "unpriced-fixture-beta")]
+            };
+            let response = app.post_headers(path, cp16_inline_body(claude), &headers).await;
+            assert_eq!(response.status().as_u16(), if capped { 400 } else { 200 });
+            response.bytes().await.unwrap();
+            assert_eq!(recorder.paid_hits(), usize::from(!capped));
+        }
+    }
+}

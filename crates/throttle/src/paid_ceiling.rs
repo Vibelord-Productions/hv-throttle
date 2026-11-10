@@ -83,6 +83,38 @@ use crate::reserved_capacity::{
     RequestDigest, ReservedCapacityService, ReservedError,
 };
 
+/// Capped overflow refusals use registered native rows and never invite a retry.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum OverflowRefusal {
+    UnsupportedInput,
+}
+
+pub(crate) const OVERFLOW_REFUSALS: &[crate::native_inference::NativeRefusalRow] = &[
+    crate::native_inference::NativeRefusalRow {
+        status: 400,
+        code: "hard_cap_unsupported_input",
+        file: "src/paid_ceiling.rs",
+        retryability: crate::native_inference::NativeRetryability::Final,
+    },
+];
+
+impl OverflowRefusal {
+    pub(crate) fn response(self, detail: &str) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        let row = match self {
+            Self::UnsupportedInput => OVERFLOW_REFUSALS[0],
+        };
+        (
+            axum::http::StatusCode::from_u16(row.status).expect("registered status"),
+            axum::Json(serde_json::json!({
+                "error": {"type": row.code, "code": row.code, "message": detail},
+                "retryability": "final"
+            })),
+        )
+            .into_response()
+    }
+}
+
 /// Schema name written into every book file.
 pub const PAID_CEILING_SCHEMA: &str = "throttle.paid-ceiling";
 /// Book file version. Adding, removing or re-typing a field is a bump; an

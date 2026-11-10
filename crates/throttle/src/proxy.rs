@@ -8162,6 +8162,8 @@ enum OverflowBudget {
     /// has no price for it: an unknown TTL value on any model, or `1h` on a
     /// row without a one-hour column (BEY-7208).
     UnpricedCacheTtl,
+    /// A capped request has liability outside the inline token bound.
+    UnsupportedStrictInput(String),
     /// Today's per-account budget is already committed; carries the estimate that
     /// would have been reserved, for the caller's rejection log.
     OverBudget { estimated_usd: f64 },
@@ -8380,6 +8382,7 @@ fn reserve_overflow_budget_for_attempt(
     model: &str,
     fast: bool,
     body: &[u8],
+    headers: &HeaderMap,
     ov: &crate::config::ApiOverflowConfig,
     attempt: Option<crate::state::ReservationAttempt>,
     requested_output: Option<u64>,
@@ -8389,6 +8392,17 @@ fn reserve_overflow_budget_for_attempt(
     // whatever TTL it carries.
     if crate::pricing::strict_api_price_rates_at(model, fast).is_none() {
         return OverflowBudget::Unpriced;
+    }
+    if overflow_hard_cap_applies(s, ov, binding) {
+        let provider = if crate::pricing::is_openai_price_row(model) {
+            crate::reserved_capacity::ReservedProvider::OpenAi
+        } else {
+            crate::reserved_capacity::ReservedProvider::Anthropic
+        };
+        let parsed = serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
+        if let Err(error) = validate_strict_input_controls(provider, &parsed, headers) {
+            return OverflowBudget::UnsupportedStrictInput(error.message);
+        }
     }
     let Some(cache_ttl) = overflow_cache_ttl(model, fast, body) else {
         return OverflowBudget::UnpricedCacheTtl;
@@ -8986,7 +9000,7 @@ fn validate_reserved_beta_controls(
         let value = header.to_str().map_err(|_| {
             crate::reserved_capacity::ReservedError::new(
                 crate::reserved_capacity::ErrorCode::InvalidRequest,
-                "reserved capacity v1 requires an ASCII provider beta header",
+                "strict paid admission requires an ASCII provider beta header",
             )
         })?;
         for beta in value
@@ -9003,12 +9017,71 @@ fn validate_reserved_beta_controls(
             if !allowed.contains(&beta) {
                 return Err(crate::reserved_capacity::ReservedError::new(
                     crate::reserved_capacity::ErrorCode::InvalidRequest,
-                    "reserved capacity v1 does not support unmodeled provider beta controls",
+                    "strict paid admission does not support unmodeled provider beta controls",
                 ));
             }
         }
     }
     Ok(())
+}
+
+/// Shared by Reserved and capped overflow: the body must bound all prompt liability.
+fn validate_strict_input_controls(
+    provider: crate::reserved_capacity::ReservedProvider,
+    parsed: &serde_json::Value,
+    headers: &HeaderMap,
+) -> Result<(), crate::reserved_capacity::ReservedError> {
+    let object = parsed.as_object().ok_or_else(|| {
+        crate::reserved_capacity::ReservedError::new(
+            crate::reserved_capacity::ErrorCode::InvalidRequest,
+            "strict paid admission requires a JSON object",
+        )
+    })?;
+    validate_reserved_beta_controls(provider, headers)?;
+    if reserved_request_has_hosted_tool(provider, object) {
+        return Err(crate::reserved_capacity::ReservedError::new(
+            crate::reserved_capacity::ErrorCode::InvalidRequest,
+            "strict paid admission does not support provider-hosted tool pricing",
+        ));
+    }
+    let has_provider_state = match provider {
+        crate::reserved_capacity::ReservedProvider::OpenAi => [
+            "previous_response_id",
+            "conversation",
+            "prompt",
+            "container",
+            "context_management",
+        ]
+        .iter()
+        .any(|field| object.contains_key(*field)),
+        crate::reserved_capacity::ReservedProvider::Anthropic => {
+            object.contains_key("mcp_servers") || object.contains_key("container")
+        }
+    };
+    if has_provider_state || reserved_request_has_provider_reference(provider, parsed) {
+        return Err(crate::reserved_capacity::ReservedError::new(
+            crate::reserved_capacity::ErrorCode::InvalidRequest,
+            "strict paid admission requires fully inline provider input",
+        ));
+    }
+    Ok(())
+}
+
+fn overflow_hard_cap_applies(
+    s: &AppState,
+    ov: &crate::config::ApiOverflowConfig,
+    binding: Option<&crate::execution_grant::LanesDispatchBinding>,
+) -> bool {
+    if ov.emergency_ceiling_usd.is_some() {
+        return true;
+    }
+    match (binding, s.state.paid_ceiling()) {
+        (Some(binding), Some(ceiling)) => !matches!(
+            ceiling.policy_for(&crate::paid_ceiling::ProjectRef::of_binding(binding)),
+            Ok(None)
+        ),
+        _ => false,
+    }
 }
 
 /// Reject request controls whose provider price cannot be represented by the
@@ -9033,7 +9106,7 @@ fn validate_reserved_pricing_controls(
             "reserved provider request must be a JSON object",
         )
     })?;
-    validate_reserved_beta_controls(provider, headers)?;
+    validate_strict_input_controls(provider, parsed, headers)?;
     if object.contains_key("speed") {
         return Err(crate::reserved_capacity::ReservedError::new(
             crate::reserved_capacity::ErrorCode::InvalidRequest,
@@ -9092,32 +9165,6 @@ fn validate_reserved_pricing_controls(
                 "reserved capacity v1 does not support server-hosted OpenAI execution controls",
             ));
         }
-    }
-    if reserved_request_has_hosted_tool(provider, object) {
-        return Err(crate::reserved_capacity::ReservedError::new(
-            crate::reserved_capacity::ErrorCode::InvalidRequest,
-            "reserved capacity v1 does not support provider-hosted tool pricing",
-        ));
-    }
-    let has_provider_state = match provider {
-        crate::reserved_capacity::ReservedProvider::OpenAi => [
-            "previous_response_id",
-            "conversation",
-            "prompt",
-            "container",
-            "context_management",
-        ]
-        .iter()
-        .any(|field| object.contains_key(*field)),
-        crate::reserved_capacity::ReservedProvider::Anthropic => {
-            object.contains_key("mcp_servers") || object.contains_key("container")
-        }
-    };
-    if has_provider_state || reserved_request_has_provider_reference(provider, parsed) {
-        return Err(crate::reserved_capacity::ReservedError::new(
-            crate::reserved_capacity::ErrorCode::InvalidRequest,
-            "reserved capacity v1 requires fully inline provider input",
-        ));
     }
     if provider == crate::reserved_capacity::ReservedProvider::Anthropic
         && reserved_request_has_unpriced_cache_ttl(parsed)
@@ -12746,6 +12793,7 @@ impl Dialect for CodexDialect {
                         &model,
                         paid_fast,
                         &body,
+                        &headers,
                         &s.config.api_overflow,
                         Some(crate::state::ReservationAttempt::new(
                             &request_id,
@@ -12781,6 +12829,10 @@ impl Dialect for CodexDialect {
                                 None,
                                 60,
                             ));
+                        }
+                        OverflowBudget::UnsupportedStrictInput(detail) => {
+                            return Ok(crate::paid_ceiling::OverflowRefusal::UnsupportedInput
+                                .response(&detail));
                         }
                         OverflowBudget::OverBudget { estimated_usd } => {
                             warn!(account = %account_name, estimated_usd, "Codex API overflow daily budget reservation rejected");
@@ -15404,6 +15456,7 @@ impl Dialect for AnthropicDialect {
                         &log_model,
                         speed_fast,
                         &fwd_body,
+                        &headers,
                         ov,
                         Some(crate::state::ReservationAttempt::new(
                             &request_id,
@@ -15443,6 +15496,10 @@ impl Dialect for AnthropicDialect {
                             warn!(model = %log_model, "rejecting Claude API overflow for unpriced prompt-cache TTL");
                             tried.insert(account_name);
                             continue;
+                        }
+                        OverflowBudget::UnsupportedStrictInput(detail) => {
+                            return Ok(crate::paid_ceiling::OverflowRefusal::UnsupportedInput
+                                .response(&detail));
                         }
                         OverflowBudget::OverBudget { estimated_usd } => {
                             warn!(account = %account_name, estimated_usd, "Claude API overflow daily budget reservation rejected");
