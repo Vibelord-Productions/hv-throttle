@@ -6,12 +6,12 @@
 //! function from the class, tested here, and never read back into a class.
 //!
 //! * [`Effect::effect_class`] is the engine's
-//!   [`EffectClass`](crate::ports::capability::EffectClass), with the
+//!   [`EffectClass`], with the
 //!   spellings Rocket!'s settings registry pins;
 //! * [`Effect::gateway_word`] is the gateway's effect word, byte-identical to
 //!   the gateway's own `EffectClass` until that type moves;
 //! * [`Exposure::visibility_class`] is the engine's
-//!   [`VisibilityClass`](crate::ports::capability::VisibilityClass).
+//!   [`VisibilityClass`].
 //!
 //! The command registry keeps its effect words as labels, each with one
 //! class ([`REGISTRY_EFFECT_WORDS`]). A test holds every word the registry
