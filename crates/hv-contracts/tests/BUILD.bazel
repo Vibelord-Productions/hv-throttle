@@ -611,6 +611,21 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "ports_store",
+    package = "crates/hv-contracts",
+    crate_name = "ports_store",
+    crate_root = "ports_store.rs",
+    srcs = ["ports_store.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "ports_work_ext",
     package = "crates/hv-contracts",
     crate_name = "ports_work_ext",
@@ -672,6 +687,32 @@ hv_integration_test(
     srcs = [
         "common/mod.rs",
         "result_card.rs",
+    ],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "rollback_contract",
+    package = "crates/hv-contracts",
+    crate_name = "rollback_contract",
+    crate_root = "rollback_contract.rs",
+    srcs = ["rollback_contract.rs"],
+    compile_data = [
+        "fixtures/installation/rollback/owner.authoritative.json",
+        "fixtures/installation/rollback/owner.derived.json",
+        "fixtures/installation/rollback/owner.disposable.json",
+        "fixtures/installation/rollback/owner.epoch-schema.json",
+        "fixtures/installation/rollback/refused/owner.null-epoch-schema.json",
+        "fixtures/installation/rollback/refused/owner.unknown-class.json",
+        "fixtures/installation/rollback/refused/status.null-epoch.json",
+        "fixtures/installation/rollback/status.with-epoch.json",
+        "fixtures/installation/rollback/status.without-epoch.json",
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
