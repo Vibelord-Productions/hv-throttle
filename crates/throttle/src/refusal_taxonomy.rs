@@ -1785,7 +1785,12 @@ mod tests {
             "{findings:?}"
         );
         let mut changed = union.clone();
-        changed[0].status = 409;
+        let site = changed
+            .iter_mut()
+            .find(|site| site.code == "control_unsupported_by_route")
+            .expect("the control refusal is registered");
+        assert_ne!(site.status, 409, "the sabotage must change the status");
+        site.status = 409;
         let findings = native_registry_diff(&changed, REGISTERED_NATIVE_INFERENCE_REFUSALS);
         assert!(
             findings.iter().any(|f| f.contains("not registered")),
