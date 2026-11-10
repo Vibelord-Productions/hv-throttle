@@ -3,7 +3,7 @@
 
 use hv_contracts::ident::{ID_MAX_BYTES, LABEL_MAX_BYTES, NAME_MAX_BYTES};
 use hv_contracts::ports::store::{
-    BackupMethod, CommitBeforeEffect, DurabilityProfile, EFFECT_CLASSES_MAX, PROFILE_SETTINGS_MAX,
+    BackupSupport, CommitBeforeEffect, DurabilityProfile, EFFECT_CLASSES_MAX, PROFILE_SETTINGS_MAX,
     StoreError, StoreSetting, SyncLevel, below_profile,
 };
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ fn profile_round_trips_and_prints_only_qualified_covers() {
     assert_eq!(serde_json::to_value(&profile).unwrap(), value);
     assert_eq!(
         profile.to_string(),
-        "store: control-sqlite\nsynchronous: full\nbackup: online_checked\nprocess_loss: qualified (store_crash::kill_nine_keeps_every_witnessed_commit)\npower_loss: unqualified\nstorage_loss: unqualified\njournal_mode: wal\ncontrol.work.attempts: committed"
+        "store: control-sqlite\nsynchronous: full\nbackup: sqlite-backup-api\nprocess_loss: qualified (store_crash::kill_nine_keeps_every_witnessed_commit)\npower_loss: unqualified\nstorage_loss: unqualified\njournal_mode: wal\ncontrol.work.attempts: committed"
     );
     let refusal = below_profile(StoreSetting::Synchronous, "2", "1");
     assert!(refusal.wrote_nothing());
@@ -43,7 +43,7 @@ fn unknown_is_explicit_and_closed_vocabularies_refuse_other_words() {
     value["effects"][0]["commit_before_effect"] = json!("unknown");
     let profile: DurabilityProfile = serde_json::from_value(value).unwrap();
     assert_eq!(profile.synchronous, SyncLevel::Unknown);
-    assert_eq!(profile.backup, BackupMethod::Unknown);
+    assert_eq!(profile.backup, BackupSupport::Unknown);
     assert_eq!(
         profile.effects[0].commit_before_effect,
         CommitBeforeEffect::Unknown
@@ -60,6 +60,18 @@ fn unknown_is_explicit_and_closed_vocabularies_refuse_other_words() {
         assert!(
             serde_json::from_value::<DurabilityProfile>(value).is_err(),
             "{pointer}"
+        );
+    }
+    // The method is the migration contract's closed vocabulary.
+    for method in [
+        json!({"kind": "invented"}),
+        json!({"kind": "sqlite-backup-api", "unexpected": 1}),
+    ] {
+        let mut value = fixture();
+        value["backup"] = json!({ "method": method });
+        assert!(
+            serde_json::from_value::<DurabilityProfile>(value).is_err(),
+            "{method}"
         );
     }
 }

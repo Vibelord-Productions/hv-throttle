@@ -9,6 +9,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::ident::{BoundedVec, Id, LABEL_MAX_BYTES, LIST_MAX, Name, Token};
+use crate::installation::migration::BackupMethod;
 
 use super::{DurabilityCovers, StoreError};
 
@@ -46,14 +47,16 @@ pub enum SyncLevel {
     Unknown,
 }
 
-/// How the adapter obtains a backup. A method does not qualify storage loss.
+/// How the adapter obtains a backup, in the migration contract's method
+/// vocabulary ([`BackupMethod`]). A method does not qualify storage loss.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum BackupMethod {
+pub enum BackupSupport {
     /// No backup method exists.
     None,
-    /// SQLite online backup, reopened and checked for integrity.
-    OnlineChecked,
+    /// The adapter takes its copy by this method. The owner's restore check
+    /// runs on every copy and is reported in the copy's backup evidence.
+    Method(BackupMethod),
     /// The deployment or owner has not established the method.
     Unknown,
 }
@@ -176,7 +179,7 @@ pub struct DurabilityProfile {
     /// The synchronous level required at open.
     pub synchronous: SyncLevel,
     /// The backup method, independently of storage-loss qualification.
-    pub backup: BackupMethod,
+    pub backup: BackupSupport,
     /// Declared covers and their qualification.
     pub covers: QualifiedCovers,
     /// Each external-effect record class served by this adapter.
@@ -236,11 +239,14 @@ impl fmt::Display for SyncLevel {
     }
 }
 
-impl fmt::Display for BackupMethod {
+impl fmt::Display for BackupSupport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::None => "none",
-            Self::OnlineChecked => "online_checked",
+            Self::Method(BackupMethod::FileCopyAfterTruncate { .. }) => "file-copy-after-truncate",
+            Self::Method(BackupMethod::SqliteBackupApi {}) => "sqlite-backup-api",
+            Self::Method(BackupMethod::PgDump {}) => "pg-dump",
+            Self::Method(BackupMethod::ProviderSnapshot {}) => "provider-snapshot",
             Self::Unknown => "unknown",
         })
     }

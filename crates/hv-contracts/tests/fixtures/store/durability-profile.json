@@ -1,7 +1,7 @@
 {
   "store": "control-sqlite",
   "synchronous": "full",
-  "backup": "online_checked",
+  "backup": {"method": {"kind": "sqlite-backup-api"}},
   "covers": {
     "covers": {"process_loss": true, "power_loss": true, "storage_loss": false},
     "process_loss": {"qualified": {"test": "store_crash::kill_nine_keeps_every_witnessed_commit"}},
