@@ -618,11 +618,90 @@
                   "type": "string",
                   "x-lanes-alphabet": "text",
                   "x-lanes-max-bytes": 4096
+                },
+                "unresolved": {
+                  "oneOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "obligations": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "attempt": {
+                                "oneOf": [
+                                  {
+                                    "maxLength": 128,
+                                    "minLength": 1,
+                                    "type": "string",
+                                    "x-lanes-alphabet": "token",
+                                    "x-lanes-max-bytes": 128
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "operation_id": {
+                                "maxLength": 36,
+                                "minLength": 36,
+                                "type": "string",
+                                "x-lanes-alphabet": "token",
+                                "x-lanes-max-bytes": 36
+                              },
+                              "summary": {
+                                "maxLength": 256,
+                                "minLength": 1,
+                                "type": "string",
+                                "x-lanes-alphabet": "text",
+                                "x-lanes-max-bytes": 256
+                              }
+                            },
+                            "required": [
+                              "operation_id",
+                              "attempt",
+                              "summary"
+                            ],
+                            "type": "object"
+                          },
+                          "maxItems": 64,
+                          "type": "array"
+                        },
+                        "owner": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        "recovery": {
+                          "enum": [
+                            "reconcile",
+                            "attach",
+                            "resume",
+                            "fork",
+                            "stop"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "owner",
+                        "obligations",
+                        "recovery"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
                 "code",
-                "message"
+                "message",
+                "unresolved"
               ],
               "type": "object"
             },
