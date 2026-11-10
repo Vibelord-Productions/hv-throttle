@@ -934,3 +934,21 @@ hv_integration_test(
     ],
     size = "medium",
 )
+
+hv_integration_test(
+    name = "wp15",
+    package = "crates/hv-contracts",
+    crate_name = "wp15",
+    crate_root = "wp15.rs",
+    srcs = [
+        "common/mod.rs",
+        "wp15.rs",
+    ],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
