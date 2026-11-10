@@ -375,6 +375,25 @@ fn the_layer_words_are_the_registry_contract_value() {
 
 #[test]
 fn decision_sources_have_their_words() {
+    // E1 drift guard: the new expiry source is immediately after the grant
+    // source, before the mode fallback. The pinned Rocket! registry does not
+    // yet carry this proposed policy list, so its local order is explicit.
+    assert_eq!(
+        DECISION_SOURCES,
+        [
+            "protected_floor",
+            "rule",
+            "grant",
+            "grant_expired",
+            "mode",
+            "trust",
+            "hook",
+            "sandbox",
+            "opaque",
+            "approval",
+            "expiry",
+        ]
+    );
     let sources = [
         DecisionSource::ProtectedFloor {
             pattern: ".git".to_owned(),

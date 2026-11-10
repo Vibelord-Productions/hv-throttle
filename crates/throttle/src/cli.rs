@@ -15591,6 +15591,10 @@ async fn cmd_doctor(
     {
         let (ok, detail) = crate::native_inference::doctor_verdict(config.inference());
         check("inference.native-route", ok, detail);
+        // Team wave PR 5: the team server's remote listener, from config
+        // alone; only a `team-server` build of hv-inferenced serves it.
+        let (ok, detail) = crate::native_inference::remote::doctor_verdict(config.inference());
+        check("inference.remote-route", ok, detail);
     }
 
     {
