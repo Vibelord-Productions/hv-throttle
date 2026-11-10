@@ -346,6 +346,8 @@ pub struct StateOwner {
     /// `migration compat` (`ReaderRange`). Absent is false.
     #[serde(default)]
     pub reader_tolerates_expand_ahead: bool,
+    /// The highest migration version of this store's chain that this
+    /// release's writer applies, as a decimal number.
     pub writer_schema: String,
     pub migration: String,
     pub migration_digest: String,
