@@ -325,8 +325,10 @@ pub async fn run_oauth_flow() -> Result<OAuthCredential> {
     print!("Paste code: ");
     io::stdout().flush()?;
 
-    let pasted =
-        rpassword::read_password().context("cannot read the authorization code without echo")?;
+    let pasted = zeroize::Zeroizing::new(read_pasted_code(
+        rpassword::read_password,
+        &mut io::stdin().lock(),
+    )?);
     let pasted = pasted.trim();
 
     // The callback page renders "code#state"; a bare paste keeps the local state.
@@ -339,6 +341,28 @@ pub async fn run_oauth_flow() -> Result<OAuthCredential> {
     }
 
     exchange_code(code, exchanged_state, OAUTH_REDIRECT_URI, &flow.verifier).await
+}
+
+// Prefer the controlling terminal without echo. A headless CLI keeps its
+// imported stdin contract. The daemon never calls this presenting helper.
+fn read_pasted_code(
+    tty: impl FnOnce() -> std::io::Result<String>,
+    stdin: &mut impl std::io::BufRead,
+) -> std::io::Result<String> {
+    match tty() {
+        Ok(value) => Ok(value),
+        Err(_) => {
+            let mut value = String::new();
+            std::io::Read::take(stdin, 8193).read_line(&mut value)?;
+            if value.len() > 8192 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "authorization code is too long",
+                ));
+            }
+            Ok(value)
+        }
+    }
 }
 
 /// A paste-back session shared by the imported CLI and hv-inferenced's presenter.
@@ -703,6 +727,19 @@ pub async fn fetch_account_email(access_token: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn paste_falls_back_to_piped_stdin_without_a_controlling_terminal() {
+        let mut input = std::io::Cursor::new(b"test-code#test-state\n");
+        let pasted = super::read_pasted_code(
+            || Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            &mut input,
+        )
+        .unwrap();
+        assert_eq!(pasted.trim(), "test-code#test-state");
+        let pasted = super::read_pasted_code(|| Ok("from-tty".into()), &mut input).unwrap();
+        assert_eq!(pasted, "from-tty");
+    }
+
     use super::*;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
