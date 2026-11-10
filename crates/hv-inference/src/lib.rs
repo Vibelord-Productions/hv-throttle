@@ -19,10 +19,16 @@
 //! behind the `sqlite` and `pg` features, so the root `throttle` crate's
 //! default build links neither database client.
 //!
-//! Two modules here read `hv-contracts`: [`catalog::controls`] and
+//! [`team_budget`] is the team daily budget's vocabulary and decisions (team
+//! wave PR 6): the overflow pool's cap per organization and UTC day, applied
+//! from the team settings revision, refused as the port's `Capacity` with
+//! cause `budget` and scope `team`. Its rows are the store's 0006.
+//!
+//! Three modules here read `hv-contracts`: [`catalog::controls`],
 //! [`store::registration`] (the owner migration contract's ids, step ids and
-//! compositions).
+//! compositions) and [`team_budget`] (the `Capacity` refusal it answers).
 
 pub mod admission;
 pub mod catalog;
 pub mod store;
+pub mod team_budget;
