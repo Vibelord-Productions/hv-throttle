@@ -191,6 +191,7 @@ fn transcript() -> Built {
         ItemStatus::Failed,
         ItemBody::Error(ErrorBody {
             inference_refusal: None,
+            effect_change: None,
             code: name("stream_interrupted"),
             message: short("The stream was cut mid-response; the partial item is kept."),
         }),

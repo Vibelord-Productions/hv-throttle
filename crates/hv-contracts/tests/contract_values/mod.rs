@@ -153,7 +153,7 @@ pub const AMENDMENT_KEYS: [&str; 7] = [
 ];
 
 /// The keys of the overlay document.
-const OVERLAY_KEYS: [&str; 2] = ["note", "amendments"];
+const OVERLAY_KEYS: [&str; 3] = ["note", "amendments", "rocket_app_words"];
 
 /// One amendment of the overlay: the word `add` joins the list
 /// `values[value][member]` right after the word `after`.

@@ -800,12 +800,22 @@ impl WireSchema for super::item::InferenceRefusalDetail {
     }
 }
 
+impl WireSchema for super::item::EffectChange {
+    fn schema() -> Value {
+        object(vec![
+            required::<Digest>("allowed"),
+            required::<Digest>("current"),
+        ])
+    }
+}
+
 impl WireSchema for ErrorBody {
     fn schema() -> Value {
         object(vec![
             required::<Name>("code"),
             required::<ShortText>("message"),
             required_nullable::<super::item::InferenceRefusalDetail>("inference_refusal"),
+            required_nullable::<super::item::EffectChange>("effect_change"),
         ])
     }
 }

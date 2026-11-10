@@ -207,7 +207,6 @@ fn produced_by(body: &ItemBody) -> Option<RequestClass> {
         | ItemBody::Tool(_)
         | ItemBody::FileChange(_)
         | ItemBody::Message(MessageBody {
-            controls: None,
             role: MessageRole::Assistant,
             ..
         }) => Some(RequestClass::Main),
@@ -375,6 +374,7 @@ pub fn approval(decision: Option<ApprovalDecision>) -> ItemBody {
 pub fn error_item() -> ItemBody {
     ItemBody::Error(ErrorBody {
         inference_refusal: None,
+        effect_change: None,
         code: name("pool_refused"),
         message: short("codex refused: 5h window full until 16:00 UTC"),
     })

@@ -669,6 +669,16 @@ pub struct InferenceRefusalDetail {
     pub part_index: Option<u32>,
 }
 
+/// The two effects of a refused dispatch after an approval.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectChange {
+    /// The effect the person allowed.
+    pub allowed: Digest,
+    /// The effect the engine now resolves.
+    pub current: Digest,
+}
+
 /// An error.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -683,6 +693,9 @@ pub struct ErrorBody {
     /// The refusal detail, without flattening its typed facts into prose.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub inference_refusal: Option<InferenceRefusalDetail>,
+    /// The effects compared after a bound answer, when they differ.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub effect_change: Option<EffectChange>,
 }
 
 /// Observed usage of one item (PRD section 5B.6, RKT-CE-7). Unknown counts
