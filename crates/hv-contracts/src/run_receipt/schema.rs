@@ -216,6 +216,24 @@ fn memory_events() -> Value {
     )
 }
 
+/// `error_cause`: any bounded word, so that a reader keeps a word from a
+/// later vocabulary and falls back to the class (BEY-7738). The description
+/// lists the words this reader knows.
+fn cause_word() -> Value {
+    let words: Vec<&str> = ErrorCause::ALL.iter().map(|cause| cause.wire()).collect();
+    let mut schema = name();
+    if let Value::Object(map) = &mut schema {
+        map.insert(
+            "description".to_owned(),
+            Value::from(format!(
+                "receipt-error-cause-v1. Known words: {}. A reader keeps any other word and falls back to error_class.",
+                words.join(", ")
+            )),
+        );
+    }
+    schema
+}
+
 fn job_outcome() -> Value {
     object(vec![
         ("state", wire::<JobState>()),
@@ -223,7 +241,7 @@ fn job_outcome() -> Value {
         ("oom_killed", nullable(boolean())),
         ("memory_events", nullable(memory_events())),
         ("error_class", nullable(wire::<ErrorClass>())),
-        ("error_cause", nullable(wire::<ErrorCause>())),
+        ("error_cause", nullable(cause_word())),
     ])
 }
 
