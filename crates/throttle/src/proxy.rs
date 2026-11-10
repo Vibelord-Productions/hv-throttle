@@ -10523,8 +10523,14 @@ async fn run_pipeline_charged<D: Dialect + Send>(
     }
 
     // Keep the full 122-bit UUID payload; an eight-hex display suffix has
-    // birthday collisions at ordinary daily request volumes.
-    let request_id = uuid::Uuid::new_v4().to_string();
+    // birthday collisions at ordinary daily request volumes. A native-route
+    // call the team server's remote listener already recorded keeps that
+    // record's id (a v4 uuid the listener minted; team wave PR 5), so the
+    // outcome's `request_id` joins the request record.
+    let request_id = native
+        .as_ref()
+        .and_then(|context| context.request_id())
+        .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned);
     let hints = crate::inference_outcome::ClientHints::from_ingress(
         dialect.pool() == "codex",
         &headers,
@@ -21232,6 +21238,14 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             "hv.inference/1 is served only on the native local socket",
         );
     };
+    // The call's request id, assigned before dispatch: the remote listener's
+    // when it admitted the call (team wave PR 5), else a fresh one. The serve
+    // loop takes it, and every row of this call (its attempts, a refusal, a
+    // caller's hang-up before the head) carries it, so they join by key.
+    let request_id = req
+        .extensions()
+        .get::<native::remote::RemoteRequestId>()
+        .map_or_else(|| uuid::Uuid::new_v4().to_string(), |id| id.0.clone());
     if !s.config.inference().native_route {
         return native::refusal_response(
             NativeRefusal::Disabled,
@@ -21329,7 +21343,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     let plan = match planned {
         Ok(plan) => plan,
         Err(refusal) => {
-            record_native_refusal(&s, &request, &refusal, now);
+            record_native_refusal(&s, &request, &refusal, now, &request_id);
             return native::refusal_response(
                 NativeRefusal::Inference(refusal.refusal),
                 refusal.control,
@@ -21350,11 +21364,55 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         .into_iter()
         .map(|(account, info)| (account, (info.utilization_5h, info.utilization_7d)))
         .collect();
-    let context = Arc::new(native::NativeRouteContext::new(
-        native::base_receipt(&plan),
-        before,
-        capability_epoch,
-    ));
+    let context = Arc::new(
+        native::NativeRouteContext::new(native::base_receipt(&plan), before, capability_epoch)
+            .with_request_id(Some(request_id.clone())),
+    );
+    // Team wave PR 6: a team principal's call passes its team's daily budget
+    // here, before any upstream byte; a local person has no team. No gate
+    // mounted for a team principal refuses, fail closed.
+    let mut team_hold = None;
+    if let Some(organization) = principal.organization.as_deref() {
+        let Some(native::team_budget::TeamBudgetMount(gate)) =
+            connection.services.team_budget.clone()
+        else {
+            return native::team_budget::refusal_response(
+                &hv_inference::team_budget::BudgetRefusal::unavailable(
+                    organization,
+                    now,
+                    native::team_budget::GATE_UNMOUNTED_DETAIL,
+                ),
+            );
+        };
+        let reserve =
+            native_team_reservation_micros(&s, request.model.model.as_str(), &rendered.body);
+        let lists_model: native::team_budget::ModelListing = {
+            let cached = cached.clone();
+            Arc::new(move |model: &str| native::team_budget::catalog_lists(&cached, model))
+        };
+        let admitted = gate
+            .admit_request(
+                organization,
+                reserve,
+                lists_model,
+                hv_inference::team_budget::AdmissionContext {
+                    request_id: request_id.clone(),
+                    principal_id: principal.principal_id.clone(),
+                },
+            )
+            .await;
+        match admitted {
+            Ok(hold) => {
+                team_hold = Some(native::team_budget::TeamHold::new(
+                    gate,
+                    hold,
+                    context.clone(),
+                    native::team_budget::SettledCall::of(&request),
+                ));
+            }
+            Err(refusal) => return native::team_budget::refusal_response(&refusal),
+        }
+    }
     let mut builder = axum::http::Request::builder()
         .method("POST")
         .uri("/v1/messages")
@@ -21396,6 +21454,9 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // one `interrupted` row (the guard); the serve loop's own guards release
     // its admission and concurrency slots as its future drops.
     let head = native::HeadGuard::arm(s.state.clone(), &request, context.clone(), now);
+    if let Some(hold) = team_hold.as_mut() {
+        hold.dispatching();
+    }
     let response = match run_pipeline(s.clone(), inner, AnthropicDialect::CLAUDE).await {
         Ok(response) => response,
         Err(error) => error.into_response(),
@@ -21407,15 +21468,45 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // Capacity is 503 on the native route, never 429; the classic edge keeps
     // its 429.
     if status == StatusCode::TOO_MANY_REQUESTS {
+        // The serve loop answered without a stream: the team hold settles
+        // from its record now, its provider attempts kept as attempt facts.
+        if let Some(hold) = team_hold {
+            hold.settle(true).await;
+        }
         return native::capacity_response(
             response.headers(),
             "the pool has no capacity for this call now",
         );
     }
     if !status.is_success() {
+        if let Some(hold) = team_hold {
+            hold.settle(true).await;
+        }
         return native::failed_response(status, &request, &context);
     }
-    native::stream_response(response, request, context, custody, principal.principal)
+    let streamed =
+        native::stream_response(response, request, context, custody, principal.principal);
+    match team_hold {
+        Some(hold) => native::team_budget::settle_when_body_ends(streamed, hold),
+        None => streamed,
+    }
+}
+
+/// The team budget's reservation for a native-route call (team wave PR 6):
+/// the overflow lane's own conservative hold for the rendered body, in
+/// micro-dollars, so the team's cap holds whatever lane serves the call. An
+/// unpriced model, or a cache TTL the overflow lane refuses, holds 0: the
+/// overflow lane never serves it, so it cannot spend the budget.
+fn native_team_reservation_micros(s: &AppState, model: &str, body: &[u8]) -> u64 {
+    let fast = serde_json::from_slice::<serde_json::Value>(body)
+        .map(|value| body_speed_is_fast(&value))
+        .unwrap_or(false);
+    let Some(cache_ttl) = overflow_cache_ttl(model, fast, body) else {
+        return 0;
+    };
+    overflow_reservation_usd_for_body(model, fast, cache_ttl, body, &s.config.api_overflow)
+        .and_then(|usd| hv_contracts::money::usd_to_micros(usd).ok())
+        .map_or(0, |micros| micros.0)
 }
 
 /// A refused native-route request's durable row (BEY-7522 wave 1 PR 3):
@@ -21426,6 +21517,7 @@ fn record_native_refusal(
     request: &hv_contracts::ports::inference::InferenceRequest,
     refusal: &crate::native_inference::Refusal,
     now: u64,
+    request_id: &str,
 ) {
     let status = crate::native_inference::NativeRefusal::Inference(refusal.refusal)
         .site()
@@ -21443,7 +21535,7 @@ fn record_native_refusal(
             .unwrap_or_default(),
         lineage: Some(crate::inference_outcome::RequestLineage {
             version: crate::inference_outcome::REQUEST_LINEAGE_VERSION,
-            request_id: uuid::Uuid::new_v4().to_string(),
+            request_id: request_id.to_owned(),
             route: crate::inference_outcome::RouteReason::Refused,
             controls: Some(crate::native_inference::refused_receipt(request, refusal)),
             ..Default::default()

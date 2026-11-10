@@ -69,10 +69,12 @@
 //! by [`stream::SseDecoder`].
 
 pub mod catalog;
+pub mod remote;
 mod render;
 pub mod socket;
 mod stream;
 pub mod usage;
+pub mod team_budget;
 mod validate;
 
 pub use render::{render, RenderError, Rendered};
@@ -374,8 +376,16 @@ pub fn serves_native_route(provider: &Provider) -> bool {
 pub struct NativePrincipal {
     /// The principal: `local:<uid>` for the Just-me person.
     pub principal: String,
+    /// The authenticated principal id, without the custody key's kind or
+    /// organization: the live introspection answer's `PrincipalRef.id`.
+    pub principal_id: String,
     /// The peer's user id.
     pub uid: u32,
+    /// The team the principal speaks for, as a canonical organization uuid:
+    /// the organization a team server's introspection named (team wave
+    /// PR 5), never a claim of the request. `None` for the Just-me person,
+    /// who passes no team budget (team wave PR 6, [`team_budget`]).
+    pub organization: Option<String>,
 }
 
 impl NativePrincipal {
@@ -384,7 +394,38 @@ impl NativePrincipal {
     pub fn local_person(uid: u32) -> Self {
         Self {
             principal: format!("local:{uid}"),
+            principal_id: format!("local:{uid}"),
             uid,
+            organization: None,
+        }
+    }
+
+    /// A team member admitted on a team server: `principal_id` speaks for
+    /// `organization`, whose daily budget the call passes before any
+    /// upstream byte.
+    pub fn team_person(principal_id: String, uid: u32, organization: String) -> Self {
+        Self {
+            principal: format!("person:{principal_id}@{organization}"),
+            principal_id,
+            uid,
+            organization: Some(organization),
+        }
+    }
+
+    /// The person a team server's remote listener admitted (team wave PR 5):
+    /// the introspected principal's `<kind>:<id>@<org>` form, which keys
+    /// reasoning custody and the serve loop's attribution, and the uid of
+    /// the forwarder (Caddy) the request arrived through. It comes from the
+    /// live introspection answer only, never from the request.
+    pub fn remote_person(
+        principal: &hv_contracts::identity::PrincipalRef,
+        forwarder_uid: u32,
+    ) -> Self {
+        Self {
+            principal: principal.to_string(),
+            principal_id: principal.id.as_str().to_owned(),
+            uid: forwarder_uid,
+            organization: Some(principal.org.as_str().to_owned()),
         }
     }
 
@@ -402,6 +443,9 @@ pub struct NativeServices {
     /// Reasoning custody; `None` fails closed (no reference is issued and
     /// every reasoning part is refused).
     pub custody: Option<Arc<ReasoningCustody>>,
+    /// The team budget authority (team wave PR 6). A call of a team
+    /// principal is refused, fail closed, when the composition mounted none.
+    pub team_budget: Option<team_budget::TeamBudgetMount>,
 }
 
 /// The extension every request of an admitted socket connection carries.
@@ -521,6 +565,10 @@ pub struct NativeRouteContext {
     before: HashMap<String, (Option<f64>, Option<f64>)>,
     attempts: Mutex<Vec<NativeAttempt>>,
     recorded: tokio::sync::Notify,
+    /// The request id the remote listener already recorded the call under
+    /// (team wave PR 5): the serve loop takes it, so the outcome's
+    /// `request_id` is the request record's.
+    request_id: Option<String>,
 }
 
 impl NativeRouteContext {
@@ -540,7 +588,22 @@ impl NativeRouteContext {
             before,
             attempts: Mutex::new(Vec::new()),
             recorded: tokio::sync::Notify::new(),
+            request_id: None,
         }
+    }
+
+    /// This context with the request id the remote listener recorded the
+    /// call under, when it did.
+    #[must_use]
+    pub fn with_request_id(mut self, request_id: Option<String>) -> Self {
+        self.request_id = request_id;
+        self
+    }
+
+    /// The request id the serve loop takes for this call, when the remote
+    /// listener assigned one.
+    pub fn request_id(&self) -> Option<&str> {
+        self.request_id.as_deref()
     }
 
     /// The strip ledger the serve loop writes.
@@ -858,6 +921,7 @@ pub fn outcome(
         settlement,
         turn_key: request.attribution.turn_key.clone(),
         controls: receipt,
+        replay: Vec::new(),
     }
 }
 
@@ -936,9 +1000,13 @@ pub const CLIENT_CLOSED_STATUS: u16 = 499;
 /// never completed, usage dropped and effect unknown (the provider may have
 /// started), the receipt as far as it got. No usage fact is minted: the
 /// cost is unknown, never free (Rocket! wire review (a), BEY-7522 wave 1 PR 3).
+/// The row carries the serve loop's request id (the route assigns it before
+/// dispatch, [`NativeRouteContext::request_id`]) and the caller's operation
+/// id, so it joins the abandoned attempt's records by key.
 pub struct HeadGuard {
     state: crate::state::StateStore,
     model: String,
+    operation_id: String,
     session: String,
     context: Arc<NativeRouteContext>,
     started_ms: u64,
@@ -956,6 +1024,7 @@ impl HeadGuard {
         Self {
             state,
             model: request.model.model.as_str().to_owned(),
+            operation_id: request.operation_id.as_str().to_owned(),
             session: request
                 .session
                 .as_ref()
@@ -1004,9 +1073,15 @@ impl Drop for HeadGuard {
             session_id: self.session.clone(),
             lineage: Some(crate::inference_outcome::RequestLineage {
                 version: crate::inference_outcome::REQUEST_LINEAGE_VERSION,
-                request_id: uuid::Uuid::new_v4().to_string(),
+                request_id: self
+                    .context
+                    .request_id()
+                    .map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned),
                 route: crate::inference_outcome::RouteReason::Interrupted,
                 controls: Some(self.context.receipt()),
+                // The caller's operation, so the row joins its attempt
+                // records by key (team wave PR 5).
+                operation_id: Some(self.operation_id.clone()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -1565,7 +1640,11 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let registry = hv_contracts::settings::Registry::from_json(&text)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        assert_eq!(registry.len(), 6);
+        // PR 3's six, the three team keys, `inference.team.*`, that
+        // hv-control's team layer stores and its tests pin (HVS-FR-16;
+        // published by #334, which PR 5's limiter and settings read consume),
+        // and PR 5's eleven `inference.remote.*` keys.
+        assert_eq!(registry.len(), 20);
         let defaults = crate::config::InferenceConfig::default();
         let descriptor = |key: &str| {
             registry
@@ -1582,7 +1661,14 @@ mod tests {
             serde_json::json!(defaults.allowed_peer_uids)
         );
         let integer = |key: &str| match &descriptor(key).value_type {
-            hv_contracts::settings::ValueType::Integer { min, max } => (*min, *max),
+            // Static ranges only: none of Throttle's keys declares a cross-key
+            // bound (settings model v3), so a bound here fails the pin.
+            hv_contracts::settings::ValueType::Integer {
+                min,
+                max,
+                lower_from: None,
+                upper_from: None,
+            } => (*min, *max),
             other => panic!("{key} is {other:?}"),
         };
         let widen =
@@ -1611,6 +1697,75 @@ mod tests {
         let (ok, detail) = doctor_verdict(&defaults);
         assert!(ok);
         assert!(detail.contains("604800"), "{detail}");
+
+        // Team wave PR 5: `[inference.remote]` and the team value.
+        let remote = crate::config::RemoteInferenceConfig::default();
+        assert_eq!(
+            descriptor("inference.remote.enabled").default,
+            serde_json::json!(remote.enabled)
+        );
+        for key in [
+            "inference.remote.socket_path",
+            "inference.remote.forward_peer_uid",
+            "inference.remote.public_base_url",
+            "inference.remote.introspection_socket",
+            "inference.remote.service_socket",
+        ] {
+            assert!(descriptor(key).default.is_null(), "{key}");
+        }
+        for (key, default, range) in [
+            (
+                "inference.remote.introspection_timeout",
+                remote.introspection_timeout_ms,
+                crate::config::RemoteInferenceConfig::INTROSPECTION_TIMEOUT_MS_RANGE,
+            ),
+            (
+                "inference.remote.settings_poll_interval",
+                remote.settings_poll_interval_secs,
+                crate::config::RemoteInferenceConfig::SETTINGS_POLL_INTERVAL_SECS_RANGE,
+            ),
+            (
+                "inference.remote.settings_timeout",
+                remote.settings_timeout_ms,
+                crate::config::RemoteInferenceConfig::SETTINGS_TIMEOUT_MS_RANGE,
+            ),
+            (
+                "inference.remote.replay_keys_max",
+                remote.replay_keys_max,
+                crate::config::RemoteInferenceConfig::REPLAY_KEYS_MAX_RANGE,
+            ),
+            (
+                "inference.remote.replay_jtis_per_key_max",
+                remote.replay_jtis_per_key_max,
+                crate::config::RemoteInferenceConfig::REPLAY_JTIS_PER_KEY_MAX_RANGE,
+            ),
+        ] {
+            assert_eq!(descriptor(key).default, serde_json::json!(default), "{key}");
+            assert_eq!(integer(key), widen(range), "{key}");
+        }
+        // The team value: default 2, range 1 to 16, the organization scope
+        // the team settings document (`team:<org>`) carries.
+        let cap = descriptor("inference.team.per_person_concurrency");
+        assert_eq!(cap.default, serde_json::json!(2));
+        assert_eq!(integer("inference.team.per_person_concurrency"), (1, 16));
+        assert!(cap.allows(hv_contracts::settings::Scope::Organization));
+        // The other two team values have no default: unset is no team value.
+        for key in [
+            "inference.team.default_model",
+            "inference.team.daily_budget",
+        ] {
+            let team = descriptor(key);
+            assert!(team.default.is_null(), "{key}");
+            assert!(team.nullable, "{key}");
+            assert!(
+                team.allows(hv_contracts::settings::Scope::Organization),
+                "{key}"
+            );
+        }
+        assert!(matches!(
+            descriptor("inference.team.daily_budget").value_type,
+            hv_contracts::settings::ValueType::Structured { .. }
+        ));
     }
 
     #[test]
