@@ -11,6 +11,10 @@
 //!   and the handler port that connects an ActionId to its owner (A03);
 //! * [`contribution`], what an extension package may contribute to the
 //!   Rocket! engine by tier, as types only (PRD section 5B.13);
+//! * [`effect`], the one effect vocabulary and the one exposure vocabulary
+//!   (A47), with their projections to the engine's effect and visibility
+//!   classes, the gateway's effect word and the command registry's effect
+//!   words;
 //! * [`money`], the money types and arithmetic over supplied integer rates
 //!   (HVT-EDGE-03), whose rate source is the inference domain's price table;
 //! * [`usage`], the `QuotaObservation` v1 usage observation types: the raw
@@ -36,6 +40,8 @@
 //!   [`identity::introspection`] (S2, BEY-7637);
 //! * [`model`], model references, engine kinds, request classes and the other
 //!   contract enums the ports and protocols name;
+//! * [`mention`], typed mention references, their origins, reserved prefixes,
+//!   and refusals (RKT-UX-26, A36), with labels excluded from identity;
 //! * [`eval`], the evaluation contracts for one candidate: the
 //!   [`eval::EvalCase`] pinned before the check, the [`eval::EvalRun`] that
 //!   executed it and the independent [`eval::Verdict`] bound to the candidate
@@ -81,6 +87,7 @@
 //! The crate does no I/O and starts no process. Its root denies
 //! `clippy::disallowed_methods`, as every production crate root does.
 #![deny(clippy::disallowed_methods)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
 #![forbid(unsafe_code)]
 
 pub mod account_identity;
@@ -90,10 +97,12 @@ pub mod command;
 pub mod contribution;
 pub mod control;
 pub mod conversation;
+pub mod effect;
 pub mod eval;
 pub mod ident;
 pub mod identity;
 pub mod installation;
+pub mod mention;
 pub mod model;
 pub mod money;
 pub mod ports;

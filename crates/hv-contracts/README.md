@@ -21,9 +21,29 @@ shares), the
 Rocket! conversation body protocol `rocket.app/1`
 (`conversation::rocket_app`), the small ports the Rocket! engine drives
 (`ports`), the native tool set's typed arguments, schemas, descriptors,
-footprint, resolved effect, secret references and results (`tools`), and
-the types an extension package may contribute to the engine
-(`contribution`).
+footprint, resolved effect, secret references and results (`tools`), the
+types an extension package may contribute to the engine (`contribution`), and
+the one effect and exposure vocabulary (`effect`).
+
+## Effects and exposure
+
+`effect` holds the one effect vocabulary and the one exposure vocabulary of
+decision A47. `Effect` has nine classes, snake case on the wire: `read`,
+`local_write`, `owner_record`, `authority`, `work_control`, `send`,
+`external_write`, `execution` and `unknown`, the default. A package declares
+one of the other eight; only the host sets `unknown`, and admission treats it
+as an effect, never as a read. `Exposure` is `common`, `advanced` or
+`internal`, the default.
+
+Every other effect or exposure word is a projection: a total function from
+the class, never read back into one. `Effect::effect_class` gives the
+engine's `EffectClass` (`pure_read`, `workspace`, `external`, `unknown`).
+`Effect::gateway_word` gives the gateway's word (`read`, `exec`, `write`)
+without depending on the gateway. `Exposure::visibility_class` gives
+`VisibilityClass`. `REGISTRY_EFFECT_WORDS` gives each of the command
+registry's 17 effect words its class. `tests/effect.rs` checks every
+projection over every class and that every effect word in
+`docs/brand/command-registry.json` has a row.
 
 ## Control command documents
 
@@ -132,8 +152,10 @@ contribution types only; manifests, signing, hosts and activation belong to
 other owners. Its `ContributionKind` is the engine-hosted subset of the
 `hypervibe.extension/1` vocabulary (A44): an MCP server is hosted by
 `hv-capabilities`, not the engine. The declarative and process tiers allow
-the kinds the table lists, a selector preference is declarative, and the
-script and WASM tiers allow nothing until their decision rows exist (A45).
+the kinds the table lists, and a selector preference is declarative. The
+script tier is the QuickJS compatibility adapter only and allows tools and
+hooks; a command stays a declarative alias (A45 as amended, PLG-FR-03). The
+WASM tier allows nothing until its decision row exists.
 An agent definition names actions, never MCP servers: its MCP subset is the
 `external.mcp` ActionIds in its tools (RKT-CF-6).
 `docs/architecture/rocket-interfaces.md` indexes every Rocket! interface, its

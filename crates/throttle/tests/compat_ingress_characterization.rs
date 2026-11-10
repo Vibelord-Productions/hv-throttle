@@ -39,7 +39,9 @@ use throttle::config::{AccountConfig, Config, ServerConfig};
 use throttle::credential::Credential;
 use throttle::oauth::OAuthCredential;
 use throttle::provider::Provider;
-use throttle::proxy::create_app_with_state;
+#[path = "support/isolated_install_identity.rs"]
+mod isolated_install_identity;
+use isolated_install_identity::create_app_with_state;
 use throttle::state::StateStore;
 
 // ---------------------------------------------------------------------------

@@ -108,12 +108,21 @@ fn the_inbox_result_is_tagged_by_outcome() {
         unavailable,
         serde_json::json!({ "outcome": "refused", "reason": "store_unavailable" })
     );
+    // The same message id with other content (lock item L18).
+    let conflict = serde_json::to_value(InboxOutcome::Refused {
+        reason: InboxRefusal::OperationConflict,
+    })
+    .unwrap();
+    assert_eq!(
+        conflict,
+        serde_json::json!({ "outcome": "refused", "reason": "operation_conflict" })
+    );
     let delivery = InboxDelivery {
         message_id: "m-1".to_owned(),
         from: LaneAddress::parse("hypervibe.coordinator").unwrap(),
         purpose: "fyi".to_owned(),
         text: "the base moved".to_owned(),
-        ttl_s: Some(60),
+        ttl_ms: Some(60),
         expected_native_generation: Generation(1),
     };
     let json = serde_json::to_string(&delivery).unwrap();
@@ -121,4 +130,26 @@ fn the_inbox_result_is_tagged_by_outcome() {
         serde_json::from_str::<InboxDelivery>(&json).unwrap(),
         delivery
     );
+}
+
+#[test]
+fn inbox_delivery_uses_only_millisecond_ttl_on_the_wire() {
+    let fixture = serde_json::json!({
+        "message_id": "m-ttl",
+        "from": "hypervibe.reviewer",
+        "purpose": "review",
+        "text": "Review the diff.",
+        "ttl_ms": 123,
+        "expected_native_generation": 1
+    });
+    let delivery: InboxDelivery = serde_json::from_value(fixture.clone()).unwrap();
+    assert_eq!(delivery.ttl_ms, Some(123));
+    assert_eq!(serde_json::to_value(delivery).unwrap(), fixture);
+    // Sabotage: the old seconds member must not silently become an
+    // unbounded delivery or be interpreted as milliseconds.
+    let mut seconds = fixture;
+    let object = seconds.as_object_mut().unwrap();
+    object.remove("ttl_ms");
+    object.insert("ttl_s".to_owned(), serde_json::json!(123));
+    assert!(serde_json::from_value::<InboxDelivery>(seconds).is_err());
 }
