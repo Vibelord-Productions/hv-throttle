@@ -44,6 +44,7 @@ filegroup(
             "**/.DS_Store/**",
             "**/.holders/**",
             "**/.oracle/**",
+            "**/__pycache__/**",
             "**/node_modules/**",
         ],
     ),
@@ -456,8 +457,8 @@ hv_library(
     deps = [
         "//crates/hv-contracts:hv-contracts",
         "//crates/hv-inference:hv-inference_hv_all",
-        "//crates/throttle-base:throttle-base",
-        "//crates/throttle-providers:throttle-providers",
+        "//crates/throttle-base:throttle-base_hv_all",
+        "//crates/throttle-providers:throttle-providers_hv_all",
     ],
     build_script = ":throttle_lib_hv_all_build_script",
     tags = [
