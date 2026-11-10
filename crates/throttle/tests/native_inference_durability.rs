@@ -1,6 +1,12 @@
 //! CP17: the actual local and remote sockets, a committed SQLite witness,
 //! SIGKILL before dispatch, fresh-process replay, and a reordered twin.
 
+// This harness composes the route and remote test files as modules so the
+// durability detectors run against both ingress paths; each of those files
+// declares its own `support/cp17_probe.rs` module for standalone use, so the
+// duplicate load here is deliberate (clippy::duplicate_mod).
+#![allow(clippy::duplicate_mod)]
+
 #[path = "native_inference_route.rs"]
 mod local;
 #[path = "native_inference_remote.rs"]
