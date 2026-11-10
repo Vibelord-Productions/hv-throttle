@@ -190,14 +190,22 @@ impl<'de> Deserialize<'de> for HttpsOrigin {
 /// }
 /// ```
 ///
+/// There is deliberately no Clone, so the secret has one owner.
+///
+/// ```compile_fail
+/// use hv_contracts::installation::enrollment::EnrollmentCode;
+/// fn copy_code(code: &EnrollmentCode) -> EnrollmentCode {
+///     code.clone()
+/// }
+/// ```
+///
 /// Serialization exposes the code only for enrollment input and request bodies.
 /// Callers must never log those bytes. Decode errors discard supplied values.
 ///
-/// Drop overwrites the owned bytes using safe Rust. This is best effort without
-/// a zeroize dependency: compiler copies, caller buffers, and serializer buffers
-/// are not cleared. Integration may substitute the crate's secret type.
-#[derive(PartialEq, Eq)]
-pub struct EnrollmentCode(String);
+/// The owned bytes are held in `zeroize::Zeroizing` and erased on drop, as for
+/// `PastedCode`. Copies outside this value, such as caller and serializer
+/// buffers, are not cleared. There is no equality: compare serialized forms.
+pub struct EnrollmentCode(zeroize::Zeroizing<String>);
 
 impl EnrollmentCode {
     /// Validate the length and alphabet before copying secret bytes.
@@ -209,7 +217,7 @@ impl EnrollmentCode {
         {
             return Err(EnrollmentValueError::Code);
         }
-        Ok(Self(value.to_owned()))
+        Ok(Self(zeroize::Zeroizing::new(value.to_owned())))
     }
 }
 
@@ -219,19 +227,10 @@ impl fmt::Debug for EnrollmentCode {
     }
 }
 
-impl Drop for EnrollmentCode {
-    fn drop(&mut self) {
-        let mut bytes = std::mem::take(&mut self.0).into_bytes();
-        bytes.fill(0);
-        // This discourages removal of the overwrite but is no zeroize guarantee.
-        std::hint::black_box(&mut bytes);
-    }
-}
-
 impl Serialize for EnrollmentCode {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer
-            .serialize_str(&self.0)
+            .serialize_str(self.0.as_str())
             .map_err(|_| serde::ser::Error::custom("could not serialize enrollment code"))
     }
 }
@@ -271,7 +270,7 @@ wire_enum! {
 macro_rules! secret_document {
     ($(#[$doc:meta])* pub struct $name:ident { $( $(#[$field_doc:meta])* pub $field:ident: $ty:ty, )* }) => {
         $(#[$doc])*
-        #[derive(Debug, PartialEq, Eq, Serialize)]
+        #[derive(Debug, Serialize)]
         #[serde(deny_unknown_fields)]
         pub struct $name {
             $( $(#[$field_doc])* pub $field: $ty, )*
