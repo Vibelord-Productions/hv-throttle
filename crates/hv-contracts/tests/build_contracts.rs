@@ -6,7 +6,7 @@
 //!   receipt's unknown additive keys. The committed corpus
 //!   `tests/fixtures/build/corpus.jsonl` always runs; the gate regenerates one
 //!   with `python3 -I` and passes it in `HV_CONTRACTS_BUILD_CORPUS`.
-//! * No state collapses into a generic finished flag: each of the 17 states
+//! * No state collapses into a generic finished flag: each of the shared states
 //!   keeps its own spelling, and the terminal and undispatched predicates
 //!   equal the oracle's sets.
 //! * Refused shapes are refused.
@@ -26,6 +26,22 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 const ORACLE: &str = "bw-tools e39a0c18 tools/buildctl/agent_build";
+
+/// Explicit departures from the pinned corpus, each with its owner and ruling.
+fn state_amendments() -> BTreeSet<String> {
+    let document: Value =
+        serde_json::from_str(include_str!("fixtures/build/job-state-amendments.json"))
+            .expect("state amendments");
+    assert_eq!(document["source"], ORACLE);
+    let mut states = BTreeSet::new();
+    for row in document["amendments"].as_array().expect("amendment rows") {
+        for key in ["state", "owner", "authority", "tracking"] {
+            assert!(!row[key].as_str().expect("amendment text").is_empty());
+        }
+        assert!(states.insert(row["state"].as_str().unwrap().to_owned()));
+    }
+    states
+}
 
 fn corpora() -> Vec<PathBuf> {
     let mut files =
@@ -82,7 +98,10 @@ fn the_full_corpus_round_trips() {
                             .collect()
                     };
                     let all: Vec<&str> = JobState::ALL.iter().map(|s| s.as_str()).collect();
-                    let listed: Vec<String> = names("states").into_iter().collect();
+                    let pinned = names("states");
+                    let amendments = state_amendments();
+                    assert!(pinned.is_disjoint(&amendments), "retire landed amendments");
+                    let listed: Vec<String> = pinned.union(&amendments).cloned().collect();
                     let mut ours: Vec<String> = all.iter().map(|s| (*s).to_owned()).collect();
                     ours.sort();
                     assert_eq!(ours, listed, "the state union is the oracle's");
@@ -181,9 +200,9 @@ fn the_full_corpus_round_trips() {
             path.display()
         );
         assert_eq!(
-            seen.states.len(),
+            seen.states.len() + state_amendments().len(),
             JobState::ALL.len(),
-            "every state appears"
+            "every pinned state appears, with explicit amendments"
         );
         assert_eq!(
             seen.outcomes.len(),
@@ -211,7 +230,7 @@ fn the_full_corpus_round_trips() {
 #[test]
 fn no_state_collapses_into_a_finished_flag() {
     let spellings: BTreeSet<&str> = JobState::ALL.iter().map(|s| s.as_str()).collect();
-    assert_eq!(spellings.len(), 17, "each state keeps its own spelling");
+    assert_eq!(spellings.len(), 19, "each state keeps its own spelling");
     for state in JobState::ALL {
         assert_eq!(serde_json::to_value(state).unwrap(), json!(state.as_str()));
         assert_eq!(
@@ -247,6 +266,30 @@ fn no_state_collapses_into_a_finished_flag() {
         assert!(
             serde_json::from_value::<JobState>(json!(refused)).is_err(),
             "{refused}"
+        );
+    }
+}
+
+#[test]
+fn every_job_state_has_one_independent_golden() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/build/job-state");
+    let files: BTreeSet<String> = fs::read_dir(&dir)
+        .expect("state golden directory")
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let expected: BTreeSet<String> = JobState::ALL
+        .iter()
+        .map(|state| format!("{}.json", state.as_str()))
+        .collect();
+    assert_eq!(files, expected, "one golden per state");
+    for state in JobState::ALL {
+        let text = fs::read_to_string(dir.join(format!("{}.json", state.as_str()))).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        let decoded: hv_contracts::run_receipt::JobState = round_trip("job state", &value);
+        assert_eq!(decoded, state, "receipt re-exports the job definition");
+        assert_eq!(
+            format!("{}\n", serde_json::to_string(&decoded).unwrap()),
+            text
         );
     }
 }

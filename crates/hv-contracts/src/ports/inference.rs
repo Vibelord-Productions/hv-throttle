@@ -1510,6 +1510,19 @@ wire_enum! {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum InferenceEvent {
+    /// An identical repeat of a settled operation, emitted once and first.
+    /// Only recorded metadata follows: no text, reasoning or tool content.
+    /// Usage belongs to `original_request_id`, never to this delivery.
+    Redelivered {
+        /// The original terminal's request id, also the usage dedupe key.
+        original_request_id: Id,
+        /// This delivery's own serve-loop request id.
+        request_id: Id,
+        /// The operation both requests name.
+        operation_id: OperationId,
+        /// What is re-served.
+        content: RedeliveredContent,
+    },
     /// A chunk of the answer's text.
     TextDelta(String),
     /// A chunk of readable or summary reasoning (PRD section 5B.19).
@@ -1728,6 +1741,15 @@ impl Visitor<'_> for ToolCallArgumentsVisitor {
 impl<'de> Deserialize<'de> for ToolCallArguments {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_str(ToolCallArgumentsVisitor)
+    }
+}
+
+wire_enum! {
+    /// What a settled operation's redelivery contains. The engine journal
+    /// owns content; the inference route retains metadata only.
+    pub enum RedeliveredContent {
+        /// Recorded served model, attempts and terminal; no content replay.
+        MetadataOnly = "metadata_only",
     }
 }
 
@@ -1978,7 +2000,27 @@ wire_enum! {
         ControlUnsupportedByRoute = "control_unsupported_by_route",
         /// A family option is repeated, undeclared or out of range.
         FamilyOptionsInvalid = "family_options_invalid",
+        /// The request cannot be decoded or rendered on the native route.
+        RequestInvalid = "request_invalid",
+        /// The operation is held by a request with another payload digest.
+        OperationConflict = "operation_conflict",
+        /// An identical original is running or its effect remains unknown.
+        OperationInCustody = "operation_in_custody",
     }
+}
+
+/// A native-route request refusal (HTTP 400 or 409), before dispatch.
+/// Unlike a control or part refusal, it carries request-level detail. A
+/// transport maps `refusal` to the port's typed refusal; it must not treat
+/// these responses as client admission failures. Operation refusals name
+/// the original or running request id in `detail`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InferenceRequestRefusal {
+    /// The typed request-level refusal row.
+    pub refusal: InferenceRefusal,
+    /// Why, for a person, bounded by the shared short-text limit.
+    pub detail: ShortText,
 }
 
 /// What actually served a call (T3). It names a pool and a capacity class,
@@ -2384,8 +2426,9 @@ pub struct Usage {
     pub reasoning_tokens: Option<u64>,
 }
 
-/// Why a call could not start (PRD section 5B.17). The first four map to a
-/// reason of the contract value `exec.exit_reasons`: `throttle_unreachable`;
+/// Why a call could not start (PRD section 5B.17). Unreachable, Capacity,
+/// Refused and NotAdmitted map to a reason of the contract value
+/// `exec.exit_reasons`: `throttle_unreachable`;
 /// `pool_refused` or `budget_refused`, by the capacity refusal's
 /// [`CapacityCause`]; `inference_refused`; and `client_not_admitted`. The last
 /// three each map to an error item code of their own snake_case name;
@@ -2438,6 +2481,12 @@ pub enum InferenceError {
         #[serde(deserialize_with = "crate::ident::nullable")]
         part_index: Option<u32>,
     },
+    /// A request-level refusal with its bounded detail preserved. The engine
+    /// reports `request_invalid` and `operation_conflict` with their row and
+    /// detail. `operation_in_custody` means effect unknown and is never
+    /// auto-resubmitted. Rocket! owns the engine mapping in WP-323.
+    #[error("inference request refused: {}: {}", .0.refusal, .0.detail)]
+    RequestRefused(InferenceRequestRefusal),
     /// Throttle does not admit this client for the call's class (T9).
     #[error("client not admitted: {reason}")]
     NotAdmitted {

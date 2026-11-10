@@ -14,6 +14,12 @@ use std::io::Write;
 mod catalog;
 pub use catalog::{COMMANDS, REGISTRY_VERSION};
 
+pub mod output;
+pub use output::{
+    CLI_SCHEMA, CLI_VERSION, CliEnvelope, CliError, CliIdentity, CliOutputError, CliWarning,
+    ConflictingOutputFlags, OutputMode,
+};
+
 /// One registered command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandDescriptor {
