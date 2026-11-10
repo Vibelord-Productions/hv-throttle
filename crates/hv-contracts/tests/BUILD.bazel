@@ -853,6 +853,32 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "session_pages",
+    package = "crates/hv-contracts",
+    crate_name = "session_pages",
+    crate_root = "session_pages.rs",
+    srcs = ["session_pages.rs"],
+    compile_data = [
+        "fixtures/ports/identity/page.empty.json",
+        "fixtures/ports/identity/page.end.json",
+        "fixtures/ports/identity/page.json",
+        "fixtures/ports/identity/refused/cursor.over_long.json",
+        "fixtures/ports/identity/refused/page.null.json",
+        "fixtures/ports/identity/refused/page.over_long.json",
+        "fixtures/ports/identity/refused/page.unknown.json",
+        "fixtures/ports/identity/refused/row.alias_null.json",
+        "fixtures/ports/identity/refused/row.name_null.json",
+    ],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "settings",
     package = "crates/hv-contracts",
     crate_name = "settings",
