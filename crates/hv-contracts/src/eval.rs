@@ -51,6 +51,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ident::{BoundedVec, Digest, Id, LABEL_MAX_BYTES, LIST_MAX, Name, ShortText};
 use crate::identity::PrincipalRef;
+use crate::model::wire_enum;
 use crate::ports::checkout::GitObjectId;
 
 /// Why a string is not a candidate ref.
@@ -336,6 +337,31 @@ pub enum Disposition {
         /// Why, and whether a revision is asked for.
         reason: RejectReason,
     },
+}
+
+wire_enum! {
+    /// The word of a [`Disposition`] without its receiver, candidate or
+    /// reason: one unit variant per disposition, spelled as the
+    /// disposition's own `kind` tag. A record that carries the decision but
+    /// not the full disposition (the graph's `work.disposition.recorded`
+    /// fact) carries this word. Its `From<&Disposition>` matches every
+    /// disposition, so a new disposition does not compile until it has a
+    /// word here.
+    pub enum DispositionWord {
+        /// [`Disposition::Accepted`].
+        Accepted = "accepted",
+        /// [`Disposition::Rejected`].
+        Rejected = "rejected",
+    }
+}
+
+impl From<&Disposition> for DispositionWord {
+    fn from(disposition: &Disposition) -> Self {
+        match disposition {
+            Disposition::Accepted { .. } => Self::Accepted,
+            Disposition::Rejected { .. } => Self::Rejected,
+        }
+    }
 }
 
 impl Disposition {

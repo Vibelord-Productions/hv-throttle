@@ -53,8 +53,8 @@ use hv_contracts::ports::identity::NativeSessionId;
 use hv_contracts::ports::work::{
     ApprovalDecisionWord, ApprovalRef, AttemptControl, AttemptId, AttemptPayload, AttemptReceipt,
     AttemptSpec, AttemptStatus, CandidateVerdict, CandidateVerdictFault, CommissionId,
-    CommissionRefusal, DispositionAdmission, DispositionRefusal, FAILURE_CODES, Lookup,
-    PayloadRefusal, WorkError, WorkPort, WorkScope, admit_disposition,
+    CommissionRefusal, CommissionView, DispositionAdmission, DispositionRefusal, FAILURE_CODES,
+    Lookup, PayloadRefusal, WorkError, WorkPort, WorkScope, admit_disposition,
 };
 use hv_contracts::tools::effect::{ExecutionContext, IsolationMechanism};
 use hv_contracts::tools::footprint::RequestFootprint;
@@ -532,8 +532,8 @@ fn a_payload_changed_after_admission_is_refused() {
         operation_id: OperationId::new("018f6b1e-7c3a-7d4e-9f00-0000000000ab").unwrap(),
         scope: scope(),
         generation: Generation(1),
-        thread: "t-1".to_owned(),
-        turn: "turn-1".to_owned(),
+        thread: Id::new("t-1").unwrap(),
+        turn: Id::new("turn-1").unwrap(),
         call_id: "call-1".to_owned(),
         tool: "write".to_owned(),
         command: "write notes.txt".to_owned(),
@@ -665,6 +665,7 @@ fn an_elicitation_answer_is_a_control_and_never_shows_its_values() {
 /// on an owner that drops its rule.
 #[derive(Default)]
 struct Ledger {
+    views: BTreeMap<(WorkScope, CommissionId), CommissionView>,
     operations: BTreeMap<(WorkScope, OperationId), (AttemptReceipt, AttemptId)>,
     ran: Vec<AttemptSpec>,
     commissions: BTreeMap<CommissionId, Held>,
@@ -1049,6 +1050,17 @@ impl WorkPort for Ledger {
             attempt: attempt.clone(),
             receipt: receipt.clone(),
         })
+    }
+
+    fn commission(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+    ) -> Result<CommissionView, WorkError> {
+        self.views
+            .get(&(scope.clone(), commission.clone()))
+            .cloned()
+            .ok_or(WorkError::NotFound)
     }
 
     fn control(&mut self, _: &AttemptId, _: AttemptControl) -> Result<(), WorkError> {
@@ -2729,4 +2741,83 @@ fn the_commission_refusal_words_and_their_place_in_work_error() {
             "{member}: {word}"
         );
     }
+}
+
+#[test]
+fn commission_view_preserves_sealed_values_and_refuses_unknown_wire_members() {
+    use hv_contracts::ports::work::{CommissionState, TaskSpec};
+
+    let spec: TaskSpec = serde_json::from_str(include_str!(
+        "fixtures/ports/work/commission/with_plan.json"
+    ))
+    .unwrap();
+    let view = CommissionView {
+        spec,
+        state: CommissionState::Admitted,
+    };
+    let value = serde_json::to_value(&view).unwrap();
+    assert_eq!(value["state"], "admitted");
+    assert_eq!(
+        serde_json::from_value::<CommissionView>(value.clone()).unwrap(),
+        view
+    );
+    for state in [CommissionState::Blocked, CommissionState::Closed] {
+        let text = serde_json::to_string(&state).unwrap();
+        assert_eq!(
+            serde_json::from_str::<CommissionState>(&text).unwrap(),
+            state
+        );
+    }
+    assert!(
+        value.get("acceptance").is_none(),
+        "one copy: spec.acceptance"
+    );
+    for path in [vec![], vec!["spec"], vec!["spec", "acceptance"]] {
+        let mut invalid = value.clone();
+        let mut target = &mut invalid;
+        for key in path {
+            target = &mut target[key];
+        }
+        target["unknown"] = json!(true);
+        assert!(serde_json::from_value::<CommissionView>(invalid).is_err());
+    }
+    // The earlier shape, with a top-level copy of the acceptance contract,
+    // is refused.
+    let mut invalid = value.clone();
+    invalid["acceptance"] = value["spec"]["acceptance"].clone();
+    assert!(serde_json::from_value::<CommissionView>(invalid).is_err());
+    let mut invalid = value.clone();
+    invalid["state"] = json!("reserving");
+    assert!(serde_json::from_value::<CommissionView>(invalid).is_err());
+    let mut invalid = value;
+    invalid["spec"]["plan"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<CommissionView>(invalid).is_err());
+
+    let scope = fixture_spec("write").scope;
+    let id = CommissionId::new("commission-fixture").unwrap();
+    let mut work = Ledger::default();
+    work.views.insert((scope.clone(), id.clone()), view.clone());
+    let before = work.views.clone();
+    for _ in 0..2 {
+        assert_eq!(work.commission(&scope, &id), Ok(view.clone()));
+    }
+    assert_eq!(
+        work.commission(&scope, &CommissionId::new("unknown").unwrap()),
+        Err(WorkError::NotFound)
+    );
+    for foreign in [
+        WorkScope {
+            principal: "foreign".to_owned(),
+            ..scope.clone()
+        },
+        WorkScope {
+            session: session("rk_01ARZ3NDEKTSV4RRFFQ69G5FAW"),
+            ..scope.clone()
+        },
+    ] {
+        assert_eq!(work.commission(&foreign, &id), Err(WorkError::NotFound));
+    }
+    assert_eq!(work.views, before);
+    assert!(work.operations.is_empty());
+    assert!(work.ran.is_empty());
 }

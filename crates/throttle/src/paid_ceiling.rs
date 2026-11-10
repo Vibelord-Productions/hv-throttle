@@ -58,19 +58,16 @@
 //!   this module. One owner reference (an overflow reservation, a booking)
 //!   draws on exactly one project.
 //!
-//! Live posture: [`hard_cap_enforcement`] is
-//! [`HardCapEnforcement::Unavailable`]. Exact enforcement needs the strict
-//! per-attempt overflow draw ([`crate::state::StateStore::reserve_budget_within_ceiling`])
-//! at both serve-loop reservation sites, and those sites are outside this lane
-//! (pairing at gate I4). The legacy overflow hold is an estimate (realistic
-//! output tokens, four bytes per prompt token), so the prologue
-//! ([`admit_lanes_binding`]) refuses paid execution under a project ceiling as
-//! UNAVAILABLE instead of presenting that estimate as enforcement. Nothing
-//! composes a [`PaidCeilingAuthority`] in a production daemon yet; the run-policy
-//! feed that would apply [`CeilingPolicy`] revisions is lane E3. This edge book
-//! is the classic daemon's authority; the PostgreSQL ceiling of the platform
-//! (DM-PLATFORM-LANES-EXECUTION) is the RC deployment's, and a deployment
-//! composes exactly one of them (see DM-LANES2-D5-PAID-CEILING).
+//! Live posture: [`hard_cap_enforcement`] is [`HardCapEnforcement::Exact`].
+//! Both serve loops take a strict per-attempt draw alongside the realistic
+//! daily-budget hold. The emergency ceiling sums strict in-flight liability;
+//! settlement releases both holds to actual cost, or keeps both for an unknown
+//! charge. The I4 pairing tests cover both loops and the project book.
+//! The emergency ceiling defaults to absent. Without it or a project ceiling,
+//! the soft daily budget supplies no hard bound on a settlement overshoot.
+//! A production run-policy feed for project ceilings remains uncomposed (E3).
+//! A commission's run ceiling (BEY-7850) and hv_inference reservation rows
+//! after migration 0010 remain separate work.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -87,6 +84,59 @@ use crate::reserved_capacity::{
     validate_idempotency_key, BookingResource, BookingState, CreateBooking, ErrorCode,
     RequestDigest, ReservedCapacityService, ReservedError,
 };
+
+/// Capped overflow refusals use registered native rows and never invite a retry.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum OverflowRefusal {
+    UnsupportedInput,
+    AdmissionRefused,
+}
+
+pub(crate) const OVERFLOW_REFUSALS: &[crate::native_inference::NativeRefusalRow] = &[
+    crate::native_inference::NativeRefusalRow {
+        status: 400,
+        code: "hard_cap_unsupported_input",
+        file: "src/paid_ceiling.rs",
+        retryability: crate::native_inference::NativeRetryability::Final,
+    },
+    crate::native_inference::NativeRefusalRow {
+        status: 403,
+        code: "hard_cap_admission_refused",
+        file: "src/paid_ceiling.rs",
+        retryability: crate::native_inference::NativeRetryability::Final,
+    },
+];
+
+impl OverflowRefusal {
+    pub(crate) fn response(self, detail: &str) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        let row = match self {
+            Self::UnsupportedInput => OVERFLOW_REFUSALS[0],
+            Self::AdmissionRefused => OVERFLOW_REFUSALS[1],
+        };
+        (
+            axum::http::StatusCode::from_u16(row.status).expect("registered status"),
+            axum::Json(serde_json::json!({
+                "error": {"type": row.code, "code": row.code, "message": detail},
+                "retryability": "final"
+            })),
+        )
+            .into_response()
+    }
+}
+
+/// OpenAI auto uses the project's configured tier, which may cost more than Standard.
+/// Capped overflow pins only implicit tiers; an explicit priority tier stays priced as such.
+pub(crate) fn pin_default_service_tier(value: &mut serde_json::Value) {
+    if let Some(object) = value.as_object_mut() {
+        if object
+            .get("service_tier")
+            .is_none_or(|tier| tier.is_null() || tier.as_str() == Some("auto"))
+        {
+            object.insert("service_tier".to_owned(), serde_json::json!("default"));
+        }
+    }
+}
 
 /// Schema name written into every book file.
 pub const PAID_CEILING_SCHEMA: &str = "throttle.paid-ceiling";
@@ -113,8 +163,9 @@ pub const OVERFLOW_HOLD_TTL_MS: u64 = crate::state::RESERVATION_TTL_MS;
 /// booking exists.
 const RESERVED_INTENT_PREFIX: &str = "reserved-intent:";
 
-/// Why hard-cap execution is unavailable on this edge (INT-06).
-pub const HARD_CAP_UNAVAILABLE: &str = "hard-cap execution is unavailable on this edge: the strict per-attempt envelope draw is not composed into the serve loops and the legacy overflow hold is an estimate, so no exact conservative enforcement of a project paid ceiling exists (TI INT-06)";
+/// Reason used by compositions without strict per-attempt enforcement.
+pub const HARD_CAP_UNAVAILABLE: &str =
+    "hard-cap execution is unavailable: this composition has no strict per-attempt ceiling draw";
 
 /// The one currency both existing owners account in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -273,8 +324,8 @@ fn exact_usd_micros(usd: f64, upward: bool) -> Result<ConvertedMicros, MicrosCon
 /// The strict integer hold an overflow attempt must draw before a project
 /// ceiling can be enforced exactly: one prompt token per request-body byte,
 /// every prompt token at the most expensive prompt class, and the full output
-/// cap the overflow lane clamps the forwarded request to. The same contract as
-/// Reserved's `pricing::reserved_request_hold_micros`; an unpriced model has no
+/// cap the overflow lane clamps the forwarded request to. Overflow also covers
+/// one-hour cache writes, which Reserved refuses. An unpriced model has no
 /// strict hold and must never draw.
 pub fn strict_overflow_hold_micros(
     model: &str,
@@ -282,7 +333,9 @@ pub fn strict_overflow_hold_micros(
     body_bytes: u64,
     max_output_tokens: u64,
 ) -> Option<u64> {
-    crate::pricing::reserved_request_hold_micros(model, fast, body_bytes, max_output_tokens)
+    // Overflow permits one-hour writes, unlike Reserved. Hold every prompt
+    // byte at the most expensive supported prompt tariff, including long context.
+    crate::pricing::strict_overflow_request_hold_micros(model, fast, body_bytes, max_output_tokens)
         .ok()
         .flatten()
         .map(|micros| micros.0)
@@ -2192,12 +2245,9 @@ impl HardCapEnforcement {
     }
 }
 
-/// This build's enforcement. `Unavailable` until both serve loops draw
-/// [`crate::state::StateStore::reserve_budget_within_ceiling`] with the
-/// attempt's [`StrictHoldInputs`] for every paid attempt of a bound request
-/// (the per-attempt site belongs to the prologue owner; pairing at gate I4).
+/// Both serve loops draw strict liability before dispatch (CP16, I4 pairing).
 pub const fn hard_cap_enforcement() -> HardCapEnforcement {
-    HardCapEnforcement::Unavailable(HARD_CAP_UNAVAILABLE)
+    HardCapEnforcement::Exact
 }
 
 /// The D5 prologue judgement for one admitted Lanes binding (INT-06):
@@ -2844,12 +2894,55 @@ mod tests {
     }
 
     #[test]
-    fn the_enforcement_of_this_build_is_unavailable() {
-        assert_eq!(
-            hard_cap_enforcement(),
-            HardCapEnforcement::Unavailable(HARD_CAP_UNAVAILABLE)
-        );
-        assert_eq!(hard_cap_enforcement().wire_name(), "unavailable");
+    fn paid_ceiling_actual_above_strict_hold_records_exceeded_hold_without_clamping() {
+        let dir = tempfile::tempdir().unwrap();
+        let authority = open_unit(dir.path());
+        let project = policy(1).project;
+        authority
+            .reserve_overflow(
+                &project,
+                "overflow-exceeded",
+                ConvertedMicros::exact(500),
+                AmountSource::IntegerMicros,
+                NOW,
+            )
+            .unwrap();
+        let receipt = authority
+            .settle_overflow(
+                &project,
+                "overflow-exceeded",
+                OverflowCharge::Priced {
+                    amount: ConvertedMicros::exact(750),
+                    legacy_cost_usd: "0.00075".to_owned(),
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert!(receipt.exceeded_hold);
+        assert!(!receipt.consumed_full_hold);
+        assert_eq!(receipt.consumed_micros, 750);
+        assert_eq!(receipt.released_micros, 0);
+        assert_eq!(committed(&authority, &project), 750);
+        assert!(authority
+            .settle_overflow(&project, "overflow-exceeded", OverflowCharge::Unknown)
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            authority.reserve_overflow(
+                &project,
+                "overflow-next",
+                ConvertedMicros::exact(1),
+                AmountSource::IntegerMicros,
+                NOW,
+            ),
+            Err(CeilingError::EnvelopeExhausted { .. })
+        ));
+    }
+
+    #[test]
+    fn the_enforcement_of_this_build_is_exact() {
+        assert_eq!(hard_cap_enforcement(), HardCapEnforcement::Exact);
+        assert_eq!(hard_cap_enforcement().wire_name(), "exact");
     }
 
     /// Fault prefixes of the Reserved composition over the REAL SQLite
