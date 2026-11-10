@@ -111,8 +111,8 @@ fn deserialize_read_id<'de, D: Deserializer<'de>>(
 /// The executor port under Work, re-exported here (the one-bus design: one
 /// trait in `hv-contracts::ports::work`).
 pub use super::execution::{
-    DispatchError, ExecutionError, ExecutionFact, ExecutionFactKind, ExecutionPort, Observation,
-    Taken,
+    DispatchError, ExecutionError, ExecutionFact, ExecutionFactKind, ExecutionPort, ExecutorId,
+    Observation, Taken,
 };
 
 /// What the engine asks Work to run: one tool call of one turn.
