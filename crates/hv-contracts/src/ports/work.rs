@@ -61,7 +61,9 @@
 pub mod admission;
 mod commission;
 
-pub use commission::{AcceptanceContract, CommissionState, CommissionView, TaskSpec};
+pub use commission::{
+    AcceptanceContract, CommissionAdmission, CommissionState, CommissionView, TaskSpec,
+};
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -1072,6 +1074,20 @@ wire_enum! {
 /// The Work port (decision A21). Every call is synchronous and returns at
 /// once; the engine polls [`WorkPort::status`] instead of waiting.
 pub trait WorkPort {
+    /// Seal a new commission. A revision mints a new id and records the prior
+    /// id in `revision_of`; it never edits the prior commission in place.
+    /// The same operation and payload return the same id without new work.
+    /// Another payload is [`WorkError::Conflicting`]. A closed prior is
+    /// [`CommissionRefusal::Closed`], an unknown prior is
+    /// [`CommissionRefusal::NotAdmitted`], both in [`WorkError::Commission`].
+    /// A foreign scope or prior is [`WorkError::NotFound`].
+    /// [`WorkPort::commission`] remains the read of the sealed spec.
+    fn admit(
+        &mut self,
+        scope: &WorkScope,
+        admission: CommissionAdmission,
+    ) -> Result<CommissionId, WorkError>;
+
     /// Submit one attempt. Submission is idempotent by the scope, the
     /// operation id and the canonical payload: the arguments digest and the
     /// effect digest.

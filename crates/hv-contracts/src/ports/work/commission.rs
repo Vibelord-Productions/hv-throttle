@@ -95,3 +95,23 @@ pub struct CommissionView {
     /// The state derived from the commission record.
     pub state: CommissionState,
 }
+
+/// Admit a new sealed commission, optionally revising an open commission.
+/// A revision always receives a new id and preserves the prior record.
+/// Retrying the same operation and payload returns the same id; another
+/// payload under that operation is refused as `WorkError::Conflicting`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommissionAdmission {
+    /// The identity preserved across retries of this admission.
+    pub operation_id: crate::ident::OperationId,
+    /// The TaskSpec to seal into the new commission.
+    pub spec: TaskSpec,
+    /// The open commission to revise. Absent means new work; null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub revision_of: Option<super::CommissionId>,
+}
