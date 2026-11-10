@@ -53,7 +53,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::graph::fact::{Subject, sha256_digest};
+use crate::graph::fact::{FactSource, Subject, sha256_digest};
 use crate::graph::products::{PRODUCT_REVISION, ProductId, ProductParameters};
 use crate::graph::seal::{EngineDeployment, ReadToken, SEAL_SOURCES_MAX};
 use crate::graph::vocab::{Authority, RecordFamily};
@@ -194,17 +194,6 @@ impl Default for ReadBounds {
     }
 }
 
-/// One component of a required source cut: a store incarnation and the
-/// cursor the read must cover.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SourceCut {
-    /// The store instance.
-    pub store: StoreIdentity,
-    /// The cursor every fact up to which must be covered.
-    pub cursor: OutboxCursor,
-}
-
 wire_enum! {
     /// What a read does about freshness. Freshness is stated by cursor,
     /// never by elapsed time.
@@ -260,7 +249,11 @@ pub struct DerivedReadRequest {
     /// The source cut the read must cover, under
     /// [`FreshnessPolicy::RequireCut`]; `null` otherwise.
     #[serde(deserialize_with = "crate::ident::nullable")]
-    pub required_source_cut: Option<BoundedVec<SourceCut, SEAL_SOURCES_MAX>>,
+    /// Each component is a [`FactSource`]: a store incarnation and the
+    /// cursor every fact up to which must be covered. A fact's source and a
+    /// cut's component are the same thing, a position in one store's
+    /// outbox, so they are one type.
+    pub required_source_cut: Option<BoundedVec<FactSource, SEAL_SOURCES_MAX>>,
     /// The freshness policy.
     pub freshness_policy: FreshnessPolicy,
     /// The bounds.
@@ -358,7 +351,39 @@ wire_enum! {
     }
 }
 
+wire_enum! {
+    /// What a caller may do after a refused or unavailable result.
+    pub enum ReadRetryClass {
+        /// Start again at a new cut, without the continuation.
+        Restart = "restart",
+        /// Send the same request again later.
+        Retry = "retry",
+        /// Change the request before sending it again.
+        FixRequest = "fix_request",
+        /// Do not send it again: the same request gets the same answer.
+        Permanent = "permanent",
+    }
+}
+
 impl ReadStatusReason {
+    /// What a caller may do about this reason.
+    pub fn retry_class(self) -> ReadRetryClass {
+        match self {
+            ReadStatusReason::Unauthorized => ReadRetryClass::Permanent,
+            ReadStatusReason::Malformed
+            | ReadStatusReason::ProductRevision
+            | ReadStatusReason::Bounds => ReadRetryClass::FixRequest,
+            ReadStatusReason::StaleContinuation => ReadRetryClass::Restart,
+            ReadStatusReason::NoQualifyingSeal
+            | ReadStatusReason::EngineUnavailable
+            | ReadStatusReason::DeadlineReached => ReadRetryClass::Retry,
+            // The byte bound was reached before one row fitted, and a v1
+            // caller cannot change the bounds: the same request fails the
+            // same way.
+            ReadStatusReason::BytesReached => ReadRetryClass::Permanent,
+        }
+    }
+
     /// The status this reason explains: refused or unavailable.
     pub fn status(self) -> ReadStatus {
         match self {

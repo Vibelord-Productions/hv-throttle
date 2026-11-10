@@ -29,6 +29,11 @@
 //! holds no line break, so the encoding is unambiguous. A redelivered fact
 //! has the same id; two occurrences have two.
 //!
+//! `fact_id` does not include the store, its incarnation or the cursor: the
+//! subject's authority namespace already scopes the owner-issued id, and a
+//! restore or a new incarnation of the store must keep the same fact identity
+//! so that a replayed fact deduplicates against the one already projected.
+//!
 //! **Two checks.** [`GraphFact::check`] refuses a fact that is malformed
 //! whatever the vocabulary says: another vocabulary revision, a `fact_id`
 //! that is not its identity's digest, an id outside its bound, a pending id
@@ -56,21 +61,21 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::build::job::JobId;
-use crate::eval::{Outcome, RejectCategory};
+use crate::eval::{DispositionWord, Outcome, RejectCategory};
 use crate::graph::vocab::{
     Authority, EdgeKind, Endpoint, FactKind, GRAPH_VOCAB_REVISION, PayloadShape, RecordFamily,
     RequiredId, SequenceRule,
 };
 use crate::ident::{BoundError, BoundedVec, Digest, Generation, Id, Name, OperationId, Revision};
-use crate::identity::{GrantSubject, PrincipalRef};
+use crate::identity::{GrantSubject, MembershipRole, PrincipalRef};
 use crate::model::{RequestClass, wire_enum};
 use crate::money::MicroDollars;
 use crate::ports::checkout::GitObjectId;
 use crate::ports::identity::NativeSessionId;
-use crate::ports::inference::{CatalogRevision, ReplayDispositionWord, Usage};
+use crate::ports::inference::{AttemptCostBasis, CatalogRevision, ReplayDispositionWord, Usage};
 use crate::ports::store::{FACT_MAX_BYTES_DEFAULT, OutboxCursor, OutboxFact, StoreIdentity};
 use crate::ports::work::{AttemptId, RunAttemptId};
-use crate::run_receipt::{AttemptState, JobPurpose, JobState};
+use crate::run_receipt::{AttemptState, EstimateBasis, JobPurpose, JobState, LineCost};
 
 /// The most refs one fact carries.
 pub const FACT_REFS_MAX: usize = 16;
@@ -239,8 +244,11 @@ pub struct AccessDomain {
     pub id: Id,
 }
 
-/// Where a fact was read: the store, its incarnation and owner epoch (the
-/// page's [`StoreIdentity`]) and the fact's opaque [`OutboxCursor`].
+/// A position in one store's outbox: the store, its incarnation and owner
+/// epoch (a page's [`StoreIdentity`]) and an opaque [`OutboxCursor`]. It is
+/// where a fact was read, and also one component of a read's required
+/// source cut (`read::DerivedReadRequest::required_source_cut`): the same
+/// shape and meaning, so one type.
 /// Coverage is stated as "every fact up to this cursor of this store
 /// incarnation". The cursor is a total order per store, and opaque: compare
 /// cursors for equality only; their order is the owner's, never a
@@ -252,86 +260,6 @@ pub struct FactSource {
     pub store: StoreIdentity,
     /// The fact's cursor in that incarnation.
     pub cursor: OutboxCursor,
-}
-
-wire_enum! {
-    /// How a known amount is known. A conservative or held amount is never
-    /// collapsed into an observed (settled) one, and no total adds them
-    /// together.
-    pub enum AmountBasis {
-        /// Observed: the provider's or the ledger's settled figure.
-        Observed = "observed",
-        /// Conservative: an upper estimate made before the figure is known.
-        Conservative = "conservative",
-        /// Held: the amount a hold reserves.
-        Held = "held",
-    }
-}
-
-/// A cost basis: known, pending or unknown. An unknown or pending cost has
-/// no amount, and nothing reads it as zero. A known amount of zero is a
-/// measured zero. The wire form is
-/// `{"state": "known", "amount": n, "basis": "observed"}`,
-/// `{"state": "pending"}` or `{"state": "unknown"}`; a pending or unknown
-/// cost with an `amount` or a `basis`, or a known one without both, is
-/// refused on decode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum CostBasis {
-    /// The owner states the amount.
-    Known {
-        /// The amount.
-        amount: MicroDollars,
-        /// How it is known.
-        basis: AmountBasis,
-    },
-    /// The authoritative source says the amount has not arrived yet.
-    Pending,
-    /// The amount is not known.
-    Unknown,
-}
-
-/// The wire word of a [`CostBasis`].
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum CostState {
-    Known,
-    Pending,
-    Unknown,
-}
-
-/// The wire form of a [`CostBasis`], checked into one on decode: serde's
-/// tagged unit variants ignore extra members, so an `amount` or a `basis`
-/// beside `pending` or `unknown` is refused here instead.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CostBasisWire {
-    state: CostState,
-    #[serde(default)]
-    amount: Option<MicroDollars>,
-    #[serde(default)]
-    basis: Option<AmountBasis>,
-}
-
-impl<'de> Deserialize<'de> for CostBasis {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let wire = CostBasisWire::deserialize(deserializer)?;
-        CostBasis::try_from(wire).map_err(serde::de::Error::custom)
-    }
-}
-
-impl TryFrom<CostBasisWire> for CostBasis {
-    type Error = &'static str;
-
-    fn try_from(wire: CostBasisWire) -> Result<Self, &'static str> {
-        match (wire.state, wire.amount, wire.basis) {
-            (CostState::Known, Some(amount), Some(basis)) => Ok(CostBasis::Known { amount, basis }),
-            (CostState::Pending, None, None) => Ok(CostBasis::Pending),
-            (CostState::Unknown, None, None) => Ok(CostBasis::Unknown),
-            (CostState::Known, _, _) => Err("a known cost needs an amount and a basis"),
-            _ => Err("only a known cost has an amount and a basis"),
-        }
-    }
 }
 
 wire_enum! {
@@ -347,19 +275,6 @@ wire_enum! {
         Bypass = "bypass",
         /// Throttle cannot say.
         Unknown = "unknown",
-    }
-}
-
-wire_enum! {
-    /// The receiver's decision, as the disposition fact carries it. The
-    /// full record is [`crate::eval::Disposition`] in the service's custody;
-    /// the fact carries the decision and its category, not the receiver's
-    /// note.
-    pub enum DispositionDecision {
-        /// Accepted.
-        Accepted = "accepted",
-        /// Rejected.
-        Rejected = "rejected",
     }
 }
 
@@ -436,12 +351,16 @@ pub struct VerdictPayload {
     pub base: GitObjectId,
 }
 
-/// A disposition's metadata.
+/// A disposition's metadata. The full record is [`crate::eval::Disposition`]
+/// (C-10, the one definition) in the service's custody; the fact carries its
+/// word ([`DispositionWord`], derived from it) and the rejection's category,
+/// never the receiver's note. [`GraphFact::check`] refuses a category on an
+/// acceptance and a rejection without one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DispositionPayload {
     /// Accepted or rejected.
-    pub decision: DispositionDecision,
+    pub decision: DispositionWord,
     /// The candidate digest decided on.
     pub candidate: GitObjectId,
     /// The rejection's category; `null` exactly when accepted.
@@ -466,9 +385,9 @@ pub struct GrantPayload {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MembershipPayload {
-    /// The member's role, as the service names it.
+    /// The member's role.
     #[serde(deserialize_with = "crate::ident::nullable")]
-    pub role: Option<Name>,
+    pub role: Option<MembershipRole>,
 }
 
 /// A model call's metadata.
@@ -496,9 +415,16 @@ pub struct InferenceAttemptPayload {
     /// The provider that served it.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub provider: Option<Name>,
-    /// The attempt's cost basis. There is no pending kind of fact: pending
-    /// is read from this basis.
-    pub cost: CostBasis,
+    /// The attempt's line cost ([`LineCost`], the run receipt's one home):
+    /// settled, estimated (list price or conservative) or unknown with a
+    /// reason. There is no pending kind of fact: a pending cost is
+    /// [`LineCost::Unknown`] with
+    /// [`crate::run_receipt::UnknownReason::PendingSettlement`], and
+    /// it carries no amount.
+    pub cost: LineCost,
+    /// The capacity the cost is measured on, with its allocation and quota
+    /// movement ([`AttemptCostBasis`], the inference port's one home).
+    pub capacity: AttemptCostBasis,
 }
 
 /// A usage fact. Its subject id and occurrence are the hv-inference store's
@@ -509,8 +435,8 @@ pub struct InferenceAttemptPayload {
 pub struct InferenceUsagePayload {
     /// The tokens; a `null` count is unknown, never zero.
     pub tokens: Usage,
-    /// The usage's cost basis.
-    pub cost: CostBasis,
+    /// The usage's line cost ([`LineCost`]).
+    pub cost: LineCost,
     /// The tariff (pricing) revision the cost was computed under, when
     /// known.
     #[serde(deserialize_with = "crate::ident::nullable")]
@@ -605,10 +531,11 @@ wire_enum! {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HoldSettlement {
-    /// The amount settled.
-    pub settled: MicroDollars,
-    /// How the settled amount is known.
-    pub basis: AmountBasis,
+    /// The amount settled, as a [`LineCost`]: settled when observed, or
+    /// estimated with [`EstimateBasis::Conservative`]. A conservative amount
+    /// is never collapsed into a settled one, and a settlement is never
+    /// [`EstimateBasis::Held`] ([`GraphFact::check`]).
+    pub settled: LineCost,
     /// Provisional or final.
     pub finality: Finality,
     /// The tariff (pricing) revision the amount was computed under, when
@@ -627,10 +554,9 @@ pub struct HoldSettlement {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MoneyHoldPayload {
-    /// The amount held.
+    /// The amount held: a pending liability, never a cost. ExplainCost reads
+    /// it as [`LineCost::Estimated`] with [`EstimateBasis::Held`].
     pub held: MicroDollars,
-    /// How the held amount is known.
-    pub basis: AmountBasis,
     /// The settlement; `null` unless the fact is a settlement.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub settlement: Option<HoldSettlement>,
@@ -821,12 +747,13 @@ pub struct MaintenanceJobPayload {
 }
 
 /// A fact's typed payload, tagged by its [`PayloadShape`] in `shape`. The
-/// kind's row names the shape it must carry.
+/// kind's row names the shape it must carry. Every shape refuses unknown
+/// members, `none` included.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "shape", rename_all = "snake_case")]
+#[serde(tag = "shape", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FactPayload {
-    /// No payload.
-    None,
+    /// No payload: `{"shape": "none"}` and nothing else.
+    None {},
     /// A commission.
     Commission(CommissionPayload),
     /// A run attempt.
@@ -888,10 +815,42 @@ pub enum FactPayload {
 }
 
 impl FactPayload {
+    /// Refuse a payload that contradicts itself: a disposition whose
+    /// category is present on an acceptance or absent on a rejection, or a
+    /// hold settlement that is a held amount.
+    pub fn check(&self) -> Result<(), FactError> {
+        match self {
+            FactPayload::Disposition(disposition) => {
+                let rejected = disposition.decision == DispositionWord::Rejected;
+                if rejected != disposition.category.is_some() {
+                    return Err(FactError::Payload(
+                        "a disposition's category is null exactly when it is accepted",
+                    ));
+                }
+            }
+            FactPayload::MoneyHold(MoneyHoldPayload {
+                settlement: Some(settlement),
+                ..
+            }) => {
+                if matches!(
+                    settlement.settled,
+                    LineCost::Estimated {
+                        basis: EstimateBasis::Held,
+                        ..
+                    }
+                ) {
+                    return Err(FactError::Payload("a settlement is never a held amount"));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// The payload's shape.
     pub fn shape(&self) -> PayloadShape {
         match self {
-            FactPayload::None => PayloadShape::None,
+            FactPayload::None {} => PayloadShape::None,
             FactPayload::Commission(_) => PayloadShape::Commission,
             FactPayload::RunAttempt(_) => PayloadShape::RunAttempt,
             FactPayload::WorkAttempt(_) => PayloadShape::WorkAttempt,
@@ -1028,6 +987,9 @@ pub enum FactError {
     /// A ref is listed twice.
     #[error("graph fact: a ref is listed twice")]
     DuplicateRef,
+    /// The payload contradicts itself.
+    #[error("graph fact: payload: {0}")]
+    Payload(&'static str),
     /// The encoded fact is larger than [`GRAPH_FACT_MAX_BYTES`].
     #[error("graph fact: {len} bytes exceed the {max}-byte bound", max = GRAPH_FACT_MAX_BYTES)]
     TooLarge {
@@ -1113,7 +1075,8 @@ impl GraphFact {
     /// Refuse a malformed fact: another vocabulary revision, a `fact_id`
     /// that is not its identity's digest, a tool attempt id outside the
     /// [`Id`] bound, a pending id with a typed home or listed twice, or
-    /// a ref listed twice.
+    /// a ref listed twice, or a payload that contradicts itself
+    /// ([`FactPayload::check`]).
     pub fn check(&self) -> Result<(), FactError> {
         if self.vocab != GRAPH_VOCAB_REVISION {
             return Err(FactError::Vocab { found: self.vocab });
@@ -1143,7 +1106,7 @@ impl GraphFact {
                 return Err(FactError::DuplicateRef);
             }
         }
-        Ok(())
+        self.payload.check()
     }
 
     /// Whether the payload's state fits the kind: a money hold's settlement

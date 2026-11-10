@@ -749,6 +749,15 @@ wire_enum! {
         /// The job's measured resource use at the economics owner's machine
         /// rate. Job lines.
         ResourceRate = "resource_rate",
+        /// Throttle's conservative upper estimate, made before the observed
+        /// figure is known. Inference lines. Never shown or summed as
+        /// settled.
+        Conservative = "conservative",
+        /// The amount a money hold reserves: a pending liability, not a
+        /// cost. No run-receipt line carries it (the receipt refuses it);
+        /// the graph's `money.hold.*` facts and ExplainCost's pending
+        /// liability do.
+        Held = "held",
     }
 }
 
@@ -772,6 +781,10 @@ wire_enum! {
         NotRated = "not_rated",
         /// The job has not ended, and nothing priced it yet. Job lines.
         Pending = "pending",
+        /// The owner states that the amount has not settled yet: a delivery
+        /// attempt or a usage fact before its settlement. It carries no
+        /// amount. Inference lines.
+        PendingSettlement = "pending_settlement",
     }
 }
 
@@ -855,6 +868,39 @@ impl CostTotals {
         };
         for line in lines {
             match *line.cost() {
+                LineCost::Settled { micros } => {
+                    totals.settled_micros = Some(add(totals.settled_micros, micros)?);
+                    totals.settled_lines = count(totals.settled_lines)?;
+                }
+                LineCost::Estimated { micros, .. } => {
+                    totals.estimated_micros = Some(add(totals.estimated_micros, micros)?);
+                    totals.estimated_lines = count(totals.estimated_lines)?;
+                }
+                LineCost::Unknown { .. } => {
+                    totals.unknown_lines = count(totals.unknown_lines)?;
+                    totals.complete = false;
+                }
+            }
+        }
+        Ok(totals)
+    }
+
+    /// The totals of bare line costs, by the same rule as
+    /// [`CostTotals::of`]: an unknown cost adds to the unknown count and to
+    /// no sum, and an estimate never adds to the settled sum.
+    pub fn of_costs<'a>(
+        costs: impl IntoIterator<Item = &'a LineCost>,
+    ) -> Result<Self, ReceiptError> {
+        let mut totals = CostTotals {
+            settled_micros: None,
+            settled_lines: 0,
+            estimated_micros: None,
+            estimated_lines: 0,
+            unknown_lines: 0,
+            complete: true,
+        };
+        for cost in costs {
+            match *cost {
                 LineCost::Settled { micros } => {
                     totals.settled_micros = Some(add(totals.settled_micros, micros)?);
                     totals.settled_lines = count(totals.settled_lines)?;
@@ -1371,7 +1417,13 @@ fn check_lines<'a>(
 fn check_kind(cost: &LineCost, inference: bool) -> Result<(), ReceiptError> {
     let fits = match cost {
         LineCost::Settled { .. } => true,
-        LineCost::Estimated { basis, .. } => inference == matches!(basis, EstimateBasis::ListPrice),
+        LineCost::Estimated { basis, .. } => match basis {
+            EstimateBasis::ListPrice | EstimateBasis::Conservative => inference,
+            EstimateBasis::ResourceRate => !inference,
+            // A hold's reservation is a pending liability, never a receipt
+            // line's cost.
+            EstimateBasis::Held => false,
+        },
         LineCost::Unknown { reason } => {
             inference
                 == matches!(
@@ -1379,6 +1431,7 @@ fn check_kind(cost: &LineCost, inference: bool) -> Result<(), ReceiptError> {
                     UnknownReason::NoUsageFact
                         | UnknownReason::PendingFact
                         | UnknownReason::NotPriced
+                        | UnknownReason::PendingSettlement
                 )
         }
     };

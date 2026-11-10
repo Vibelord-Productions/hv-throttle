@@ -6,7 +6,7 @@
 #![allow(dead_code)]
 
 use hv_contracts::build::job::JobId;
-use hv_contracts::eval::{Outcome, RejectCategory};
+use hv_contracts::eval::{DispositionWord, Outcome, RejectCategory};
 use hv_contracts::graph::fact::*;
 use hv_contracts::graph::seal::{
     Completeness, ContentVersion, EngineDeployment, ProjectionSeal, ProviderVersion, ReadToken,
@@ -14,18 +14,22 @@ use hv_contracts::graph::seal::{
 };
 use hv_contracts::graph::vocab::*;
 use hv_contracts::ident::{BoundedVec, Digest, Generation, Id, Name, OperationId, Revision};
-use hv_contracts::identity::{GrantSubject, PrincipalKind, PrincipalRef, SubjectKind};
+use hv_contracts::identity::{
+    GrantSubject, MembershipRole, PrincipalKind, PrincipalRef, SubjectKind,
+};
 use hv_contracts::model::WireEnum;
 use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::checkout::GitObjectId;
 use hv_contracts::ports::identity::NativeSessionId;
-use hv_contracts::ports::inference::{CatalogRevision, ReplayDispositionWord, Usage};
+use hv_contracts::ports::inference::{
+    AttemptCostBasis, CatalogRevision, CostBasisKind, ReplayDispositionWord, Usage,
+};
 use hv_contracts::ports::store::{
     Generation as StoreGeneration, OutboxCursor, OutboxFact, OwnerEpoch,
     Revision as CommitRevision, StoreId, StoreIdentity,
 };
 use hv_contracts::ports::work::{AttemptId, RunAttemptId};
-use hv_contracts::run_receipt::{AttemptState, JobPurpose, JobState};
+use hv_contracts::run_receipt::{AttemptState, JobPurpose, JobState, LineCost, UnknownReason};
 
 /// A fixed source time: 8 November 2026, 14:01 UTC.
 pub const T0: u64 = 1_762_610_460_000;
@@ -139,7 +143,7 @@ pub fn family_of(node: NodeKind) -> RecordFamily {
 /// A sample payload of `shape`.
 pub fn payload(shape: PayloadShape) -> FactPayload {
     match shape {
-        PayloadShape::None => FactPayload::None,
+        PayloadShape::None => FactPayload::None {},
         PayloadShape::Commission => FactPayload::Commission(CommissionPayload {
             task: Some(id("task-1")),
             spec_digest: Some(digest('a')),
@@ -168,7 +172,7 @@ pub fn payload(shape: PayloadShape) -> FactPayload {
             base: git('b'),
         }),
         PayloadShape::Disposition => FactPayload::Disposition(DispositionPayload {
-            decision: DispositionDecision::Rejected,
+            decision: DispositionWord::Rejected,
             candidate: git('d'),
             category: Some(RejectCategory::NeedsRevision),
         }),
@@ -179,7 +183,7 @@ pub fn payload(shape: PayloadShape) -> FactPayload {
             expires_at_unix_ms: None,
         }),
         PayloadShape::Membership => FactPayload::Membership(MembershipPayload {
-            role: Some(name("member")),
+            role: Some(MembershipRole::Member),
         }),
         PayloadShape::InferenceCall => FactPayload::InferenceCall(InferenceCallPayload {
             model: Some(name("fable")),
@@ -188,7 +192,14 @@ pub fn payload(shape: PayloadShape) -> FactPayload {
         }),
         PayloadShape::InferenceAttempt => FactPayload::InferenceAttempt(InferenceAttemptPayload {
             provider: Some(name("anthropic")),
-            cost: CostBasis::Pending,
+            cost: LineCost::Unknown {
+                reason: UnknownReason::PendingSettlement,
+            },
+            capacity: AttemptCostBasis {
+                basis: CostBasisKind::Paid,
+                allocated_fee: None,
+                quota_movement: Default::default(),
+            },
         }),
         PayloadShape::InferenceUsage => FactPayload::InferenceUsage(InferenceUsagePayload {
             tokens: Usage {
@@ -196,9 +207,8 @@ pub fn payload(shape: PayloadShape) -> FactPayload {
                 output_tokens: Some(5),
                 ..Usage::default()
             },
-            cost: CostBasis::Known {
-                amount: MicroDollars(1_200),
-                basis: AmountBasis::Observed,
+            cost: LineCost::Settled {
+                micros: MicroDollars(1_200),
             },
             tariff_revision: Some(name("tariff-2026-11")),
         }),
@@ -223,7 +233,6 @@ pub fn payload(shape: PayloadShape) -> FactPayload {
         }),
         PayloadShape::MoneyHold => FactPayload::MoneyHold(MoneyHoldPayload {
             held: MicroDollars(5_000),
-            basis: AmountBasis::Held,
             settlement: None,
             release: None,
         }),
@@ -312,8 +321,9 @@ pub fn payload_for(kind: FactKind) -> FactPayload {
         match kind {
             FactKind::MoneyHoldSettled => {
                 hold.settlement = Some(HoldSettlement {
-                    settled: MicroDollars(4_200),
-                    basis: AmountBasis::Observed,
+                    settled: LineCost::Settled {
+                        micros: MicroDollars(4_200),
+                    },
                     finality: Finality::Provisional,
                     tariff_revision: Some(name("tariff-2026-11")),
                 });

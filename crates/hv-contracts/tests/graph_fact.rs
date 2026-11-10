@@ -8,14 +8,17 @@
 mod graph_fixtures;
 
 use graph_fixtures::*;
+use hv_contracts::eval::{Disposition, DispositionWord, RejectCategory, RejectReason};
 use hv_contracts::graph::fact::*;
 use hv_contracts::graph::vocab::*;
 use hv_contracts::ident::{BoundError, BoundedVec, OperationId, Revision};
+use hv_contracts::identity::MembershipRole;
 use hv_contracts::model::WireEnum;
 use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::inference::{ReplayDisposition, ReplayDispositionWord};
 use hv_contracts::ports::store::{OUTBOX_CURSOR_MAX_BYTES, OutboxCursor};
 use hv_contracts::ports::work::AttemptId;
+use hv_contracts::run_receipt::{EstimateBasis, LineCost, UnknownReason};
 use serde_json::{Value, json};
 
 /// The canonical identity and `fact_id` of the first test vector.
@@ -254,7 +257,7 @@ fn contradictions_with_the_row_are_quarantined() {
 
     // Another payload shape.
     let mut fact = graph_fixtures::fact(FactKind::WorkCommissionAdmitted);
-    fact.payload = FactPayload::None;
+    fact.payload = FactPayload::None {};
     assert_eq!(
         fact.validate(),
         quarantined(vec![], QuarantineReason::PayloadMismatch)
@@ -399,27 +402,38 @@ fn decoding_refuses_out_of_bound_and_unknown_values() {
     value["payload"]["shape"] = json!("blob");
     assert!(from_value(value).is_err());
 
-    // Money is an exact integer, never a float, and an unknown cost has no
-    // amount.
-    let mut value = good.clone();
-    value["payload"]["cost"] = json!({"state": "known", "amount": 1.5, "basis": "observed"});
-    assert!(from_value(value).is_err());
-    let mut value = good.clone();
-    value["payload"]["cost"] = json!({"state": "unknown", "amount": 0});
-    assert!(from_value(value).is_err());
-    let mut value = good.clone();
-    value["payload"]["cost"] = json!({"state": "pending", "basis": "held"});
-    assert!(from_value(value).is_err());
-    let mut value = good.clone();
-    value["payload"]["cost"] = json!({"state": "known", "amount": 5});
-    assert!(from_value(value).is_err());
-    let mut value = good.clone();
-    value["payload"]["cost"] =
-        json!({"state": "known", "amount": 0, "basis": "observed", "currency": "usd"});
-    assert!(from_value(value).is_err());
-    let mut value = good.clone();
-    value["payload"]["cost"] = json!({"state": "pending"});
-    assert!(from_value(value).is_ok());
+    // Money is an exact integer, never a float, and an unknown cost (a
+    // pending one included) has no amount: the run receipt's `LineCost`.
+    for (cost, ok) in [
+        (json!({"state": "settled", "micros": 1.5}), false),
+        (
+            json!({"state": "unknown", "reason": "not_priced", "micros": 0}),
+            false,
+        ),
+        (
+            json!({"state": "unknown", "reason": "pending_settlement", "micros": null}),
+            false,
+        ),
+        (json!({"state": "estimated", "micros": 5}), false),
+        (
+            json!({"state": "settled", "micros": 0, "currency": "usd"}),
+            false,
+        ),
+        (json!({"state": "pending"}), false),
+        (
+            json!({"state": "unknown", "reason": "pending_settlement"}),
+            true,
+        ),
+        (
+            json!({"state": "estimated", "micros": 5, "basis": "conservative"}),
+            true,
+        ),
+        (json!({"state": "settled", "micros": 0}), true),
+    ] {
+        let mut value = good.clone();
+        value["payload"]["cost"] = cost.clone();
+        assert_eq!(from_value(value).is_ok(), ok, "{cost}");
+    }
 
     // Lists stop at their bound.
     let mut value = to_value(&fact(FactKind::EvalVerdictRecorded));
@@ -579,36 +593,61 @@ fn hold(fact: &GraphFact) -> MoneyHoldPayload {
 }
 
 #[test]
-fn a_cost_basis_keeps_observed_conservative_and_held_apart() {
-    for (basis, word) in [
-        (AmountBasis::Observed, "observed"),
-        (AmountBasis::Conservative, "conservative"),
-        (AmountBasis::Held, "held"),
-    ] {
-        let cost = CostBasis::Known {
-            amount: MicroDollars(7),
-            basis,
-        };
-        let value = serde_json::to_value(cost).unwrap();
-        assert_eq!(value, json!({"state": "known", "amount": 7, "basis": word}));
-        assert_eq!(serde_json::from_value::<CostBasis>(value).unwrap(), cost);
+fn line_costs_have_one_home_in_the_run_receipt() {
+    // Throttle's words map onto `LineCost` and its additive words.
+    let cases = [
+        (
+            LineCost::Settled {
+                micros: MicroDollars(7),
+            },
+            json!({"state": "settled", "micros": 7}),
+        ),
+        (
+            LineCost::Estimated {
+                micros: MicroDollars(7),
+                basis: EstimateBasis::Conservative,
+            },
+            json!({"state": "estimated", "micros": 7, "basis": "conservative"}),
+        ),
+        (
+            LineCost::Estimated {
+                micros: MicroDollars(7),
+                basis: EstimateBasis::Held,
+            },
+            json!({"state": "estimated", "micros": 7, "basis": "held"}),
+        ),
+        (
+            LineCost::Unknown {
+                reason: UnknownReason::PendingSettlement,
+            },
+            json!({"state": "unknown", "reason": "pending_settlement"}),
+        ),
+    ];
+    for (cost, wire) in cases {
+        assert_eq!(serde_json::to_value(cost).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<LineCost>(wire).unwrap(), cost);
+        assert_eq!(cost.amount().is_some(), !cost.is_unknown());
     }
     assert_eq!(
-        serde_json::to_value(CostBasis::Pending).unwrap(),
-        json!({"state": "pending"})
+        EstimateBasis::ALL
+            .iter()
+            .map(|basis| basis.wire())
+            .collect::<Vec<_>>(),
+        ["list_price", "resource_rate", "conservative", "held"]
     );
     assert_eq!(
-        serde_json::to_value(CostBasis::Unknown).unwrap(),
-        json!({"state": "unknown"})
+        UnknownReason::PendingSettlement.wire(),
+        "pending_settlement"
     );
-    assert!(
-        serde_json::from_value::<CostBasis>(json!({"state": "known", "basis": "held"})).is_err()
+    // The attempt carries the inference port's capacity basis beside it.
+    let attempt = to_value(&fact(FactKind::InferenceAttemptRecorded));
+    assert_eq!(
+        attempt["payload"]["cost"],
+        json!({"state": "unknown", "reason": "pending_settlement"})
     );
-    assert!(
-        serde_json::from_value::<CostBasis>(
-            json!({"state": "settled", "amount": 1, "basis": "observed"})
-        )
-        .is_err()
+    assert_eq!(
+        attempt["payload"]["capacity"],
+        json!({"basis": "paid", "allocated_fee": null, "quota_movement": []})
     );
 }
 
@@ -669,7 +708,10 @@ fn a_hold_is_store_prefixed_and_follows_its_lifecycle() {
     correction.sequence = Sequence::Revision(Revision(4));
     let mut corrected = hold(&first);
     let settlement = corrected.settlement.as_mut().unwrap();
-    settlement.settled = MicroDollars(4_150);
+    settlement.settled = LineCost::Estimated {
+        micros: MicroDollars(4_150),
+        basis: EstimateBasis::Conservative,
+    };
     settlement.finality = Finality::Final;
     correction.payload = FactPayload::MoneyHold(corrected);
     let correction = rekeyed(correction);
@@ -691,7 +733,20 @@ fn a_hold_is_store_prefixed_and_follows_its_lifecycle() {
     let value = serde_json::to_value(&settled).unwrap();
     assert_eq!(value["settlement"]["finality"], "provisional");
     assert_eq!(value["settlement"]["tariff_revision"], "tariff-2026-11");
-    assert_eq!(value["basis"], "held");
+    assert_eq!(
+        value["settlement"]["settled"],
+        json!({"state": "settled", "micros": 4200})
+    );
+    assert!(value.get("basis").is_none());
+    // A settlement is never a held amount.
+    let mut held = fact(FactKind::MoneyHoldSettled);
+    let mut payload = hold(&held);
+    payload.settlement.as_mut().unwrap().settled = LineCost::Estimated {
+        micros: MicroDollars(5_000),
+        basis: EstimateBasis::Held,
+    };
+    held.payload = FactPayload::MoneyHold(payload);
+    assert!(matches!(held.check(), Err(FactError::Payload(_))));
     assert_eq!(serde_json::to_value(&released).unwrap()["release"], "swept");
 }
 
@@ -918,4 +973,113 @@ fn the_turn_is_the_engines_id_beside_the_registry_session() {
     let mut value = to_value(&fact);
     value["ids"]["turn"] = json!("t".repeat(129));
     assert!(from_value(value).is_err(), "a turn is a bounded id");
+}
+
+#[test]
+fn a_disposition_word_derives_from_the_one_disposition() {
+    let accepted = Disposition::Accepted {
+        receiver: principal(),
+        candidate: git('d'),
+    };
+    let rejected = Disposition::Rejected {
+        receiver: principal(),
+        candidate: git('d'),
+        reason: RejectReason {
+            category: RejectCategory::Incorrect,
+            text: None,
+        },
+    };
+    assert_eq!(DispositionWord::from(&accepted), DispositionWord::Accepted);
+    assert_eq!(DispositionWord::from(&rejected), DispositionWord::Rejected);
+    assert_eq!(
+        DispositionWord::ALL
+            .iter()
+            .map(|word| word.wire())
+            .collect::<Vec<_>>(),
+        ["accepted", "rejected"]
+    );
+    // The word is the disposition's own `kind` tag.
+    for disposition in [&accepted, &rejected] {
+        let kind = serde_json::to_value(disposition).unwrap()["kind"].clone();
+        assert_eq!(kind, json!(DispositionWord::from(disposition).wire()));
+    }
+
+    // The category is null exactly when accepted.
+    let good = fact(FactKind::WorkDispositionRecorded);
+    assert_eq!(good.check(), Ok(()));
+    for (decision, category, ok) in [
+        (DispositionWord::Accepted, None, true),
+        (
+            DispositionWord::Accepted,
+            Some(RejectCategory::Other),
+            false,
+        ),
+        (DispositionWord::Rejected, None, false),
+        (
+            DispositionWord::Rejected,
+            Some(RejectCategory::NeedsRevision),
+            true,
+        ),
+    ] {
+        let mut fact = good.clone();
+        fact.payload = FactPayload::Disposition(DispositionPayload {
+            decision,
+            candidate: git('d'),
+            category,
+        });
+        assert_eq!(fact.check().is_ok(), ok, "{decision} {category:?}");
+        let bytes = serde_json::to_vec(&fact).unwrap();
+        assert_eq!(decode(&bytes).is_ok(), ok, "decode {decision} {category:?}");
+    }
+}
+
+#[test]
+fn a_none_payload_and_a_membership_refuse_extra_or_free_words() {
+    let principal_fact = to_value(&fact(FactKind::PrincipalCreated));
+    assert_eq!(principal_fact["payload"], json!({"shape": "none"}));
+    let mut extra = principal_fact;
+    extra["payload"]["note"] = json!("smuggled");
+    assert!(from_value(extra).is_err(), "none takes no members");
+
+    let membership = to_value(&fact(FactKind::MembershipAdded));
+    assert_eq!(membership["payload"]["role"], "member");
+    for role in ["admin", "owner"] {
+        let mut value = membership.clone();
+        value["payload"]["role"] = json!(role);
+        assert!(from_value(value).is_ok(), "{role}");
+    }
+    let mut value = membership;
+    value["payload"]["role"] = json!("superuser");
+    assert!(from_value(value).is_err(), "a closed role");
+    assert_eq!(MembershipRole::Owner.wire(), "owner");
+}
+
+#[test]
+fn fact_id_does_not_include_the_store() {
+    let fact = fact(FactKind::WorkCommissionAdmitted);
+    let identity = canonical_identity(fact.kind, &fact.subject, fact.sequence);
+    assert!(!identity.contains("hv-control-1"));
+    // The same body read from a restored store, a new incarnation or
+    // another cursor is the same fact.
+    let first = ObservedFact::from_outbox(&outbox(&fact, "000041"), &store(), T0).unwrap();
+    let mut restored_store = store();
+    restored_store.incarnation = hv_contracts::ports::store::Generation(2);
+    let replayed =
+        ObservedFact::from_outbox(&outbox(&fact, "000001"), &restored_store, T0 + 9).unwrap();
+    assert_eq!(first.fact.fact_id, replayed.fact.fact_id);
+    let docs = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/graph/mod.rs"),
+    )
+    .unwrap();
+    let docs = docs
+        .lines()
+        .filter_map(|line| line.strip_prefix("//!"))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(docs.contains(
+        "a restore or a new incarnation of the store must keep the same fact identity so that a replayed fact deduplicates"
+    ));
 }

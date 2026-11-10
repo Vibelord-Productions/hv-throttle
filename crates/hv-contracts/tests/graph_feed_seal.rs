@@ -446,3 +446,63 @@ fn a_seal_that_contradicts_itself_is_refused() {
     assert!(ReadToken::new(&"t".repeat(READ_TOKEN_MAX_BYTES + 1)).is_err());
     assert!(ProviderVersion::new(&"v".repeat(PROVIDER_VERSION_MAX_BYTES + 1)).is_err());
 }
+
+#[test]
+fn the_worst_case_seal_fits_one_store_record() {
+    let widest_store = hv_contracts::ports::store::StoreIdentity {
+        store_id: hv_contracts::ports::store::StoreId::new(&"s".repeat(128)).unwrap(),
+        incarnation: StoreGeneration(u64::MAX),
+        owner_epoch: OwnerEpoch(u64::MAX),
+    };
+    let mark = Watermark {
+        authority: hv_contracts::graph::vocab::Authority::Throttle,
+        store: widest_store,
+        cursor: Some(cursor(&"c".repeat(OUTBOX_CURSOR_MAX_BYTES))),
+        completeness: Completeness::SnapshotComplete,
+    };
+    let marks: Vec<Watermark> = (0..SEAL_SOURCES_MAX)
+        .map(|index| {
+            let mut mark = mark.clone();
+            mark.store.incarnation = StoreGeneration(u64::MAX - index as u64);
+            mark
+        })
+        .collect();
+    let versions: Vec<ContentVersion> = (0..SEAL_CONTENT_VERSIONS_MAX)
+        .map(|index| ContentVersion {
+            provider: hv_contracts::ident::Id::new(&format!("{index:0>128}")).unwrap(),
+            partition: hv_contracts::ident::Id::new(&"q".repeat(128)).unwrap(),
+            version: ProviderVersion::new(&"v".repeat(PROVIDER_VERSION_MAX_BYTES)).unwrap(),
+        })
+        .collect();
+    let mut worst = seal();
+    worst.domain.id = hv_contracts::ident::Id::new(&"d".repeat(128)).unwrap();
+    worst.watermarks = BoundedVec::new(marks).unwrap();
+    worst.content_versions = BoundedVec::new(versions).unwrap();
+    worst.projector_revision = name(&"n".repeat(64));
+    worst.deployment.service_id = hv_contracts::ident::Id::new(&"v".repeat(128)).unwrap();
+    worst.read_token = ReadToken::new(&"t".repeat(READ_TOKEN_MAX_BYTES)).unwrap();
+    worst.purge_generation = Generation(u64::MAX);
+    worst.authorization_revision = Revision(u64::MAX);
+    worst.digest = worst.compute_digest();
+    let bytes = worst.encode().expect("the worst-case seal encodes");
+    assert!(
+        bytes.len() <= SEAL_MAX_BYTES,
+        "the worst seal is {} bytes",
+        bytes.len()
+    );
+    assert_eq!(
+        SEAL_MAX_BYTES,
+        hv_contracts::ports::store::RECORD_MAX_BYTES_DEFAULT
+    );
+    // One more content version is refused on decode.
+    let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let extra = value["content_versions"][0].clone();
+    value["content_versions"]
+        .as_array_mut()
+        .unwrap()
+        .push(extra);
+    assert!(serde_json::from_value::<ProjectionSeal>(value).is_err());
+    // A provider version is a token: no escapes, so its size is its bytes.
+    assert!(ProviderVersion::new("v\n1").is_err());
+    assert!(ProviderVersion::new("v 1").is_err());
+}

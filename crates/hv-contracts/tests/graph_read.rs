@@ -13,7 +13,7 @@ mod graph_fixtures;
 
 use graph_fixtures::*;
 use hv_contracts::eval::Outcome;
-use hv_contracts::graph::fact::{AmountBasis, CostBasis, Sequence, Subject};
+use hv_contracts::graph::fact::{FactSource, Sequence, Subject};
 use hv_contracts::graph::products::*;
 use hv_contracts::graph::read::*;
 use hv_contracts::graph::vocab::{Authority, FactKind, RecordFamily};
@@ -23,7 +23,9 @@ use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::identity::NativeSessionId;
 use hv_contracts::ports::store::{OwnerEpoch, StoreId, StoreIdentity};
 use hv_contracts::ports::work::RunAttemptId;
-use hv_contracts::run_receipt::AttemptState;
+use hv_contracts::run_receipt::{
+    AttemptState, CostTotals, EstimateBasis, LineCost, ReceiptError, UnknownReason,
+};
 use hv_contracts::settings::Registry;
 use hv_contracts::tools::result::{ArtifactRef, ArtifactState};
 use serde_json::{Value, json};
@@ -388,7 +390,7 @@ fn a_request_agrees_with_itself_or_is_refused() {
     wrong.required_source_cut = Some(BoundedVec::empty());
     assert_eq!(wrong.check(), Err(ReadError::Freshness), "an empty cut");
     wrong.required_source_cut = Some(
-        BoundedVec::new(vec![SourceCut {
+        BoundedVec::new(vec![FactSource {
             store: store(),
             cursor: cursor("000042"),
         }])
@@ -904,67 +906,50 @@ fn the_byte_bound_covers_the_whole_result() {
 // ------------------------------------------------------------ ExplainCost
 
 #[test]
-fn cost_totals_keep_every_basis_apart_and_never_read_unknown_as_zero() {
-    let known = |amount: u64, basis: AmountBasis| CostBasis::Known {
-        amount: MicroDollars(amount),
+fn explain_cost_uses_the_run_receipt_money_types() {
+    let settled = |micros: u64| LineCost::Settled {
+        micros: MicroDollars(micros),
+    };
+    let estimated = |micros: u64, basis: EstimateBasis| LineCost::Estimated {
+        micros: MicroDollars(micros),
         basis,
     };
-    // No line known: every sum is null, not zero.
-    let total = CostTotal::of(&[CostBasis::Unknown, CostBasis::Pending]).unwrap();
-    assert_eq!(
-        (total.observed, total.conservative, total.held),
-        (None, None, None)
-    );
-    assert_eq!((total.pending_lines, total.unknown_lines), (1, 1));
-    assert!(!total.is_complete());
-    assert!(total.is_consistent());
-    assert_eq!(
-        serde_json::to_value(total).unwrap(),
-        json!({
-            "observed": null, "observed_lines": 0,
-            "conservative": null, "conservative_lines": 0,
-            "held": null, "held_lines": 0,
-            "pending_lines": 1, "unknown_lines": 1
-        })
-    );
+    let pending = LineCost::Unknown {
+        reason: UnknownReason::PendingSettlement,
+    };
+    let unknown = LineCost::Unknown {
+        reason: UnknownReason::NotPriced,
+    };
+    // No line known: every sum is null, not zero, and the total is
+    // incomplete.
+    let total = CostTotals::of_costs(&[unknown, pending]).unwrap();
+    assert_eq!(total.settled_micros, None);
+    assert_eq!(total.estimated_micros, None);
+    assert_eq!(total.unknown_lines, 2);
+    assert!(!total.complete);
 
-    // Observed, conservative and held are summed apart, never together.
-    let mixed = CostTotal::of(&[
-        known(100, AmountBasis::Observed),
-        known(40, AmountBasis::Conservative),
-        known(5_000, AmountBasis::Held),
-        known(1, AmountBasis::Observed),
+    // Conservative and held amounts are estimates: never added to the
+    // settled sum.
+    let mixed = CostTotals::of_costs(&[
+        settled(100),
+        estimated(40, EstimateBasis::Conservative),
+        estimated(5_000, EstimateBasis::Held),
+        settled(1),
     ])
     .unwrap();
-    assert_eq!(mixed.observed, Some(MicroDollars(101)));
-    assert_eq!(mixed.conservative, Some(MicroDollars(40)));
-    assert_eq!(mixed.held, Some(MicroDollars(5_000)));
-    assert_eq!(
-        (
-            mixed.observed_lines,
-            mixed.conservative_lines,
-            mixed.held_lines
-        ),
-        (2, 1, 1)
-    );
-    assert!(mixed.is_complete());
-    assert!(
-        !mixed.is_observed(),
-        "conservative and held are not settled"
-    );
-    assert!(mixed.is_consistent());
+    assert_eq!(mixed.settled_micros, Some(MicroDollars(101)));
+    assert_eq!(mixed.settled_lines, 2);
+    assert_eq!(mixed.estimated_micros, Some(MicroDollars(5_040)));
+    assert_eq!(mixed.estimated_lines, 2);
+    assert!(mixed.complete);
 
-    // A measured zero is a known zero.
-    let zero = CostTotal::of(&[known(0, AmountBasis::Observed)]).unwrap();
-    assert_eq!(zero.observed, Some(MicroDollars(0)));
-    assert!(zero.is_observed());
-
-    // Overflow is refused, never wrapped.
-    let huge = known(u64::MAX, AmountBasis::Observed);
-    assert_eq!(CostTotal::of(&[huge, huge]), None);
-    let mut inconsistent = zero;
-    inconsistent.observed = None;
-    assert!(!inconsistent.is_consistent());
+    // A measured zero is a known zero; an overflow is refused.
+    let zero = CostTotals::of_costs(&[settled(0)]).unwrap();
+    assert_eq!(zero.settled_micros, Some(MicroDollars(0)));
+    assert!(matches!(
+        CostTotals::of_costs(&[settled(u64::MAX), settled(1)]),
+        Err(ReceiptError::Overflow)
+    ));
 
     let run_attempt = RunAttemptId::parse("run-1#1").unwrap();
     let line = |cash, allocation, pending_liability| CostLineRow {
@@ -977,24 +962,23 @@ fn cost_totals_keep_every_basis_apart_and_never_read_unknown_as_zero() {
         pending_liability,
     };
     let lines = [
+        line(settled(1_200), unknown, estimated(0, EstimateBasis::Held)),
         line(
-            known(1_200, AmountBasis::Observed),
-            CostBasis::Unknown,
-            known(0, AmountBasis::Held),
-        ),
-        line(
-            CostBasis::Pending,
-            known(300, AmountBasis::Conservative),
-            known(5_000, AmountBasis::Held),
+            pending,
+            estimated(300, EstimateBasis::Conservative),
+            estimated(5_000, EstimateBasis::Held),
         ),
     ];
-    let totals = CostTotals::of(&lines).unwrap();
-    assert_eq!(totals.cash.observed, Some(MicroDollars(1_200)));
-    assert_eq!(totals.cash.pending_lines, 1);
-    assert_eq!(totals.allocation.conservative, Some(MicroDollars(300)));
+    let totals = ExplainCostTotals::of(&lines).unwrap();
+    assert_eq!(totals.cash.settled_micros, Some(MicroDollars(1_200)));
+    assert_eq!(totals.cash.unknown_lines, 1);
+    assert_eq!(totals.allocation.estimated_micros, Some(MicroDollars(300)));
     assert_eq!(totals.allocation.unknown_lines, 1);
-    assert_eq!(totals.pending_liability.held, Some(MicroDollars(5_000)));
-    assert!(totals.pending_liability.is_complete());
+    assert_eq!(
+        totals.pending_liability.estimated_micros,
+        Some(MicroDollars(5_000))
+    );
+    assert_eq!(totals.pending_liability.settled_micros, None);
 
     let rows = vec![
         ExplainCostRow::Line(lines[0].clone()),
@@ -1005,11 +989,15 @@ fn cost_totals_keep_every_basis_apart_and_never_read_unknown_as_zero() {
     assert_eq!(value[0]["run_attempt"], "run-1#1");
     assert_eq!(
         value[0]["cash"],
-        json!({"state": "known", "amount": 1200, "basis": "observed"})
+        json!({"state": "settled", "micros": 1200})
     );
-    assert_eq!(value[0]["allocation"], json!({"state": "unknown"}));
+    assert_eq!(
+        value[0]["allocation"],
+        json!({"state": "unknown", "reason": "not_priced"})
+    );
     assert_eq!(value[1]["row"], "totals");
-    assert_eq!(value[1]["cash"]["observed"], 1200);
+    assert_eq!(value[1]["cash"]["settled_micros"], 1200);
+    assert_eq!(value[1]["cash"]["complete"], false);
     assert_eq!(
         serde_json::from_value::<Vec<ExplainCostRow>>(value.clone()).unwrap(),
         rows
@@ -1017,6 +1005,39 @@ fn cost_totals_keep_every_basis_apart_and_never_read_unknown_as_zero() {
     let mut plain_id = value;
     plain_id[0]["run_attempt"] = json!("ra-0001");
     assert!(serde_json::from_value::<Vec<ExplainCostRow>>(plain_id).is_err());
+}
+
+#[test]
+fn every_status_reason_has_a_retry_class() {
+    let expected = [
+        ("unauthorized", "refused", "permanent"),
+        ("malformed", "refused", "fix_request"),
+        ("stale_continuation", "refused", "restart"),
+        ("product_revision", "refused", "fix_request"),
+        ("bounds", "refused", "fix_request"),
+        ("no_qualifying_seal", "unavailable", "retry"),
+        ("engine_unavailable", "unavailable", "retry"),
+        ("deadline_reached", "unavailable", "retry"),
+        ("bytes_reached", "unavailable", "permanent"),
+    ];
+    let actual: Vec<(&str, &str, &str)> = ReadStatusReason::ALL
+        .iter()
+        .map(|reason| {
+            (
+                reason.wire(),
+                reason.status().wire(),
+                reason.retry_class().wire(),
+            )
+        })
+        .collect();
+    assert_eq!(actual, expected);
+    assert_eq!(
+        ReadRetryClass::ALL
+            .iter()
+            .map(|class| class.wire())
+            .collect::<Vec<_>>(),
+        ["restart", "retry", "fix_request", "permanent"]
+    );
 }
 
 #[test]

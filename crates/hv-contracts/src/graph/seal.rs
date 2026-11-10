@@ -29,17 +29,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::graph::fact::{AccessDomain, sha256_digest};
 use crate::graph::vocab::{Authority, GRAPH_VOCAB_REVISION};
-use crate::ident::{BoundedVec, Digest, Generation, Id, Name, Revision, Text, Token};
+use crate::ident::{BoundedVec, Digest, Generation, Id, Name, Revision, Token};
 use crate::model::wire_enum;
-use crate::ports::store::{OutboxCursor, StoreId, StoreIdentity};
+use crate::ports::store::{OutboxCursor, RECORD_MAX_BYTES_DEFAULT, StoreId, StoreIdentity};
 
 /// The most source store incarnations one seal names.
 pub const SEAL_SOURCES_MAX: usize = 256;
 /// The most providers an explicit provider set may name: GraphLake's
 /// per-query provider-set bound.
 pub const PROVIDER_SET_MAX: usize = 1024;
-/// The most partition content versions one seal names.
-pub const SEAL_CONTENT_VERSIONS_MAX: usize = 4096;
+/// The most partition content versions one seal names. With
+/// [`SEAL_SOURCES_MAX`] watermarks it keeps the worst-case seal under
+/// [`SEAL_MAX_BYTES`].
+pub const SEAL_CONTENT_VERSIONS_MAX: usize = 448;
+/// The most bytes an encoded seal may take: the store's record bound
+/// (`store.record_max_bytes`), so one seal is always one store record.
+/// `tests/graph_feed_seal.rs` builds the worst-case seal and measures it.
+pub const SEAL_MAX_BYTES: usize = RECORD_MAX_BYTES_DEFAULT;
 /// The largest GraphLake read token, in bytes.
 pub const READ_TOKEN_MAX_BYTES: usize = 1024;
 /// The version prefix of the seal digest's canonical encoding.
@@ -52,10 +58,11 @@ pub const PROVIDER_VERSION_MAX_BYTES: usize = 1024;
 /// A GraphLake read token: opaque, compared for equality only.
 pub type ReadToken = Token<READ_TOKEN_MAX_BYTES>;
 
-/// A provider partition's content version as GraphLake reports it: opaque
-/// UTF-8 of at most [`PROVIDER_VERSION_MAX_BYTES`], compared for equality
-/// only.
-pub type ProviderVersion = Text<PROVIDER_VERSION_MAX_BYTES>;
+/// A provider partition's content version as GraphLake reports it: an
+/// opaque token of at most [`PROVIDER_VERSION_MAX_BYTES`], compared for
+/// equality only. A token never needs a JSON escape, so its encoded size is
+/// its byte size.
+pub type ProviderVersion = Token<PROVIDER_VERSION_MAX_BYTES>;
 
 wire_enum! {
     /// How one source's coverage was reached, and how complete it is up to
@@ -198,6 +205,12 @@ pub enum SealError {
         /// The incarnation.
         incarnation: u64,
     },
+    /// The encoded seal is larger than [`SEAL_MAX_BYTES`].
+    #[error("projection seal: {len} bytes exceed the {max}-byte bound", max = SEAL_MAX_BYTES)]
+    TooLarge {
+        /// The encoded size.
+        len: usize,
+    },
     /// Two content versions name one provider partition.
     #[error("projection seal: provider {provider} partition {partition} is listed twice")]
     DuplicatePartition {
@@ -238,6 +251,20 @@ impl ProjectionSeal {
             Err(error) => unreachable!("a seal body always encodes: {error}"),
         }
         sha256_digest(&bytes)
+    }
+
+    /// [`ProjectionSeal::check`] the seal and encode it as compact JSON,
+    /// refusing more than [`SEAL_MAX_BYTES`].
+    pub fn encode(&self) -> Result<Vec<u8>, SealError> {
+        self.check()?;
+        let bytes = match serde_json::to_vec(self) {
+            Ok(bytes) => bytes,
+            Err(error) => unreachable!("a seal always encodes: {error}"),
+        };
+        if bytes.len() > SEAL_MAX_BYTES {
+            return Err(SealError::TooLarge { len: bytes.len() });
+        }
+        Ok(bytes)
     }
 
     /// Refuse a seal whose schema revision is not this vocabulary's, whose

@@ -27,6 +27,11 @@
 //! * [`products`], the parameters and rows of `graph.explain_work`,
 //!   `graph.explain_cost` and `graph.context_refs`.
 //!
+//! `fact_id` does not include the store, its incarnation or the cursor: the
+//! subject's authority namespace already scopes the owner-issued id, and a
+//! restore or a new incarnation of the store must keep the same fact identity
+//! so that a replayed fact deduplicates against the one already projected.
+//!
 //! The store identity, outbox cursor, owner epoch, outbox fact and page are
 //! the store port's ([`crate::ports::store`]); this module reuses them and
 //! defines none of its own. The GraphLake engine client, the projector, the

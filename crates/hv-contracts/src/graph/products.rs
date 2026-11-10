@@ -18,25 +18,36 @@
 //! `{"product": "graph.explain_work", "commission": …, "revision": null}`.
 //!
 //! ExplainCost keeps cash, allocation and pending liability as three
-//! separate [`CostBasis`] values on every line and three separate
-//! [`CostTotal`]s. A total sums the known lines of each
-//! [`AmountBasis`] apart (observed, conservative and held are never added
-//! together) and counts the pending and unknown ones; a sum is `null`,
-//! never zero, when no line of its basis is known, and a total is complete
-//! only when no line is pending or unknown.
+//! separate costs on every line and three separate totals. The money types
+//! have one home, the run receipt's: a line cost is a
+//! [`crate::run_receipt::LineCost`] and a total is a
+//! [`crate::run_receipt::CostTotals`]. The mapping from Throttle's words:
+//!
+//! | Throttle's cost | `LineCost` |
+//! | --- | --- |
+//! | known, observed | `settled { micros }` |
+//! | known, conservative | `estimated { micros, basis: conservative }` |
+//! | known, held (a hold's reservation) | `estimated { micros, basis: held }` |
+//! | pending | `unknown { reason: pending_settlement }` (no amount) |
+//! | unknown | `unknown { reason }` (no amount) |
+//!
+//! A total keeps the settled sum and the estimated sum apart and counts the
+//! unknown lines; a sum is `null`, never zero, when no line adds to it, and
+//! a total is complete only when no line is unknown. A conservative or held
+//! amount is never added to the settled sum.
 
 use serde::{Deserialize, Serialize};
 
+use crate::eval::DispositionWord;
 use crate::eval::Outcome;
-use crate::graph::fact::{AmountBasis, CostBasis, DispositionDecision, Sequence, Subject};
+use crate::graph::fact::{Sequence, Subject};
 use crate::graph::read::DerivedReadResult;
 use crate::ident::{Digest, Id, OperationId, Revision};
 use crate::model::wire_enum;
-use crate::money::MicroDollars;
 use crate::ports::checkout::GitObjectId;
 use crate::ports::identity::NativeSessionId;
 use crate::ports::work::RunAttemptId;
-use crate::run_receipt::{AttemptState, JobPurpose, JobState};
+use crate::run_receipt::{AttemptState, CostTotals, JobPurpose, JobState, LineCost, ReceiptError};
 
 /// The revision of every v1 product.
 pub const PRODUCT_REVISION: u32 = 1;
@@ -260,7 +271,7 @@ pub enum ExplainWorkRow {
         /// The evidence.
         pointer: EvidencePointer,
         /// Accepted or rejected.
-        decision: DispositionDecision,
+        decision: DispositionWord,
         /// The candidate decided on.
         candidate: GitObjectId,
     },
@@ -282,116 +293,38 @@ pub struct CostLineRow {
     /// The run attempt, when known.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub run_attempt: Option<RunAttemptId>,
-    /// Cash: the settled paid amount.
-    pub cash: CostBasis,
+    /// Cash: the paid amount, settled or estimated.
+    pub cash: LineCost,
     /// Allocation: the subscription allocation attributed to the line.
-    pub allocation: CostBasis,
-    /// Pending liability: what an open hold still reserves.
-    pub pending_liability: CostBasis,
+    pub allocation: LineCost,
+    /// Pending liability: what an open hold still reserves, as an estimate
+    /// with the `held` basis.
+    pub pending_liability: LineCost,
 }
 
-/// One basis's total over a set of lines. Each [`AmountBasis`] has its own
-/// sum, `null` when no line of that basis is known; no sum stands in for a
-/// pending or an unknown line, and observed, conservative and held amounts
-/// are never added together.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The totals of `graph.explain_cost`: one run-receipt
+/// [`CostTotals`] per column, the three columns apart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CostTotal {
-    /// The sum of the observed lines; `null` when there is none.
-    #[serde(deserialize_with = "crate::ident::nullable")]
-    pub observed: Option<MicroDollars>,
-    /// How many lines are observed.
-    pub observed_lines: u32,
-    /// The sum of the conservative lines; `null` when there is none.
-    #[serde(deserialize_with = "crate::ident::nullable")]
-    pub conservative: Option<MicroDollars>,
-    /// How many lines are conservative.
-    pub conservative_lines: u32,
-    /// The sum of the held lines; `null` when there is none.
-    #[serde(deserialize_with = "crate::ident::nullable")]
-    pub held: Option<MicroDollars>,
-    /// How many lines are held.
-    pub held_lines: u32,
-    /// How many lines are pending.
-    pub pending_lines: u32,
-    /// How many lines are unknown.
-    pub unknown_lines: u32,
-}
-
-fn add(sum: &mut Option<MicroDollars>, lines: &mut u32, amount: MicroDollars) -> Option<()> {
-    let total = sum.map_or(0, |known| known.0).checked_add(amount.0)?;
-    *sum = Some(MicroDollars(total));
-    *lines = lines.checked_add(1)?;
-    Some(())
-}
-
-impl CostTotal {
-    /// The total of `bases`, or `None` when a sum or a count overflows.
-    pub fn of<'a>(bases: impl IntoIterator<Item = &'a CostBasis>) -> Option<CostTotal> {
-        let mut total = CostTotal::default();
-        for basis in bases {
-            match *basis {
-                CostBasis::Known {
-                    amount,
-                    basis: AmountBasis::Observed,
-                } => add(&mut total.observed, &mut total.observed_lines, amount)?,
-                CostBasis::Known {
-                    amount,
-                    basis: AmountBasis::Conservative,
-                } => add(
-                    &mut total.conservative,
-                    &mut total.conservative_lines,
-                    amount,
-                )?,
-                CostBasis::Known {
-                    amount,
-                    basis: AmountBasis::Held,
-                } => add(&mut total.held, &mut total.held_lines, amount)?,
-                CostBasis::Pending => total.pending_lines = total.pending_lines.checked_add(1)?,
-                CostBasis::Unknown => total.unknown_lines = total.unknown_lines.checked_add(1)?,
-            }
-        }
-        Some(total)
-    }
-
-    /// Whether the total is complete: no line is pending or unknown.
-    pub fn is_complete(&self) -> bool {
-        self.pending_lines == 0 && self.unknown_lines == 0
-    }
-
-    /// Whether every line is observed: complete, with no conservative or
-    /// held line.
-    pub fn is_observed(&self) -> bool {
-        self.is_complete() && self.conservative_lines == 0 && self.held_lines == 0
-    }
-
-    /// Whether each sum is present exactly when its basis has a line.
-    pub fn is_consistent(&self) -> bool {
-        self.observed.is_some() == (self.observed_lines > 0)
-            && self.conservative.is_some() == (self.conservative_lines > 0)
-            && self.held.is_some() == (self.held_lines > 0)
-    }
-}
-
-/// The totals of `graph.explain_cost`, the three bases apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CostTotals {
+pub struct ExplainCostTotals {
     /// Cash.
-    pub cash: CostTotal,
+    pub cash: CostTotals,
     /// Allocation.
-    pub allocation: CostTotal,
+    pub allocation: CostTotals,
     /// Pending liability.
-    pub pending_liability: CostTotal,
+    pub pending_liability: CostTotals,
 }
 
-impl CostTotals {
-    /// The totals of `lines`, or `None` on overflow.
-    pub fn of(lines: &[CostLineRow]) -> Option<CostTotals> {
-        Some(CostTotals {
-            cash: CostTotal::of(lines.iter().map(|line| &line.cash))?,
-            allocation: CostTotal::of(lines.iter().map(|line| &line.allocation))?,
-            pending_liability: CostTotal::of(lines.iter().map(|line| &line.pending_liability))?,
+impl ExplainCostTotals {
+    /// The totals of `lines`, column by column, by the run receipt's rule
+    /// ([`CostTotals::of_costs`]); an overflow is refused, never saturated.
+    pub fn of(lines: &[CostLineRow]) -> Result<ExplainCostTotals, ReceiptError> {
+        Ok(ExplainCostTotals {
+            cash: CostTotals::of_costs(lines.iter().map(|line| &line.cash))?,
+            allocation: CostTotals::of_costs(lines.iter().map(|line| &line.allocation))?,
+            pending_liability: CostTotals::of_costs(
+                lines.iter().map(|line| &line.pending_liability),
+            )?,
         })
     }
 }
@@ -405,7 +338,7 @@ pub enum ExplainCostRow {
     /// One cost line.
     Line(CostLineRow),
     /// The totals.
-    Totals(CostTotals),
+    Totals(ExplainCostTotals),
 }
 
 wire_enum! {

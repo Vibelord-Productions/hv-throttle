@@ -249,7 +249,9 @@ engine client, transport or async runtime.
 - `graph::read` and `graph::products` are the derived-read envelope and
   the v1 products `graph.explain_work`, `graph.explain_cost` and
   `graph.context_refs`, whose rows carry pointers and coverage, never
-  content. A tool call (`ProductCall`) carries only parameters and a sealed
+  content. Money has one home: line costs are the run receipt's
+  `LineCost` (extended with the `conservative` and `held` estimate bases
+  and the `pending_settlement` unknown reason) and totals its `CostTotals`. A tool call (`ProductCall`) carries only parameters and a sealed
   continuation token; the host fills the rest. The bounds are the
   registered `graph.read.*` settings (5 s, 1,000 rows, 1 MiB for the whole
   serialized result, 10,000 edges, each also the ceiling), in
