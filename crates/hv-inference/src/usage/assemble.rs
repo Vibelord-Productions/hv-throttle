@@ -11,7 +11,7 @@
 //! stamped principal, never a fact or body member. A fact whose request is
 //! not in the store counts in the totals only.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use hv_contracts::ident::{Id, Name, OperationId};
 use hv_contracts::identity::PrincipalRef;
@@ -63,6 +63,10 @@ pub struct FactRecord {
     pub fact_seq: u64,
     /// The request it belongs to, when the producer named one.
     pub request_id: Option<String>,
+    /// The operation the fact names, stable across retries.
+    pub operation_id: Option<String>,
+    /// The recorded settlement, independent of whether its price is known.
+    pub settlement: Option<Settlement>,
     /// The commission the fact names (PR 6's column): a filter attribute.
     pub commission: Option<String>,
     /// When it occurred, microseconds since the epoch.
@@ -305,6 +309,22 @@ fn request_line(joined: &Joined<'_>) -> Option<RequestLine> {
         RequestRoute::Refused => None,
         RequestRoute::Served if facts.is_empty() => Some(Settlement::Pending),
         RequestRoute::Served
+            if joined
+                .facts
+                .iter()
+                .any(|fact| fact.settlement == Some(Settlement::Unknown)) =>
+        {
+            Some(Settlement::Unknown)
+        }
+        RequestRoute::Served
+            if joined
+                .facts
+                .iter()
+                .any(|fact| fact.settlement == Some(Settlement::Pending)) =>
+        {
+            Some(Settlement::Pending)
+        }
+        RequestRoute::Served
             if facts
                 .iter()
                 .any(|fact| fact.valuation == Valuation::Unknown) =>
@@ -394,19 +414,10 @@ pub fn assemble(
     economics: &EconomicsRead,
     allocation_meter: &str,
 ) -> Result<TeamUsageDocument, LinesExceeded> {
-    let wanted = |request: &RequestRecord| match &query.commission {
-        Some(commission) => request.commission.as_deref() == Some(commission.as_str()),
-        None => true,
-    };
-    let requests: Vec<&RequestRecord> = snapshot
+    let known: BTreeMap<&str, &RequestRecord> = snapshot
         .requests
         .iter()
-        .filter(|request| wanted(request))
-        .collect();
-    let known_ids: BTreeSet<&str> = snapshot
-        .requests
-        .iter()
-        .map(|request| request.request_id.as_str())
+        .map(|request| (request.request_id.as_str(), request))
         .collect();
     let mut by_request: BTreeMap<&str, Vec<&FactRecord>> = BTreeMap::new();
     let mut unattributed: Vec<&FactRecord> = Vec::new();
@@ -416,10 +427,31 @@ pub fn assemble(
         .filter(|fact| fact.fact_seq <= snapshot.facts_through)
     {
         match fact.request_id.as_deref() {
-            Some(id) if known_ids.contains(id) => by_request.entry(id).or_default().push(fact),
+            Some(id)
+                if known.get(id).is_some_and(|request| {
+                    fact.operation_id
+                        .as_ref()
+                        .is_none_or(|operation| request.operation_id.as_ref() == Some(operation))
+                }) =>
+            {
+                by_request.entry(id).or_default().push(fact);
+            }
             _ => unattributed.push(fact),
         }
     }
+    let requests: Vec<&RequestRecord> = snapshot
+        .requests
+        .iter()
+        .filter(|request| {
+            query.commission.as_ref().is_none_or(|commission| {
+                request.commission.as_deref().or_else(|| {
+                    by_request
+                        .get(request.request_id.as_str())
+                        .and_then(|facts| facts.iter().find_map(|fact| fact.commission.as_deref()))
+                }) == Some(commission.as_str())
+            })
+        })
+        .collect();
     let joined: Vec<Joined<'_>> = requests
         .iter()
         .map(|request| Joined {

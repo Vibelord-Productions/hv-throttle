@@ -31,9 +31,11 @@ const READ_REQUESTS: &str = "SELECT request_id, operation_id, received_at, route
 const READ_FACTS: &str = "SELECT f.fact_seq, f.request_id, f.commission, f.occurred_at, f.basis,
        f.pool, f.turn_key, f.request_class, coalesce(f.served_model, f.model),
        f.input_tokens, f.output_tokens, f.cache_read_tokens, f.cache_write_tokens,
-       f.native_reasoning_tokens, f.list_cost_micros, f.settled_cost_micros
+       f.native_reasoning_tokens,
+       CASE WHEN f.basis = 'overflow_list_price' THEN coalesce(f.list_cost_micros, f.settled_cost_micros) ELSE f.list_cost_micros END,
+       f.settled_cost_micros, f.operation_id, f.settlement_coverage
   FROM hv_inference_usage_facts f
- WHERE f.organization_id = ?1 AND f.fact_seq <= ?4 AND f.kind = 'request'
+ WHERE f.organization_id = ?1 AND f.fact_seq <= ?4 AND f.kind IN ('request', 'refusal')
    AND (f.request_id IN
           (SELECT r.request_id FROM hv_inference_requests r
             WHERE r.organization_id = ?1 AND r.received_at >= ?2 AND r.received_at < ?3)
@@ -171,6 +173,12 @@ fn snapshot(tx: &Transaction<'_>, request: &SnapshotRequest) -> Result<UsageSnap
             facts.push(FactRecord {
                 fact_seq: count(row.get(0).map_err(map_err)?).unwrap_or(0),
                 request_id: row.get(1).map_err(map_err)?,
+                operation_id: row.get(16).map_err(map_err)?,
+                settlement: crate::store::usage_rows::settlement(
+                    row.get::<_, Option<String>>(17)
+                        .map_err(map_err)?
+                        .as_deref(),
+                ),
                 commission: row.get(2).map_err(map_err)?,
                 occurred_at_us: row.get(3).map_err(map_err)?,
                 basis: basis(basis_text.as_deref()),

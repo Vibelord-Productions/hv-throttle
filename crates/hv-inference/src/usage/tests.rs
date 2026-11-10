@@ -104,6 +104,8 @@ fn fact(
 ) -> FactRecord {
     FactRecord {
         fact_seq: seq,
+        operation_id: None,
+        settlement: None,
         request_id: Some(request_id(n)),
         commission: None,
         occurred_at_us: w0() + at_hours * HOUR,
@@ -735,4 +737,38 @@ fn each_operation_group_states_its_settlement_coverage_and_valuation_bases() {
             }
         }
     }
+}
+
+#[test]
+fn a_failed_attempt_and_pending_settlement_remain_visible_at_a_known_list_price() {
+    use super::document::Settlement;
+    let mut snap = snapshot();
+    // PR 6's failed provider attempt is an additional fact of the same request.
+    let mut failed = snap.facts[1].clone();
+    failed.fact_seq = 5;
+    failed.basis = None;
+    failed.list_micros = None;
+    failed.settlement = Some(Settlement::Unknown);
+    snap.facts.push(failed);
+    snap.facts_through = 5;
+    snap.facts[0].settlement = Some(Settlement::Pending);
+    let doc = read(&ReaderScope::AllMembers, &snap, None);
+    let operation = &member(&doc, "oidc-ana").operations[0];
+    assert_eq!(operation.coverage.settlement.pending, 1);
+    assert_eq!(operation.coverage.settlement.unknown, 1);
+    assert_eq!(operation.coverage.valuation.unknown, 1);
+    assert_eq!(operation.requests[1].facts.len(), 2);
+}
+
+#[test]
+fn a_fact_with_a_different_operation_id_never_refines_a_requests_join() {
+    let mut snap = snapshot();
+    snap.facts[0].operation_id = Some(O3.to_owned());
+    let doc = read(&ReaderScope::AllMembers, &snap, None);
+    let operation = &member(&doc, "oidc-ana").operations[0];
+    assert!(operation.requests[0].facts.is_empty());
+    assert_eq!(
+        operation.requests[0].unknown.as_ref().unwrap().reason,
+        UnknownReason::PendingFact
+    );
 }

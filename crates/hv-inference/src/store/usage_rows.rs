@@ -1,4 +1,4 @@
-//! The team usage read's rows (team wave PR 8, migrations 0007 and 0008):
+//! The team usage read's rows (team wave PR 8, migrations 0009 and 0010):
 //! what both adapters bind and read for `GET /hv.inference/1/usage/team`.
 //!
 //! - [`QuotaObservationRow`]: one `hv_inference.quota_observations` row
@@ -266,5 +266,16 @@ mod tests {
         assert_eq!(count(Some(-1)), None);
         assert_eq!(ppm(Some(1_000_001)), None);
         assert_eq!(route("served"), Some(RequestRoute::Served));
+    }
+}
+
+/// The owner's settlement vocabulary as the usage document states it.
+pub(crate) fn settlement(value: Option<&str>) -> Option<crate::usage::document::Settlement> {
+    use crate::usage::document::Settlement;
+    match value {
+        Some("known") => Some(Settlement::Settled),
+        Some("pending") => Some(Settlement::Pending),
+        Some("unknown") => Some(Settlement::Unknown),
+        _ => None,
     }
 }

@@ -173,6 +173,8 @@ impl AttemptRecord {
 pub struct SettledCall {
     /// The serve loop's request id, once an attempt recorded one.
     pub request_id: Option<String>,
+    /// The catalogue revision the request was admitted under.
+    pub catalog_revision: Option<String>,
     /// The engine's operation id.
     pub operation_id: Option<String>,
     /// `Attribution.turn_key`: display and grouping only.
@@ -189,6 +191,7 @@ impl SettledCall {
         let operation_id = request.operation_id.as_str();
         Self {
             request_id: None,
+            catalog_revision: Some(format!("{:013x}", request.catalog_revision.0)),
             operation_id: is_canonical_uuid(operation_id).then(|| operation_id.to_owned()),
             turn_key: request.attribution.turn_key.clone(),
             model: Some(request.model.model.as_str().to_owned()),
@@ -242,6 +245,7 @@ impl SettledCall {
             FACT_SOURCE,
             &attempt.event_id(),
         );
+        fact.catalog_revision = self.catalog_revision.clone();
         fact.team_id = Some(hold.organization_id.clone());
         fact.provider = Some("anthropic".to_owned());
         fact.model = self.model.clone();
@@ -307,6 +311,7 @@ impl SettledCall {
             &id,
         );
         // On the team server the team is the organization.
+        fact.catalog_revision = self.catalog_revision.clone();
         fact.team_id = Some(hold.organization_id.clone());
         fact.provider = Some("anthropic".to_owned());
         fact.model = self.model.clone();
@@ -662,6 +667,7 @@ mod tests {
             turn_key: Some("turn-9".to_owned()),
             model: Some("claude-sonnet-4-6".to_owned()),
             attempts: Vec::new(),
+            ..SettledCall::default()
         };
         let deployment = "11111111-1111-4111-8111-111111111111";
         let unknown = call

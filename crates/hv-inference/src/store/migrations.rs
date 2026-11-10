@@ -133,6 +133,18 @@ pub const MIGRATIONS: &[Migration] = &[
         sqlite: include_str!("../../migrations/sqlite/0008_usage_facts_catalog_validation.sql"),
         postgres: include_str!("../../migrations/postgres/0008_usage_facts_catalog_validation.sql"),
     },
+    Migration {
+        version: 9,
+        slug: "team_usage",
+        sqlite: include_str!("../../migrations/sqlite/0009_team_usage.sql"),
+        postgres: include_str!("../../migrations/postgres/0009_team_usage.sql"),
+    },
+    Migration {
+        version: 10,
+        slug: "economics_read_views",
+        sqlite: include_str!("../../migrations/sqlite/0010_economics_read_views.sql"),
+        postgres: include_str!("../../migrations/postgres/0010_economics_read_views.sql"),
+    },
 ];
 
 /// The writer schema this build moves a store to: the highest pair.

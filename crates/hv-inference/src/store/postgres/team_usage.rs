@@ -67,9 +67,10 @@ const READ_FACTS: &str = concat!(
     ", f.basis, f.pool, f.turn_key, f.request_class, coalesce(f.served_model, f.model),
        f.input_tokens::bigint, f.output_tokens::bigint, f.cache_read_tokens::bigint,
        f.cache_write_tokens::bigint, f.native_reasoning_tokens::bigint,
-       f.list_cost_micros::bigint, f.settled_cost_micros::bigint
+       CASE WHEN f.basis = 'overflow_list_price' THEN coalesce(f.list_cost_micros, f.settled_cost_micros) ELSE f.list_cost_micros END::bigint,
+       f.settled_cost_micros::bigint, f.operation_id::text, f.settlement_coverage
   FROM hv_inference.usage_facts f
- WHERE f.organization_id = $1::text::uuid AND f.fact_seq <= $4 AND f.kind = 'request'
+ WHERE f.organization_id = $1::text::uuid AND f.fact_seq <= $4 AND f.kind IN ('request', 'refusal')
    AND (f.request_id IN
           (SELECT r.request_id FROM hv_inference.requests r
             WHERE r.organization_id = $1::text::uuid AND r.received_at >= ",
@@ -304,6 +305,10 @@ async fn snapshot(
         facts.push(FactRecord {
             fact_seq: count(Some(row.get::<_, i64>(0))).unwrap_or(0),
             request_id: row.get(1),
+            operation_id: row.get(16),
+            settlement: crate::store::usage_rows::settlement(
+                row.get::<_, Option<String>>(17).as_deref(),
+            ),
             commission: row.get(2),
             occurred_at_us: row.get(3),
             basis: basis(basis_text.as_deref()),

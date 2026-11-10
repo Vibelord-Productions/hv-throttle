@@ -38,6 +38,7 @@ use super::{Refusal, StoreError};
 // The team daily budget through both adapters (team wave PR 6): a child
 // module, so it shares this harness's fixtures and its PostgreSQL server.
 mod team_budget;
+mod team_usage;
 
 const DEPLOYMENT: &str = "11111111-1111-4111-8111-111111111111";
 const ORG: &str = "22222222-2222-4222-8222-222222222222";
@@ -1229,6 +1230,8 @@ async fn observe_postgres(
     mut checks: super::postgres::PgStore,
     mut store: super::postgres::PgStore,
 ) -> Result<Observation, StoreError> {
+    team_usage::ledger_fixture(&checks).await?;
+    team_usage::ledger_fixture(&store).await?;
     let mut applied = checks.migrate_to(before_catalog_validation()).await?;
     checks
         .test_client()

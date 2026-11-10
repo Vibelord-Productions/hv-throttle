@@ -1,7 +1,7 @@
 //! Gates over the team usage read (team wave PR 8, spec section 4, "Tests and
 //! sabotage twins"):
 //!
-//! - the economics read role of migration 0008 is never `BYPASSRLS`, holds
+//! - the economics read role of migration 0010 is never `BYPASSRLS`, holds
 //!   only `SELECT`, and reads only through `security_invoker` views, so the
 //!   ledger's own row-level security scopes it to one organization (HV-31);
 //! - the read path never names a platform usage table (`usage.facts`,

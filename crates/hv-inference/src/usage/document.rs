@@ -447,4 +447,4 @@ pub struct WindowTooWide {
 /// The refusal word of the window bound. The shared constant belongs in
 /// `hv_contracts::refusal` (Integration's ruling); it is not
 /// there yet, so Throttle's taxonomy mints it here.
-pub const USAGE_WINDOW_TOO_WIDE: &str = "usage_window_too_wide";
+pub use hv_contracts::refusal::USAGE_WINDOW_TOO_WIDE;

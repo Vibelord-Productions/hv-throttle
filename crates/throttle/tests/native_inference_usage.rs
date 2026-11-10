@@ -1,0 +1,481 @@
+//! `GET /hv.inference/1/usage/team` over the team server's remote listener
+//! (team wave PR 8, BEY-7686): the remote mount's socket, an admission double
+//! that stamps an owner, a member, a person of another organization or a dead
+//! session, and the owner SQLite store seeded with request records, usage
+//! facts and quota readings. The real admission (proof, introspection,
+//! settings) is hv-inferenced's `team_usage` test.
+//!
+//! Proven here: an owner reads every member and a member their own row and
+//! the team's totals; a person of another organization gets the same `401`
+//! body as an unknown team; a window wider than the bound is `400
+//! usage_window_too_wide` with the bound; an overflow fact of unknown price
+//! is counted in `unknown_requests`, never as zero micros, and the two cost
+//! bases stay apart; a served request with no fact is a `pending_fact` line;
+//! a store watermark below one already served is refused `503`; a served read
+//! writes one audit row and no request record, a refused read writes nothing.
+
+#![cfg(feature = "sqlite")]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use hv_contracts::identity::PrincipalRef;
+use hv_contracts::ports::inference::InferenceError;
+use hv_inference::admission::identity::LeaseActorIdentity;
+use hv_inference::store::fact::FactRow;
+use hv_inference::store::request::{AdmissionRow, IntrospectionVerdictRow, RequestRow};
+use hv_inference::store::sqlite::SqliteStore;
+use hv_inference::store::usage_rows::{QuotaObservationRow, UsageReadRow};
+use hv_inference::usage::{TeamUsageDocument, UsageLimits, WindowTooWide};
+use throttle::native_inference::remote::{
+    AdmitFuture, RemoteAdmission, RemoteAdmitted, RemoteCall, RemoteRefusal, RemoteRefused,
+    RemoteStamp,
+};
+use throttle::native_inference::socket::NativeAdmission;
+use throttle::native_inference::usage::{SqliteTeamUsage, TeamUsageReader};
+use throttle::native_inference::{NativePrincipal, NativeServices, MEDIA_TYPE};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
+
+const ORG: &str = "55555555-5555-4555-8555-555555555555";
+const OTHER_ORG: &str = "66666666-6666-4666-8666-666666666666";
+const DEPLOYMENT: &str = "77777777-7777-4777-8777-777777777777";
+const ANA: &str = "oidc-ana";
+const BEN: &str = "oidc-ben";
+const GAMMA: &str = "oidc-gamma";
+const OWNER: &str = "bearer-owner";
+const MEMBER: &str = "bearer-member";
+const FOREIGN: &str = "bearer-foreign";
+const DEAD: &str = "bearer-dead";
+const PROOF: &str = "header.claims.signature";
+const FORWARDER_UID: u32 = 33;
+const THUMBPRINT: &str = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs";
+const O1: &str = "01890000-0000-7000-8000-000000000001";
+const O2: &str = "01890000-0000-7000-8000-000000000002";
+const O3: &str = "01890000-0000-7000-8000-000000000003";
+/// 2026-12-04T00:00:00Z, microseconds.
+const W0: i64 = 1_796_342_400_000_000;
+const HOUR: i64 = 3_600_000_000;
+const WINDOW: &str = "from=2026-12-04T00:00:00Z&to=2026-12-05T00:00:00Z";
+
+fn request_id(n: u32) -> String {
+    format!("00000000-0000-4000-8000-{n:012}")
+}
+
+fn stamp(person: &str, org: &str, role: &str) -> RemoteStamp {
+    RemoteStamp {
+        principal_id: Some(person.to_owned()),
+        organization_id: Some(org.to_owned()),
+        machine_id: Some("machine-a".to_owned()),
+        session_method: Some("browser_pkce".to_owned()),
+        key_thumbprint: Some(THUMBPRINT.to_owned()),
+        role: Some(role.to_owned()),
+        actor: Some(LeaseActorIdentity::human(person.to_owned())),
+        settings_revision: None,
+        introspection: Some(("live".to_owned(), 1)),
+        ..RemoteStamp::default()
+    }
+}
+
+struct Double {
+    usage: Arc<dyn TeamUsageReader>,
+    records: Mutex<Vec<RequestRow>>,
+}
+
+impl RemoteAdmission for Double {
+    fn admit(&self, call: RemoteCall) -> AdmitFuture<'_> {
+        Box::pin(async move {
+            assert_eq!(call.proof, PROOF);
+            // A usage read takes no concurrency permit.
+            assert!(!call.takes_permit);
+            let (person, org, role) = match call.bearer.as_str() {
+                OWNER => (ANA, ORG, "owner"),
+                MEMBER => (BEN, ORG, "member"),
+                FOREIGN => (GAMMA, OTHER_ORG, "owner"),
+                DEAD => {
+                    return Err(RemoteRefused::new(
+                        RemoteRefusal::NotLive,
+                        "no live session is bound to that bearer under the proving key",
+                    ));
+                }
+                _ => {
+                    return Err(RemoteRefused::new(
+                        RemoteRefusal::MalformedCredential,
+                        "the bearer is not a session id",
+                    ));
+                }
+            };
+            let principal = PrincipalRef {
+                kind: hv_contracts::identity::PrincipalKind::Person,
+                id: hv_contracts::ident::Id::new(person).unwrap(),
+                org: hv_contracts::ident::Id::new(org).unwrap(),
+            };
+            Ok(RemoteAdmitted {
+                principal: NativePrincipal::remote_person(&principal, call.forwarder_uid),
+                stamp: stamp(person, org, role),
+                hold: None,
+            })
+        })
+    }
+
+    fn record(
+        &self,
+        request: RequestRow,
+        _verdict: Option<IntrospectionVerdictRow>,
+        _admission: Option<AdmissionRow>,
+    ) {
+        self.records.lock().unwrap().push(request);
+    }
+
+    fn team_usage(&self) -> Option<Arc<dyn TeamUsageReader>> {
+        Some(self.usage.clone())
+    }
+}
+
+struct Forwarder;
+
+impl NativeAdmission for Forwarder {
+    fn admit(&self, _peer: std::os::fd::RawFd) -> Result<NativePrincipal, String> {
+        Ok(NativePrincipal {
+            principal: format!("forwarder:{FORWARDER_UID}"),
+            uid: FORWARDER_UID,
+        })
+    }
+}
+
+fn record(
+    n: u32,
+    operation: Option<&str>,
+    person: &str,
+    served: bool,
+    turn: Option<&str>,
+) -> RequestRow {
+    RequestRow {
+        request_id: request_id(n),
+        operation_id: operation.map(str::to_owned),
+        received_at_us: W0 + i64::from(n) * 60_000_000,
+        ingress: "remote".to_owned(),
+        route: if served { "served" } else { "refused" }.to_owned(),
+        refusal: (!served).then(|| "concurrency".to_owned()),
+        principal_kind: Some("person".to_owned()),
+        principal_id: Some(person.to_owned()),
+        organization_id: Some(ORG.to_owned()),
+        machine_id: Some("machine-a".to_owned()),
+        session_method: Some("browser_pkce".to_owned()),
+        key_thumbprint: Some(THUMBPRINT.to_owned()),
+        actor_kind: Some("person".to_owned()),
+        actor_id: Some(person.to_owned()),
+        role: Some("member".to_owned()),
+        lane: None,
+        attribution: turn.map(|turn| format!(r#"{{"turn_key":"{turn}"}}"#)),
+        settings_revision: None,
+        capacity_cause: (!served).then(|| "concurrency".to_owned()),
+        capacity_scope: (!served).then(|| "person".to_owned()),
+    }
+}
+
+fn fact(
+    n: u32,
+    operation: &str,
+    hours: i64,
+    basis: &str,
+    input: i64,
+    output: i64,
+    list: Option<i64>,
+    turn: &str,
+) -> FactRow {
+    let mut fact = FactRow::new(
+        &request_id(100 + n),
+        W0 + hours * HOUR,
+        DEPLOYMENT,
+        ORG,
+        "request",
+        "hv-inferenced",
+        &request_id(n),
+    );
+    fact.catalog_revision = Some("0123456789abc".to_owned());
+    fact.provider = Some("anthropic".to_owned());
+    fact.model = Some("claude-sonnet-4-5".to_owned());
+    fact.pool = Some("claude".to_owned());
+    fact.input_tokens = Some(input);
+    fact.output_tokens = Some(output);
+    fact.cache_read_tokens = Some(0);
+    fact.cache_write_tokens = Some(0);
+    fact.list_cost_micros = list;
+    fact.request_class = Some("main".to_owned());
+    fact.basis = Some(basis.to_owned());
+    fact.turn_key = Some(turn.to_owned());
+    fact.request_id = Some(request_id(n));
+    fact.operation_id = Some(operation.to_owned());
+    fact
+}
+
+/// Ana: two requests of one operation, a subscription fact and an overflow
+/// fact of known price. Ben: an overflow fact of unknown price, a served
+/// request with no fact yet, a refused request, and a subscription fact.
+fn seed(store: &mut SqliteStore) {
+    for row in [
+        record(1, Some(O1), ANA, true, Some("turn-1")),
+        record(2, Some(O1), ANA, true, Some("turn-2")),
+        record(3, Some(O2), BEN, true, Some("turn-3")),
+        record(4, Some(O2), BEN, true, Some("turn-4")),
+        record(5, None, BEN, false, None),
+        record(6, Some(O3), BEN, true, Some("turn-6")),
+    ] {
+        store.insert_request(&row, None).unwrap();
+    }
+    store
+        .insert_facts(&[
+            fact(1, O1, 2, "subscription", 1_000, 200, Some(5_000), "turn-1"),
+            fact(
+                2,
+                O1,
+                2,
+                "overflow_list_price",
+                2_000,
+                300,
+                Some(234_567),
+                "turn-2",
+            ),
+            fact(3, O2, 3, "overflow_list_price", 100, 10, None, "turn-3"),
+            fact(6, O3, 4, "subscription", 500, 50, None, "turn-6"),
+        ])
+        .unwrap();
+    for (hours, ppm) in [(-1, 100_000), (5, 300_000)] {
+        store
+            .record_quota_observation(&QuotaObservationRow {
+                organization_id: ORG.to_owned(),
+                pool: "claude".to_owned(),
+                kind: "five_hour".to_owned(),
+                observed_at_us: W0 + hours * HOUR,
+                utilisation_ppm: Some(ppm),
+                source: "header".to_owned(),
+            })
+            .unwrap();
+    }
+}
+
+struct Rig {
+    _dir: tempfile::TempDir,
+    socket: PathBuf,
+    store_path: PathBuf,
+    double: Arc<Double>,
+    shutdown: CancellationToken,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
+}
+
+async fn rig() -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    let store_path = dir.path().join("hv-inference.sqlite");
+    let mut store = SqliteStore::open(&store_path).unwrap();
+    store.migrate().unwrap();
+    seed(&mut store);
+    let reader = SqliteTeamUsage::new(
+        Arc::new(parking_lot::Mutex::new(store)),
+        UsageLimits::default(),
+    );
+    let double = Arc::new(Double {
+        usage: Arc::new(reader),
+        records: Mutex::default(),
+    });
+    let socket = dir.path().join("remote.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let listener = tokio::net::UnixListener::from_std(listener).unwrap();
+    let shutdown = CancellationToken::new();
+    tokio::spawn(throttle::native_inference::remote::serve(
+        listener,
+        Router::new(),
+        Arc::new(Forwarder),
+        double.clone(),
+        Arc::new(NativeServices::default()),
+        shutdown.clone(),
+    ));
+    Rig {
+        _dir: dir,
+        socket,
+        store_path,
+        double,
+        shutdown,
+    }
+}
+
+async fn get(socket: &Path, bearer: &str, query: &str) -> (u16, Vec<u8>) {
+    let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    let request = format!(
+        "GET /hv.inference/1/usage/team?{query} HTTP/1.1\r\nhost: team.example\r\n\
+         authorization: Bearer {bearer}\r\ndpop: {PROOF}\r\naccept: {MEDIA_TYPE}\r\n\
+         connection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
+    assert!(!head.contains("transfer-encoding: chunked"), "{head}");
+    let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, raw[split + 4..].to_vec())
+}
+
+fn document(body: &[u8]) -> TeamUsageDocument {
+    serde_json::from_slice(body)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(body)))
+}
+
+fn reads(rig: &Rig) -> Vec<(String, String, u64)> {
+    SqliteStore::open(&rig.store_path)
+        .unwrap()
+        .usage_reads(ORG)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_owner_reads_every_member_and_the_read_is_audited_never_recorded_as_a_request() {
+    let rig = rig().await;
+    let (status, body) = get(&rig.socket, OWNER, &format!("team={ORG}&{WINDOW}")).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let doc = document(&body);
+    let members: Vec<&str> = doc
+        .members
+        .iter()
+        .map(|m| m.principal.id.as_str())
+        .collect();
+    assert_eq!(members, [ANA, BEN]);
+    assert_eq!(doc.facts_through, 4);
+    assert_eq!(doc.totals.requests.served, 5);
+    assert_eq!(doc.totals.requests.refused, 1);
+    assert_eq!(doc.totals.usage.input, Some(3_600));
+    assert_eq!(reads(&rig), [(ANA.to_owned(), "owner".to_owned(), 4)]);
+    assert!(rig.double.records.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_member_reads_own_rows_and_team_totals_only() {
+    let rig = rig().await;
+    let (owner_status, owner_body) = get(&rig.socket, OWNER, &format!("team={ORG}&{WINDOW}")).await;
+    assert_eq!(owner_status, 200);
+    let (status, body) = get(&rig.socket, MEMBER, &format!("team={ORG}&{WINDOW}")).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let member = document(&body);
+    let owner = document(&owner_body);
+    assert_eq!(member.members.len(), 1);
+    assert_eq!(member.members[0].principal.id.as_str(), BEN);
+    assert_eq!(member.members[0], owner.members[1]);
+    assert_eq!(member.totals, owner.totals);
+    assert_eq!(member.quota_movement, owner.quota_movement);
+}
+
+#[tokio::test]
+async fn a_foreign_org_member_gets_the_same_refusal_as_an_unknown_team() {
+    let rig = rig().await;
+    let foreign = get(&rig.socket, FOREIGN, &format!("team={ORG}&{WINDOW}")).await;
+    let unknown = get(
+        &rig.socket,
+        OWNER,
+        &format!("team=00000000-0000-4000-8000-00000000dead&{WINDOW}"),
+    )
+    .await;
+    assert_eq!(foreign.0, 401);
+    assert_eq!(foreign, unknown);
+    let error: InferenceError = serde_json::from_slice(&foreign.1).unwrap();
+    assert!(
+        matches!(&error, InferenceError::NotAdmitted { reason } if reason.starts_with("authority_forbidden")),
+        "{error:?}"
+    );
+    // A refused read writes nothing.
+    assert!(reads(&rig).is_empty());
+}
+
+#[tokio::test]
+async fn a_window_wider_than_the_bound_is_400_usage_window_too_wide() {
+    let rig = rig().await;
+    let (status, body) = get(
+        &rig.socket,
+        OWNER,
+        &format!("team={ORG}&from=2026-10-01T00:00:00Z&to=2026-12-05T00:00:00Z"),
+    )
+    .await;
+    assert_eq!(status, 400, "{}", String::from_utf8_lossy(&body));
+    let refused: WindowTooWide = serde_json::from_slice(&body).unwrap();
+    assert_eq!(refused.refusal, "usage_window_too_wide");
+    assert_eq!(refused.max_window_seconds, 2_678_400);
+    assert!(refused.window_seconds > refused.max_window_seconds);
+}
+
+#[tokio::test]
+async fn unknown_cost_is_unknown_requests_and_the_two_bases_are_never_summed() {
+    let rig = rig().await;
+    let (_, body) = get(&rig.socket, OWNER, &format!("team={ORG}&{WINDOW}")).await;
+    let doc = document(&body);
+    let ben = &doc.members[1].cost.basis;
+    assert_eq!(ben.overflow_list_price.unknown_requests, 1);
+    assert_eq!(ben.overflow_list_price.known_micros, 0);
+    let totals = &doc.totals.cost.basis;
+    assert_eq!(totals.overflow_list_price.known_micros, 234_567);
+    assert_eq!(totals.overflow_list_price.unknown_requests, 1);
+    // No fee is entered on an owner store: every allocated share is unknown,
+    // with no micros and no meter share.
+    for row in &doc.members {
+        let fee = &row.cost.basis.subscription_allocated_fee;
+        assert!(fee.unknown);
+        assert_eq!((fee.micros, fee.meter_share), (None, None));
+    }
+    let cost = serde_json::to_value(&doc.members[0].cost).unwrap();
+    assert_eq!(cost.as_object().unwrap().len(), 1, "{cost}");
+}
+
+#[tokio::test]
+async fn a_served_request_without_a_fact_is_a_pending_fact_line() {
+    let rig = rig().await;
+    let (_, body) = get(&rig.socket, OWNER, &format!("team={ORG}&{WINDOW}")).await;
+    let doc = document(&body);
+    let value = serde_json::to_value(&doc.members[1].operations).unwrap();
+    let pending: Vec<&serde_json::Value> = value
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|group| group["requests"].as_array().unwrap())
+        .filter(|line| line["unknown"]["reason"] == "pending_fact")
+        .collect();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["request_id"], request_id(4));
+}
+
+#[tokio::test]
+async fn a_store_watermark_below_one_already_served_is_refused_503() {
+    let rig = rig().await;
+    SqliteStore::open(&rig.store_path)
+        .unwrap()
+        .record_usage_read(&UsageReadRow {
+            read_id: request_id(999),
+            read_at_us: W0,
+            reader_principal_id: ANA.to_owned(),
+            organization_id: ORG.to_owned(),
+            role: "owner".to_owned(),
+            window_from_us: W0,
+            window_to_us: W0 + HOUR,
+            commission: None,
+            facts_through: 99,
+        })
+        .unwrap();
+    let (status, body) = get(&rig.socket, OWNER, &format!("team={ORG}&{WINDOW}")).await;
+    assert_eq!(status, 503, "{}", String::from_utf8_lossy(&body));
+    let error: InferenceError = serde_json::from_slice(&body).unwrap();
+    assert_eq!(error, InferenceError::Unreachable);
+    assert_eq!(reads(&rig).len(), 1);
+}
+
+#[tokio::test]
+async fn a_dead_session_reads_nothing() {
+    let rig = rig().await;
+    let (status, body) = get(&rig.socket, DEAD, &format!("team={ORG}&{WINDOW}")).await;
+    assert_eq!(status, 401, "{}", String::from_utf8_lossy(&body));
+    assert!(reads(&rig).is_empty());
+    assert!(rig.double.records.lock().unwrap().is_empty());
+}

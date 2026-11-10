@@ -358,8 +358,28 @@ const TEAM_BUDGET_BURN_COLUMNS: &[ColumnSpec] = &[
 /// cap row (team wave PR 6; `crate::team_budget::second_authority_findings`).
 pub const TEAM_BUDGET_TABLE: &str = "team_budget_burn";
 
+const QUOTA_OBSERVATION_COLUMNS: &[ColumnSpec] = &[
+    col("organization_id", Uuid, false, 9),
+    col("pool", Text, false, 9),
+    col("kind", Text, false, 9),
+    col("observed_at", Timestamp, false, 9),
+    col("utilisation_ppm", Int32, true, 9),
+    col("source", Text, false, 9),
+];
+const USAGE_READ_COLUMNS: &[ColumnSpec] = &[
+    col("read_id", Uuid, false, 9),
+    col("read_at", Timestamp, false, 9),
+    col("reader_principal_id", Text, false, 9),
+    col("organization_id", Uuid, false, 9),
+    col("role", Text, false, 9),
+    col("window_from", Timestamp, false, 9),
+    col("window_to", Timestamp, false, 9),
+    col("commission", Text, true, 9),
+    col("facts_through", Int64, false, 9),
+];
+
 /// Every table of the store at [`super::WRITER_SCHEMA`].
-pub const TABLES: [TableSpec; 9] = [
+pub const TABLES: [TableSpec; 11] = [
     TableSpec {
         name: "schema_migrations",
         since: 1,
@@ -579,6 +599,57 @@ pub const TABLES: [TableSpec; 9] = [
             ("team_budget_burn_conservation_check", 6),
         ],
     },
+    TableSpec {
+        name: "quota_observations",
+        since: 9,
+        columns: QUOTA_OBSERVATION_COLUMNS,
+        primary_key: Some((
+            "quota_observations_pkey",
+            &["organization_id", "pool", "kind", "observed_at"],
+        )),
+        uniques: &[],
+        indexes: &[],
+        checks: &[
+            ("quota_observations_pool_check", 9),
+            ("quota_observations_kind_check", 9),
+            ("quota_observations_utilisation_check", 9),
+            ("quota_observations_source_check", 9),
+        ],
+    },
+    TableSpec {
+        name: "usage_reads",
+        since: 9,
+        columns: USAGE_READ_COLUMNS,
+        primary_key: Some(("usage_reads_pkey", &["read_id"])),
+        uniques: &[],
+        indexes: &[(
+            "usage_reads_organization_watermark_ix",
+            &["organization_id", "facts_through"],
+        )],
+        checks: &[
+            ("usage_reads_reader_check", 9),
+            ("usage_reads_role_check", 9),
+            ("usage_reads_commission_check", 9),
+            ("usage_reads_facts_through_check", 9),
+            ("usage_reads_window_check", 9),
+        ],
+    },
+];
+
+/// Indexes added to existing tables: table, name, columns and version.
+pub const INDEX_ADDITIONS: &[(&str, &str, &[&str], u64)] = &[
+    (
+        "usage_facts",
+        "facts_organization_request_ix",
+        &["organization_id", "request_id"],
+        9,
+    ),
+    (
+        "usage_facts",
+        "facts_organization_operation_request_ix",
+        &["organization_id", "operation_id", "request_id"],
+        9,
+    ),
 ];
 
 /// CHECKs retired by later pairs: table, name and removal version. The
@@ -668,6 +739,12 @@ pub fn expected(dialect: Dialect, version: u64) -> Catalogue {
                 .indexes
                 .iter()
                 .map(|(name, cols)| ((*name).to_owned(), owned(cols)))
+                .chain(
+                    INDEX_ADDITIONS
+                        .iter()
+                        .filter(|(table, _, _, since)| *table == spec.name && *since <= version)
+                        .map(|(_, name, cols, _)| ((*name).to_owned(), owned(cols))),
+                )
                 .collect(),
             checks: spec
                 .checks
@@ -769,6 +846,12 @@ mod tests {
                 .iter()
                 .map(|(name, cols)| (name, cols))
                 .chain(uniques)
+                .chain(
+                    INDEX_ADDITIONS
+                        .iter()
+                        .filter(|(table, _, _, _)| *table == spec.name)
+                        .map(|(_, name, cols, _)| (name, cols)),
+                )
             {
                 assert!(
                     index_names.insert(*name),
