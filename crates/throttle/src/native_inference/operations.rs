@@ -15,7 +15,8 @@
 //! - **settled**: the stream ended (`Completed`, `Failed` or `Interrupted`).
 //!   The index holds the stream's metadata lines (`ServedModel`, every
 //!   `Attempt`, the terminal) and an identical repeat is answered with them,
-//!   re-served under the original's request id: zero upstream calls.
+//!   after one `Redelivered` marker naming the original and the new
+//!   delivery's request ids: zero upstream calls and no content lines.
 //! - **released**: the serve loop answered without a stream (a capacity
 //!   refusal or a non-2xx status before any body), so no provider generated
 //!   anything. An identical repeat is dispatched again; that is not a silent
@@ -31,7 +32,8 @@
 //! the engine's re-render after a stale-revision refusal is not a conflict.
 //!
 //! The index is memory. Its resolved entries are bounded by
-//! [`SETTLED_MAX`], oldest first; an in-flight entry is never evicted. RAM
+//! `inference.operations.settled_max`, oldest first; an in-flight entry is
+//! never evicted. RAM
 //! eviction is not retention or deletion (L24 rule 2): on a miss the route
 //! reads the durable request record (`RequestLineage.ingress`, the rows the
 //! call left), and a dispatched row for the same operation is refused
@@ -44,9 +46,8 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-/// How many resolved operations (settled, released or unknown) the index
-/// keeps in memory before it drops the oldest; the durable request record
-/// answers for a dropped one.
+/// The default of the registered `inference.operations.settled_max`
+/// descriptor. The index is built from the resolved setting, not this value.
 pub const SETTLED_MAX: usize = 4096;
 
 /// One operation: the principal it is scoped to and its `operation_id`.
@@ -157,7 +158,7 @@ pub struct NativeOperations {
 
 impl Default for NativeOperations {
     fn default() -> Self {
-        Self::new(SETTLED_MAX)
+        Self::new(crate::config::InferenceOperationsConfig::default().settled_max)
     }
 }
 
@@ -342,6 +343,48 @@ mod tests {
 
     fn none() -> Option<DurableMatch> {
         None
+    }
+
+    #[test]
+    fn settled_max_is_read_from_its_registered_key() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("config.toml");
+        let base = "schema_version = 4\n[pools.claude]\nport = 8082\n\
+                    [[pools.claude.accounts]]\nname = \"main\"\nprovider = \"anthropic\"\n\
+                    credential_source = \"throttle_store\"\ncredential_id = \"main\"\n";
+        for max in [256, 65_536] {
+            let text = format!("{base}[inference.operations]\nsettled_max = {max}\n");
+            let config = crate::config::load_config_text(&path, &text).unwrap();
+            let services = super::super::NativeServices::new(config.inference(), None);
+            assert_eq!(services.operations.settled_max, max);
+            // At the lower bound, eviction proves the constructed index
+            // consumes the value rather than retaining the default 4096.
+            if max == 256 {
+                for ordinal in 0..max {
+                    services
+                        .operations
+                        .claim(key(&format!("op-{ordinal}")), "a", "req", none)
+                        .unwrap()
+                        .release();
+                }
+                assert!(services.operations.peek(&key("op-0"), "b", none).is_some());
+                services
+                    .operations
+                    .claim(key("over"), "a", "req", none)
+                    .unwrap()
+                    .release();
+                assert_eq!(services.operations.peek(&key("op-0"), "b", none), None);
+            }
+        }
+        for bad in ["255", "65537", "-1", "1.5", "\"4096\""] {
+            let text = format!("{base}[inference.operations]\nsettled_max = {bad}\n");
+            assert!(
+                crate::config::load_config_text(&path, &text).is_err(),
+                "{bad}"
+            );
+        }
+        let text = format!("{base}[inference.operations]\nsetteld_max = 512\n");
+        assert!(crate::config::load_config_text(&path, &text).is_err());
     }
 
     #[test]

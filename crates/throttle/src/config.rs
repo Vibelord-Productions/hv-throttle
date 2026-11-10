@@ -1973,10 +1973,19 @@ struct RawInference {
     reasoning_block_max_bytes: Option<u64>,
     #[serde(default)]
     reasoning_blocks_max_count: Option<u64>,
+    /// `[inference.operations]`: bounded resolved operation metadata.
+    #[serde(default)]
+    operations: Option<RawInferenceOperations>,
     /// `[inference.remote]` (team wave PR 5): the team server's remote
     /// listener. Strict.
     #[serde(default)]
     remote: Option<RawInferenceRemote>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceOperations {
+    settled_max: Option<usize>,
 }
 
 /// Raw `[inference.remote]` table (team wave PR 5). Every key is refused
@@ -2163,6 +2172,18 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
             defaults.reasoning_blocks_max_count,
             InferenceConfig::MAX_COUNT_RANGE,
         )?,
+        operations: {
+            let settled_max = raw
+                .operations
+                .as_ref()
+                .and_then(|operations| operations.settled_max)
+                .unwrap_or(defaults.operations.settled_max);
+            let (min, max) = InferenceOperationsConfig::SETTLED_MAX_RANGE;
+            if !(min..=max).contains(&settled_max) {
+                bail!("inference.operations.settled_max = {settled_max} is outside [{min}, {max}]");
+            }
+            InferenceOperationsConfig { settled_max }
+        },
         remote: resolve_inference_remote(raw.remote.as_ref())?,
     })
 }
@@ -4790,9 +4811,31 @@ pub struct InferenceConfig {
     /// `inference.reasoning_blocks_max_count = 100000`: the most blocks
     /// custody keeps.
     pub reasoning_blocks_max_count: u64,
+    /// `[inference.operations]`: the operation index's machine settings.
+    pub operations: InferenceOperationsConfig,
     /// `[inference.remote]` (team wave PR 5): the team server's remote
     /// listener, off by default.
     pub remote: RemoteInferenceConfig,
+}
+
+/// Resolved machine settings for the native operation index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InferenceOperationsConfig {
+    /// `inference.operations.settled_max = 4096` operations.
+    pub settled_max: usize,
+}
+
+impl InferenceOperationsConfig {
+    /// The descriptor's qualified range, in operations.
+    pub const SETTLED_MAX_RANGE: (usize, usize) = (256, 65_536);
+}
+
+impl Default for InferenceOperationsConfig {
+    fn default() -> Self {
+        Self {
+            settled_max: crate::native_inference::operations::SETTLED_MAX,
+        }
+    }
 }
 
 /// Resolved `[inference.remote]` table (team wave PR 5): the remote listener
@@ -4899,6 +4942,7 @@ impl Default for InferenceConfig {
             reasoning_block_retention_secs: 604_800,
             reasoning_block_max_bytes: 268_435_456,
             reasoning_blocks_max_count: 100_000,
+            operations: InferenceOperationsConfig::default(),
             remote: RemoteInferenceConfig::default(),
         }
     }

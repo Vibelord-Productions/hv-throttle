@@ -17,7 +17,7 @@
 //!
 //! and, once the request is admitted, reads `200` with
 //! `Content-Type: application/x-ndjson`: one compact `InferenceEvent` per
-//! line, in stream order. `ServedModel` comes first; `TextDelta`,
+//! line, in stream order. On a first serve `ServedModel` comes first; `TextDelta`,
 //! `ReasoningDelta`, `ToolCall` and `OpaqueReasoning { block_ref }` follow as
 //! the provider streams them (an opaque block's reference is issued the
 //! moment custody stores it). `Attempt(AttemptFact)` reports each attempt
@@ -33,11 +33,23 @@
 //! status (not a capacity refusal) reads its attempts' lines and one
 //! `Failed`.
 //!
-//! A request refused before dispatch answers its registered status with a
-//! body that **is** the port's `InferenceError` (the client decodes it as
-//! one): `refused` for the five `InferenceRefusal` rows (with the control or
-//! part), `not_admitted` (reason `<code>: <detail>`) for a refused peer, a
-//! presented credential or an invalid request, `unreachable` for a request
+//! An identical settled repeat opens with exactly one `Redelivered` naming
+//! the original terminal's request id, this delivery's own request id and
+//! the operation, with `content = metadata_only`. Only recorded
+//! `ServedModel`, `Attempt` and terminal lines follow; no text, reasoning,
+//! opaque reasoning or tool-call content is replayed. Its `redelivered`
+//! request row is an arrival audit, with no usage fact or physical attempt.
+//! The original request id remains the usage dedupe key.
+//!
+//! A request refused before dispatch answers its registered status with the
+//! port's `InferenceError`: `refused` for a control or part refusal.
+//! Request-level 400/409
+//! responses carry `InferenceRequestRefusal { refusal, detail }` instead:
+//! `request_invalid`, `operation_conflict` or `operation_in_custody`, with
+//! the original/running request id in a 409 detail. The registered native
+//! invalid-request code stays `native_request_invalid`. `not_admitted`
+//! (reason `<code>: <detail>`) covers a refused peer or presented credential;
+//! `unreachable` covers a request
 //! that is not on the socket's routes or a disabled route, and `capacity` for
 //! a pool with no capacity: status [`CAPACITY_STATUS`] (`503`, never `429`;
 //! coordinator ruling XC-01, THR-FR-31) with the serve loop's `Retry-After`.
@@ -94,9 +106,10 @@ use hv_contracts::model::{Engine, ModelRef};
 use hv_contracts::ports::inference::{
     AttemptCostBasis, AttemptFact, AttemptOwner, CapacityCause, CapacityClass, CapacityScope,
     Control, ControlsReceipt, CostBasisKind, InferenceError, InferenceEvent, InferenceOutcome,
-    InferenceRefusal, InferenceRequest, NativeCounters, QuotaMovement, QuotaMovements, QuotaWindow,
-    ReasoningDisposition, RefusedControl, ServedRoute, Settlement, SettlementStatus, Usage,
-    CONTROLS_MAX, INFERENCE_EVENT_LINE_MAX_BYTES, REASONING_DISPOSITIONS_MAX,
+    InferenceRefusal, InferenceRequest, InferenceRequestRefusal, NativeCounters, QuotaMovement,
+    QuotaMovements, QuotaWindow, ReasoningDisposition, RedeliveredContent, RefusedControl,
+    ServedRoute, Settlement, SettlementStatus, Usage, CONTROLS_MAX, INFERENCE_EVENT_LINE_MAX_BYTES,
+    REASONING_DISPOSITIONS_MAX,
 };
 use parking_lot::Mutex;
 use sha2::Digest as _;
@@ -157,8 +170,8 @@ const fn site(status: u16, code: &'static str) -> NativeRefusalRow {
     }
 }
 
-/// Every refusal the native route emits, one status per code. The five
-/// `InferenceRefusal` rows come first; a pool with no capacity is not a row:
+/// Every refusal the native route registers, one status per code. The control
+/// and part refusal rows come first; a pool with no capacity is not a row:
 /// Capacity is 503 on the native route, never 429 ([`capacity_response`]);
 /// the classic edge keeps its 429.
 pub const REFUSALS: &[NativeRefusalRow] = &[
@@ -173,6 +186,7 @@ pub const REFUSALS: &[NativeRefusalRow] = &[
     site(400, "native_credential_presented"),
     site(415, "native_media_type_required"),
     site(400, "native_request_invalid"),
+    site(400, "request_invalid"),
     site(413, "native_request_too_large"),
     site(503, "native_route_disabled"),
     site(503, "native_catalog_unavailable"),
@@ -183,7 +197,7 @@ pub const REFUSALS: &[NativeRefusalRow] = &[
 /// A refusal of the native route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeRefusal {
-    /// One of the port's five rows.
+    /// One of the port's typed rows.
     Inference(InferenceRefusal),
     /// The request did not arrive on the native socket.
     SocketOnly,
@@ -216,6 +230,7 @@ impl NativeRefusal {
     /// The machine code.
     pub fn code(self) -> &'static str {
         match self {
+            Self::Inference(InferenceRefusal::RequestInvalid) => "native_request_invalid",
             Self::Inference(refusal) => hv_contracts::model::WireEnum::wire(refusal),
             Self::SocketOnly => "native_route_socket_only",
             Self::UnknownPath => "native_route_unknown_path",
@@ -264,6 +279,17 @@ pub fn refusal_error(
             control,
             part_index,
         },
+        NativeRefusal::RequestInvalid
+        | NativeRefusal::OperationConflict
+        | NativeRefusal::OperationInCustody => InferenceError::Refused {
+            refusal: match refusal {
+                NativeRefusal::RequestInvalid => InferenceRefusal::RequestInvalid,
+                NativeRefusal::OperationConflict => InferenceRefusal::OperationConflict,
+                _ => InferenceRefusal::OperationInCustody,
+            },
+            control,
+            part_index,
+        },
         NativeRefusal::SocketOnly
         | NativeRefusal::UnknownPath
         | NativeRefusal::Disabled
@@ -271,22 +297,36 @@ pub fn refusal_error(
         NativeRefusal::PeerNotAdmitted
         | NativeRefusal::CredentialPresented
         | NativeRefusal::MediaTypeRequired
-        | NativeRefusal::RequestInvalid
-        | NativeRefusal::RequestTooLarge
-        | NativeRefusal::OperationConflict
-        | NativeRefusal::OperationInCustody => InferenceError::NotAdmitted {
+        | NativeRefusal::RequestTooLarge => InferenceError::NotAdmitted {
             reason: format!("{}: {detail}", refusal.code()),
         },
     }
 }
 
-/// The body of a refusal: the port's `InferenceError`, as JSON.
+/// The body of a refusal: `InferenceRequestRefusal` for request-level
+/// 400/409 rows, otherwise the port's `InferenceError`, as JSON.
 pub fn refusal_body(
     refusal: NativeRefusal,
     control: Option<Control>,
     part_index: Option<u32>,
     detail: &str,
 ) -> Vec<u8> {
+    if let InferenceError::Refused {
+        refusal:
+            row @ (InferenceRefusal::RequestInvalid
+            | InferenceRefusal::OperationConflict
+            | InferenceRefusal::OperationInCustody),
+        ..
+    } = refusal_error(refusal, control, part_index, detail)
+    {
+        return serde_json::to_vec(&InferenceRequestRefusal {
+            refusal: row,
+            detail: ShortText::new(detail).unwrap_or_else(|_| {
+                ShortText::new(refusal.code()).expect("registered refusal code is short text")
+            }),
+        })
+        .unwrap_or_default();
+    }
     serde_json::to_vec(&refusal_error(refusal, control, part_index, detail)).unwrap_or_default()
 }
 
@@ -436,6 +476,21 @@ pub struct NativeServices {
     /// refused. One per daemon, shared by the local socket and the remote
     /// listener.
     pub operations: Arc<operations::NativeOperations>,
+}
+
+impl NativeServices {
+    /// Build the shared index from the machine's registered setting.
+    pub fn new(
+        config: &crate::config::InferenceConfig,
+        custody: Option<Arc<ReasoningCustody>>,
+    ) -> Self {
+        Self {
+            custody,
+            operations: Arc::new(operations::NativeOperations::new(
+                config.operations.settled_max,
+            )),
+        }
+    }
 }
 
 /// The extension every request of an admitted socket connection carries.
@@ -736,8 +791,9 @@ pub const RECONCILED_HEADER: &str = "hv-inference-reconciled";
 /// The answer to a repeat of an operation the route holds (L24 A02): a
 /// conflict or an operation in custody is refused before dispatch, typed,
 /// naming the original, and leaves a `refused` row with the call's identity;
-/// a settled original's metadata lines are re-served, `200`, under the
-/// [`RECONCILED_HEADER`]. No path here reaches the serve loop or a provider.
+/// a settled original opens with `Redelivered` and its metadata lines are
+/// re-served, `200`, under the [`RECONCILED_HEADER`], with one arrival audit.
+/// No path here reaches the serve loop or a provider.
 pub fn operation_response(
     state: &crate::state::StateStore,
     request: &InferenceRequest,
@@ -748,7 +804,13 @@ pub fn operation_response(
     use operations::Decision;
     let (refusal, detail) = match decision {
         Decision::Reconcile { request_id, lines } => {
-            return reconciled_response(&request_id, &lines);
+            let mut row = refused_row(request, identity, 200, ControlsReceipt::default(), now_ms);
+            if let Some(lineage) = row.lineage.as_mut() {
+                lineage.route = crate::inference_outcome::RouteReason::Redelivered;
+                lineage.original_request_id = Some(request_id.clone());
+            }
+            state.record_request(row);
+            return reconciled_response(request, identity, &request_id, &lines);
         }
         Decision::Conflict { request_id } => (
             NativeRefusal::OperationConflict,
@@ -779,15 +841,29 @@ pub fn operation_response(
     refusal_response(refusal, None, None, &detail)
 }
 
-/// A settled original's recorded lines, re-served: `200` NDJSON whose head
-/// names the original's request id. Zero upstream calls.
-pub fn reconciled_response(request_id: &str, lines: &[u8]) -> Response {
-    let mut response = Response::new(Body::from(lines.to_vec()));
+/// A settled original's recorded lines, re-served after one `Redelivered`
+/// marker: `200` NDJSON whose head names the original's request id. Zero
+/// upstream calls, no content replay and no fresh usage or attempt fact.
+pub fn reconciled_response(
+    request: &InferenceRequest,
+    identity: &NativeIdentity,
+    original_request_id: &str,
+    recorded: &[u8],
+) -> Response {
+    let marker = InferenceEvent::Redelivered {
+        original_request_id: Id::new(original_request_id).expect("serve-loop request id"),
+        request_id: Id::new(&identity.request_id).expect("serve-loop request id"),
+        operation_id: request.operation_id.clone(),
+        content: RedeliveredContent::MetadataOnly,
+    };
+    let mut bytes = line(&marker);
+    bytes.extend_from_slice(recorded);
+    let mut response = Response::new(Body::from(bytes));
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         axum::http::HeaderValue::from_static(EVENT_STREAM_MEDIA_TYPE),
     );
-    if let Ok(value) = axum::http::HeaderValue::from_str(request_id) {
+    if let Ok(value) = axum::http::HeaderValue::from_str(original_request_id) {
         response.headers_mut().insert(RECONCILED_HEADER, value);
     }
     response
@@ -1702,6 +1778,26 @@ mod tests {
         ] {
             assert_eq!(NativeRefusal::Inference(refusal).site().status, 422);
         }
+        for (row, status, code) in [
+            (
+                InferenceRefusal::RequestInvalid,
+                400,
+                "native_request_invalid",
+            ),
+            (
+                InferenceRefusal::OperationConflict,
+                409,
+                "operation_conflict",
+            ),
+            (
+                InferenceRefusal::OperationInCustody,
+                409,
+                "operation_in_custody",
+            ),
+        ] {
+            assert_eq!(NativeRefusal::Inference(row).site().status, status);
+            assert_eq!(NativeRefusal::Inference(row).code(), code);
+        }
         for refusal in [
             NativeRefusal::SocketOnly,
             NativeRefusal::UnknownPath,
@@ -1743,17 +1839,24 @@ mod tests {
         assert_eq!(ingress.payload_digest, identity.payload_digest);
         assert!(ingress.holds_operation);
         // A conflict and an operation in custody are typed refusals.
-        for (refusal, code) in [
-            (NativeRefusal::OperationConflict, "operation_conflict"),
-            (NativeRefusal::OperationInCustody, "operation_in_custody"),
+        for (refusal, row) in [
+            (
+                NativeRefusal::OperationConflict,
+                InferenceRefusal::OperationConflict,
+            ),
+            (
+                NativeRefusal::OperationInCustody,
+                InferenceRefusal::OperationInCustody,
+            ),
         ] {
             assert_eq!(refusal.site().status, 409);
-            let error: InferenceError =
+            let error: InferenceRequestRefusal =
                 serde_json::from_slice(&refusal_body(refusal, None, None, "names req-1")).unwrap();
             assert_eq!(
                 error,
-                InferenceError::NotAdmitted {
-                    reason: format!("{code}: names req-1"),
+                InferenceRequestRefusal {
+                    refusal: row,
+                    detail: ShortText::new("names req-1").unwrap(),
                 }
             );
         }
@@ -1957,8 +2060,8 @@ mod tests {
         // PR 3's six, the three team keys, `inference.team.*`, that
         // hv-control's team layer stores and its tests pin (HVS-FR-16;
         // published by #334, which PR 5's limiter and settings read consume),
-        // and PR 5's eleven `inference.remote.*` keys.
-        assert_eq!(registry.len(), 20);
+        // PR 5's eleven `inference.remote.*` keys, and the machine operation bound.
+        assert_eq!(registry.len(), 21);
         let defaults = crate::config::InferenceConfig::default();
         let descriptor = |key: &str| {
             registry
@@ -1987,6 +2090,22 @@ mod tests {
         };
         let widen =
             |(min, max): (u64, u64)| (i64::try_from(min).unwrap(), i64::try_from(max).unwrap());
+        let operations = descriptor("inference.operations.settled_max");
+        assert_eq!(
+            operations.default,
+            serde_json::json!(defaults.operations.settled_max)
+        );
+        assert_eq!(integer("inference.operations.settled_max"), (256, 65_536));
+        assert_eq!(
+            crate::config::InferenceOperationsConfig::SETTLED_MAX_RANGE,
+            (256, 65_536)
+        );
+        assert_eq!(operations.unit, hv_contracts::settings::Unit::Operations);
+        assert_eq!(operations.owner, "throttle");
+        assert_eq!(
+            operations.scopes,
+            vec![hv_contracts::settings::Scope::Machine]
+        );
         for (key, default, range) in [
             (
                 "inference.reasoning_block_retention",

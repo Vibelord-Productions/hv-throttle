@@ -66,10 +66,10 @@ use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::inference::{
     AttemptCostBasis, AttemptFact, AttemptOwner, Attribution, CapacityCause, CapacityClass,
     CapacityScope, CatalogDocument, CatalogRevision, Control, CostBasisKind, InferenceError,
-    InferenceEvent, InferenceOutcome, InferenceRefusal, InferenceRequest, NativeCounters,
-    OptionScalar, Part, PromptMessage, PromptRole, Provenance, QuotaMovement, QuotaMovements,
-    QuotaWindow, ReasoningDisposition, ReasoningOrigin, StripReason, Usage,
-    INFERENCE_REQUEST_MAX_BYTES,
+    InferenceEvent, InferenceOutcome, InferenceRefusal, InferenceRequest, InferenceRequestRefusal,
+    NativeCounters, OptionScalar, Part, PromptMessage, PromptRole, Provenance, QuotaMovement,
+    QuotaMovements, QuotaWindow, ReasoningDisposition, ReasoningOrigin, RedeliveredContent,
+    StripReason, Usage, INFERENCE_REQUEST_MAX_BYTES,
 };
 use sha2::Digest as _;
 use throttle::config::{AccountConfig, Config, ServerConfig};
@@ -1322,12 +1322,11 @@ async fn tool_schemas_reach_the_provider_verbatim_and_malformed_ones_never_dispa
             "{text_of_schema:?}: {}",
             String::from_utf8_lossy(&reply.body)
         );
-        let error: InferenceError = serde_json::from_slice(&reply.body).unwrap();
+        let error: InferenceRequestRefusal = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(error.refusal, InferenceRefusal::RequestInvalid);
         assert!(
-            matches!(&error, InferenceError::NotAdmitted { reason }
-                if reason.starts_with("native_request_invalid")
-                    && reason.contains("tool `read`")
-                    && reason.contains("is not a JSON object")),
+            error.detail.as_str().contains("tool `read`")
+                && error.detail.as_str().contains("is not a JSON object"),
             "{text_of_schema:?}: {error:?}"
         );
         assert_eq!(
@@ -2434,14 +2433,16 @@ fn attempt_binding_problems(attempts: &[NativeAttempt], identity: &NativeIdentit
         .collect()
 }
 
-fn not_admitted_reason(reply: &Reply) -> String {
-    match serde_json::from_slice::<InferenceError>(&reply.body) {
-        Ok(InferenceError::NotAdmitted { reason }) => reason,
-        other => panic!(
-            "not a NotAdmitted body: {other:?} {}",
-            String::from_utf8_lossy(&reply.body)
-        ),
-    }
+fn request_refusal_reason(reply: &Reply, expected: InferenceRefusal) -> String {
+    let refusal: InferenceRequestRefusal =
+        serde_json::from_slice(&reply.body).unwrap_or_else(|error| {
+            panic!(
+                "not a typed request refusal: {error}: {}",
+                String::from_utf8_lossy(&reply.body)
+            )
+        });
+    assert_eq!(refusal.refusal, expected);
+    format!("{}: {}", refusal.refusal, refusal.detail.as_str())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2725,13 +2726,17 @@ async fn an_identical_repeat_after_completion_is_re_served_with_zero_upstream_ca
         })
         .cloned()
         .collect();
-    assert_eq!(replayed, metadata);
+    assert!(matches!(
+        replayed.first(),
+        Some(InferenceEvent::Redelivered { .. })
+    ));
+    assert_eq!(&replayed[1..], metadata);
     assert_eq!(completed(&replayed), outcome);
     // Reconstruction makes no external effect and no model call: no
-    // upstream call, no usage fact, no new row.
+    // upstream call or usage fact; one arrival audit row, no attempt.
     assert_eq!(daemon.upstream.len(), calls, "zero upstream calls");
     assert_eq!(daemon.sink.count(), facts, "zero usage facts");
-    assert_eq!(rows_of_operation(&daemon, &operation).len(), rows);
+    assert_eq!(rows_of_operation(&daemon, &operation).len(), rows + 1);
     assert_eq!(daemon.operations.in_flight(), 0);
 
     // Another payload under the same operation: refused typed, naming the
@@ -2742,7 +2747,7 @@ async fn an_identical_repeat_after_completion_is_re_served_with_zero_upstream_ca
     let conflicting_frame = encode(&conflicting);
     let refused = infer(&daemon.socket, &conflicting_frame).await;
     assert_eq!(refused.status, 409);
-    let reason = not_admitted_reason(&refused);
+    let reason = request_refusal_reason(&refused, InferenceRefusal::OperationConflict);
     assert!(reason.starts_with("operation_conflict:"), "{reason}");
     assert!(reason.contains(&request_id), "{reason}");
     assert_eq!(daemon.upstream.len(), calls, "no dispatch for a conflict");
@@ -2768,6 +2773,284 @@ async fn an_identical_repeat_after_completion_is_re_served_with_zero_upstream_ca
     assert_eq!(daemon.upstream.len(), calls + 1);
 }
 
+fn recorded_metadata(events: &[InferenceEvent]) -> Vec<InferenceEvent> {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                InferenceEvent::ServedModel(_) | InferenceEvent::Attempt(_)
+            ) || is_terminal(event)
+        })
+        .cloned()
+        .collect()
+}
+
+fn redelivery_problems(events: &[InferenceEvent]) -> Vec<&'static str> {
+    let mut problems = Vec::new();
+    if !matches!(events.first(), Some(InferenceEvent::Redelivered { .. })) {
+        problems.push("missing first redelivered");
+    }
+    if events
+        .iter()
+        .filter(|event| matches!(event, InferenceEvent::Redelivered { .. }))
+        .count()
+        != 1
+    {
+        problems.push("not exactly one redelivered");
+    }
+    let mut redelivered = false;
+    for event in events {
+        if matches!(event, InferenceEvent::Redelivered { .. }) {
+            redelivered = true;
+        } else if redelivered
+            && !matches!(
+                event,
+                InferenceEvent::ServedModel(_)
+                    | InferenceEvent::Attempt(_)
+                    | InferenceEvent::Completed(_)
+                    | InferenceEvent::Failed { .. }
+                    | InferenceEvent::Interrupted
+            )
+        {
+            problems.push("content follows redelivered");
+        }
+    }
+    problems
+}
+
+async fn settled_redelivery(
+    body_text: &str,
+) -> (
+    Daemon,
+    InferenceRequest,
+    Vec<InferenceEvent>,
+    Vec<InferenceEvent>,
+) {
+    let daemon = start_daemon().await;
+    let call = attributed(&daemon, body_text);
+    let frame = encode(&call);
+    let first = infer(&daemon.socket, &frame).await;
+    assert_eq!(first.status, 200);
+    let original = decode_events(&first);
+    assert!(original.iter().any(is_terminal));
+    let again = infer(&daemon.socket, &frame).await;
+    assert_eq!(again.status, 200);
+    let events = decode_events(&again);
+    (daemon, call, original, events)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_settled_repeat_opens_with_redelivered_then_the_recorded_metadata_lines() {
+    for body_text in ["list files", FAIL_MID_STREAM, CUT_MID_STREAM] {
+        let (daemon, call, original, events) = settled_redelivery(body_text).await;
+        assert_eq!(redelivery_problems(&events), Vec::<&str>::new());
+        assert_eq!(&events[1..], recorded_metadata(&original));
+        let InferenceEvent::Redelivered {
+            original_request_id,
+            request_id,
+            operation_id,
+            content,
+        } = &events[0]
+        else {
+            panic!("first is not redelivered")
+        };
+        assert_eq!(operation_id, &call.operation_id);
+        assert_eq!(*content, RedeliveredContent::MetadataOnly);
+        assert_ne!(original_request_id, request_id);
+        let rows = rows_of_operation(&daemon, call.operation_id.as_str());
+        let physical: Vec<_> = rows
+            .iter()
+            .filter(|row| {
+                row.lineage
+                    .as_ref()
+                    .unwrap()
+                    .ingress
+                    .as_ref()
+                    .unwrap()
+                    .holds_operation
+            })
+            .collect();
+        assert!(!physical.is_empty());
+        assert!(physical
+            .iter()
+            .all(|row| row.lineage.as_ref().unwrap().request_id == original_request_id.as_str()));
+        if matches!(original.last(), Some(InferenceEvent::Completed(_))) {
+            assert_eq!(
+                completed(&original).request_id.as_ref(),
+                Some(original_request_id)
+            );
+        }
+        let again = infer(&daemon.socket, &encode(&call)).await;
+        let again = decode_events(&again);
+        let InferenceEvent::Redelivered {
+            original_request_id: original_again,
+            request_id: delivery_again,
+            ..
+        } = &again[0]
+        else {
+            panic!("next repeat is not redelivered")
+        };
+        assert_eq!(original_again, original_request_id);
+        assert_ne!(delivery_again, request_id);
+        assert_eq!(&again[1..], &events[1..]);
+        assert_eq!(daemon.upstream.len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_serve_never_emits_redelivered() {
+    for body_text in ["list files", FAIL_MID_STREAM, CUT_MID_STREAM] {
+        let (daemon, _, original, _) = settled_redelivery(body_text).await;
+        assert!(matches!(
+            original.first(),
+            Some(InferenceEvent::ServedModel(_))
+        ));
+        assert!(!original
+            .iter()
+            .any(|event| matches!(event, InferenceEvent::Redelivered { .. })));
+        assert_eq!(daemon.upstream.len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_content_line_follows_redelivered() {
+    for body_text in ["list files", FAIL_MID_STREAM, CUT_MID_STREAM] {
+        let (_, _, original, events) = settled_redelivery(body_text).await;
+        assert!(original
+            .iter()
+            .any(|event| matches!(event, InferenceEvent::TextDelta(_))));
+        assert_eq!(redelivery_problems(&events), Vec::<&str>::new());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sabotage_emitting_a_text_delta_after_redelivered_turns_the_test_red() {
+    let (_, _, _, mut events) = settled_redelivery("list files").await;
+    assert_eq!(redelivery_problems(&events), Vec::<&str>::new());
+    events.insert(1, InferenceEvent::TextDelta("duplicate output".to_owned()));
+    assert_eq!(
+        redelivery_problems(&events),
+        vec!["content follows redelivered"]
+    );
+}
+
+fn redelivery_usage_problems(before: usize, facts: &[UsageFact]) -> Vec<&'static str> {
+    if facts.len() == before {
+        Vec::new()
+    } else {
+        vec!["redelivery recorded usage"]
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redelivery_writes_no_second_usage_fact() {
+    use throttle::inference_outcome::RouteReason;
+    let daemon = start_daemon().await;
+    let call = attributed(&daemon, "list files");
+    let frame = encode(&call);
+    let first = infer(&daemon.socket, &frame).await;
+    let original_id = completed(&decode_events(&first)).request_id.unwrap();
+    let before = daemon.sink.count();
+    assert!(before > 0, "the first serve records usage");
+    let again = infer(&daemon.socket, &frame).await;
+    let events = decode_events(&again);
+    assert_eq!(redelivery_problems(&events), Vec::<&str>::new());
+    assert_eq!(
+        redelivery_usage_problems(before, &daemon.sink.0.lock().unwrap()),
+        Vec::<&str>::new()
+    );
+    let rows = routed(
+        &rows_of_operation(&daemon, call.operation_id.as_str()),
+        RouteReason::Redelivered,
+    );
+    assert_eq!(rows.len(), 1);
+    let audit = &rows[0];
+    let lineage = audit.lineage.as_ref().unwrap();
+    let InferenceEvent::Redelivered { request_id, .. } = &events[0] else {
+        panic!("no marker")
+    };
+    assert_eq!(lineage.request_id, request_id.as_str());
+    assert_eq!(
+        lineage.original_request_id.as_deref(),
+        Some(original_id.as_str())
+    );
+    assert_eq!(
+        lineage.operation_id.as_deref(),
+        Some(call.operation_id.as_str())
+    );
+    assert!(!lineage.ingress.as_ref().unwrap().holds_operation);
+    assert_eq!(lineage.upstream_attempt, 0);
+    assert!(audit.account.is_empty());
+    assert!(audit.outcome.is_none());
+    assert_eq!(
+        identity_problems(audit, &call, &frame, false),
+        Vec::<String>::new()
+    );
+    assert!(
+        throttle::inference_outcome::resolve_turns(&rows).is_empty(),
+        "no attempt fact from an arrival audit"
+    );
+    assert_eq!(daemon.upstream.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sabotage_recording_usage_on_a_redelivery_turns_the_test_red() {
+    let (daemon, _, _, _) = settled_redelivery("list files").await;
+    let mut facts = daemon.sink.0.lock().unwrap().clone();
+    let before = facts.len();
+    assert!(before > 0);
+    assert_eq!(
+        redelivery_usage_problems(before, &facts),
+        Vec::<&str>::new()
+    );
+    facts.push(facts.last().unwrap().clone());
+    assert_eq!(
+        redelivery_usage_problems(before, &facts),
+        vec!["redelivery recorded usage"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn operation_conflict_and_operation_in_custody_carry_their_typed_rows_and_request_ids() {
+    let daemon = start_daemon().await;
+    let call = attributed(&daemon, HOLD_BEFORE_HEAD);
+    let frame = encode(&call);
+    let original = hold(&daemon.socket, &frame).await;
+    wait_until("the original dispatch", || daemon.upstream.len() == 1).await;
+    let repeat = infer(&daemon.socket, &frame).await;
+    assert_eq!(repeat.status, 409);
+    let running = request_refusal_reason(&repeat, InferenceRefusal::OperationInCustody);
+    let mut conflict = call.clone();
+    conflict.messages = vec![text(PromptRole::User, "different payload")];
+    let conflicting = infer(&daemon.socket, &encode(&conflict)).await;
+    assert_eq!(conflicting.status, 409);
+    let detail = request_refusal_reason(&conflicting, InferenceRefusal::OperationConflict);
+    drop(original);
+    wait_until("original interrupted", || {
+        !interrupted_rows(&daemon).is_empty()
+    })
+    .await;
+    let rows = interrupted_rows(&daemon);
+    let request_id = &rows[0].lineage.as_ref().unwrap().request_id;
+    assert!(running.contains(request_id), "{running}");
+    assert!(detail.contains(request_id), "{detail}");
+    assert!(detail.contains(call.operation_id.as_str()));
+    assert_eq!(daemon.upstream.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_request_invalid_carries_the_typed_request_invalid_row() {
+    let daemon = start_daemon().await;
+    for frame in [b"not JSON".to_vec(), b"{}".to_vec()] {
+        let reply = infer_frame(&daemon.socket, frame).await;
+        assert_eq!(reply.status, 400);
+        let detail = request_refusal_reason(&reply, InferenceRefusal::RequestInvalid);
+        assert!(!detail.is_empty());
+    }
+    assert_eq!(daemon.upstream.len(), 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_identical_repeat_while_the_original_runs_is_refused_with_no_second_dispatch() {
     use throttle::inference_outcome::RouteReason;
@@ -2786,7 +3069,7 @@ async fn an_identical_repeat_while_the_original_runs_is_refused_with_no_second_d
     // second dispatch.
     let repeat = infer(&daemon.socket, &frame).await;
     assert_eq!(repeat.status, 409);
-    let running = not_admitted_reason(&repeat);
+    let running = request_refusal_reason(&repeat, InferenceRefusal::OperationInCustody);
     assert!(running.starts_with("operation_in_custody:"), "{running}");
     assert!(running.contains("is still running"), "{running}");
     assert_eq!(
@@ -2828,7 +3111,7 @@ async fn an_identical_repeat_while_the_original_runs_is_refused_with_no_second_d
     .await;
     let after = infer(&daemon.socket, &frame).await;
     assert_eq!(after.status, 409);
-    let unknown = not_admitted_reason(&after);
+    let unknown = request_refusal_reason(&after, InferenceRefusal::OperationInCustody);
     assert!(unknown.starts_with("operation_in_custody:"), "{unknown}");
     assert!(unknown.contains("effect unknown"), "{unknown}");
     assert!(unknown.contains(&original_id), "{unknown}");
@@ -2859,7 +3142,7 @@ async fn with_the_memory_entry_gone_the_durable_record_refuses_the_repeat_with_n
 
     let repeat = infer(&daemon.socket, &frame).await;
     assert_eq!(repeat.status, 409);
-    let reason = not_admitted_reason(&repeat);
+    let reason = request_refusal_reason(&repeat, InferenceRefusal::OperationInCustody);
     assert!(reason.starts_with("operation_in_custody:"), "{reason}");
     assert!(reason.contains("durable request record"), "{reason}");
     assert!(reason.contains(&request_id), "{reason}");
@@ -2868,7 +3151,7 @@ async fn with_the_memory_entry_gone_the_durable_record_refuses_the_repeat_with_n
     conflicting.messages = vec![text(PromptRole::User, "list other files")];
     let refused = infer(&daemon.socket, &encode(&conflicting)).await;
     assert_eq!(refused.status, 409);
-    let reason = not_admitted_reason(&refused);
+    let reason = request_refusal_reason(&refused, InferenceRefusal::OperationConflict);
     assert!(reason.starts_with("operation_conflict:"), "{reason}");
     assert!(reason.contains(&request_id), "{reason}");
 

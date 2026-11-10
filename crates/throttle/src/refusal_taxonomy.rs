@@ -1470,6 +1470,7 @@ mod tests {
         ),
         (415, "native_media_type_required", "src/native_inference.rs"),
         (400, "native_request_invalid", "src/native_inference.rs"),
+        (400, "request_invalid", "src/native_inference.rs"),
         (413, "native_request_too_large", "src/native_inference.rs"),
         (503, "native_route_disabled", "src/native_inference.rs"),
         (503, "native_catalog_unavailable", "src/native_inference.rs"),

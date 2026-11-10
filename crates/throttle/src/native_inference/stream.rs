@@ -460,6 +460,7 @@ fn escaped_len(ch: char) -> usize {
 /// The wire name of `event`'s kind, for a log line.
 fn kind_of(event: &InferenceEvent) -> &'static str {
     match event {
+        InferenceEvent::Redelivered { .. } => "redelivered",
         InferenceEvent::TextDelta(_) => "text_delta",
         InferenceEvent::ReasoningDelta { .. } => "reasoning_delta",
         InferenceEvent::OpaqueReasoning { .. } => "opaque_reasoning",

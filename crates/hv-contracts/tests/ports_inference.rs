@@ -495,6 +495,113 @@ fn a_refusal_is_a_typed_row() {
 }
 
 #[test]
+fn a_redelivery_names_both_requests_and_has_a_closed_bounded_shape() {
+    assert!(
+        refused::<InferenceEvent>("event.redelivered_unknown_content.json")
+            .contains("content_replay")
+    );
+    assert!(
+        refused::<InferenceEvent>("event.redelivered_content_field.json")
+            .contains("unknown field `text`")
+    );
+    let event: InferenceEvent = round_trip("event.redelivered.json");
+    let InferenceEvent::Redelivered {
+        original_request_id,
+        request_id,
+        operation_id,
+        content,
+    } = event
+    else {
+        panic!("not redelivered")
+    };
+    assert_eq!(original_request_id.as_str(), "req-original");
+    assert_eq!(request_id.as_str(), "req-redelivery");
+    assert_eq!(
+        operation_id.as_str(),
+        "01932384-7190-7000-8000-000000000001"
+    );
+    assert_eq!(content, RedeliveredContent::MetadataOnly);
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fixture("event.redelivered.json")).unwrap();
+    for field in [
+        "original_request_id",
+        "request_id",
+        "operation_id",
+        "content",
+    ] {
+        let mut missing = json.clone();
+        missing["redelivered"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(
+            serde_json::from_value::<InferenceEvent>(missing).is_err(),
+            "{field}"
+        );
+    }
+    json["redelivered"]["content"] = serde_json::json!("content_replay");
+    assert!(serde_json::from_value::<InferenceEvent>(json.clone()).is_err());
+    json["redelivered"]["content"] = serde_json::json!("metadata_only");
+    json["redelivered"]["text"] = serde_json::json!("unrecorded content");
+    assert!(serde_json::from_value::<InferenceEvent>(json.clone()).is_err());
+    json["redelivered"].as_object_mut().unwrap().remove("text");
+    for field in ["original_request_id", "request_id"] {
+        json["redelivered"][field] = serde_json::json!("r".repeat(ID_MAX_BYTES));
+    }
+    let max: InferenceEvent = serde_json::from_value(json.clone()).unwrap();
+    assert!(serde_json::to_vec(&max).unwrap().len() + 1 < INFERENCE_EVENT_LINE_MAX_BYTES);
+    for field in ["original_request_id", "request_id"] {
+        let mut over = json.clone();
+        over["redelivered"][field] = serde_json::json!("r".repeat(ID_MAX_BYTES + 1));
+        assert!(
+            serde_json::from_value::<InferenceEvent>(over).is_err(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn request_refusal_fixtures_carry_typed_rows_and_bounded_detail() {
+    assert!(
+        refused::<InferenceRequestRefusal>("error.request_unknown_refusal.json")
+            .contains("unregistered")
+    );
+    for (file, row, request_id) in [
+        (
+            "error.operation_conflict.json",
+            InferenceRefusal::OperationConflict,
+            "req-original",
+        ),
+        (
+            "error.operation_in_custody.json",
+            InferenceRefusal::OperationInCustody,
+            "req-running",
+        ),
+        (
+            "error.request_invalid.json",
+            InferenceRefusal::RequestInvalid,
+            "tool `read`",
+        ),
+    ] {
+        let refusal: InferenceRequestRefusal = round_trip(file);
+        assert_eq!(refusal.refusal, row);
+        assert!(refusal.detail.as_str().contains(request_id));
+        let mut json = serde_json::to_value(&refusal).unwrap();
+        json["unregistered"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<InferenceRequestRefusal>(json).is_err());
+        let mut json = serde_json::to_value(&refusal).unwrap();
+        json["refusal"] = serde_json::json!("unregistered");
+        assert!(serde_json::from_value::<InferenceRequestRefusal>(json).is_err());
+        let mut json = serde_json::to_value(&refusal).unwrap();
+        json["detail"] = serde_json::json!("x".repeat(TEXT_MAX_BYTES));
+        let max: InferenceRequestRefusal = serde_json::from_value(json.clone()).unwrap();
+        assert!(serde_json::to_vec(&max).unwrap().len() < BODY_MAX);
+        json["detail"] = serde_json::json!("x".repeat(TEXT_MAX_BYTES + 1));
+        assert!(serde_json::from_value::<InferenceRequestRefusal>(json).is_err());
+    }
+}
+
+#[test]
 fn no_capacity_is_its_own_error() {
     let error: InferenceError = round_trip("error.capacity.json");
     assert_eq!(
@@ -980,8 +1087,7 @@ fn every_new_wire_enum_has_its_frozen_table() {
             "catalogue_unknown",
         ]
     );
-    // Five rows: a spent budget is a capacity cause below, never a sixth
-    // row (coordinator ruling, 9 November 2026).
+    // Request-level rows are typed too; a spent budget stays a capacity cause.
     agrees::<InferenceRefusal>();
     assert_eq!(
         wires::<InferenceRefusal>(),
@@ -991,8 +1097,13 @@ fn every_new_wire_enum_has_its_frozen_table() {
             "control_unsupported_by_model",
             "control_unsupported_by_route",
             "family_options_invalid",
+            "request_invalid",
+            "operation_conflict",
+            "operation_in_custody",
         ]
     );
+    agrees::<RedeliveredContent>();
+    assert_eq!(wires::<RedeliveredContent>(), ["metadata_only"]);
     agrees::<CapacityCause>();
     assert_eq!(wires::<CapacityCause>(), ["pool", "concurrency", "budget"]);
     agrees::<CapacityScope>();

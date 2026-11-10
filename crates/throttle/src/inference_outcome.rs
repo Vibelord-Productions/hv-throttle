@@ -486,6 +486,9 @@ pub enum RouteReason {
     /// refusal): nothing was generated. The row carries the status, the
     /// receipt and the call's ingress identity (L24 A02).
     Unserved,
+    /// Metadata re-served for a settled native operation. An audit row
+    /// only, with no physical attempt and no second usage fact.
+    Redelivered,
     #[default]
     #[serde(other)]
     Unknown,
@@ -507,6 +510,7 @@ impl RouteReason {
             Self::Refused => "refused",
             Self::Interrupted => "interrupted",
             Self::Unserved => "unserved",
+            Self::Redelivered => "redelivered",
         }
     }
 }
@@ -679,6 +683,10 @@ pub struct RequestLineage {
     /// Proxy request id shared by every upstream attempt of one request.
     #[serde(default)]
     pub request_id: String,
+    /// The settled original whose metadata this redelivery re-serves.
+    /// Absent on predecessor rows and on every physical attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_request_id: Option<String>,
     /// One-based upstream attempt number; `0` is unknown.
     #[serde(default)]
     pub upstream_attempt: u16,
@@ -1113,6 +1121,7 @@ impl ClientHints {
         RequestLineage {
             version: REQUEST_LINEAGE_VERSION,
             request_id: request_id.to_owned(),
+            original_request_id: None,
             upstream_attempt: upstream_attempt_number(attempt_ordinal),
             turn_key: self.turn_key.clone(),
             turn_source: self.turn_source,
@@ -1291,6 +1300,14 @@ pub fn resolve_turns(rows: &[crate::state::RequestLog]) -> Vec<TurnTimeline> {
     }
     let mut groups: BTreeMap<Group<'_>, Vec<&crate::state::RequestLog>> = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
+        // A redelivery is an arrival audit, never a physical attempt.
+        if row
+            .lineage
+            .as_ref()
+            .is_some_and(|lineage| lineage.route == RouteReason::Redelivered)
+        {
+            continue;
+        }
         let group = match row.lineage.as_ref() {
             Some(lineage) => match lineage.turn_key.as_deref() {
                 Some(turn) => Group::Turn(turn),
