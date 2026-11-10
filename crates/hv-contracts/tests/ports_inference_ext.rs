@@ -16,6 +16,7 @@ use hv_contracts::ports::inference::{
     Provenance, RequestControls, RetentionCeiling, ReuseHorizon, ServedRoute, Settlement,
     SettlementStatus, StabilityClass, Substitution, ToolSpec, Usage,
 };
+use hv_contracts::ports::work::CommissionId;
 use serde_json::{Value, json};
 
 /// Keys that would realize a cache or name a credential (PRD RKT-TH-0,
@@ -117,6 +118,7 @@ fn full_request() -> InferenceRequest {
             workflow_run: Some("run-1".to_owned()),
             step: Some("step-1".to_owned()),
             turn_key: Some("turn-1".to_owned()),
+            commission: Some(CommissionId::new("c-1").unwrap()),
         },
         cache_intent: Some(CacheIntent {
             permitted_profile: Some("anthropic-default".to_owned()),
@@ -378,6 +380,52 @@ fn the_full_request_round_trips() {
         serde_json::from_str::<InferenceRequest>(&json).unwrap(),
         request
     );
+}
+
+#[test]
+fn the_commission_attribution_is_additive() {
+    // BEY-7611: `Attribution.commission` is the one new request member. It
+    // is written as the commission id's text when the call runs under a
+    // commission, and not written at all outside one, so every request
+    // encoded before it keeps its bytes.
+    let under = serde_json::to_value(full_request()).unwrap();
+    assert_eq!(under["attribution"]["commission"], json!("c-1"));
+
+    let mut outside = full_request();
+    outside.attribution.commission = None;
+    let encoded = serde_json::to_value(&outside).unwrap();
+    let mut members: Vec<&str> = encoded["attribution"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    members.sort_unstable();
+    assert_eq!(
+        members,
+        [
+            "agent",
+            "parent_agent",
+            "session",
+            "step",
+            "turn_key",
+            "workflow_run"
+        ]
+    );
+    // An attribution without the member decodes as no commission.
+    let decoded: Attribution = serde_json::from_value(encoded["attribution"].clone()).unwrap();
+    assert_eq!(decoded.commission, None);
+    assert_eq!(decoded, outside.attribution);
+
+    // The member is the commission's bounded token: an id that is not one
+    // is refused, as `CommissionId` refuses it.
+    let mut misspelled = under.clone();
+    misspelled["attribution"]["commission"] = json!("not a token");
+    assert!(serde_json::from_value::<InferenceRequest>(misspelled).is_err());
+    // It is a commission id, never an attempt id: no attempt member exists.
+    let mut attempt = under;
+    attempt["attribution"]["attempt"] = json!("a-1");
+    assert!(serde_json::from_value::<InferenceRequest>(attempt).is_err());
 }
 
 #[test]
