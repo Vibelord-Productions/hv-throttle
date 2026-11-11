@@ -6,8 +6,11 @@ command descriptors and handler port (`command`), the money types and
 arithmetic over supplied rates (`money`), the usage observation types and
 the physical-account keys they name (`usage`, `account_identity`), the
 refusal codes and document (`refusal`), the admitted-attempt carrier header
-(`attempt`), the run receipt and its pure join (`run_receipt`), the
-installation contracts and the version report every root prints (`installation`, `installation::version`), bounded wire
+(`attempt`), the finite build job contracts (`build`), the run receipt
+and its pure join (`run_receipt`), the
+installation contracts, the machine folder's location rule and the version
+report every root prints (`installation`, `installation::home`,
+`installation::version`), bounded wire
 values (`ident`), model references and contract enums (`model`), the
 evaluation contracts for one candidate (`eval`: `EvalCase`, `EvalRun` and
 `Verdict`, with pure checks that refuse a mismatched source revision, a
@@ -18,9 +21,29 @@ shares), the
 Rocket! conversation body protocol `rocket.app/1`
 (`conversation::rocket_app`), the small ports the Rocket! engine drives
 (`ports`), the native tool set's typed arguments, schemas, descriptors,
-footprint, resolved effect, secret references and results (`tools`), and
-the types an extension package may contribute to the engine
-(`contribution`).
+footprint, resolved effect, secret references and results (`tools`), the
+types an extension package may contribute to the engine (`contribution`), and
+the one effect and exposure vocabulary (`effect`).
+
+## Effects and exposure
+
+`effect` holds the one effect vocabulary and the one exposure vocabulary of
+decision A47. `Effect` has nine classes, snake case on the wire: `read`,
+`local_write`, `owner_record`, `authority`, `work_control`, `send`,
+`external_write`, `execution` and `unknown`, the default. A package declares
+one of the other eight; only the host sets `unknown`, and admission treats it
+as an effect, never as a read. `Exposure` is `common`, `advanced` or
+`internal`, the default.
+
+Every other effect or exposure word is a projection: a total function from
+the class, never read back into one. `Effect::effect_class` gives the
+engine's `EffectClass` (`pure_read`, `workspace`, `external`, `unknown`).
+`Effect::gateway_word` gives the gateway's word (`read`, `exec`, `write`)
+without depending on the gateway. `Exposure::visibility_class` gives
+`VisibilityClass`. `REGISTRY_EFFECT_WORDS` gives each of the command
+registry's 17 effect words its class. `tests/effect.rs` checks every
+projection over every class and that every effect word in
+`docs/brand/command-registry.json` has a row.
 
 ## Ports and contributions
 
@@ -38,6 +61,59 @@ a read-protected floor entry refuses reads as well as writes, and a
 `human_only_requires_person` otherwise (`PolicyRefusal`, the policy's
 typed refusal words).
 
+The Work port also reads and decides commissions (E1b). `WorkPort::verdict`
+answers a commission's current candidate, the latest proposed, as a
+`CandidateVerdict`: the candidate's digest, an optional `eval::Verdict`
+(absent reads "not run", never a word), an unverified reason only beside no
+verdict or an inconclusive one, the `eval::Disposition` that stands and the
+commission it revises. Its `decision_deadline_unix_ms` derives from the
+recorded proposal time plus the acceptance timeout sealed at admission.
+It is `None` when the sealed contract has no decision timeout. Work stores
+no second expiry, and the engine uses this value for its decision request.
+`WorkPort::record_disposition` records the receiver's
+`eval::Disposition` or refuses it with `WorkError::Disposition` and one of
+five words (`DispositionRefusal`): `not_receiver`, `candidate_mismatch`,
+`decision_expired`, `already_decided` and `not_passed` (an acceptance without
+a `pass` on that candidate, a `pass` bound to another candidate included; a rejection is
+allowed whatever the verdict). An identical repeat answers the
+original record, a decision timeout leaves the disposition `None` and the
+verdict unchanged, another scope's commission is `NotFound` from both
+methods, and a rework is a new `CommissionId`.
+`admit_disposition` takes the owner's observation that the decision request
+expired and holds the rules in their order, so a Work owner cannot drift
+from them. Work answers operation replay first, without reading a clock.
+For a live operation, Work reads its own clock once and records the
+observation with the operation. It never trusts a caller's time, and
+recovery never evaluates a disposition (L24 rule 3).
+A new answer after expiry is `decision_expired`, after the scope
+and candidate checks and before `already_decided` and `not_passed` (RKT-LN-12). A decision
+timeout never records an inconclusive verdict (RCT-FR-68).
+`tests/ports_work_ext.rs` proves each refusal and the repeat on a reference
+ledger and shows each probe going red on a ledger that drops its rule.
+
+An elicitation form with a `secret` field
+(`McpElicitationRequest::asks_for_secret`) is never shown: the engine
+answers it with `ElicitationAnswer::Cancel` and then stops the call, since
+an answer lets the executor continue the same call.
+
+Work also holds each commission's run attempts, numbered tries of its run
+whose number is Work's and crosses no port (the E1b follow-up).
+`WorkPort::record_inference` lists a model call's operation id on the
+current run attempt before the engine sends the call, and
+`WorkPort::begin_run_attempt` starts the next run attempt when the engine
+recovers under the commission, before any new model call. Both carry ids
+only and are idempotent by operation id: an identical repeat answers `Ok`
+and records nothing. Each operation id is listed in exactly one run attempt,
+so the same id under another commission, or one that names another Work
+operation, is `WorkError::Conflicting`, and re-recording a tool attempt's own
+id is a no-op. An unknown or foreign commission, and an operation id another
+scope holds, are `NotFound`. A commission that is not admitted, or is
+finished, is `WorkError::Commission` with `commission_not_admitted` or
+`commission_closed` (`CommissionRefusal`). Both FAIL CLOSED: the engine never
+sends a model call whose record failed. `tests/ports_work_ext.rs` proves each
+rule on the reference ledger and shows each probe going red on a ledger that
+drops it.
+
 The inference port's documents are the ones the Throttle adapter and the
 engine exchange. A message of one text part is spelled `{role, text,
 provenance}` and only that way, so every message has one encoding, and a
@@ -51,8 +127,17 @@ model's controls. `tests/ports_inference.rs` round-trips the fixtures under
 legal message, request, receipt, start error and catalogue document against
 their bounds. The fixtures are hand-written, not generated. `contribution` holds the tier table and the
 contribution types only; manifests, signing, hosts and activation belong to
-other owners. `docs/architecture/rocket-interfaces.md` indexes every Rocket!
-interface, its owner and its state.
+other owners. Its `ContributionKind` is the engine-hosted subset of the
+`hypervibe.extension/1` vocabulary (A44): an MCP server is hosted by
+`hv-capabilities`, not the engine. The declarative and process tiers allow
+the kinds the table lists, and a selector preference is declarative. The
+script tier is the QuickJS compatibility adapter only and allows tools and
+hooks; a command stays a declarative alias (A45 as amended, PLG-FR-03). The
+WASM tier allows nothing until its decision row exists.
+An agent definition names actions, never MCP servers: its MCP subset is the
+`external.mcp` ActionIds in its tools (RKT-CF-6).
+`docs/architecture/rocket-interfaces.md` indexes every Rocket! interface, its
+owner and its state.
 
 `ports::secrets` is Throttle's envelope vault for credential values
 (`SecretVaultPort`: seal, open for a scope, rotate the KEK, wipe). It names
@@ -110,6 +195,56 @@ and `tests/fixtures/settings-registry.contract.json`, through
 registry, each with its authority and ticket. The pinned copies stay
 verbatim, and a test checks that neither holds an overlay word.
 
+## Session introspection
+
+`identity::introspection` holds `hypervibe.session-introspection/1`, the
+documents of the socket a team server's inference daemon asks (S2,
+BEY-7637). It has two documents. The request carries a session id and the
+RFC 7638 thumbprint of the key that signed the client's DPoP proof, which the
+caller has verified. The answer is either a live person session or a refusal
+with one of seven reasons. A live session has the principal, the machine,
+the grant subject, the teams, the expiry, the person's `MembershipRole`
+(`member`, `admin` or `owner`) and the `SessionMethod`. The method words are
+the platform's: `browser_pkce`, `device_code`, `web_pkce`,
+`machine_standing` and `device_token`.
+
+v1 answers person sessions only. `LiveSession::new` and the decoder refuse a
+live answer for a `machine_standing` or `device_token` session, and a
+`device_code` session with any role but `member`. `hv-service` serves the
+socket. `ports::identity::SessionIntrospectionPort` is the caller's port.
+
+The golden documents in `tests/fixtures/identity/introspection/` are
+hand-written, and the documents a decoder must refuse are in `refused/`.
+`tests/identity_introspection.rs` does four things:
+
+- round-trips every golden document byte for byte;
+- pins the four wire enums;
+- checks that every member the socket wrote before `role` and
+  `session_method` keeps its bytes (hypervibe #226);
+- plants live answers for machine sessions and checks that they are refused.
+
+## Build contracts
+
+`build` holds BuildCTL's job values as the owner writes them at bw-tools
+`e39a0c18` (HV-REACTOR-03, BEY-7489): validated ids, the shared 19-state job
+union, the custody identity, the store/epoch/sequence cursor with the
+`buildctl.events/1` page and the subscribe-time observation, the cancel and
+priority receipts, and the worker's admission refusal with its saved fence.
+No state collapses into a generic finished flag; a derived `terminal` flag
+that disagrees with its state is refused. Every wire struct refuses unknown
+fields except the worker receipt, which keeps additive keys in `extra`. The
+pure rules over these values are in `hv-work::build`. `run_receipt` re-exports
+this one `JobState` definition. The pinned corpus stays verbatim; the explicit
+`job-state-amendments.json` rows add `pending` and `reconciling` under AR-3.
+Each state has an independent JSON golden in `tests/fixtures/build/job-state/`.
+
+`tests/build_contracts.rs` round-trips `tests/fixtures/build/corpus.jsonl`,
+which `tests/oracle/build_corpus.py` records from the oracle: a real
+coordinator on a temporary store answers priority, cancel, event and
+subscribe requests, and the oracle's own functions write the other receipt
+shapes and the refusals. The gate regenerates the corpus with `python3 -I`
+and passes it in `HV_CONTRACTS_BUILD_CORPUS`.
+
 ## The `conv-rocket-app` feature
 
 `conversation::rocket_app` compiles only with the cargo feature
@@ -160,9 +295,14 @@ through buildctl, then copy the fetched files into place and commit them.
 cost (BEY-7611, HV-06), and `run_receipt::assemble`, the pure join of the
 service store's run and attempts, hv-inference's usage facts and Reactor's
 job receipts. Every cost line is settled, estimated or unknown, and an
-unknown cost never reads as zero. Its verdict is `eval::Outcome`; its
-display maps for the verdict and the disposition are pinned to
-`tokens/glyphs.json`. `docs/architecture/run-receipt.md` states
+unknown cost never reads as zero. Its verdict is `eval::Outcome` and its
+disposition `eval::Disposition`, the one definitions (AR-3); its display
+maps for the verdict and the disposition are pinned to
+`tokens/glyphs.json`. Each attempt is keyed by `ports::work::RunAttemptId`,
+the one run-attempt type: the run and the attempt's number from 1, which
+Work stores as two parts. Its text form `<run>#<number>` exists only on the
+wire and in display; a repeated run and number is
+`ReceiptError::DuplicateAttemptNumber`. `docs/architecture/run-receipt.md` states
 the rules and what each store adapter must expose. The schema export is
 `schema/run-receipt/` and the golden receipts are
 `conformance/run-receipt/`; `tests/run_receipt_export.rs` regenerates both

@@ -108,7 +108,8 @@ impl From<LaneAddress> for String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InboxDelivery {
-    /// The W15 message id: the idempotency key.
+    /// The W15 message id: the idempotency key, with the digest of the
+    /// sender, the purpose and the text (lock item L18).
     pub message_id: String,
     /// The sending lane.
     pub from: LaneAddress,
@@ -117,8 +118,8 @@ pub struct InboxDelivery {
     /// Plain text within W15's v1 bound (the external value
     /// `lanes.message_v1_max_bytes`); the caller has already bounded it.
     pub text: String,
-    /// How long the delivery stays valid after it is received, in seconds.
-    pub ttl_s: Option<u64>,
+    /// How long the delivery stays valid after it is received, in milliseconds.
+    pub ttl_ms: Option<u64>,
     /// The engine generation the sender addressed.
     pub expected_native_generation: Generation,
 }
@@ -154,6 +155,12 @@ pub enum InboxRefusal {
     /// engine did not take it (PRD section 5B.20, "Journal cannot commit").
     /// The message stays with the sender's delivery chain.
     StoreUnavailable,
+    /// The message id was accepted before with other content (lock item
+    /// L18): a delivery dedupes by its message id and the digest of its
+    /// sender, purpose and text, and the same id with another digest is
+    /// refused, changing nothing. `operation_conflict` is the one word for
+    /// an id reused with another payload (the #316 ruling).
+    OperationConflict,
 }
 
 /// A delivery's life inside the engine: the contract value

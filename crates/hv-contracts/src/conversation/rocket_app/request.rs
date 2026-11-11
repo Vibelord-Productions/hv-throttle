@@ -460,12 +460,19 @@ pub struct ApprovalCommand {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalFileChange {
-    /// The path.
+    /// The path, or the first of several.
     pub path: Label,
+    /// Every path the change touches, in order, starting with `path`; one
+    /// entry for a single-file change (SPEC-TOOLS section 6.1).
+    pub paths: BoundedVec<Label, LIST_MAX>,
     /// Lines added.
     pub added: u64,
     /// Lines removed.
     pub removed: u64,
+    /// Whether the request's item carries a diff preview a person can read
+    /// before answering (the file change's `diff`, paged with `item/page`).
+    /// `false` means the person decides on the paths and counts alone.
+    pub preview: bool,
     /// Its risks (PRD RKT-UX-6).
     pub risk_flags: BoundedVec<RiskFlag, LIST_MAX>,
 }
@@ -538,6 +545,28 @@ pub struct Answer {
     pub expected_generation: Generation,
     /// The answer.
     pub body: AnswerBody,
+    /// The surface the answer came from, when the sender knows it. The
+    /// engine journals it with the answer, so "answered elsewhere" renders
+    /// on every other surface (PRD RKT-LN-12; the Lanes `PromptClosed`
+    /// twin carries the same word). It is a fact for people, never an
+    /// authority: the host asserts the principal.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub answered_via: Option<AnswerSurface>,
+}
+
+wire_enum! {
+    /// Where an answer was given: the words of Lanes' `answered_via`, so
+    /// the decision's Lanes twin names the same surface (PRD RKT-LN-12).
+    pub enum AnswerSurface {
+        /// At the desk: a terminal or desktop client.
+        Desk = "desk",
+        /// On the phone.
+        Phone = "phone",
+        /// In the conversation itself.
+        Conversation = "conversation",
+        /// From the lane directory.
+        Directory = "directory",
+    }
 }
 
 /// The content of an answer, adjacently tagged (`kind`, `body`).

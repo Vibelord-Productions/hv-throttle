@@ -1,0 +1,253 @@
+{
+  "schema": "rocket.benchmark/1",
+  "status": "planned; targets are measured and reported, and do not gate the v1 witness",
+  "source": [
+    "docs/prd/rocket.md RKT-QA-3 and RKT-PF-1 through RKT-PF-10",
+    "settings registry acceptance_targets from the authorized Rocket! fixture",
+    "Rocket! context handoff section 7 Measurement: quality and recall remain unqualified"
+  ],
+  "acceptance_targets": [
+    {
+      "id": "bench.cold_start",
+      "target": "<= 80 ms to first interactive frame",
+      "requirement": "RKT-PF-1",
+      "kind": "benchmark",
+      "release": "v1",
+      "budget": {
+        "unit": "milliseconds",
+        "maximum": 80
+      }
+    },
+    {
+      "id": "bench.keystroke_paint_p99",
+      "target": "<= 8 ms at 120 columns, 100k-line transcript",
+      "requirement": "RKT-PF-2",
+      "kind": "benchmark",
+      "release": "v1",
+      "budget": {
+        "unit": "milliseconds",
+        "maximum": 8
+      }
+    },
+    {
+      "id": "bench.stream_frames",
+      "target": "up to tui.frame_rate_max_hz, at most one frame of lag, zero idle writes",
+      "requirement": "RKT-PF-3",
+      "kind": "benchmark",
+      "release": "v1",
+      "budget": null
+    },
+    {
+      "id": "bench.ttft_overhead",
+      "target": "<= 5 ms over a raw request",
+      "requirement": "RKT-PF-4",
+      "kind": "benchmark",
+      "release": "v1",
+      "budget": {
+        "unit": "milliseconds",
+        "maximum": 5
+      }
+    },
+    {
+      "id": "bench.resident_memory",
+      "target": "<= 80 MB, 100k-line transcript and 16 live agents",
+      "requirement": "RKT-PF-5",
+      "kind": "benchmark",
+      "release": "v1",
+      "budget": {
+        "unit": "bytes",
+        "maximum": 80000000
+      }
+    },
+    {
+      "id": "bench.resume",
+      "target": "<= 150 ms for 10k items",
+      "requirement": "RKT-PF-6",
+      "kind": "benchmark",
+      "release": "v1",
+      "budget": {
+        "unit": "milliseconds",
+        "maximum": 150
+      }
+    },
+    {
+      "id": "bench.selector_decision",
+      "target": "p99 <= 2 ms over at most 32 candidate tuples, warm, named reference machine",
+      "requirement": "RKT-PF-7",
+      "kind": "benchmark",
+      "release": "wave2",
+      "budget": {
+        "unit": "milliseconds",
+        "maximum": 2
+      }
+    },
+    {
+      "id": "bench.evidence_snapshot",
+      "target": "<= 8 MiB per engine",
+      "requirement": "RKT-PF-7",
+      "kind": "benchmark",
+      "release": "wave2",
+      "budget": {
+        "unit": "bytes",
+        "maximum": 8388608
+      }
+    },
+    {
+      "id": "bench.pipeline_stage",
+      "target": "set at M2 from measurement",
+      "requirement": "RKT-PF-8",
+      "kind": "benchmark",
+      "release": "v1",
+      "budget": null
+    },
+    {
+      "id": "bench.long_transcript",
+      "target": "flat scroll and stream frame times from 100 to 10,000 items; one final frame after a resize burst",
+      "requirement": "RKT-PF-9",
+      "kind": "benchmark",
+      "release": "v1",
+      "budget": null
+    },
+    {
+      "id": "accept.no_jank",
+      "target": "no full-frame redraw, transcript movement, scroll snap, unsynchronized partial frame or streaming layout shift",
+      "requirement": "RKT-PF-10",
+      "kind": "acceptance",
+      "release": "v1"
+    },
+    {
+      "id": "accept.daily_driver",
+      "target": "3 consecutive working days per milestone driver",
+      "requirement": "PRD section 1 criterion 1; plan M2-M4",
+      "kind": "acceptance",
+      "release": "wave2"
+    },
+    {
+      "id": "accept.composition_snapshot",
+      "target": "one recorded snapshot at 88% of the Claude pool's 7-day window",
+      "requirement": "PRD section 1 criterion 3; RKT-UC-4",
+      "kind": "acceptance",
+      "release": "wave2"
+    },
+    {
+      "id": "accept.estimate_accuracy",
+      "target": "within 20% on measurable recorded cohorts; +/-20% on 80% of runs after 50 runs",
+      "requirement": "RKT-UC-6; PRD section 13",
+      "kind": "metrics",
+      "release": "wave2"
+    },
+    {
+      "id": "accept.native_suite",
+      "target": "30-task scripted suite at or above 70%, within 10 points of a reference harness",
+      "requirement": "plan M2",
+      "kind": "acceptance",
+      "release": "wave2"
+    },
+    {
+      "id": "accept.cassettes",
+      "target": "12 or more per wire family; at least 20 recorded sessions per compatibility engine",
+      "requirement": "RKT-MP-1, RKT-RT-4, RKT-RT-5",
+      "kind": "acceptance",
+      "release": "wave2"
+    },
+    {
+      "id": "accept.crash_suite",
+      "target": "100-point kill -9 suite",
+      "requirement": "RKT-RT-3, RKT-UC-8",
+      "kind": "acceptance",
+      "release": "v1"
+    },
+    {
+      "id": "accept.red_team",
+      "target": "at least 200 cases",
+      "requirement": "RKT-CE-3",
+      "kind": "acceptance",
+      "release": "wave2"
+    },
+    {
+      "id": "accept.goldens",
+      "target": "36, 80 and 120 columns, 160 for side-by-side diffs, and the RKT-DS-3 terminal matrix",
+      "requirement": "RKT-UX-1, RKT-UX-16, RKT-DS-3",
+      "kind": "acceptance",
+      "release": "v1"
+    },
+    {
+      "id": "accept.picker_scale",
+      "target": "100k-file repository within the keystroke budget",
+      "requirement": "RKT-UX-15",
+      "kind": "benchmark",
+      "release": "wave2",
+      "budget": {
+        "unit": "milliseconds",
+        "maximum": 8
+      }
+    },
+    {
+      "id": "metrics.side_call_share",
+      "target": "track <= 2% as a diagnostic",
+      "requirement": "PRD section 13",
+      "kind": "metrics",
+      "release": "wave2"
+    },
+    {
+      "id": "metrics.cache_read_share",
+      "target": "track >= 80% after turn 3 as a diagnostic",
+      "requirement": "PRD section 13",
+      "kind": "metrics",
+      "release": "wave2"
+    },
+    {
+      "id": "throttle.events_latency",
+      "target": "events within 2 s on RC",
+      "requirement": "plan T3",
+      "kind": "acceptance",
+      "release": "v1"
+    },
+    {
+      "id": "bench.compaction.task_completion",
+      "target": "Fixed tasks, repeated trials, declared cache regimes, correctness, latency, and all-attempt cost; token reduction alone proves no quality",
+      "requirement": "RKT-QA-3; context handoff section 7 Measurement",
+      "kind": "benchmark",
+      "release": "wave3",
+      "budget": null
+    },
+    {
+      "id": "bench.recall.precision",
+      "target": "Recall usefulness measured separately from deterministic orchestration on fixed tasks",
+      "requirement": "RKT-QA-3; context handoff section 7 Measurement",
+      "kind": "benchmark",
+      "release": "wave3",
+      "budget": null
+    }
+  ],
+  "bench_job": {
+    "id": "rocket-bench",
+    "profile": "rust-node",
+    "command": [
+      "node",
+      "build/rocket-bench.mjs",
+      "--run"
+    ],
+    "artifact": "rocket-bench-receipt.json",
+    "receipt_schema": "rocket.benchmark-receipt/1",
+    "reported_only": true,
+    "failure_rules": [
+      "zero_discovered",
+      "normalized_timing_placeholder",
+      "quiet_host_not_custodied",
+      "injected_regression"
+    ],
+    "required_sample_fields": [
+      "id",
+      "status",
+      "value",
+      "unit",
+      "transport_owner",
+      "first_usable_output_ms",
+      "queue_depth",
+      "reset",
+      "cancel"
+    ],
+    "input_environment": "ROCKET_BENCH_INPUT"
+  }
+}

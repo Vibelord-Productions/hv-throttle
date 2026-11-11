@@ -11991,7 +11991,7 @@ async fn cmd_logs(
         return Ok(());
     }
 
-    eprintln!("{}", dim("--- following (Ctrl+C to stop) ---"));
+    eprintln!("{}", dim("--- following (Ctrl+c to stop) ---"));
     loop {
         line.clear();
         if reader.read_line(&mut line)? > 0 {
@@ -15591,6 +15591,10 @@ async fn cmd_doctor(
     {
         let (ok, detail) = crate::native_inference::doctor_verdict(config.inference());
         check("inference.native-route", ok, detail);
+        // Team wave PR 5: the team server's remote listener, from config
+        // alone; only a `team-server` build of hv-inferenced serves it.
+        let (ok, detail) = crate::native_inference::remote::doctor_verdict(config.inference());
+        check("inference.remote-route", ok, detail);
     }
 
     {
@@ -19217,7 +19221,7 @@ async fn cmd_share(
                 &[
                     format!("  {} Code expires in 10 minutes — one-time use", dim("·")),
                     format!("  {} Tunnel is active — keep this terminal open.", dim("·")),
-                    format!("  {} Press Ctrl+C to stop.", dim("·")),
+                    format!("  {} Press Ctrl+c to stop.", dim("·")),
                 ],
             )
             .await;
@@ -19292,7 +19296,7 @@ async fn cmd_share(
                         dim("·"),
                         cyan(&domain)
                     ),
-                    format!("  {} Press Ctrl+C to stop.", dim("·")),
+                    format!("  {} Press Ctrl+c to stop.", dim("·")),
                 ],
             )
             .await;
@@ -20062,7 +20066,7 @@ async fn cmd_live(
     );
     println!("  {} Local:      {}", dim("·"), dim(&local_url));
     println!("  {} Relay:      {}", dim("·"), dim(&relay_ws));
-    println!("  {} Press Ctrl+C to disconnect.", dim("·"));
+    println!("  {} Press Ctrl+c to disconnect.", dim("·"));
     println!();
 
     crate::tunnel::run_live(&relay_ws, &subdomain, &token, &local_url).await

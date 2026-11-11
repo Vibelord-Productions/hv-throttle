@@ -1,12 +1,24 @@
 //! What an extension package may contribute to the Rocket! engine, by tier
 //! (PRD section 5B.13, RKT-PL-1 to RKT-PL-7; `docs/architecture/extensions.md`,
-//! "Contribution and invocation contracts").
+//! "The engine subset").
 //!
-//! Types only. The manifest that carries contributions, their signing and
-//! digest chain, and their hosts belong to `hv-extension-sdk`,
-//! `hv-capabilities` and `hv-control::registry`, none of which is in this
-//! cut. A contribution grants nothing by existing (decision A11):
-//! installation, enablement, selection and use are distinct.
+//! `hypervibe.extension/1` owns the one contribution vocabulary (decision
+//! A44). [`ContributionKind`] is its engine-hosted subset, and
+//! `hv-extension-sdk`'s `ManifestKind::engine_kind` maps the manifest's kinds
+//! onto it. `mcp_server` is a kind of that vocabulary but not of this subset:
+//! `hv-capabilities` hosts it and imports a server as `external.mcp` actions,
+//! which the engine reaches only through `CapabilityPort`.
+//!
+//! [`Tier::allows`] is the tier table: the declarative and process tiers
+//! allow the kinds it lists, the script tier allows the tools and hooks the
+//! QuickJS compatibility adapter hosts (A45 as amended), and the WASM tier
+//! allows nothing until a decision row of its own admits it.
+//!
+//! Types only. The manifest that carries contributions is
+//! `hv-extension-sdk`'s; signing, the digest chain, the hosts and activation
+//! belong to `hv-capabilities` and `hv-control::registry`. A contribution
+//! grants nothing by existing (decision A11): installation, enablement,
+//! selection and use are distinct.
 //!
 //! The types make three authority rules unrepresentable. No contribution
 //! has a field for a provider endpoint, key, account, capacity class,
@@ -82,11 +94,23 @@ const PROFILE_AGENT: &str = "profile";
 pub enum Tier {
     /// Files are data (PRD RKT-PL-1).
     Declarative,
-    /// A QuickJS isolate with a capability manifest (PRD RKT-PL-2).
+    /// The QuickJS compatibility adapter, and nothing else (PRD RKT-PL-2;
+    /// A45 as amended by decision 20 in #501). The adapter runs in a
+    /// sandboxed host process with a fresh runtime for every run. A script
+    /// has no ambient access: the adapter's host facades over
+    /// `CapabilityPort`, Work and Reactor are the only way it reaches files,
+    /// exec or fetch, and everything else is denied by default. It hosts
+    /// tools and hooks. A command is never script-tier: it aliases an
+    /// existing ActionId and defines none (PLG-FR-03), so it stays
+    /// declarative. No Node host exists; a Node worker tier needs a decision
+    /// row of its own.
     Script,
-    /// A process speaking `rocket.app/1` (PRD RKT-PL-3).
+    /// An isolated process under hv-node containment (PRD RKT-PL-3). A
+    /// process tool speaks `hypervibe.capability/1` and reaches the engine
+    /// only through `CapabilityPort` (ruling R2, A49). Only an engine speaks
+    /// `rocket.app/1`.
     Process,
-    /// WASM components. A decision record comes first (PRD RKT-PL-4); until
+    /// WASM components. A decision row comes first (PRD RKT-PL-4, A45); until
     /// it exists the tier allows nothing.
     Wasm,
 }
@@ -96,7 +120,11 @@ impl Tier {
     pub const ALL: [Tier; 4] = [Tier::Declarative, Tier::Script, Tier::Process, Tier::Wasm];
 
     /// The closed allowance table. A kind outside it is refused at
-    /// registration, never ignored.
+    /// registration, never ignored. A selector preference is data, a reorder
+    /// or narrowing inside the effective policy, so it is declarative. The
+    /// script tier allows the kinds the QuickJS compatibility adapter hosts,
+    /// tools and hooks (A45). The WASM tier allows no kind until its decision
+    /// row exists (RKT-PL-4).
     pub fn allows(self, kind: ContributionKind) -> bool {
         use ContributionKind as K;
         match self {
@@ -107,21 +135,22 @@ impl Tier {
                     | K::Workflow
                     | K::Command
                     | K::Hook
-                    | K::McpServer
                     | K::Theme
                     | K::Keymap
                     | K::StatusLineScript
                     | K::Roles
                     | K::Ratings
+                    | K::SelectorPreference
             ),
-            Tier::Script => matches!(kind, K::Command | K::Tool | K::Hook | K::SelectorPreference),
+            Tier::Script => matches!(kind, K::Tool | K::Hook),
             Tier::Process => matches!(kind, K::Tool | K::Engine | K::Panel),
             Tier::Wasm => false,
         }
     }
 }
 
-/// What a contribution is.
+/// What a contribution is: the engine-hosted kinds of `hypervibe.extension/1`
+/// (A44). An MCP server is not one; `hv-capabilities` hosts it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContributionKind {
@@ -135,8 +164,6 @@ pub enum ContributionKind {
     Command,
     /// A hook.
     Hook,
-    /// An MCP server.
-    McpServer,
     /// A theme.
     Theme,
     /// A keymap.
@@ -159,13 +186,12 @@ pub enum ContributionKind {
 
 impl ContributionKind {
     /// Every kind.
-    pub const ALL: [ContributionKind; 15] = [
+    pub const ALL: [ContributionKind; 14] = [
         ContributionKind::Skill,
         ContributionKind::Agent,
         ContributionKind::Workflow,
         ContributionKind::Command,
         ContributionKind::Hook,
-        ContributionKind::McpServer,
         ContributionKind::Theme,
         ContributionKind::Keymap,
         ContributionKind::StatusLineScript,
@@ -552,7 +578,9 @@ pub struct PermissionRule {
 }
 
 /// An agent definition (PRD RKT-CF-6). Model and effort are preferences
-/// inside the allowed set; tools and permissions only tighten.
+/// inside the allowed set; tools and permissions only tighten. It names
+/// actions, never MCP servers: its MCP subset is the `external.mcp` ActionIds
+/// in its tools.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentDefinition {
@@ -564,14 +592,15 @@ pub struct AgentDefinition {
     pub model: Option<ModelRef>,
     /// A preferred effort, inside the allowed set.
     pub effort: Option<String>,
-    /// The tools it may use, by name: narrowing only.
+    /// The tools it may use, by name: narrowing only. A per-agent MCP subset
+    /// (PRD RKT-CF-6) is the `external.mcp` ActionIds listed here.
+    /// `hv-capabilities` hosts MCP servers (A44) and resolves which hosted
+    /// contribution serves each action, so the definition names no server.
     pub tools: Vec<String>,
     /// Its permission rules: tightening only.
     pub permissions: Vec<PermissionRule>,
     /// Its instructions.
     pub prompt: String,
-    /// The MCP servers it may use, by contribution id.
-    pub mcp_servers: Vec<String>,
 }
 
 impl AgentDefinition {
@@ -600,9 +629,9 @@ impl ProfileAgent {
     /// The request class of every profile agent call.
     pub const REQUEST_CLASS: RequestClass = RequestClass::Profile;
 
-    /// The built-in definition: role `research`, the contract tool list,
-    /// no permissions of its own, no MCP server. It never gains file, shell
-    /// or network tools.
+    /// The built-in definition: role `research`, the contract tool list and
+    /// no permissions of its own. It never gains file, shell, network or
+    /// `external.mcp` tools.
     pub fn definition() -> AgentDefinition {
         AgentDefinition {
             name: PROFILE_AGENT.to_owned(),
@@ -615,7 +644,6 @@ impl ProfileAgent {
                 .collect(),
             permissions: Vec::new(),
             prompt: "Change configuration through the config tools only.".to_owned(),
-            mcp_servers: Vec::new(),
         }
     }
 }
@@ -630,10 +658,10 @@ pub struct AgentContribution {
     pub definition: AgentDefinition,
 }
 
-/// A selector preference (PRD RKT-PL-2). It may reorder or narrow candidates
-/// inside the effective policy. It cannot add a candidate, relax a gate or
-/// floor, raise a ceiling, change the adoption mode, grant spend or call a
-/// model: it has no field for any of them.
+/// A selector preference (PRD RKT-PL-2): declarative data (A45). It may
+/// reorder or narrow candidates inside the effective policy. It cannot add a
+/// candidate, relax a gate or floor, raise a ceiling, change the adoption
+/// mode, grant spend or call a model: it has no field for any of them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SelectorPreference {
@@ -732,31 +760,6 @@ pub struct FileContribution {
     pub path: String,
 }
 
-/// How an MCP server is reached.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum McpTransport {
-    /// Standard input and output of a process.
-    Stdio,
-    /// Streamable HTTP.
-    StreamableHttp,
-}
-
-/// A contributed MCP server. It inherits no provider credential and no
-/// Throttle token (PRD RKT-TH-0): the type has no field for one.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct McpServerContribution {
-    /// The header.
-    pub header: ContributionHeader,
-    /// The package-relative path of its declaration.
-    pub path: String,
-    /// How it is reached.
-    pub transport: McpTransport,
-    /// The address for HTTP, or the command line for a process.
-    pub url_or_argv: String,
-}
-
 /// Roles or ratings from a repository or plugin location: narrowing input
 /// only (PRD RKT-CF-1).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -788,8 +791,6 @@ pub enum Contribution {
     Command(CommandContribution),
     /// A hook.
     Hook(HookContribution),
-    /// An MCP server.
-    McpServer(McpServerContribution),
     /// A theme.
     Theme(FileContribution),
     /// A keymap.
@@ -819,7 +820,6 @@ impl Contribution {
             Contribution::Workflow(_) => ContributionKind::Workflow,
             Contribution::Command(_) => ContributionKind::Command,
             Contribution::Hook(_) => ContributionKind::Hook,
-            Contribution::McpServer(_) => ContributionKind::McpServer,
             Contribution::Theme(_) => ContributionKind::Theme,
             Contribution::Keymap(_) => ContributionKind::Keymap,
             Contribution::StatusLineScript(_) => ContributionKind::StatusLineScript,
@@ -843,7 +843,6 @@ impl Contribution {
             Contribution::Agent(c) => &c.header,
             Contribution::Command(c) => &c.header,
             Contribution::Hook(c) => &c.header,
-            Contribution::McpServer(c) => &c.header,
             Contribution::Roles(c) | Contribution::Ratings(c) => &c.header,
             Contribution::Tool(c) => &c.header,
             Contribution::SelectorPreference(c) => &c.header,
@@ -874,7 +873,6 @@ pub fn check_contribution(contribution: &Contribution) -> Result<(), Contributio
         Contribution::Agent(c) => c.definition.check(),
         Contribution::Command(c) => c.check(),
         Contribution::Hook(_) | Contribution::Tool(_) | Contribution::Engine(_) => Ok(()),
-        Contribution::McpServer(c) => check_path(&c.path),
         Contribution::Roles(c) | Contribution::Ratings(c) => {
             check_path(&c.path)?;
             if c.narrowing_only {

@@ -8,9 +8,9 @@ use hv_contracts::ident::{Id, PAGE_MAX_ITEMS};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::WireEnum;
 use hv_contracts::ports::lease::{
-    AuthorityRef, LeaseLimits, LeasePage, LeasePageBound, LeaseRecord, LeaseRefusal,
-    LeaseRevokeReason, LeaseScope, LeaseState, LeaseTimestamp, LeaseTtl, Redacted,
-    LEASE_DEFAULT_TTL, LEASE_TTL_CEILING,
+    AuthorityRef, LEASE_DEFAULT_TTL, LEASE_TTL_CEILING, LeaseLimits, LeasePage, LeasePageBound,
+    LeaseRecord, LeaseRefusal, LeaseRevokeReason, LeaseScope, LeaseState, LeaseTimestamp, LeaseTtl,
+    Redacted,
 };
 use hv_contracts::tools::secret::LeaseId;
 

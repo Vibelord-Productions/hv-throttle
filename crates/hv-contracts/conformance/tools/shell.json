@@ -102,6 +102,12 @@
         "code": "timeout"
       }
     },
-    "unknown"
+    "unknown",
+    {
+      "failed": {
+        "reason": "the working directory could not be checked: I/O error",
+        "code": "io_failed"
+      }
+    }
   ]
 }

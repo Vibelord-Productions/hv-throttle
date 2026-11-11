@@ -58,27 +58,32 @@
 //!
 //! The verdict is Reactor's [`Outcome`] (BEY-7593), the one verdict
 //! contract type; "not checked" is not a value but how a surface shows its
-//! absence ([`verdict_shown`]). The disposition and the run and task
-//! identities are receipt-side until their owners publish theirs: the
-//! Disposition record of BEY-7593 (typed here by integration ruling C-10)
-//! and Work's identities (BEY-7596). The
-//! error class is the five-value v1 vocabulary of buildctl receipts; the
-//! error cause mirrors `receipt-error-cause-v1` (BEY-7534 ruling 1).
+//! absence ([`verdict_shown`]). The disposition is [`Disposition`], the one
+//! definition of the receiver's decision (integration ruling C-10; AR-3, one
+//! definition per authority type), and an attempt is keyed by Work's
+//! [`RunAttemptId`]. The run and task identities are receipt-side until Work
+//! publishes its own (BEY-7596). The error class is the five-value v1
+//! vocabulary of buildctl receipts; the error cause mirrors
+//! `receipt-error-cause-v1` (BEY-7534 ruling 1), and a cause word this reader
+//! does not know is kept raw beside the class (BEY-7738).
 
 use std::collections::BTreeSet;
 
+use serde::de::Deserializer;
+use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
-use crate::eval::Outcome;
-use crate::ident::{BoundError, BoundedVec, Id, Name, OperationId, PAGE_MAX_ITEMS, ShortText};
-use crate::identity::PrincipalRef;
-use crate::model::{RequestClass, wire_enum};
+use crate::eval::{Disposition, Outcome};
+use crate::ident::{BoundError, BoundedVec, Id, Name, OperationId, PAGE_MAX_ITEMS};
+use crate::model::{RequestClass, WireEnum, wire_enum};
 use crate::money::MicroDollars;
 use crate::ports::inference::Usage;
-use crate::ports::work::AttemptStatus;
+use crate::ports::work::{AttemptStatus, RunAttemptId};
 
 pub mod join;
 pub mod schema;
+
+pub use crate::build::JobState;
 
 pub use join::{
     AttemptRecord, JobRecord, JobRef, JournalRecord, RunRecord, UsageRead, UsageRecord, assemble,
@@ -110,7 +115,8 @@ pub struct RunReceipt {
     /// The source revision the run started from, when it has one.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub base_revision: Option<Name>,
-    /// The revision of the candidate the run produced, when it produced one.
+    /// The revision of the candidate the run produced, when it produced one:
+    /// the text of the candidate's [`GitObjectId`](crate::ports::checkout::GitObjectId).
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub candidate_revision: Option<Name>,
     /// The independent verifier's verdict on the candidate. `null` means no
@@ -120,8 +126,9 @@ pub struct RunReceipt {
     /// Why there is no verdict; `null` exactly when there is one.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub unverified_reason: Option<UnverifiedReason>,
-    /// The named receiver's decision on the candidate. `null` means not
-    /// decided yet, which reads "awaiting acceptance".
+    /// The named receiver's decision on the candidate, the one
+    /// [`Disposition`] (tag `kind`). `null` means not decided yet, which
+    /// reads "awaiting acceptance".
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub disposition: Option<Disposition>,
     /// The watermark of the usage read the receipt was assembled from: the
@@ -146,8 +153,8 @@ pub struct RunIdentity {
     pub task: Id,
     /// The run of the task, as Work names it.
     pub run: Id,
-    /// The commission's operation id: the `task.create` invocation that
-    /// commissioned the task, kept across retries.
+    /// The commission's operation id: the operation that admitted the
+    /// commission.
     pub operation_id: OperationId,
 }
 
@@ -173,86 +180,16 @@ impl UnverifiedReason {
     }
 }
 
-/// The named receiver's decision on the exact candidate (integration ruling
-/// C-10): accepted or rejected, each naming the receiver and the candidate.
-/// The receipt's `None` reads "awaiting acceptance". Receipt-side until the
-/// Disposition record of BEY-7593 lands, with these two values only.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Disposition {
-    /// The receiver accepted the candidate.
-    Accepted {
-        /// Who decided.
-        receiver: PrincipalRef,
-        /// The exact candidate decided on.
-        candidate: Name,
-    },
-    /// The receiver rejected the candidate.
-    Rejected {
-        /// Who decided.
-        receiver: PrincipalRef,
-        /// The exact candidate decided on.
-        candidate: Name,
-        /// Why, as a closed category.
-        reason: RejectionReason,
-        /// The receiver's own words, when given.
-        #[serde(deserialize_with = "crate::ident::nullable")]
-        text: Option<ShortText>,
-    },
-}
-
-impl Disposition {
-    /// Whether the receiver accepted the candidate.
-    pub fn is_accepted(&self) -> bool {
-        matches!(self, Disposition::Accepted { .. })
-    }
-
-    /// The receiver who decided.
-    pub fn receiver(&self) -> &PrincipalRef {
-        match self {
-            Disposition::Accepted { receiver, .. } | Disposition::Rejected { receiver, .. } => {
-                receiver
-            }
-        }
-    }
-
-    /// The exact candidate decided on.
-    pub fn candidate(&self) -> &Name {
-        match self {
-            Disposition::Accepted { candidate, .. } | Disposition::Rejected { candidate, .. } => {
-                candidate
-            }
-        }
-    }
-}
-
-wire_enum! {
-    /// Why a receiver rejected a candidate (coordinator, extending C-10). A
-    /// surface that cannot pick a category sends `other`.
-    pub enum RejectionReason {
-        /// The candidate needs changes; a new revision of the commission
-        /// follows.
-        NeedsRevision = "needs_revision",
-        /// The candidate is wrong.
-        Incorrect = "incorrect",
-        /// The candidate answers another target than the one commissioned.
-        WrongTarget = "wrong_target",
-        /// The evidence does not let the receiver decide.
-        InsufficientEvidence = "insufficient_evidence",
-        /// The work is no longer needed.
-        NotNeeded = "not_needed",
-        /// None of the above.
-        Other = "other",
-    }
-}
-
 /// One attempt of the run and its cost lines.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttemptCost {
-    /// The run attempt, as Work names it ([`crate::ports::work::RunAttemptId`]).
+    /// The run attempt: the text form `<run>#<number>` of its
+    /// [`RunAttemptId`], whose run is the receipt's run and whose number is
+    /// `number`.
     pub attempt: Id,
-    /// The attempt's operation id, stable across retries of one submission.
+    /// The operation that started this run attempt: the commission's
+    /// admission for attempt 1, `begin_run_attempt` for each later one.
     pub operation_id: OperationId,
     /// The attempt's number within the run, from 1. Unique in a receipt.
     pub number: u32,
@@ -416,33 +353,149 @@ wire_enum! {
 }
 
 /// What a job receipt says about how the job ended.
+///
+/// On the wire `error_cause` is one member that holds any bounded word. A
+/// word this reader knows decodes to [`JobOutcome::error_cause`]; any other
+/// word decodes to [`JobOutcome::error_cause_raw`], and the reader falls
+/// back to the class (BEY-7738). Every other member is as strict as the rest
+/// of the receipt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "JobOutcomeWire", into = "JobOutcomeWire")]
 pub struct JobOutcome {
     /// The job's state.
     pub state: JobState,
     /// The command's exit code, when it exited.
-    #[serde(deserialize_with = "crate::ident::nullable")]
     pub exit_code: Option<i64>,
     /// Whether the kernel's OOM killer stopped the job, when recorded.
-    #[serde(deserialize_with = "crate::ident::nullable")]
     pub oom_killed: Option<bool>,
     /// The job cgroup's `memory.events` counters, when recorded.
-    #[serde(deserialize_with = "crate::ident::nullable")]
     pub memory_events: Option<MemoryEvents>,
     /// The error class; `null` when the job has no error or the evidence does
     /// not classify one.
-    #[serde(deserialize_with = "crate::ident::nullable")]
     pub error_class: Option<ErrorClass>,
-    /// The cause that refines the class; `null` when not known. A reader
-    /// that does not know a cause falls back to the class.
-    #[serde(deserialize_with = "crate::ident::nullable")]
+    /// The cause that refines the class, when the receipt names one this
+    /// reader knows; `None` when it names none. A reader that does not know
+    /// a cause falls back to the class: the word is then in
+    /// [`JobOutcome::error_cause_raw`] and this is `None`.
+    /// Lenient decode is accepted for this field only because it is a
+    /// diagnostic observation from an external producer that grants nothing.
+    /// Nothing may admit or refuse on `error_cause` or `error_cause_raw`.
     pub error_cause: Option<ErrorCause>,
+    /// A cause word this reader does not know, kept verbatim; `None` when
+    /// the receipt names no cause or one this reader knows. It is written to
+    /// the same `error_cause` member, so a reader that knows the word reads
+    /// it as its cause.
+    /// Lenient decode is accepted for this field only because it is a
+    /// diagnostic observation from an external producer that grants nothing.
+    /// Nothing may admit or refuse on `error_cause` or `error_cause_raw`.
+    pub error_cause_raw: Option<Name>,
+}
+
+/// The wire form of a [`JobOutcome`]: the members as the schema lists them,
+/// with `error_cause` as one [`CauseWord`].
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobOutcomeWire {
+    state: JobState,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    exit_code: Option<i64>,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    oom_killed: Option<bool>,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    memory_events: Option<MemoryEvents>,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    error_class: Option<ErrorClass>,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    error_cause: Option<CauseWord>,
+}
+
+/// The `error_cause` member: a bounded word ([`Name`]), read as the cause
+/// when this reader knows it and kept verbatim when it does not. A value
+/// that is not a bounded word is refused.
+#[derive(Debug)]
+enum CauseWord {
+    /// A word this reader knows.
+    Known(ErrorCause),
+    /// A word this reader does not know.
+    Raw(Name),
+}
+
+impl Serialize for CauseWord {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            CauseWord::Known(cause) => serializer.serialize_str(cause.wire()),
+            CauseWord::Raw(word) => word.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CauseWord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let word = Name::deserialize(deserializer)?;
+        Ok(match ErrorCause::read(word) {
+            Ok(cause) => CauseWord::Known(cause),
+            Err(word) => CauseWord::Raw(word),
+        })
+    }
+}
+
+impl From<JobOutcomeWire> for JobOutcome {
+    fn from(wire: JobOutcomeWire) -> JobOutcome {
+        let (error_cause, error_cause_raw) = match wire.error_cause {
+            None => (None, None),
+            Some(CauseWord::Known(cause)) => (Some(cause), None),
+            Some(CauseWord::Raw(word)) => (None, Some(word)),
+        };
+        JobOutcome {
+            state: wire.state,
+            exit_code: wire.exit_code,
+            oom_killed: wire.oom_killed,
+            memory_events: wire.memory_events,
+            error_class: wire.error_class,
+            error_cause,
+            error_cause_raw,
+        }
+    }
+}
+
+impl From<JobOutcome> for JobOutcomeWire {
+    /// A known cause is written as its word; otherwise the raw word, if any.
+    /// [`JobOutcome::check`] refuses an outcome that holds both.
+    fn from(outcome: JobOutcome) -> JobOutcomeWire {
+        let error_cause = match (outcome.error_cause, outcome.error_cause_raw) {
+            (Some(cause), _) => Some(CauseWord::Known(cause)),
+            (None, Some(word)) => Some(CauseWord::Raw(word)),
+            (None, None) => None,
+        };
+        JobOutcomeWire {
+            state: outcome.state,
+            exit_code: outcome.exit_code,
+            oom_killed: outcome.oom_killed,
+            memory_events: outcome.memory_events,
+            error_class: outcome.error_class,
+            error_cause,
+        }
+    }
 }
 
 impl JobOutcome {
-    /// A cause needs a class, and must refine that class.
+    /// A cause needs a class, and must refine that class. A cause word this
+    /// reader does not know needs a class too; which class it refines cannot
+    /// be checked here, so the class stands alone. A raw word is never one
+    /// this reader knows, and never stands beside a known cause.
     pub fn check(&self) -> Result<(), ReceiptError> {
+        if let Some(word) = &self.error_cause_raw {
+            if self.error_cause.is_some() || ErrorCause::from_wire(word.as_str()).is_some() {
+                return Err(ReceiptError::RawCauseMisplaced {
+                    cause: word.to_string(),
+                });
+            }
+            if self.error_class.is_none() {
+                return Err(ReceiptError::UnknownCauseWithoutClass {
+                    cause: word.to_string(),
+                });
+            }
+        }
         match (self.error_class, self.error_cause) {
             (None, Some(cause)) => Err(ReceiptError::CauseWithoutClass { cause }),
             (Some(class), Some(cause)) if cause.class() != class => {
@@ -450,27 +503,6 @@ impl JobOutcome {
             }
             _ => Ok(()),
         }
-    }
-}
-
-wire_enum! {
-    /// A job's state, as its receipt reports it. `pending` covers every state
-    /// before the end (queued, staging, preparing, running).
-    pub enum JobState {
-        /// Not ended yet.
-        Pending = "pending",
-        /// Ended with a passing command.
-        Passed = "passed",
-        /// Ended with a failing command, or failed to run it.
-        Failed = "failed",
-        /// Stopped at its deadline.
-        Timeout = "timeout",
-        /// Cancelled. A cancellation is not an error.
-        Cancelled = "cancelled",
-        /// The worker lost it; the outcome is unknown.
-        Lost = "lost",
-        /// Refused before it ran.
-        Rejected = "rejected",
     }
 }
 
@@ -494,32 +526,51 @@ wire_enum! {
 wire_enum! {
     /// The error cause of a job receipt, `receipt-error-cause-v1`: a closed
     /// vocabulary in which every cause refines exactly one
-    /// [`ErrorClass`] ([`ErrorCause::class`]). Mirrored from BEY-7534's R1
-    /// (bw-tools PR 984); `build_failure` and `infra_download` are reserved
-    /// there for R2 and R3.
+    /// [`ErrorClass`] ([`ErrorCause::class`]). Mirrored word for word, in
+    /// its order, from BEY-7534's R1: `CAUSES` in bw-tools
+    /// `tools/buildctl/agent_build/error_class.py` at `41f65476ab` (bw-tools
+    /// PR 984). Each class name doubles as its class's generic cause when
+    /// nothing finer is known; `build_failure` comes from the BEP exit name
+    /// (R3), and `infra_download` is reserved for fetch evidence (BEY-7533)
+    /// so that the vocabulary does not change when that lands.
+    ///
+    /// The enum is closed. A receipt can still carry a word from a later
+    /// vocabulary: [`JobOutcome`] keeps it in
+    /// [`JobOutcome::error_cause_raw`], and the reader falls back to the
+    /// class (BEY-7738).
     pub enum ErrorCause {
+        /// The job never started executing, and nothing finer is known.
+        DeadStart = "dead_start",
+        /// The required GPU was not available.
+        GpuUnavailable = "gpu_unavailable",
         /// The execution image could not be obtained.
         ImageUnavailable = "image_unavailable",
         /// The source snapshot could not be restored.
         SourceRestoreFailed = "source_restore_failed",
         /// The container could not be created.
         ContainerCreateFailed = "container_create_failed",
-        /// The required GPU was not available.
-        GpuUnavailable = "gpu_unavailable",
+        /// The job hit a deadline, and the phase is not known.
+        Timeout = "timeout",
         /// Preparation passed its deadline.
         PrepareTimeout = "prepare_timeout",
         /// Execution passed its deadline.
         ExecTimeout = "exec_timeout",
-        /// Tests failed.
-        TestFailure = "test_failure",
+        /// The command exited with a failure, and nothing finer is known.
+        Exit = "exit",
         /// The kernel's OOM killer stopped the job.
         Oom = "oom",
-        /// A credential helper failed.
-        CredentialHelperFailed = "credential_helper_failed",
+        /// Tests failed.
+        TestFailure = "test_failure",
         /// The build failed and no test failed.
         BuildFailure = "build_failure",
         /// A download from outside the build failed.
         InfraDownload = "infra_download",
+        /// A credential helper failed.
+        CredentialHelperFailed = "credential_helper_failed",
+        /// The worker lost the job.
+        Lost = "lost",
+        /// The build infrastructure failed, and nothing finer is known.
+        Infra = "infra",
         /// No worker acknowledged the placement.
         PlacementUnacknowledged = "placement_unacknowledged",
         /// The worker failed internally.
@@ -531,18 +582,28 @@ impl ErrorCause {
     /// The one class this cause refines.
     pub const fn class(self) -> ErrorClass {
         match self {
-            Self::ImageUnavailable
+            Self::DeadStart
+            | Self::GpuUnavailable
+            | Self::ImageUnavailable
             | Self::SourceRestoreFailed
-            | Self::ContainerCreateFailed
-            | Self::GpuUnavailable => ErrorClass::DeadStart,
-            Self::PrepareTimeout | Self::ExecTimeout => ErrorClass::Timeout,
-            Self::TestFailure
+            | Self::ContainerCreateFailed => ErrorClass::DeadStart,
+            Self::Timeout | Self::PrepareTimeout | Self::ExecTimeout => ErrorClass::Timeout,
+            Self::Exit
             | Self::Oom
-            | Self::CredentialHelperFailed
+            | Self::TestFailure
             | Self::BuildFailure
-            | Self::InfraDownload => ErrorClass::Exit,
-            Self::PlacementUnacknowledged | Self::WorkerInternal => ErrorClass::Infra,
+            | Self::InfraDownload
+            | Self::CredentialHelperFailed => ErrorClass::Exit,
+            Self::Lost => ErrorClass::Lost,
+            Self::Infra | Self::PlacementUnacknowledged | Self::WorkerInternal => ErrorClass::Infra,
         }
+    }
+
+    /// Read a cause word as a receipt carries it: the cause when this reader
+    /// knows the word, else the word itself, for
+    /// [`JobOutcome::error_cause_raw`].
+    pub fn read(word: Name) -> Result<ErrorCause, Name> {
+        ErrorCause::from_wire(word.as_str()).ok_or(word)
     }
 }
 
@@ -741,15 +802,20 @@ pub fn verdict_shown(verdict: Option<Outcome>) -> Shown {
     Shown { word, glyph, ascii }
 }
 
-/// A disposition as a surface shows it. No disposition shows "awaiting
+/// A disposition as a surface shows it: the word is the disposition's own
+/// reading ([`Disposition::reading_of`]), so no disposition shows "awaiting
 /// acceptance".
 pub fn disposition_shown(disposition: Option<&Disposition>) -> Shown {
-    let (word, glyph, ascii) = match disposition {
-        Some(Disposition::Accepted { .. }) => ("accepted", "\u{2713}", "+"),
-        Some(Disposition::Rejected { .. }) => ("rejected", "\u{d7}", "x"),
-        None => ("awaiting acceptance", "\u{2026}", "~"),
+    let (glyph, ascii) = match disposition {
+        Some(Disposition::Accepted { .. }) => ("\u{2713}", "+"),
+        Some(Disposition::Rejected { .. }) => ("\u{d7}", "x"),
+        None => ("\u{2026}", "~"),
     };
-    Shown { word, glyph, ascii }
+    Shown {
+        word: Disposition::reading_of(disposition),
+        glyph,
+        ascii,
+    }
 }
 
 /// Totals over a set of lines. The three states are never added together:
@@ -844,13 +910,9 @@ pub enum ReceiptError {
         /// The refused count.
         lines: usize,
     },
-    /// Two attempts carry one attempt id.
-    #[error("run receipt: attempt {attempt} appears twice")]
-    DuplicateAttempt {
-        /// The attempt id.
-        attempt: String,
-    },
-    /// Two attempts carry one number.
+    /// Two attempts carry one number. An attempt's id is derived from the
+    /// run and the number ([`RunAttemptId`]), so two attempts with one id
+    /// are this error too.
     #[error("run receipt: attempt number {number} appears twice")]
     DuplicateAttemptNumber {
         /// The number.
@@ -922,6 +984,20 @@ pub enum ReceiptError {
         /// The cause.
         cause: ErrorCause,
     },
+    /// A job outcome names a cause word this reader does not know, without
+    /// a class to fall back to.
+    #[error("run receipt: unknown error cause {cause} has no error class")]
+    UnknownCauseWithoutClass {
+        /// The word, verbatim.
+        cause: String,
+    },
+    /// A job outcome keeps a cause word raw although this reader knows the
+    /// word, or keeps one beside a known cause.
+    #[error("run receipt: raw error cause {cause} is a known word or beside a known cause")]
+    RawCauseMisplaced {
+        /// The raw word.
+        cause: String,
+    },
     /// The disposition decides on a candidate other than the receipt's.
     #[error("run receipt: the disposition names another candidate than the receipt")]
     DispositionCandidateMismatch,
@@ -973,8 +1049,10 @@ impl RunReceipt {
             .chain(self.orphans.iter())
     }
 
-    /// Check every rule of the receipt: the schema, the attempt order, the
-    /// line rules of [`CostLine`], the job outcomes and every total.
+    /// Check every rule of the receipt: the schema, the attempt order and
+    /// ids (each attempt's id is its [`RunAttemptId`] under the receipt's
+    /// run), the line rules of [`CostLine`], the job outcomes and every
+    /// total.
     pub fn check(&self) -> Result<(), ReceiptError> {
         if self.schema != RUN_RECEIPT_SCHEMA {
             return Err(ReceiptError::Schema {
@@ -982,7 +1060,8 @@ impl RunReceipt {
             });
         }
         if let Some(disposition) = &self.disposition
-            && self.candidate_revision.as_ref() != Some(disposition.candidate())
+            && self.candidate_revision.as_ref().map(Name::as_str)
+                != Some(disposition.candidate().as_str())
         {
             return Err(ReceiptError::DispositionCandidateMismatch);
         }
@@ -1017,10 +1096,11 @@ impl RunReceipt {
                 _ => {}
             }
             previous = Some(attempt.number);
-            if !seen.attempts.insert(attempt.attempt.as_str()) {
-                return Err(ReceiptError::DuplicateAttempt {
-                    attempt: attempt.attempt.to_string(),
-                });
+            if !names_attempt(&self.run.run, attempt.number, attempt.attempt.as_str()) {
+                return Err(invalid(format!(
+                    "attempt {}: not run attempt {} of run {}",
+                    attempt.attempt, attempt.number, self.run.run
+                )));
             }
             if attempt.operations.windows(2).any(|pair| pair[0] >= pair[1]) {
                 return Err(invalid(format!(
@@ -1071,10 +1151,16 @@ impl RunReceipt {
     }
 }
 
+/// Whether `text` is the text form of run attempt `number` of `run`. One
+/// run attempt has one text, so a duplicate attempt id is a duplicate
+/// number.
+fn names_attempt(run: &Id, number: u32, text: &str) -> bool {
+    RunAttemptId::parse(text).is_ok_and(|id| id.run() == run && id.number().get() == number)
+}
+
 /// The identities a check has seen, across attempts and orphans.
 #[derive(Default)]
 struct Seen<'a> {
-    attempts: BTreeSet<&'a str>,
     operations: BTreeSet<&'a str>,
     facts: BTreeSet<u64>,
     jobs: BTreeSet<&'a str>,
