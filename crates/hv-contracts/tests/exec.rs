@@ -184,13 +184,22 @@ fn each_pinned_copy_is_verbatim_without_the_overlay_words() {
     let words: Vec<&str> = amendments.iter().map(|row| row.add.as_str()).collect();
     assert_eq!(
         words,
-        ["inference_refused", "budget_refused", "tool_call_too_large"]
+        [
+            "inference_refused",
+            "budget_refused",
+            "tool_call_too_large",
+            "compaction"
+        ]
     );
     for (file, values) in pinned_copies() {
         for (index, amendment) in amendments.iter().enumerate() {
-            let list = contract_values::strings(
-                &values[amendment.value.as_str()][amendment.member.as_str()],
-            );
+            let full_copy = contract_values::pinned_values();
+            let row = values.get(&amendment.value).unwrap_or_else(|| {
+                assert_eq!(file, "settings-registry.contract.json");
+                assert_eq!(amendment.value, "hooks.classes");
+                &full_copy[&amendment.value]
+            });
+            let list = contract_values::strings(&row[&amendment.member]);
             assert!(
                 !list.contains(&amendment.add),
                 "{file} carries `{}` before the overlay: retire the amendment",
@@ -266,6 +275,33 @@ fn the_overlay_reads_pool_budget_inference_tool_call_over_both_pinned_copies() {
 }
 
 #[test]
+fn compaction_class_amendment_applies_to_both_copy_shapes_and_refuses_drift() {
+    let amendments = contract_values::amendments();
+    let compaction = amendments.last().unwrap();
+    assert_eq!(compaction.value, "hooks.classes");
+    let rows = std::slice::from_ref(compaction);
+    for (file, mut values) in pinned_copies() {
+        contract_values::try_amend_with(&mut values, rows).unwrap();
+        assert_eq!(
+            contract_values::strings(&values["hooks.classes"]["values"]),
+            ["security", "privacy", "advisory", "compaction"],
+            "{file}"
+        );
+        let error = contract_values::try_amend_with(&mut values, rows).unwrap_err();
+        assert!(
+            error.contains("already carries `compaction`: retire the amendment"),
+            "{file}: {error}"
+        );
+        values["hooks.classes"]["values"] = serde_json::json!(["security", "privacy"]);
+        assert!(
+            contract_values::try_amend_with(&mut values, rows)
+                .unwrap_err()
+                .contains("has no `advisory` to follow")
+        );
+    }
+}
+
+#[test]
 fn a_row_may_follow_an_earlier_rows_word_and_never_a_later_ones() {
     // The overlay applies in order, so `tool_call_too_large` follows
     // `inference_refused`, which an earlier row adds.
@@ -323,7 +359,7 @@ fn a_malformed_amendment_is_refused() {
         contract_values::parse_amendments(&overlay)
             .expect("the overlay parses")
             .len(),
-        3
+        4
     );
     // A row without a ticket.
     let mut untracked = overlay.clone();

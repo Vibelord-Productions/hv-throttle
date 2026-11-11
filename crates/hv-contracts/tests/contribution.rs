@@ -449,14 +449,12 @@ fn hook_block_is_exit_code_two() {
     let json = serde_json::to_value(&rewrite).unwrap();
     assert_eq!(serde_json::from_value::<HookResult>(json).unwrap(), rewrite);
 
-    let classes: Vec<String> = [HookClass::Security, HookClass::Privacy, HookClass::Advisory]
-        .iter()
-        .map(variant_name)
-        .collect();
+    let classes: Vec<String> = HookClass::ALL.iter().map(variant_name).collect();
     assert_eq!(classes, list("hooks.classes", "values"));
     assert!(HookClass::Security.fails_closed());
     assert!(HookClass::Privacy.fails_closed());
     assert!(!HookClass::Advisory.fails_closed());
+    assert!(!HookClass::Compaction.fails_closed());
 }
 
 #[test]
@@ -570,11 +568,9 @@ fn hook_wire_spellings_are_pinned() {
     let old = serde_json::from_value::<HookEvent>(serde_json::json!("compaction"));
     assert!(old.is_err());
 
-    // The classes are the contract value `hooks.classes` plus the one X9
-    // adds, which fails open.
+    // The X9 amendment now supplies the complete class vocabulary.
     let classes: Vec<String> = HookClass::ALL.iter().map(variant_name).collect();
-    let mut expected = list("hooks.classes", "values");
-    expected.push("compaction".to_owned());
+    let expected = list("hooks.classes", "values");
     assert_eq!(classes, expected);
     assert!(!HookClass::Compaction.fails_closed());
 }
