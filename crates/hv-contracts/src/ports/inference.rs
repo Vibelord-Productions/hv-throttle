@@ -155,6 +155,7 @@ use crate::ident::{
 };
 use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, wire_enum};
 use crate::money::{ApiPriceRates, MicroDollars};
+use crate::ports::work::CommissionId;
 
 mod artefact;
 
@@ -337,6 +338,17 @@ pub struct Attribution {
     /// The engine's turn id, as text. Throttle echoes it for the join (PRD
     /// section 5B.6).
     pub turn_key: Option<String>,
+    /// The commission the call runs under, when it runs under one (E1b's
+    /// [`CommissionId`]; the coordinator's id ruling, BEY-7611). It only
+    /// scopes the run receipt's read (R5): inference facts join Work's run
+    /// attempts on [`InferenceRequest::operation_id`], which Throttle's
+    /// [`InferenceOutcome::request_id`] refines, and the session and the
+    /// turn key are display and grouping only there. A request never
+    /// carries an attempt id. Additive: a request without the member runs
+    /// under no commission, and `None` is not written, so a request outside
+    /// a commission keeps its encoding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commission: Option<CommissionId>,
 }
 
 /// Whether Throttle may serve a model other than the one asked for (T2).
@@ -1865,6 +1877,42 @@ impl ReplayDisposition {
     }
 }
 
+wire_enum! {
+    /// The word of a [`ReplayDisposition`] without its custody reference:
+    /// one unit variant per disposition. A record that must not carry a
+    /// custody handle (the graph's `rocket.reasoning.referenced` fact)
+    /// carries this word. Its `From<&ReplayDisposition>` matches every
+    /// disposition, so a new disposition does not compile until it has a
+    /// word here.
+    pub enum ReplayDispositionWord {
+        /// [`ReplayDisposition::Sent`].
+        Sent = "sent",
+        /// [`ReplayDisposition::DroppedUnreadable`].
+        DroppedUnreadable = "dropped_unreadable",
+        /// [`ReplayDisposition::DroppedPrefixChanged`].
+        DroppedPrefixChanged = "dropped_prefix_changed",
+        /// [`ReplayDisposition::DroppedAccountBound`].
+        DroppedAccountBound = "dropped_account_bound",
+        /// [`ReplayDisposition::Substituted`].
+        Substituted = "substituted",
+        /// [`ReplayDisposition::RefusedOpenTurn`].
+        RefusedOpenTurn = "refused_open_turn",
+    }
+}
+
+impl From<&ReplayDisposition> for ReplayDispositionWord {
+    fn from(disposition: &ReplayDisposition) -> Self {
+        match disposition {
+            ReplayDisposition::Sent { .. } => Self::Sent,
+            ReplayDisposition::DroppedUnreadable { .. } => Self::DroppedUnreadable,
+            ReplayDisposition::DroppedPrefixChanged { .. } => Self::DroppedPrefixChanged,
+            ReplayDisposition::DroppedAccountBound { .. } => Self::DroppedAccountBound,
+            ReplayDisposition::Substituted { .. } => Self::Substituted,
+            ReplayDisposition::RefusedOpenTurn { .. } => Self::RefusedOpenTurn,
+        }
+    }
+}
+
 /// What Throttle sent in place of an artefact
 /// ([`ReplayDisposition::Substituted`]): a closed set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1985,6 +2033,25 @@ wire_enum! {
     /// refusal-site registry when the daemon emits it; unification with the
     /// other taxonomies is a reviewed follow-up.
     pub enum InferenceRefusal {
+        /// No provider account is connected. A person must connect an account;
+        /// waiting for capacity cannot resolve this refusal.
+        NoAccountConnected = "no_account_connected",
+        /// The encrypted custody adapter is not attached to this installation.
+        CustodyNotAttached = "custody_not_attached",
+        /// Account connection refused: `provider_unreachable`.
+        ProviderUnreachable = "provider_unreachable",
+        /// Account connection refused: `confirmation_required`.
+        ConfirmationRequired = "confirmation_required",
+        /// Account connection refused: `confirmation_expired`.
+        ConfirmationExpired = "confirmation_expired",
+
+        /// The account connect attempt was refused: `code_not_accepted`.
+        CodeNotAccepted = "code_not_accepted",
+        /// The account connect attempt was refused: `no_code`.
+        NoCode = "no_code",
+        /// The account connect attempt was refused: `oauth_not_allowed_for_organization`.
+        OauthNotAllowedForOrganization = "oauth_not_allowed_for_organization",
+
         /// The call carries reasoning parts or a reasoning control, and the
         /// family has only a translated route that would drop the
         /// reasoning.
@@ -3010,4 +3077,195 @@ wire_enum! {
         /// The provider's documentation corpus.
         ProviderCorpus = "provider_corpus",
     }
+}
+
+#[cfg(test)]
+mod connect_refusal_fixture {
+    use super::{InferenceError, InferenceRefusal};
+
+    #[test]
+    fn no_account_connected_is_a_closed_refusal_fixture() {
+        let fixture =
+            r#"{"refused":{"refusal":"no_account_connected","control":null,"part_index":null}}"#;
+        let error: InferenceError = serde_json::from_str(fixture).unwrap();
+        assert_eq!(
+            error,
+            InferenceError::Refused {
+                refusal: InferenceRefusal::NoAccountConnected,
+                control: None,
+                part_index: None,
+            }
+        );
+        assert_eq!(serde_json::to_string(&error).unwrap(), fixture);
+        assert!(serde_json::from_str::<InferenceRefusal>(r#""no_account""#).is_err());
+    }
+}
+
+/// Maximum size of a pasted account authorization code, in bytes.
+pub const ACCOUNT_CONNECT_CODE_MAX: usize = crate::ident::TEXT_MAX_BYTES;
+
+wire_enum! {
+    /// The v1 account provider. Presentation canonicalizes the anthropic alias.
+    pub enum ConnectProvider {
+        /// Throttle's own Claude OAuth flow.
+        Claude = "claude",
+    }
+}
+
+/// Begin a connection-local account authorization flow.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountConnectStart {
+    /// The requested provider.
+    pub provider: ConnectProvider,
+}
+
+/// The public browser destination. The PKCE verifier stays in the daemon.
+/// `auth_url` carries only the PKCE challenge and state, never the verifier.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountConnectStarted {
+    /// Daemon-issued identity, bound to this socket connection.
+    pub operation_id: OperationId,
+    /// Public authorization URL with the provider's fixed OAuth parameters.
+    pub auth_url: ShortText,
+}
+
+/// A separate confirmation accepted only from the admitted owner.
+/// The daemon binds it to the connection and measures expiry on its own clock.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersonPresentConfirmation {
+    /// The operation returned by start on this connection.
+    pub operation_id: OperationId,
+    /// Presenter's Unix milliseconds; never a grant to extend daemon expiry.
+    pub confirmed_unix_ms: u64,
+}
+
+/// A bounded secret, serialized only for transport and erased on drop.
+/// Debug redacts the value. There is no Display or Clone implementation.
+pub struct PastedCode(zeroize::Zeroizing<String>);
+
+impl PastedCode {
+    /// Validate an owned paste, including an empty paste for the no_code refusal.
+    pub fn new(code: String) -> Result<Self, &'static str> {
+        let code = zeroize::Zeroizing::new(code);
+        if code.len() > ACCOUNT_CONNECT_CODE_MAX {
+            return Err("account connect code exceeds its byte bound");
+        }
+        Ok(Self(code))
+    }
+
+    /// Borrow only for exchange or transport. Never log or echo this value.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for PastedCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PastedCode([REDACTED])")
+    }
+}
+
+impl Serialize for PastedCode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for PastedCode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PasteVisitor;
+        impl serde::de::Visitor<'_> for PasteVisitor {
+            type Value = PastedCode;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a secret string of at most 4096 bytes")
+            }
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                if value.len() > ACCOUNT_CONNECT_CODE_MAX {
+                    return Err(E::custom("account connect code exceeds its byte bound"));
+                }
+                PastedCode::new(value.to_owned()).map_err(E::custom)
+            }
+            fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+                PastedCode::new(value).map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_string(PasteVisitor)
+    }
+}
+
+/// Submit one paste separately from confirmation, on the same connection.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountConnectFinish {
+    /// Identity issued by start on this connection.
+    pub operation_id: OperationId,
+    /// Secret paste. No confirmation field is accepted here.
+    pub paste: PastedCode,
+}
+
+/// Additive account messages carried by the native route's local socket.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AccountConnectMessage {
+    /// Begin a flow.
+    Start(AccountConnectStart),
+    /// Confirm presence separately from the secret.
+    Confirm(PersonPresentConfirmation),
+    /// Complete the confirmed flow.
+    Finish(AccountConnectFinish),
+}
+
+/// Public result of durable custody. The email and credentials stay in custody.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountConnectReceipt {
+    /// The connected provider.
+    pub provider: ConnectProvider,
+    /// Install-local opaque account identity.
+    pub account_id: crate::ident::Name,
+    /// Whether the provider reported an email.
+    pub email_present: bool,
+    /// Daemon-observed Unix milliseconds.
+    pub connected_unix_ms: u64,
+}
+
+wire_enum! {
+    /// Account authority refusals never permit an automatic retry.
+    pub enum AccountConnectRetryability {
+        /// A person must resolve the refusal.
+        Final = "final",
+    }
+}
+
+/// A native refusal row with the same operation identity as the incoming message.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountConnectRefusal {
+    /// The registered owner word.
+    pub code: InferenceRefusal,
+    /// Status from the native refusal registry.
+    pub status: u16,
+    /// The daemon's retry rule.
+    pub retryability: AccountConnectRetryability,
+    /// Absent only before the daemon issues an operation identity.
+    pub operation_id: Option<OperationId>,
+    /// Public guidance without provider response text or secret material.
+    pub message: ShortText,
+}
+
+/// Responses contain public flow state or a closed refusal.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AccountConnectResponse {
+    /// Start accepted.
+    Started(AccountConnectStarted),
+    /// Confirmation accepted for this connection.
+    Confirmed(OperationId),
+    /// Durable custody acknowledged the account.
+    Connected(AccountConnectReceipt),
+    /// The operation did not complete; the row includes its native status.
+    Refused(AccountConnectRefusal),
 }

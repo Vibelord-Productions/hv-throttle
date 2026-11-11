@@ -37,6 +37,7 @@ use super::{Refusal, StoreError};
 
 // The team daily budget through both adapters (team wave PR 6): a child
 // module, so it shares this harness's fixtures and its PostgreSQL server.
+mod spent_jti;
 mod team_budget;
 mod team_usage;
 
@@ -1136,6 +1137,7 @@ fn observe_sqlite() -> Result<Observation, StoreError> {
         .execute_batch(&seed_pre_catalog_sql(Dialect::Sqlite))
         .expect("seed old facts");
     applied.extend(store.migrate()?);
+    spent_jti::sqlite(&mut store)?;
     let upgraded_facts = store
         .test_connection()
         .prepare(&pre_catalog_read_sql(Dialect::Sqlite))
@@ -1392,6 +1394,7 @@ async fn observe_postgres(
         .await
         .expect("seed old facts");
     applied.extend(checks.migrate().await?);
+    spent_jti::postgres(&mut checks).await?;
     let upgraded_facts = checks
         .test_client()
         .query(&pre_catalog_read_sql(Dialect::Postgres), &[])

@@ -416,7 +416,20 @@ const USAGE_READ_COLUMNS: &[ColumnSpec] = &[
 ];
 
 /// Every table of the store at [`super::WRITER_SCHEMA`].
-pub const TABLES: [TableSpec; 13] = [
+pub const TABLES: [TableSpec; 14] = [
+    TableSpec {
+        name: "spent_jti",
+        since: 12,
+        columns: &[
+            col("key_thumbprint", Text, false, 12),
+            col("jti", Text, false, 12),
+            col("iat", Int64, false, 12),
+        ],
+        primary_key: Some(("spent_jti_pkey", &["key_thumbprint", "jti"])),
+        uniques: &[],
+        indexes: &[("spent_jti_iat_ix", &["iat"])],
+        checks: &[],
+    },
     TableSpec {
         name: "schema_migrations",
         since: 1,

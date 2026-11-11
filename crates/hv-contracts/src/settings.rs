@@ -846,6 +846,8 @@ pub enum Unit {
     None,
     /// A count of items.
     Count,
+    /// Candidate lanes shown without choosing a launch target.
+    Candidates,
     /// Operations retained by an operation index.
     Operations,
     /// Events retained by a stream.

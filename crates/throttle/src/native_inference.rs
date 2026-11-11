@@ -196,6 +196,14 @@ const fn site(
 /// Capacity is 503 on the native route, never 429 ([`capacity_response`]);
 /// the classic edge keeps its 429.
 pub const REFUSALS: &[NativeRefusalRow] = &[
+    site(409, "custody_not_attached", Final),
+    site(503, "provider_unreachable", Final),
+    site(403, "confirmation_required", Final),
+    site(403, "confirmation_expired", Final),
+    site(409, "no_account_connected", Final),
+    site(400, "code_not_accepted", Final),
+    site(400, "no_code", Final),
+    site(403, "oauth_not_allowed_for_organization", Final),
     site(422, "reasoning_route_unavailable", Final),
     site(422, "reasoning_block_unavailable", EngineOnceInOpenTurn),
     site(422, "control_unsupported_by_model", Final),
@@ -2277,12 +2285,14 @@ mod tests {
         // hv-control's team layer stores and its tests pin (HVS-FR-16;
         // published by #334, which PR 5's limiter and settings read consume),
         // PR 5's eleven remote keys, PR 7's three member keys,
-        // the machine operation bound, and PR 8's two team usage keys
-        // (`inference.usage.team_window_max`, `inference.usage.allocation_meter`),
-        // which this branch carries ahead of hypervibe-e2e. The pin is the
+        // the machine operation bound, the account-connect confirmation TTL
+        // (`inference.account.connect.confirmation_ttl_s`), and PR 8's two team
+        // usage keys (`inference.usage.team_window_max`,
+        // `inference.usage.allocation_meter`). The pin is the
         // sorted key set, never a hand-written count: an unlisted or a missing
         // key fails here, and a later key-adding PR edits this list.
         let expected_keys = [
+            "inference.account.connect.confirmation_ttl_s",
             "inference.allowed_peer_uids",
             "inference.client.journal_retention",
             "inference.identity.session_lease",
@@ -2346,6 +2356,24 @@ mod tests {
         };
         let widen =
             |(min, max): (u64, u64)| (i64::try_from(min).unwrap(), i64::try_from(max).unwrap());
+        let (confirmation_default, confirmation_range) =
+            crate::config::account_connect_confirmation_limits();
+        let confirmation = descriptor("inference.account.connect.confirmation_ttl_s");
+        assert_eq!(confirmation.default, serde_json::json!(120));
+        assert_eq!(confirmation.unit, hv_contracts::settings::Unit::Seconds);
+        assert_eq!(
+            integer("inference.account.connect.confirmation_ttl_s"),
+            (10, 600)
+        );
+        assert_eq!(defaults.account_connect_confirmation_ttl_s, 120);
+        assert_eq!(
+            confirmation.default,
+            serde_json::json!(confirmation_default)
+        );
+        assert_eq!(
+            integer("inference.account.connect.confirmation_ttl_s"),
+            widen(confirmation_range)
+        );
         let operations = descriptor("inference.operations.settled_max");
         assert_eq!(
             operations.default,
@@ -2518,5 +2546,32 @@ mod tests {
             reference,
             NativePrincipal::local_person(1001).credential_ref()
         );
+    }
+}
+
+#[cfg(test)]
+mod connect_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn connect_refusals_have_registered_final_statuses() {
+        for (refusal, status) in [
+            (InferenceRefusal::NoAccountConnected, 409),
+            (InferenceRefusal::CustodyNotAttached, 409),
+            (InferenceRefusal::ProviderUnreachable, 503),
+            (InferenceRefusal::ConfirmationRequired, 403),
+            (InferenceRefusal::ConfirmationExpired, 403),
+            (InferenceRefusal::CodeNotAccepted, 400),
+            (InferenceRefusal::NoCode, 400),
+            (InferenceRefusal::OauthNotAllowedForOrganization, 403),
+        ] {
+            let row = NativeRefusal::Inference(refusal).site();
+            assert_eq!(row.status, status);
+            assert_eq!(row.retryability, Final);
+            assert!(matches!(
+                refusal_error(NativeRefusal::Inference(refusal), None, None, ""),
+                InferenceError::Refused { .. }
+            ));
+        }
     }
 }

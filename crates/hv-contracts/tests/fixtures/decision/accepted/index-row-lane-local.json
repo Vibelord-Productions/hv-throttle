@@ -1,0 +1,43 @@
+{
+  "key": {
+    "kind": "host",
+    "lane": {
+      "authority": "lanes",
+      "workspace_id": "hypervibe",
+      "lane_id": "rocket"
+    },
+    "prompt": "p-0003"
+  },
+  "revision": 1,
+  "lane": null,
+  "lane_label": "rocket",
+  "host_id": "host-a",
+  "kind": "question",
+  "title": "Which branch should the fix land on?",
+  "question_count": 1,
+  "options": [
+    {
+      "option_id": "tools-e2e",
+      "label": "tools-e2e",
+      "role": null
+    },
+    {
+      "option_id": "main",
+      "label": "main",
+      "role": null
+    }
+  ],
+  "recommended": null,
+  "blocks": null,
+  "undoable": null,
+  "effect": null,
+  "expires_at_unix_ms": null,
+  "phase": "open",
+  "close_cause": null,
+  "answered_via": null,
+  "option_id": null,
+  "superseded_by": null,
+  "opened_at_unix_ms": 1762699000000,
+  "revision_at_unix_ms": 1762699500000,
+  "observed_at_unix_ms": 1762700000000
+}

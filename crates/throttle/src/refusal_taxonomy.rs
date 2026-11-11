@@ -741,13 +741,14 @@ mod tests {
             count: 1,
             status: SiteStatus::Typed,
         },
-        // Anthropic OAuth refresh refusal classification (BEY-7182): a
-        // token-endpoint 429 describes the endpoint's load, not the
-        // request, so it earns no scopeless retry; the comparison consumes
-        // an upstream status and emits nothing to clients.
+        // Anthropic OAuth token-endpoint classification, shared by the refresh
+        // ladder (BEY-7182: a 429 earns no scopeless retry) and the account
+        // connect exchange (BEY-7848: a 4xx other than 429 is
+        // `code_not_accepted`); `judged_by_the_endpoint` consumes an upstream
+        // status and emits nothing to clients.
         RegisteredSite {
             file: "crates/throttle-providers/src/oauth/anthropic.rs",
-            line: "self.status.is_client_error() && self.status != reqwest::StatusCode::TOO_MANY_REQUESTS",
+            line: "status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS",
             count: 1,
             status: SiteStatus::Typed,
         },
@@ -1438,6 +1439,18 @@ mod tests {
 
     /// Every native-route refusal `(status, code, file)`, exactly once.
     const REGISTERED_NATIVE_INFERENCE_REFUSALS: &[(u16, &str, &str)] = &[
+        (409, "custody_not_attached", "src/native_inference.rs"),
+        (503, "provider_unreachable", "src/native_inference.rs"),
+        (403, "confirmation_required", "src/native_inference.rs"),
+        (403, "confirmation_expired", "src/native_inference.rs"),
+        (409, "no_account_connected", "src/native_inference.rs"),
+        (400, "code_not_accepted", "src/native_inference.rs"),
+        (400, "no_code", "src/native_inference.rs"),
+        (
+            403,
+            "oauth_not_allowed_for_organization",
+            "src/native_inference.rs",
+        ),
         (
             422,
             "reasoning_route_unavailable",
@@ -1785,7 +1798,12 @@ mod tests {
             "{findings:?}"
         );
         let mut changed = union.clone();
-        changed[0].status = 409;
+        let site = changed
+            .iter_mut()
+            .find(|site| site.code == "control_unsupported_by_route")
+            .expect("the control refusal is registered");
+        assert_ne!(site.status, 409, "the sabotage must change the status");
+        site.status = 409;
         let findings = native_registry_diff(&changed, REGISTERED_NATIVE_INFERENCE_REFUSALS);
         assert!(
             findings.iter().any(|f| f.contains("not registered")),
