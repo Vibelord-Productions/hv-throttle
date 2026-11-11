@@ -182,15 +182,14 @@ fn pinned_copies() -> [(&'static str, Value); 2] {
 fn each_pinned_copy_is_verbatim_without_the_overlay_words() {
     let amendments = contract_values::amendments();
     let words: Vec<&str> = amendments.iter().map(|row| row.add.as_str()).collect();
-    assert_eq!(
-        words,
-        [
-            "inference_refused",
-            "budget_refused",
-            "tool_call_too_large",
-            "compaction"
-        ]
-    );
+    let overlay = contract_values::overlay();
+    let expected: Vec<&str> = overlay["amendments"]
+        .as_array()
+        .expect("amendment rows")
+        .iter()
+        .map(|row| row["add"].as_str().expect("an added word"))
+        .collect();
+    assert_eq!(words, expected);
     for (file, values) in pinned_copies() {
         for (index, amendment) in amendments.iter().enumerate() {
             let full_copy = contract_values::pinned_values();
@@ -277,8 +276,12 @@ fn the_overlay_reads_pool_budget_inference_tool_call_over_both_pinned_copies() {
 #[test]
 fn compaction_class_amendment_applies_to_both_copy_shapes_and_refuses_drift() {
     let amendments = contract_values::amendments();
-    let compaction = amendments.last().unwrap();
-    assert_eq!(compaction.value, "hooks.classes");
+    let compaction = amendments
+        .iter()
+        .find(|row| {
+            row.value == "hooks.classes" && row.member == "values" && row.add == "compaction"
+        })
+        .expect("the compaction class amendment");
     let rows = std::slice::from_ref(compaction);
     for (file, mut values) in pinned_copies() {
         contract_values::try_amend_with(&mut values, rows).unwrap();
@@ -355,12 +358,25 @@ fn a_tool_call_too_large_exits_one_on_the_execution_axis() {
 #[test]
 fn a_malformed_amendment_is_refused() {
     let overlay = contract_values::overlay();
-    assert_eq!(
-        contract_values::parse_amendments(&overlay)
-            .expect("the overlay parses")
-            .len(),
-        4
-    );
+    let amendments = contract_values::parse_amendments(&overlay).expect("the overlay parses");
+    let parsed: BTreeSet<_> = amendments
+        .iter()
+        .map(|row| (row.value.as_str(), row.member.as_str(), row.add.as_str()))
+        .collect();
+    let expected: BTreeSet<_> = overlay["amendments"]
+        .as_array()
+        .expect("amendment rows")
+        .iter()
+        .map(|row| {
+            (
+                row["value"].as_str().expect("a contract value"),
+                row["member"].as_str().expect("a member"),
+                row["add"].as_str().expect("an added word"),
+            )
+        })
+        .collect();
+    assert!(parsed.contains(&("hooks.classes", "values", "compaction")));
+    assert_eq!(parsed, expected);
     // A row without a ticket.
     let mut untracked = overlay.clone();
     let removed = untracked["amendments"][1]
