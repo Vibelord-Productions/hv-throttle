@@ -364,7 +364,8 @@ mod tests {
 
     fn assert_probe_passed(output: std::process::Output, expected_observation: &str) {
         assert_test_passed(&output);
-        let observations: Vec<_> = String::from_utf8_lossy(&output.stdout)
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let observations: Vec<_> = stdout
             .lines()
             .filter(|line| *line == expected_observation)
             .collect();
