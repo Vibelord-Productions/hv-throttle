@@ -31,15 +31,15 @@ fn check(manifest: &Path, artifacts: &Path) -> Result<ReleaseSet, String> {
             .ok_or_else(|| format!("{}: digest without its prefix", artifact.id))?;
         let path = artifacts.join(format!("sha256-{hex}"));
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if let Some(size) = artifact.size {
-            if bytes.len() as u64 != size {
-                return Err(format!(
-                    "{}: the file is {} bytes, the manifest names {}",
-                    artifact.id,
-                    bytes.len(),
-                    size
-                ));
-            }
+        if let Some(size) = artifact.size
+            && bytes.len() as u64 != size
+        {
+            return Err(format!(
+                "{}: the file is {} bytes, the manifest names {}",
+                artifact.id,
+                bytes.len(),
+                size
+            ));
         }
         let actual = hex::encode(Sha256::digest(&bytes));
         if actual != hex {
