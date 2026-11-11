@@ -37,14 +37,7 @@ struct ReviewedDifference {
     reason: &'static str,
 }
 
-// Responses mode deliberately rejects a bare [DONE] as a provider terminal.
-// The tap has no provider policy and reports the sentinel as a generic terminal.
-const REVIEWED_DIFFERENCES: &[ReviewedDifference] = &[ReviewedDifference {
-    corpus: "fixtures/provider/codex/sse-usage-omitted.sse",
-    fact: "terminal_seen",
-    reason:
-        "legacy ResponsesCompleted policy keeps [DONE] non-terminal; the legacy value is retained",
-}];
+const REVIEWED_DIFFERENCES: &[ReviewedDifference] = &[];
 
 #[derive(Debug, PartialEq, Eq)]
 struct LegacyFacts {
@@ -65,6 +58,7 @@ struct StreamUsageFacts {
 #[derive(Debug, PartialEq, Eq)]
 enum TerminalKind {
     Absent,
+    StreamEnd,
     Completed,
     Incomplete,
     Failed,
@@ -162,6 +156,7 @@ fn plain_marker_lines(stream: &[u8]) -> u64 {
 
 fn tap_terminal_facts(facts: &StreamFacts) -> TapTerminalFacts {
     let terminal_kind = match facts.end_event {
+        Some(StreamMarker::Done) => TerminalKind::StreamEnd,
         Some(StreamMarker::MessageStop | StreamMarker::ResponseCompleted) => {
             TerminalKind::Completed
         }
@@ -175,6 +170,18 @@ fn tap_terminal_facts(facts: &StreamFacts) -> TapTerminalFacts {
         terminal_seen: matches!(facts.terminal, Some(TerminalEvent::Complete)),
         terminal_kind,
     }
+}
+
+fn tap_terminal_facts_for_policy(
+    facts: &StreamFacts,
+    policy: SseTerminalPolicy,
+) -> TapTerminalFacts {
+    let mut tap = tap_terminal_facts(facts);
+    if tap.terminal_kind == TerminalKind::StreamEnd {
+        tap.terminal_seen = policy == SseTerminalPolicy::Compatible;
+        tap.terminal_kind = TerminalKind::Absent;
+    }
+    tap
 }
 
 async fn run_legacy(stream_chunks: &[&[u8]], policy: SseTerminalPolicy) -> LegacyFacts {
@@ -315,7 +322,8 @@ async fn tap_usage_and_terminal_facts_match_sse_scanner_on_the_recorded_corpus()
             };
             assert_eq!(tap_usage, legacy.usage, "usage drift for {corpus_name}");
 
-            let tap_terminal = tap_terminal_facts(&tap_facts);
+            let policy = policy_for(&corpus_name);
+            let tap_terminal = tap_terminal_facts_for_policy(&tap_facts, policy);
             record_difference(
                 &mut observed_differences,
                 &corpus_name,
@@ -329,4 +337,21 @@ async fn tap_usage_and_terminal_facts_match_sse_scanner_on_the_recorded_corpus()
         }
     }
     assert_eq!(observed_differences, reviewed);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn sabotage_responses_done_as_completion_turns_parity_red() {
+    let stream = b"data: [DONE]\n";
+    let mut tap = StreamScanner::new();
+    tap.scan(stream);
+    let facts = tap.finish();
+    let legacy = run_legacy(&[stream], SseTerminalPolicy::ResponsesCompleted).await;
+    let mut sabotaged = tap_terminal_facts(&facts);
+    sabotaged.terminal_seen = true;
+    sabotaged.terminal_kind = TerminalKind::Completed;
+    assert_ne!(
+        (sabotaged.terminal_seen, sabotaged.terminal_kind),
+        (legacy.terminal_seen, legacy.terminal_kind),
+        "a tap that treats Responses [DONE] as completion must fail parity"
+    );
 }

@@ -54,6 +54,9 @@ pub struct CacheClasses {
 pub enum TerminalEvent {
     /// A provider success marker was observed.
     Complete,
+    /// The wire ended with a generic `[DONE]` sentinel without a provider
+    /// completion verdict.
+    StreamEnd,
     /// A provider error marker was observed.
     UpstreamError,
     /// The client cancelled.
@@ -196,7 +199,7 @@ impl StreamScanner {
         self.facts.marked_lines = self.facts.marked_lines.saturating_add(1);
         self.facts.parsed_lines = self.facts.parsed_lines.saturating_add(1);
         if line == b"data: [DONE]" || line == b"[DONE]" {
-            self.record_terminal(StreamMarker::Done, TerminalEvent::Complete);
+            self.record_terminal(StreamMarker::Done, TerminalEvent::StreamEnd);
             return;
         }
         let payload = line.strip_prefix(b"data: ").unwrap_or(line);
@@ -325,6 +328,9 @@ impl StreamScanner {
         let replace = match self.facts.terminal {
             None => true,
             Some(TerminalEvent::Complete) => matches!(terminal, TerminalEvent::UpstreamError),
+            Some(TerminalEvent::StreamEnd) => {
+                matches!(terminal, TerminalEvent::Complete | TerminalEvent::UpstreamError)
+            }
             Some(TerminalEvent::UpstreamError) => false,
             Some(_) => false,
         };
@@ -475,6 +481,13 @@ mod tests {
                 cache_creation_tokens: None,
             }
         );
+    }
+
+    #[test]
+    fn responses_done_without_completed_is_stream_end_not_completion() {
+        let (_, facts) = scan_at_offsets(b"data: [DONE]\n", &[]);
+        assert_eq!(facts.terminal, Some(TerminalEvent::StreamEnd));
+        assert_eq!(facts.end_event, Some(StreamMarker::Done));
     }
 
     #[test]
