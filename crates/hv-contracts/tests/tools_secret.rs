@@ -350,7 +350,10 @@ fn attempt_receipt_wire_round_trip_is_exact() {
     let bytes = serde_json::to_vec(&receipt).expect("receipt encodes");
     let decoded: AttemptReceipt = serde_json::from_slice(&bytes).expect("receipt decodes");
     assert_eq!(decoded, receipt);
-    assert_eq!(serde_json::to_vec(&decoded).expect("receipt re-encodes"), bytes);
+    assert_eq!(
+        serde_json::to_vec(&decoded).expect("receipt re-encodes"),
+        bytes
+    );
     let value: serde_json::Value = serde_json::from_slice(&bytes).expect("receipt is JSON");
     assert_eq!(value["descriptor"]["version"], 7);
 
