@@ -78,8 +78,10 @@ impl PoolTimers {
 
     /// Returns all pools whose armed wake is due at `now`, in key order.
     pub fn due(&self, now: Tick) -> Vec<PoolId> {
-        let _ = now;
-        Vec::new()
+        self.wakes
+            .iter()
+            .filter_map(|(pool, wake)| (*wake <= Some(now)).then_some(*pool))
+            .collect()
     }
 
     /// Returns the earliest armed wake across all pools.
