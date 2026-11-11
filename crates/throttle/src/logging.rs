@@ -461,10 +461,7 @@ mod tests {
 
     impl Write for BlockingWriter {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            while !self
-                .release
-                .load(std::sync::atomic::Ordering::Acquire)
-            {
+            while !self.release.load(std::sync::atomic::Ordering::Acquire) {
                 std::thread::yield_now();
             }
             Ok(buf.len())
@@ -513,8 +510,7 @@ mod tests {
     fn metrics_fragment_names_the_stderr_drop_counter() {
         let metrics = render_metrics(false);
         assert!(metrics.starts_with("throttle_stderr_log_dropped_lines_total "));
-        assert!(render_metrics(true).contains(
-            "# TYPE throttle_stderr_log_dropped_lines_total counter\n"
-        ));
+        assert!(render_metrics(true)
+            .contains("# TYPE throttle_stderr_log_dropped_lines_total counter\n"));
     }
 }
