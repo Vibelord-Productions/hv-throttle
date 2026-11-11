@@ -754,9 +754,7 @@ async fn a_thinking_block_round_trips_by_reference_byte_identical() {
     let second = completed(&decode_events(&reply));
     let forwarded = daemon.upstream.get(1).body;
     let fixture = throttle::test_support::daemon::stored_thinking_block_fixture();
-    let needle = fixture
-        .bytes
-        .as_slice();
+    let needle = fixture.bytes.as_slice();
     assert!(
         forwarded
             .windows(needle.len())
