@@ -141,7 +141,9 @@ impl Refusal {
 
     /// The refusal a wire word names.
     pub fn from_word(word: &str) -> Option<Refusal> {
-        Refusal::ALL.into_iter().find(|refusal| refusal.as_str() == word)
+        Refusal::ALL
+            .into_iter()
+            .find(|refusal| refusal.as_str() == word)
     }
 
     /// The layer that checks it.

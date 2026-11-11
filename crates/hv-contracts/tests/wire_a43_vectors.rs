@@ -47,7 +47,10 @@ fn input(vector: &Value) -> Vec<u8> {
         return base64(text);
     }
     let mut out = Vec::new();
-    for part in vector["input_parts"].as_array().expect("input or input_parts") {
+    for part in vector["input_parts"]
+        .as_array()
+        .expect("input or input_parts")
+    {
         if let Some(text) = part["base64"].as_str() {
             out.extend(base64(text));
         } else {
@@ -86,9 +89,12 @@ fn run(data: &[u8], chunk: usize) -> Ending {
         if offset == data.len() {
             break;
         }
-        let end = data.len().min(offset + chunk);
+        let end = data.len().min(offset.saturating_add(chunk));
         let took = decoder.push(&data[offset..end]);
-        assert!(took > 0 || decoder.is_full(), "the decoder made no progress");
+        assert!(
+            took > 0 || decoder.is_full(),
+            "the decoder made no progress"
+        );
         offset += took;
     }
     if decoder.in_line() {
@@ -146,7 +152,9 @@ fn every_vector_ends_as_the_file_says_whole_and_in_chunks() {
         let expected = if let Some(values) = vector["expect"]["accept"].as_array() {
             Ending::Accept(values.clone())
         } else {
-            let word = vector["expect"]["refuse"].as_str().expect("accept or refuse");
+            let word = vector["expect"]["refuse"]
+                .as_str()
+                .expect("accept or refuse");
             let refusal = Refusal::from_word(word).expect("a word of the closed set");
             assert_eq!(
                 vector["layer"].as_str(),
@@ -171,11 +179,15 @@ fn the_size_is_checked_before_the_bytes_and_bounds_are_parameters() {
     assert_eq!(FrameBound::new(FRAME_MAX_BYTES + 1), None);
     assert_eq!(FrameBound::new(FRAME_MAX_BYTES), Some(FrameBound::CEILING));
     // Seventeen bytes, the last not UTF-8: too large, never invalid_utf8.
-    let mut line = br#"{"type":"xxxxxx"#.to_vec();
+    let mut line = br#"{"type":"xxxxxxx"#.to_vec();
     line.push(0xff);
     assert_eq!(line.len(), 17);
     assert_eq!(check_line(&line, small), Err(Refusal::FrameTooLarge));
-    assert_eq!(check_line(&line[..16], small), Err(Refusal::InvalidUtf8));
+    // The same byte within the bound is invalid_utf8.
+    let mut within = br#"{"type":"xxxxxx"#.to_vec();
+    within.push(0xff);
+    assert_eq!(within.len(), 16);
+    assert_eq!(check_line(&within, small), Err(Refusal::InvalidUtf8));
     let mut decoder = LineDecoder::new(small);
     assert_eq!(decoder.push(&[b'x'; 40]), 17);
     assert_eq!(decoder.push(b"\n"), 0, "a full decoder takes nothing");
@@ -186,7 +198,10 @@ fn the_size_is_checked_before_the_bytes_and_bounds_are_parameters() {
         "a refusal spends the decoder"
     );
     assert_eq!(
-        encode(&serde_json::json!({"type": "a", "pad": "xxxxxxxxxx"}), small),
+        encode(
+            &serde_json::json!({"type": "a", "pad": "xxxxxxxxxx"}),
+            small
+        ),
         Err(EncodeError::FrameTooLarge)
     );
     assert_eq!(
