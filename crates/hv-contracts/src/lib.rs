@@ -35,7 +35,8 @@
 //! * [`attempt`], the admitted-attempt carrier header the relay injects and the
 //!   edge reads (contracts §4), where the attempt descriptor arrives later;
 //! * [`ident`], bounded wire strings, lists and the identities every contract
-//!   shares (the lanes2 bounds and alphabets);
+//!   shares (the lanes2 bounds and alphabets), and [`ident::SqlIdent`], the
+//!   one reviewed SQL identifier helper (decision L25.6 (b), BEY-7873);
 //! * [`identity`], the [`identity::PrincipalRef`] that names a person,
 //!   device, machine or lane agent acting inside one organization, as the
 //!   service's `identity` module records it, the [`identity::GrantSubject`]

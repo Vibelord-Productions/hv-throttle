@@ -340,10 +340,10 @@ fn factless(
 /// watermark; a journal row and a fact that share a request id but not an
 /// operation; a reported error cause that does not refine its class; an
 /// attempt id whose text is over the bound of an [`Id`]; more than
-/// [`RUN_RECEIPT_LINES_MAX`] lines; a total outside the microdollar range; a
-/// verdict without a candidate; a disposition on another candidate. With no
-/// verdict, the receipt's [`UnverifiedReason`] says whether there was a
-/// candidate to check.
+/// [`RUN_RECEIPT_LINES_MAX`] lines; a money total outside the microdollar
+/// range or a token total outside `u64`; a verdict without a candidate; a
+/// disposition on another candidate. With no verdict, the receipt's
+/// [`UnverifiedReason`] says whether there was a candidate to check.
 pub fn assemble(
     run: RunRecord,
     usage: UsageRead,
