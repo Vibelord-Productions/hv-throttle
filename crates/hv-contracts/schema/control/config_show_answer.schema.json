@@ -1,0 +1,87 @@
+{
+  "$id": "config_show_answer.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "revision": {
+      "maximum": 18446744073709551615,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "settings": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "Registered setting key; the decoder checks segment and parameter grammar.",
+            "maxLength": 160,
+            "minLength": 3,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 160
+          },
+          "revision": {
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "enum": [
+                  "product",
+                  "organization",
+                  "machine",
+                  "account",
+                  "plugin",
+                  "workspace",
+                  "repository",
+                  "lane",
+                  "device",
+                  "run",
+                  "workflow",
+                  "child"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "value": {}
+        },
+        "required": [
+          "key",
+          "value",
+          "scope",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "maxItems": 4096,
+      "type": "array"
+    },
+    "workspace": {
+      "oneOf": [
+        {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 128
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "revision",
+    "workspace",
+    "settings"
+  ],
+  "title": "Control configuration show answer",
+  "type": "object"
+}

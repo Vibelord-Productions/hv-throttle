@@ -1962,6 +1962,8 @@ fn resolve_router(raw: Option<&RawRouter>) -> RouterConfig {
 #[serde(deny_unknown_fields)]
 struct RawInference {
     #[serde(default)]
+    account: Option<RawInferenceAccount>,
+    #[serde(default)]
     native_route: Option<bool>,
     #[serde(default)]
     socket_path: Option<PathBuf>,
@@ -1986,12 +1988,34 @@ struct RawInference {
     /// `[inference.client]` (team wave PR 7).
     #[serde(default)]
     client: Option<RawInferenceClient>,
+    #[serde(default)]
+    usage: Option<RawInferenceUsage>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceAccount {
+    connect: Option<RawInferenceAccountConnect>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceAccountConnect {
+    confirmation_ttl_s: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawInferenceOperations {
     settled_max: Option<usize>,
+}
+
+/// Raw team usage read bounds; unknown settings are refused.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceUsage {
+    team_window_max: Option<u64>,
+    allocation_meter: Option<String>,
 }
 
 /// Raw `[inference.remote]` table (team wave PR 5). Every key is refused
@@ -2143,6 +2167,27 @@ fn resolve_inference_remote(raw: Option<&RawInferenceRemote>) -> Result<RemoteIn
     })
 }
 
+fn resolve_inference_usage(
+    raw: Option<&RawInferenceUsage>,
+) -> Result<hv_inference::usage::UsageLimits> {
+    let mut limits = hv_inference::usage::UsageLimits::default();
+    if let Some(raw) = raw {
+        if let Some(value) = raw.team_window_max {
+            if !(3600..=31622400).contains(&value) {
+                bail!("inference.usage.team_window_max = {value} is outside [3600, 31622400]");
+            }
+            limits.window_max_seconds = value;
+        }
+        if let Some(meter) = &raw.allocation_meter {
+            if !hv_inference::usage::ALLOCATION_METERS.contains(&meter.as_str()) {
+                bail!("inference.usage.allocation_meter must be five_hour or seven_day");
+            }
+            limits.allocation_meter = meter.clone();
+        }
+    }
+    Ok(limits)
+}
+
 /// Resolve `[inference]` against the descriptor document's ranges
 /// (`docs/contracts/throttle/settings-registry.json`): absence means every
 /// default; a value outside its range is refused, never clamped.
@@ -2184,6 +2229,15 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
         }
     }
     Ok(InferenceConfig {
+        account_connect_confirmation_ttl_s: ranged(
+            "account.connect.confirmation_ttl_s",
+            raw.account
+                .as_ref()
+                .and_then(|a| a.connect.as_ref())
+                .and_then(|c| c.confirmation_ttl_s),
+            defaults.account_connect_confirmation_ttl_s,
+            account_connect_confirmation_limits().1,
+        )?,
         native_route: raw.native_route.unwrap_or(defaults.native_route),
         socket_path: raw.socket_path.clone(),
         allowed_peer_uids,
@@ -2235,6 +2289,7 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
             InferenceConfig::JOURNAL_RETENTION_SECS_RANGE,
         )?,
         remote: resolve_inference_remote(raw.remote.as_ref())?,
+        usage: resolve_inference_usage(raw.usage.as_ref())?,
     })
 }
 
@@ -3437,16 +3492,11 @@ pub struct ApiOverflowConfig {
     /// dispatch. `daily_budget_usd` and `emergency_ceiling_usd` are the two
     /// keys that actually gate admission today.
     pub normal_target_usd: f64,
-    /// Phase-8 A10/D2: the emergency paid ceiling (USD per pool per budget
-    /// day). `None` = no explicit decision = no additional bound beyond
-    /// `daily_budget_usd`.
-    ///
-    /// **Legacy-actuating since DEF-136.** When set, the effective daily cap is
-    /// `min(daily_budget_usd, emergency_ceiling_usd)`, so the key can only ever
-    /// LOWER authorized spend. `Some(0.0)` is the explicit "paid dispatch
-    /// disabled" decision and refuses the lane outright — the D2 safety net.
-    /// Before this it was validated at load and read by nothing, so an operator
-    /// who set `0` still paid.
+    /// Hard paid ceiling (USD per pool per budget day), checked against settled
+    /// strict liability plus all in-flight strict holds. The daily budget uses
+    /// realistic holds and stays soft. `None` (the default) adds no hard bound;
+    /// a project ceiling can still apply. `Some(0.0)` disables paid dispatch.
+    /// Settlement alerts use the lower configured daily budget or ceiling.
     pub emergency_ceiling_usd: Option<f64>,
     /// Model families that may NEVER spill to the metered lane, matched as a
     /// case-insensitive substring of the routed model (e.g. `fable`).
@@ -4841,6 +4891,8 @@ pub struct PoolsConfig {
 /// pinned by `native_inference` tests).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InferenceConfig {
+    /// Confirmation lifetime from the account connect settings descriptor.
+    pub account_connect_confirmation_ttl_s: u64,
     /// `inference.native_route = true`: a composition that mounts the native
     /// socket (`hv-inferenced`) serves `hv.inference/1` on it. `false` binds
     /// no socket and the route answers `native_route_disabled`. The classic
@@ -4881,6 +4933,8 @@ pub struct InferenceConfig {
     /// `[inference.remote]` (team wave PR 5): the team server's remote
     /// listener, off by default.
     pub remote: RemoteInferenceConfig,
+    /// `[inference.usage]`: the window bound and allocation meter (PR 8).
+    pub usage: hv_inference::usage::UsageLimits,
 }
 
 /// Resolved machine settings for the native operation index.
@@ -5004,9 +5058,16 @@ impl InferenceConfig {
     }
 }
 
+/// Static account confirmation limits, pinned to the JSON registry by the
+/// native inference descriptor test, like the other inference settings.
+pub const fn account_connect_confirmation_limits() -> (u64, (u64, u64)) {
+    (120, (10, 600))
+}
+
 impl Default for InferenceConfig {
     fn default() -> Self {
         Self {
+            account_connect_confirmation_ttl_s: account_connect_confirmation_limits().0,
             native_route: true,
             socket_path: None,
             allowed_peer_uids: Vec::new(),
@@ -5018,6 +5079,7 @@ impl Default for InferenceConfig {
             session_lease_secs: 300,
             client_journal_retention_secs: 604_800,
             remote: RemoteInferenceConfig::default(),
+            usage: hv_inference::usage::UsageLimits::default(),
         }
     }
 }
@@ -9431,6 +9493,48 @@ mod tests {
         }
         toml::from_str::<RawConfig>("unrelated_root_key = true\n")
             .expect("the existing root compatibility contract remains permissive");
+    }
+
+    #[test]
+    fn native_inference_account_confirmation_uses_registered_bounds() {
+        let (default, (min, max)) = account_connect_confirmation_limits();
+        assert_eq!((default, min, max), (120, 10, 600));
+        for value in [min, max] {
+            let text = format!("[account.connect]\nconfirmation_ttl_s = {value}\n");
+            let raw: RawInference = toml::from_str(&text).unwrap();
+            let resolved = resolve_inference(Some(&raw)).unwrap();
+            assert_eq!(resolved.account_connect_confirmation_ttl_s, value);
+        }
+        for value in [min - 1, max + 1] {
+            let text = format!("[account.connect]\nconfirmation_ttl_s = {value}\n");
+            let raw: RawInference = toml::from_str(&text).unwrap();
+            let error = resolve_inference(Some(&raw)).unwrap_err();
+            assert!(error.to_string().contains("confirmation_ttl_s"));
+        }
+        let raw: RawInference = toml::from_str("[account.connect]\n").unwrap();
+        let resolved = resolve_inference(Some(&raw)).unwrap();
+        assert_eq!(resolved.account_connect_confirmation_ttl_s, default);
+    }
+
+    #[test]
+    fn team_usage_bounds_parse_and_refuse_unknown_settings_without_clamping() {
+        let raw: RawInferenceUsage =
+            toml::from_str("team_window_max = 3600\nallocation_meter = 'five_hour'\n").unwrap();
+        let limits = resolve_inference_usage(Some(&raw)).unwrap();
+        assert_eq!(limits.window_max_seconds, 3600);
+        assert_eq!(limits.allocation_meter, "five_hour");
+        for declaration in [
+            "team_window_max = 3599",
+            "team_window_max = 31622401",
+            "allocation_meter = 'tokens'",
+        ] {
+            let raw: RawInferenceUsage = toml::from_str(declaration).unwrap();
+            assert!(
+                resolve_inference_usage(Some(&raw)).is_err(),
+                "{declaration}"
+            );
+        }
+        assert!(toml::from_str::<RawInferenceUsage>("team_windows_max = 3600").is_err());
     }
 
     /// BEY-7522 wave 1 PR 3: the root `[inference]` table. Absent means every

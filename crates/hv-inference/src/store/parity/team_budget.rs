@@ -338,6 +338,7 @@ fn settled_fact(n: u32, now_ms: u64, cost: &Cost) -> FactRow {
         "hv-inferenced",
         &format!("budget-{n}"),
     );
+    fact.catalog_revision = Some("0123456789abc".to_owned());
     fact.provider = Some("anthropic".to_owned());
     fact.basis = cost.basis().map(|basis| basis.wire().to_owned());
     fact.settled_cost_micros = cost.fact_cost_micros();
@@ -536,6 +537,7 @@ fn observe_sqlite() -> Result<LedgerBehaviour, StoreError> {
 async fn observe_postgres(
     mut store: crate::store::postgres::PgStore,
 ) -> Result<LedgerBehaviour, StoreError> {
+    super::team_usage::ledger_fixture(&store).await?;
     store.migrate().await?;
     let mut policy_verdicts = Vec::new();
     for (label, row, _) in policy_cases() {

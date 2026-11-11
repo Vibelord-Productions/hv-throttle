@@ -1,0 +1,106 @@
+{
+  "$id": "inbox_reassign.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "item": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
+    },
+    "reason": {
+      "oneOf": [
+        {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "text",
+          "x-lanes-max-bytes": 256
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "revision": {
+      "maximum": 18446744073709551615,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "to": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "subject": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                },
+                "kind": {
+                  "enum": [
+                    "person",
+                    "device",
+                    "machine",
+                    "lane_agent",
+                    "team",
+                    "workspace"
+                  ],
+                  "type": "string"
+                },
+                "org": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                }
+              },
+              "required": [
+                "kind",
+                "id",
+                "org"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "subject"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "role": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 128
+            }
+          },
+          "required": [
+            "role"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "required": [
+    "item",
+    "revision",
+    "to",
+    "reason"
+  ],
+  "title": "Re-audience payload of command.inbox.reassign (LNS-FR-18)",
+  "type": "object"
+}
