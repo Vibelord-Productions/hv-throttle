@@ -8,11 +8,11 @@
 
 use std::collections::HashSet;
 
+use hv_inference::accounts::view::AccountsView;
 use hv_inference::admission::owner::core::{Eligibility, ModelFamily, Tick};
 use hv_inference::admission::owner::select::{
     select_account as select_owner_account, ScoredCandidate, SelectionCounter, SelectionResult,
 };
-use hv_inference::accounts::view::AccountsView;
 
 use crate::config::{AccountConfig, RoutingStrategy};
 use crate::router;
