@@ -18,6 +18,8 @@
 //! the window size and a wake the `SIGWINCH` handler makes readable ([`tty`]).
 //! On Unix, [`nofile`] reads the descriptor limits and sets a child's soft
 //! limit before exec. The caller chooses the target.
+//! On Linux, [`process_handle`] signals one incarnation with SIGKILL/SIGTERM, waits for exit
+//! until caller deadlines, and reads starttime; callers choose grace and escalation.
 //! The poll and wake primitives are what the pausable terminal reader's input
 //! is built on (HVQ-145); hv-terminal's `PausableInput` and `InputWake` traits
 //! are implemented over them in hv-terminal's `input::sys`, behind its `sys`
