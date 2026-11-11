@@ -24,7 +24,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ident::Generation;
+use crate::ident::{BoundedVec, Generation, Opaque, PAGE_MAX_ITEMS};
 use crate::identity::introspection::{IntrospectionAnswer, IntrospectionRequest};
 use crate::ports::GrammarError;
 use crate::ports::messaging::LaneAddress;
@@ -126,6 +126,21 @@ grammar_string! {
     is_crockford_body
 }
 
+impl SessionUlid {
+    /// The registration mint time encoded by the registry owner, in Unix
+    /// milliseconds. The first ten Crockford digits carry the timestamp.
+    pub fn registered_at_unix_ms(&self) -> u64 {
+        const CROCKFORD: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+        self.as_str().bytes().take(10).fold(0, |time, digit| {
+            let value = CROCKFORD
+                .iter()
+                .position(|candidate| *candidate == digit)
+                .expect("a validated Crockford digit");
+            (time << 5) | value as u64
+        })
+    }
+}
+
 grammar_string! {
     /// The generated three-word session alias, `word-word-word`: lowercase
     /// ASCII letters, each word 3 to 12 of them. Minted by `hv-control` only.
@@ -216,6 +231,53 @@ pub struct ResolvedSession {
     pub live_elsewhere: bool,
 }
 
+/// An opaque continuation token, using the shared opaque-token bound.
+/// Callers return it unchanged to the same principal's registry.
+pub type SessionCursor = Opaque;
+
+/// A metadata-only view of an existing registry record. Identity types
+/// are the same ones that registration and resolution use.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRow {
+    /// The native session id.
+    pub native_session_id: NativeSessionId,
+    /// The ULID minted by the registry owner.
+    pub session_ulid: SessionUlid,
+    /// The generated alias, absent for a compatibility child.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub alias: Option<SessionAlias>,
+    /// The current custom name, when supplied.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub custom_name: Option<CustomName>,
+    /// Registration mint time from the registry ULID, in Unix milliseconds.
+    /// A resume or metadata update does not change it.
+    pub registered_at_unix_ms: u64,
+}
+
+/// One principal's sessions in ascending registration mint time, then ULID.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPage {
+    /// At most the shared page bound of rows, with no foreign rows counted.
+    pub rows: BoundedVec<SessionRow, PAGE_MAX_ITEMS>,
+    /// Continuation after the last returned row, absent at the end.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub next: Option<SessionCursor>,
+}
+
 /// A metadata-only observation of a session (DM-SESSION-OBSERVATION, T10).
 /// It has no field for content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,6 +334,14 @@ pub enum IdentityError {
         /// Why, for a person.
         reason: String,
     },
+    /// The request is malformed: a page limit outside `1..=PAGE_MAX_ITEMS`,
+    /// or a cursor this registry did not issue for this scope. The same
+    /// request always gets the same answer, so a caller never retries it.
+    #[error("invalid registry request: {reason}")]
+    Invalid {
+        /// Why, for a person.
+        reason: String,
+    },
 }
 
 /// The session registry port. The registry mints ULIDs and aliases; the
@@ -289,6 +359,23 @@ pub trait SessionRegistryPort {
 
     /// Resolve a reference to a session.
     fn resolve(&self, reference: &SessionRef) -> Result<ResolvedSession, IdentityError>;
+
+    /// List only `caller`'s principal scope, as bound by the registry owner
+    /// at construction. A different scope returns an empty page.
+    ///
+    /// Rows follow ascending registration mint time, then ULID. The cursor
+    /// is exclusive and remains valid after restart and metadata updates.
+    /// This is a live listing, not a snapshot: later registrations before
+    /// the cursor are outside its continuation. A limit outside
+    /// `1..=PAGE_MAX_ITEMS`, and a cursor this registry did not issue for
+    /// this scope, are refused [`IdentityError::Invalid`].
+    /// A disabled registry answers [`IdentityError::RegistryDisabled`].
+    fn list_own(
+        &self,
+        caller: &str,
+        after: Option<&SessionCursor>,
+        limit: u32,
+    ) -> Result<SessionPage, IdentityError>;
 }
 
 /// Why a caller got no session-introspection answer at all. An answer that
