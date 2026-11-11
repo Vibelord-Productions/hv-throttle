@@ -1302,8 +1302,7 @@ hv_integration_test(
         ":all_files",
     ],
     build_script = "//crates/throttle:throttle_lib_throttle_sqlite_durability_build_script",
-    tags = ["manual"],
-    size = "large",
+    size = "medium",
 )
 
 hv_integration_test(
