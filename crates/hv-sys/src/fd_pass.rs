@@ -146,7 +146,7 @@ pub fn recv_fd(sock: BorrowedFd<'_>, tag: &mut [u8]) -> io::Result<Received> {
             controls += 1;
             if (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS {
                 let length: usize = (*header).cmsg_len as _;
-                let data_len = length - HEADER_LEN;
+                let data_len = length.saturating_sub(HEADER_LEN);
                 let count = data_len / size_of::<libc::c_int>();
                 let data = libc::CMSG_DATA(header).cast::<libc::c_int>();
                 for index in 0..count {

@@ -38,17 +38,21 @@ impl Seals {
 pub fn sealed(name: &str, bytes: &[u8]) -> io::Result<OwnedFd> {
     let name = CString::new(name)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "memfd name contains NUL"))?;
-    let raw = cvt_retry(|| {
-        // SAFETY: name is a live NUL-terminated string. The syscall takes
-        // that pointer and flags and returns a new descriptor or -1.
-        unsafe {
-            libc::syscall(
-                libc::SYS_memfd_create,
-                name.as_ptr(),
-                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
-            ) as libc::c_int
-        }
-    })?;
+    // A bundle never executes: ask for MFD_NOEXEC_SEAL, which kernels from
+    // 6.3 require when `vm.memfd_noexec` is 2. Older kernels refuse the
+    // unknown flag with EINVAL; only then retry without it.
+    let create = |flags: libc::c_uint| {
+        cvt_retry(|| {
+            // SAFETY: name is a live NUL-terminated string. The syscall takes
+            // that pointer and flags and returns a new descriptor or -1.
+            unsafe { libc::syscall(libc::SYS_memfd_create, name.as_ptr(), flags) as libc::c_int }
+        })
+    };
+    let base = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
+    let raw = match create(base | libc::MFD_NOEXEC_SEAL) {
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => create(base)?,
+        other => other?,
+    };
     // SAFETY: memfd_create returned a fresh descriptor with no other owner.
     let fd = unsafe { OwnedFd::from_raw_fd(raw) };
     let mut file = File::from(fd);
