@@ -24,7 +24,11 @@ Rocket! conversation body protocol `rocket.app/1`
 footprint, resolved effect, secret references and results (`tools`), the
 types an extension package may contribute to the engine (`contribution`), the
 package identities: the package id and the pin a run holds (`package`), and
-the one effect and exposure vocabulary (`effect`).
+the one effect and exposure vocabulary (`effect`). `ident::SqlIdent` is the one
+reviewed SQL identifier helper (decision L25.6 (b), BEY-7873): a name that
+matches `^[a-z_][a-z0-9_]{0,62}$` enters SQL text only as `quoted()`, values
+bind as `$n`, and `build/cargo-check.mjs --sql-scan` lists every other
+non-test site.
 
 ## Effects and exposure
 
