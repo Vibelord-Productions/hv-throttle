@@ -15,8 +15,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-const ARCHITECTURE: &str = include_str!("../../../docs/implementation/inference/runtime-architecture.md");
-const PACKAGES: &str = include_str!("../../../docs/implementation/inference/runtime-refactor-packages.json");
+const ARCHITECTURE: &str =
+    include_str!("../../../docs/implementation/inference/runtime-architecture.md");
+const PACKAGES: &str =
+    include_str!("../../../docs/implementation/inference/runtime-refactor-packages.json");
 
 #[derive(Clone, Copy)]
 struct NamedTest {
@@ -35,10 +37,7 @@ enum Holder {
 
 // This ceiling is independent of REGISTER. Removing a pending holder cannot
 // admit a new pair. A replacement must satisfy its Test or Named obligation.
-const PENDING_CEILING: &[(&str, &str)] = &[
-    ("INV-01", "HV-TRR-63"),
-    ("INV-15", "HV-TRR-50"),
-];
+const PENDING_CEILING: &[(&str, &str)] = &[("INV-01", "HV-TRR-63"), ("INV-15", "HV-TRR-50")];
 
 const REGISTER: &[(&str, &[Holder])] = &[
     ("INV-01", &[Holder::Pending(&["HV-TRR-63"])]),
@@ -237,8 +236,13 @@ fn root() -> PathBuf {
 // Read only Rust source files; never inspect crash dumps named `core`.
 fn rust_sources(path: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    if !path.exists() { return files; }
-    for entry in std::fs::read_dir(path).expect("source directory").map(Result::unwrap) {
+    if !path.exists() {
+        return files;
+    }
+    for entry in std::fs::read_dir(path)
+        .expect("source directory")
+        .map(Result::unwrap)
+    {
         let path = entry.path();
         if entry.file_type().unwrap().is_dir() {
             files.extend(rust_sources(&path));
@@ -257,18 +261,36 @@ fn source(path: &Path) -> String {
 fn workspace_tests() -> BTreeSet<String> {
     let root = root();
     let manifest = source(&root.join("Cargo.toml"));
-    let members = manifest.split_once("members = [").expect("workspace members").1
-        .split_once(']').expect("closed member list").0;
+    let members = manifest
+        .split_once("members = [")
+        .expect("workspace members")
+        .1
+        .split_once(']')
+        .expect("closed member list")
+        .0;
     let mut tests = BTreeSet::new();
-    for line in members.lines().map(str::trim).filter(|line| line.starts_with('"')) {
+    for line in members
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with('"'))
+    {
         let member = line.split('"').nth(1).unwrap();
         let path = root.join(member);
         let manifest = source(&path.join("Cargo.toml"));
-        let crate_name = manifest.lines().find_map(|line| line.strip_prefix("name = "))
-            .expect("package name").trim_matches('"');
-        let paths = rust_sources(&path.join("src")).into_iter().chain(rust_sources(&path.join("tests")));
+        let crate_name = manifest
+            .lines()
+            .find_map(|line| line.strip_prefix("name = "))
+            .expect("package name")
+            .trim_matches('"');
+        let paths = rust_sources(&path.join("src"))
+            .into_iter()
+            .chain(rust_sources(&path.join("tests")));
         for path in paths {
-            tests.extend(test_names(&source(&path)).into_iter().map(|name| format!("{crate_name}::{name}")));
+            tests.extend(
+                test_names(&source(&path))
+                    .into_iter()
+                    .map(|name| format!("{crate_name}::{name}")),
+            );
         }
     }
     assert!(!tests.is_empty(), "workspace inventory is empty");
@@ -277,24 +299,41 @@ fn workspace_tests() -> BTreeSet<String> {
 
 fn landed_packages() -> BTreeMap<String, bool> {
     let plan: serde_json::Value = serde_json::from_str(PACKAGES).expect("package plan");
-    plan["packages"].as_array().expect("packages").iter().map(|package| {
-        let id = package["id"].as_str().expect("package id").to_owned();
-        let landed = package["files"].as_array().expect("package files").first()
-            .is_some_and(|file| {
-                let path = root().join(file.as_str().expect("source path"));
-                path.exists() && !tokens(&source(&path)).is_empty()
-            });
-        (id, landed)
-    }).collect()
+    plan["packages"]
+        .as_array()
+        .expect("packages")
+        .iter()
+        .map(|package| {
+            let id = package["id"].as_str().expect("package id").to_owned();
+            let landed = package["files"]
+                .as_array()
+                .expect("package files")
+                .first()
+                .is_some_and(|file| {
+                    let path = root().join(file.as_str().expect("source path"));
+                    path.exists() && !tokens(&source(&path)).is_empty()
+                });
+            (id, landed)
+        })
+        .collect()
 }
 
-fn coverage_errors(register: &[(&str, &[Holder])], tests: &BTreeSet<String>, landed: &BTreeMap<String, bool>) -> BTreeSet<String> {
+fn coverage_errors(
+    register: &[(&str, &[Holder])],
+    tests: &BTreeSet<String>,
+    landed: &BTreeMap<String, bool>,
+) -> BTreeSet<String> {
     let keys: BTreeSet<_> = register.iter().map(|(id, _)| (*id).to_owned()).collect();
     let mut errors = BTreeSet::new();
-    if keys.len() != register.len() { errors.insert("duplicate invariant row".to_owned()); }
+    if keys.len() != register.len() {
+        errors.insert("duplicate invariant row".to_owned());
+    }
     for (id, holders) in register {
         if holders.len() != 1 {
-            errors.insert(format!("{id}: expected exactly one holder, got {}", holders.len()));
+            errors.insert(format!(
+                "{id}: expected exactly one holder, got {}",
+                holders.len()
+            ));
         }
         for holder in *holders {
             match holder {
@@ -304,7 +343,9 @@ fn coverage_errors(register: &[(&str, &[Holder])], tests: &BTreeSet<String>, lan
                     }
                 }
                 Holder::Named(bindings) => {
-                    if bindings.is_empty() { errors.insert(format!("{id}: empty Named holder")); }
+                    if bindings.is_empty() {
+                        errors.insert(format!("{id}: empty Named holder"));
+                    }
                     for binding in *bindings {
                         let name = format!("{}::{}", binding.crate_name, binding.test);
                         if binding.reason.trim().is_empty() || binding.reason.lines().count() != 1 {
@@ -317,15 +358,23 @@ fn coverage_errors(register: &[(&str, &[Holder])], tests: &BTreeSet<String>, lan
                 }
                 Holder::Pending(packages) => {
                     if packages.is_empty() || packages.windows(2).any(|pair| pair[0] >= pair[1]) {
-                        errors.insert(format!("{id}: pending packages must be nonempty, unique and sorted"));
+                        errors.insert(format!(
+                            "{id}: pending packages must be nonempty, unique and sorted"
+                        ));
                     }
                     for package in *packages {
                         if !PENDING_CEILING.contains(&(*id, *package)) {
-                            errors.insert(format!("{id}: pending pair exceeds pinned ceiling: {package}"));
+                            errors.insert(format!(
+                                "{id}: pending pair exceeds pinned ceiling: {package}"
+                            ));
                         }
                         match landed.get(*package) {
-                            None => { errors.insert(format!("{id}: unknown pending package: {package}")); }
-                            Some(true) if !tests.iter().any(|name| named_ids(name).contains(*id)) => {
+                            None => {
+                                errors.insert(format!("{id}: unknown pending package: {package}"));
+                            }
+                            Some(true)
+                                if !tests.iter().any(|name| named_ids(name).contains(*id)) =>
+                            {
                                 errors.insert(format!("{id}: {package} first source is non-stub without a test naming the invariant"));
                             }
                             _ => {}
@@ -342,7 +391,9 @@ fn coverage_errors(register: &[(&str, &[Holder])], tests: &BTreeSet<String>, lan
     }
     for name in tests {
         for id in named_ids(name).difference(&keys) {
-            errors.insert(format!("{id}: test names an unregistered invariant: {name}"));
+            errors.insert(format!(
+                "{id}: test names an unregistered invariant: {name}"
+            ));
         }
     }
     errors
@@ -356,28 +407,47 @@ fn architecture_and_register_pin_the_sorted_invariant_keys() {
     ]);
     let keys: Vec<_> = REGISTER.iter().map(|(id, _)| *id).collect();
     assert_eq!(keys, expected.iter().copied().collect::<Vec<_>>());
-    assert_eq!(architecture_ids(ARCHITECTURE), expected.iter().map(|id| (*id).to_owned()).collect());
-    assert_eq!(PENDING_CEILING, [("INV-01", "HV-TRR-63"), ("INV-15", "HV-TRR-50")]);
+    assert_eq!(
+        architecture_ids(ARCHITECTURE),
+        expected.iter().map(|id| (*id).to_owned()).collect()
+    );
+    assert_eq!(
+        PENDING_CEILING,
+        [("INV-01", "HV-TRR-63"), ("INV-15", "HV-TRR-50")]
+    );
     assert!(PENDING_CEILING.windows(2).all(|pair| pair[0] < pair[1]));
 }
 
 #[test]
 fn each_invariant_has_a_named_test_and_each_named_id_is_registered() {
-    assert_eq!(coverage_errors(REGISTER, &workspace_tests(), &landed_packages()), BTreeSet::new());
+    assert_eq!(
+        coverage_errors(REGISTER, &workspace_tests(), &landed_packages()),
+        BTreeSet::new()
+    );
 }
 
 #[test]
 fn detector_rejects_missing_tests_and_unregistered_invariants() {
     let register: &[(&str, &[Holder])] = &[
-        ("INV-01", &[Holder::Named(&[NamedTest { crate_name: "fixture", test: "existing", reason: "Fixture tests the named binding." }])]),
+        (
+            "INV-01",
+            &[Holder::Named(&[NamedTest {
+                crate_name: "fixture",
+                test: "existing",
+                reason: "Fixture tests the named binding.",
+            }])],
+        ),
         ("INV-02", &[Holder::Test]),
     ];
     let tests = BTreeSet::from(["fixture::inv_19_unmapped".to_owned()]);
-    assert_eq!(coverage_errors(register, &tests, &BTreeMap::new()), BTreeSet::from([
-        "INV-01: named test missing: fixture::existing".to_owned(),
-        "INV-02: no named test".to_owned(),
-        "INV-19: test names an unregistered invariant: fixture::inv_19_unmapped".to_owned(),
-    ]));
+    assert_eq!(
+        coverage_errors(register, &tests, &BTreeMap::new()),
+        BTreeSet::from([
+            "INV-01: named test missing: fixture::existing".to_owned(),
+            "INV-02: no named test".to_owned(),
+            "INV-19: test names an unregistered invariant: fixture::inv_19_unmapped".to_owned(),
+        ])
+    );
 }
 
 #[test]
@@ -386,24 +456,48 @@ fn holders_reject_duplicates_missing_reasons_and_landed_pending_packages() {
         ("INV-01", &[Holder::Pending(&["HV-TRR-63"])]),
         ("INV-02", &[]),
         ("INV-03", &[Holder::Test, Holder::Test]),
-        ("INV-04", &[Holder::Named(&[NamedTest { crate_name: "fixture", test: "existing", reason: "" }])]),
+        (
+            "INV-04",
+            &[Holder::Named(&[NamedTest {
+                crate_name: "fixture",
+                test: "existing",
+                reason: "",
+            }])],
+        ),
         ("INV-05", &[Holder::Receipt("not a process invariant")]),
         ("INV-06", &[Holder::Pending(&["HV-TRR-99"])]),
     ];
-    let tests = BTreeSet::from(["fixture::existing".to_owned(), "fixture::inv_03_example".to_owned()]);
+    let tests = BTreeSet::from([
+        "fixture::existing".to_owned(),
+        "fixture::inv_03_example".to_owned(),
+    ]);
     let landed = BTreeMap::from([("HV-TRR-63".to_owned(), true)]);
-    assert_eq!(coverage_errors(register, &tests, &landed), BTreeSet::from([
-        "INV-01: HV-TRR-63 first source is non-stub without a test naming the invariant".to_owned(),
-        "INV-02: expected exactly one holder, got 0".to_owned(),
-        "INV-03: expected exactly one holder, got 2".to_owned(),
-        "INV-04: unexplained Named mapping: fixture::existing".to_owned(),
-        "INV-05: invalid process receipt: not a process invariant".to_owned(),
-        "INV-06: pending pair exceeds pinned ceiling: HV-TRR-99".to_owned(),
-        "INV-06: unknown pending package: HV-TRR-99".to_owned(),
-    ]));
+    assert_eq!(
+        coverage_errors(register, &tests, &landed),
+        BTreeSet::from([
+            "INV-01: HV-TRR-63 first source is non-stub without a test naming the invariant"
+                .to_owned(),
+            "INV-02: expected exactly one holder, got 0".to_owned(),
+            "INV-03: expected exactly one holder, got 2".to_owned(),
+            "INV-04: unexplained Named mapping: fixture::existing".to_owned(),
+            "INV-05: invalid process receipt: not a process invariant".to_owned(),
+            "INV-06: pending pair exceeds pinned ceiling: HV-TRR-99".to_owned(),
+            "INV-06: unknown pending package: HV-TRR-99".to_owned(),
+        ])
+    );
     let pending: &[(&str, &[Holder])] = &[("INV-01", &[Holder::Pending(&["HV-TRR-63"])])];
-    assert!(coverage_errors(pending, &BTreeSet::new(), &BTreeMap::from([("HV-TRR-63".to_owned(), false)])).is_empty());
-    assert!(coverage_errors(pending, &BTreeSet::from(["fixture::inv_01_real_test".to_owned()]), &landed).is_empty());
+    assert!(coverage_errors(
+        pending,
+        &BTreeSet::new(),
+        &BTreeMap::from([("HV-TRR-63".to_owned(), false)])
+    )
+    .is_empty());
+    assert!(coverage_errors(
+        pending,
+        &BTreeSet::from(["fixture::inv_01_real_test".to_owned()]),
+        &landed
+    )
+    .is_empty());
 }
 
 #[test]
@@ -430,35 +524,84 @@ fn inventory_accepts_test_declarations_and_rejects_comments_literals_and_helpers
 // A locally declared type can share a short name with a store type (Refusal).
 // Qualified store references always fail, including aliases in use statements.
 fn public_types(words: &[&str]) -> BTreeSet<String> {
-    words.windows(3).filter(|part| part[0] == "pub" && matches!(part[1], "struct" | "enum" | "trait" | "type"))
-        .filter(|part| part[2].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-        .map(|part| part[2].to_owned()).collect()
+    words
+        .windows(3)
+        .filter(|part| part[0] == "pub" && matches!(part[1], "struct" | "enum" | "trait" | "type"))
+        .filter(|part| {
+            part[2]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+        .map(|part| part[2].to_owned())
+        .collect()
 }
 
 fn store_hits(text: &str, store_types: &BTreeSet<String>) -> BTreeSet<String> {
+    store_hits_with_imports(text, store_types, &BTreeMap::new())
+}
+
+fn store_hits_with_imports(text: &str, store_types: &BTreeSet<String>, declarations: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String> {
     let words = tokens(text);
-    let local = public_types(&words);
-    words.iter().filter(|word| {
-        let lower = word.to_ascii_lowercase();
-        lower.contains("sqlite") || lower.contains("postgres") || **word == "store"
-            || (store_types.contains(**word) && !local.contains(**word))
-    }).map(|word| (*word).to_owned()).collect()
+    let mut local = public_types(&words);
+    // Resolve imports by module path and actual declaration, not by a list of
+    // approved short names. A same-named store import still contains `store`.
+    for (at, word) in words.iter().enumerate() {
+        if *word != "use" { continue; }
+        let end = words[at..].iter().position(|word| *word == ";").unwrap_or(words.len() - at);
+        let import = &words[at + 1..at + end];
+        let joined = import.join("");
+        for (module, names) in declarations {
+            let prefix = format!("{module}::");
+            if joined.starts_with(&prefix) {
+                for name in names {
+                    if import.contains(&name.as_str()) { local.insert(name.clone()); }
+                }
+            }
+        }
+    }
+    words
+        .iter()
+        .filter(|word| {
+            let lower = word.to_ascii_lowercase();
+            lower.contains("sqlite")
+                || lower.contains("postgres")
+                || **word == "store"
+                || (store_types.contains(**word) && !local.contains(**word))
+        })
+        .map(|word| (*word).to_owned())
+        .collect()
 }
 
 #[test]
 fn inv_16_no_store_call_runs_on_a_data_runtime_worker() {
     let root = root();
-    let store_types = rust_sources(&root.join("crates/hv-inference/src/store")).iter()
-        .flat_map(|path| public_types(&tokens(&source(path)))).collect();
+    let store_types = rust_sources(&root.join("crates/hv-inference/src/store"))
+        .iter()
+        .flat_map(|path| public_types(&tokens(&source(path))))
+        .collect();
+    let src = root.join("crates/hv-inference/src");
+    let declarations = rust_sources(&src).into_iter()
+        .filter(|path| !path.starts_with(src.join("store")))
+        .map(|path| {
+            let relative = path.strip_prefix(&src).unwrap().with_extension("");
+            let mut parts: Vec<_> = relative.iter().map(|part| part.to_str().unwrap()).collect();
+            if parts.last() == Some(&"mod") { parts.pop(); }
+            let module = format!("crate::{}", parts.join("::"));
+            (module, public_types(&tokens(&source(&path))))
+        }).collect();
     let mut paths = rust_sources(&root.join("crates/hv-inference/src/dispatch"));
     let owner = root.join("crates/hv-inference/src/admission/owner/core.rs");
     assert!(owner.is_file(), "the owner core must be scanned");
     assert!(!paths.is_empty(), "dispatch must be scanned");
     paths.push(owner);
-    let hits: BTreeSet<_> = paths.iter().flat_map(|path| {
-        store_hits(&source(path), &store_types).into_iter()
-            .map(|hit| format!("{}: {hit}", path.strip_prefix(&root).unwrap().display()))
-    }).collect();
+    let hits: BTreeSet<_> = paths
+        .iter()
+        .flat_map(|path| {
+            store_hits_with_imports(&source(path), &store_types, &declarations)
+                .into_iter()
+                .map(|hit| format!("{}: {hit}", path.strip_prefix(&root).unwrap().display()))
+        })
+        .collect();
     assert_eq!(hits, BTreeSet::new(), "store identifiers on the data path");
 }
 
@@ -470,25 +613,48 @@ fn wait_functions(text: &str) -> BTreeSet<String> {
     let words = tokens(text);
     let mut hits = BTreeSet::new();
     for (at, word) in words.iter().enumerate() {
-        if *word != "fn" { continue; }
-        let Some(name) = words.get(at + 1) else { continue; };
-        let Some(open) = words[at + 2..].iter().position(|word| matches!(*word, "{" | ";")) else { continue; };
+        if *word != "fn" {
+            continue;
+        }
+        let Some(name) = words.get(at + 1) else {
+            continue;
+        };
+        let Some(open) = words[at + 2..]
+            .iter()
+            .position(|word| matches!(*word, "{" | ";"))
+        else {
+            continue;
+        };
         let open = at + 2 + open;
-        if words[open] != "{" { continue; }
+        if words[open] != "{" {
+            continue;
+        }
         let mut depth = 1;
         let mut close = open + 1;
         while close < words.len() && depth > 0 {
-            match words[close] { "{" => depth += 1, "}" => depth -= 1, _ => {} }
+            match words[close] {
+                "{" => depth += 1,
+                "}" => depth -= 1,
+                _ => {}
+            }
             close += 1;
         }
         let body = &words[open + 1..close];
         // Also catch unqualified imports and aliases whose imports occur in the
         // function. Reads used for accounting or rewinding a fixture are not waits.
-        let sleeps = body.iter().any(|word| matches!(*word, "sleep" | "sleep_until"));
+        let sleeps = body
+            .iter()
+            .any(|word| matches!(*word, "sleep" | "sleep_until"));
         let polling = body.iter().any(|word| matches!(*word, "while" | "loop"))
-            && (body.windows(4).any(|part| part == ["Instant", ":", ":", "now"])
-                || body.iter().any(|word| matches!(*word, "elapsed" | "duration_since")));
-        if sleeps || polling { hits.insert((*name).to_owned()); }
+            && (body
+                .windows(4)
+                .any(|part| part == ["Instant", ":", ":", "now"])
+                || body
+                    .iter()
+                    .any(|word| matches!(*word, "elapsed" | "duration_since")));
+        if sleeps || polling {
+            hits.insert((*name).to_owned());
+        }
     }
     // File-level alias imports must not hide sleep from the function scan.
     for part in words.windows(3) {
@@ -501,28 +667,70 @@ fn wait_functions(text: &str) -> BTreeSet<String> {
 
 #[test]
 fn inv_18_no_test_or_acceptance_item_waits_for_wall_clock_time() {
-    assert_eq!(ALLOWED_WAIT_HELPERS, [], "the pinned allow set can only shrink");
-    assert!(ALLOWED_WAIT_HELPERS.windows(2).all(|pair| (pair[0].0, pair[0].1) < (pair[1].0, pair[1].1)));
-    assert!(ALLOWED_WAIT_HELPERS.iter().all(|(_, _, reason)| !reason.trim().is_empty() && reason.lines().count() == 1));
+    assert_eq!(
+        ALLOWED_WAIT_HELPERS,
+        [],
+        "the pinned allow set can only shrink"
+    );
+    assert!(ALLOWED_WAIT_HELPERS
+        .windows(2)
+        .all(|pair| (pair[0].0, pair[0].1) < (pair[1].0, pair[1].1)));
+    assert!(ALLOWED_WAIT_HELPERS
+        .iter()
+        .all(|(_, _, reason)| !reason.trim().is_empty() && reason.lines().count() == 1));
     let root = root();
-    let paths = rust_sources(&root.join("crates/hv-inference/src")).into_iter()
+    let paths = rust_sources(&root.join("crates/hv-inference/src"))
+        .into_iter()
         .chain(rust_sources(&root.join("crates/hv-inference/tests")));
-    let hits: BTreeSet<_> = paths.flat_map(|path| {
-        let relative = path.strip_prefix(&root).unwrap().to_str().unwrap().to_owned();
-        wait_functions(&source(&path)).into_iter().filter_map(move |function| {
-            if ALLOWED_WAIT_HELPERS.iter().any(|(file, name, _)| *file == relative && *name == function) { None }
-            else { Some(format!("{relative}::{function}")) }
+    let hits: BTreeSet<_> = paths
+        .flat_map(|path| {
+            let relative = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned();
+            wait_functions(&source(&path))
+                .into_iter()
+                .filter_map(move |function| {
+                    if ALLOWED_WAIT_HELPERS
+                        .iter()
+                        .any(|(file, name, _)| *file == relative && *name == function)
+                    {
+                        None
+                    } else {
+                        Some(format!("{relative}::{function}"))
+                    }
+                })
         })
-    }).collect();
-    assert_eq!(hits, BTreeSet::new(), "wall-clock waits require an explicit helper and reason");
+        .collect();
+    assert_eq!(
+        hits,
+        BTreeSet::new(),
+        "wall-clock waits require an explicit helper and reason"
+    );
 }
 
 #[test]
 fn static_detectors_reject_store_calls_and_real_time_waits() {
     let store_types = BTreeSet::from(["SqliteStore".to_owned(), "Refusal".to_owned()]);
-    assert_eq!(store_hits("fn data() { SqliteStore::open(); }", &store_types), BTreeSet::from(["SqliteStore".to_owned()]));
-    assert_eq!(store_hits("use crate::store::Refusal as Other;", &store_types), BTreeSet::from(["Refusal".to_owned(), "store".to_owned()]));
-    assert!(store_hits("pub enum Refusal { Full } fn pure() -> Refusal { Refusal::Full }", &store_types).is_empty());
+    assert_eq!(
+        store_hits("fn data() { SqliteStore::open(); }", &store_types),
+        BTreeSet::from(["SqliteStore".to_owned()])
+    );
+    assert_eq!(
+        store_hits("use crate::store::Refusal as Other;", &store_types),
+        BTreeSet::from(["Refusal".to_owned(), "store".to_owned()])
+    );
+    assert!(store_hits(
+        "pub enum Refusal { Full } fn pure() -> Refusal { Refusal::Full }",
+        &store_types
+    )
+    .is_empty());
+    let declarations = BTreeMap::from([("crate::pure".to_owned(), BTreeSet::from(["Refusal".to_owned()]))]);
+    assert!(store_hits_with_imports("use crate::pure::Refusal; fn pure() -> Refusal {}", &store_types, &declarations).is_empty());
+    assert!(!store_hits_with_imports("use crate::store::Refusal;", &store_types, &declarations).is_empty());
+    assert!(!store_hits_with_imports("use crate::missing::Refusal;", &store_types, &declarations).is_empty());
     for body in [
         "fn blocked() { std::thread::sleep(d); }",
         "async fn blocked() { tokio::time::sleep(d).await; }",
