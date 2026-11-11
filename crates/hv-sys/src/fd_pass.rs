@@ -103,14 +103,83 @@ pub enum Received {
     Closed,
 }
 
-/// Receive one packet from a connected Unix `SOCK_SEQPACKET` socket.
+/// Receive one packet that must carry a descriptor.
 ///
 /// Exactly one `SOL_SOCKET` / `SCM_RIGHTS` control message must carry one fd.
-/// Truncated packets or control data return `InvalidData`. Every delivered
-/// descriptor closes on rejection, including descriptors in control padding.
-/// Linux closes any excess descriptors that do not fit the control buffer.
-/// An empty packet without control data is indistinguishable from EOF.
+/// A data-only packet is `InvalidData`; use [`recv_packet`] on a socket that
+/// carries both. Truncated packets or control data return `InvalidData`.
+/// Every delivered descriptor closes on rejection, including descriptors in
+/// control padding. Linux closes any excess descriptors that do not fit the
+/// control buffer. An empty packet without control data is indistinguishable
+/// from EOF.
 pub fn recv_fd(sock: BorrowedFd<'_>, tag: &mut [u8]) -> io::Result<Received> {
+    match recv_packet(sock, tag)? {
+        Packet::Fd { fd, tag_len } => Ok(Received::Fd { fd, tag_len }),
+        Packet::Data { .. } => Err(invalid_data("packet has no fd")),
+        Packet::Closed => Ok(Received::Closed),
+    }
+}
+
+/// One received `SOCK_SEQPACKET` message.
+#[derive(Debug)]
+pub enum Packet {
+    /// One descriptor, with `FD_CLOEXEC` set, and its tag in the buffer.
+    Fd {
+        /// The receiver owns this descriptor.
+        fd: OwnedFd,
+        /// The number of tag bytes written to the buffer.
+        tag_len: usize,
+    },
+    /// Data without a descriptor, written to the buffer.
+    Data {
+        /// The number of bytes written to the buffer.
+        len: usize,
+    },
+    /// The peer closed its sending end.
+    Closed,
+}
+
+/// Send one data-only packet of 1 to 4096 bytes, with `MSG_NOSIGNAL`.
+///
+/// It pairs with [`recv_packet`], which tells it apart from [`send_fd`]'s
+/// packets by the absence of a descriptor.
+pub fn send_data(sock: BorrowedFd<'_>, data: &[u8]) -> io::Result<()> {
+    if data.is_empty() || data.len() > 4096 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "data packet must contain 1 to 4096 bytes",
+        ));
+    }
+    let sent = cvt_retry(|| {
+        // SAFETY: sock is live and data is a readable slice of data.len()
+        // bytes for the duration of the call; send only reads it.
+        unsafe {
+            libc::send(
+                sock.as_raw_fd(),
+                data.as_ptr().cast(),
+                data.len(),
+                libc::MSG_NOSIGNAL,
+            )
+        }
+    })?;
+    if sent != data.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "send did not send the complete data packet",
+        ));
+    }
+    Ok(())
+}
+
+/// Receive one packet that may carry one descriptor or data alone.
+///
+/// A packet with a descriptor must carry exactly one, in one
+/// `SOL_SOCKET` / `SCM_RIGHTS` control message, and a non-empty tag. Anything
+/// else with control data, and any truncation, is `InvalidData`, with every
+/// delivered descriptor closed. A packet with no control data is
+/// [`Packet::Data`]. An empty packet without control data is
+/// indistinguishable from EOF and reads as [`Packet::Closed`].
+pub fn recv_packet(sock: BorrowedFd<'_>, tag: &mut [u8]) -> io::Result<Packet> {
     let mut control = Control {
         bytes: [0; CONTROL_LEN],
     };
@@ -170,10 +239,13 @@ pub fn recv_fd(sock: BorrowedFd<'_>, tag: &mut [u8]) -> io::Result<Received> {
         return Err(invalid_data("MSG_TRUNC: fd tag was truncated"));
     }
     if tag_len == 0 && controls == 0 {
-        return Ok(Received::Closed);
+        return Ok(Packet::Closed);
     }
     if let Some(reason) = invalid {
         return Err(invalid_data(reason));
+    }
+    if controls == 0 {
+        return Ok(Packet::Data { len: tag_len });
     }
     if controls != 1 {
         return Err(invalid_data(
@@ -187,7 +259,7 @@ pub fn recv_fd(sock: BorrowedFd<'_>, tag: &mut [u8]) -> io::Result<Received> {
         return Err(invalid_data("fd tag is empty"));
     }
     match fds.pop() {
-        Some(fd) => Ok(Received::Fd { fd, tag_len }),
+        Some(fd) => Ok(Packet::Fd { fd, tag_len }),
         None => Err(invalid_data("packet has no fd")),
     }
 }
@@ -366,5 +438,68 @@ mod tests {
                 io::ErrorKind::InvalidInput
             );
         }
+    }
+
+    #[test]
+    fn offers_and_releases_interleave_in_order_on_one_socket() {
+        let (sender, receiver) = seqpacket_pair().unwrap();
+        let bundle = memfd::sealed("packet", b"bundle bytes").unwrap();
+        send_fd(sender.as_fd(), bundle.as_fd(), b"offer-1").unwrap();
+        send_data(sender.as_fd(), b"release-1").unwrap();
+        send_fd(sender.as_fd(), bundle.as_fd(), b"offer-2").unwrap();
+        let mut buf = [0; 64];
+        match recv_packet(receiver.as_fd(), &mut buf).unwrap() {
+            Packet::Fd { fd, tag_len } => {
+                assert_eq!(&buf[..tag_len], b"offer-1");
+                assert!(memfd::seals(fd.as_fd()).unwrap().sealed());
+            }
+            other => panic!("expected an fd packet, got {other:?}"),
+        }
+        match recv_packet(receiver.as_fd(), &mut buf).unwrap() {
+            Packet::Data { len } => assert_eq!(&buf[..len], b"release-1"),
+            other => panic!("expected a data packet, got {other:?}"),
+        }
+        match recv_packet(receiver.as_fd(), &mut buf).unwrap() {
+            Packet::Fd { tag_len, .. } => assert_eq!(&buf[..tag_len], b"offer-2"),
+            other => panic!("expected an fd packet, got {other:?}"),
+        }
+        drop(sender);
+        assert!(matches!(
+            recv_packet(receiver.as_fd(), &mut buf).unwrap(),
+            Packet::Closed
+        ));
+    }
+
+    #[test]
+    fn recv_fd_still_refuses_a_data_packet_from_send_data() {
+        let (sender, receiver) = seqpacket_pair().unwrap();
+        send_data(sender.as_fd(), b"release").unwrap();
+        assert_eq!(
+            recv_fd(receiver.as_fd(), &mut [0; 32]).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn send_data_refuses_empty_and_overlong_packets() {
+        let (sender, _receiver) = seqpacket_pair().unwrap();
+        for data in [&[][..], &[7; 4097][..]] {
+            assert_eq!(
+                send_data(sender.as_fd(), data).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+    }
+
+    #[test]
+    fn a_truncated_data_packet_is_refused() {
+        let (sender, receiver) = seqpacket_pair().unwrap();
+        send_data(sender.as_fd(), &[1; 64]).unwrap();
+        assert_eq!(
+            recv_packet(receiver.as_fd(), &mut [0; 8])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 }
