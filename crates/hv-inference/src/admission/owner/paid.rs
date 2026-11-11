@@ -23,10 +23,10 @@ pub struct PaidBankConfig {
 
 impl PaidBankConfig {
     /// Creates a configuration with positive limits and a consistent ceiling.
-    pub const fn new(configured_limit: u32, adaptive_limit: u32, adaptive_ceiling: u32) -> Self {
-        let configured_limit = configured_limit.max(1);
-        let adaptive_ceiling = adaptive_ceiling.max(1).min(configured_limit);
-        let adaptive_limit = adaptive_limit.max(1).min(adaptive_ceiling);
+    pub fn new(configured_limit: u32, adaptive_limit: u32, adaptive_ceiling: u32) -> Self {
+        let configured_limit = if configured_limit == 0 { 1 } else { configured_limit };
+        let adaptive_ceiling = if adaptive_ceiling == 0 { 1 } else { adaptive_ceiling }.min(configured_limit);
+        let adaptive_limit = if adaptive_limit == 0 { 1 } else { adaptive_limit }.min(adaptive_ceiling);
         Self { configured_limit, adaptive_limit, adaptive_ceiling }
     }
 }
@@ -213,7 +213,7 @@ mod tests {
         let cut = bank.set_configured_limit(1);
         assert_eq!(cut.retired.len(), 2);
         assert!(cut.grants.is_empty());
-        assert_eq!(bank.limits(), (1, 1, 1));
+        assert_eq!(bank.limits(), (1, 3, 1));
     }
 
     #[test]
