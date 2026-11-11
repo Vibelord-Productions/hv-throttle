@@ -716,6 +716,8 @@ fn setup_exit_codes_and_what_changed() {
     assert_eq!(outcome(SetupResult::Unknown, vec![]).exit_code(), 4);
     assert_eq!(outcome(SetupResult::NeedsDecision, vec![]).exit_code(), 5);
     assert_eq!(outcome(SetupResult::NotReady, vec![]).exit_code(), 6);
+    // command.setup.status: 4 when nothing is installed (run hyper setup).
+    assert_eq!(outcome(SetupResult::NotInstalled, vec![]).exit_code(), 4);
 }
 
 /// Decision A32's seven exits, one per ending, and the constants that name
@@ -801,6 +803,19 @@ fn a_refusal_after_any_change_is_never_3_or_5() {
         assert_ne!(code, SetupOutcome::EXIT_REFUSED_UNCHANGED);
         assert_ne!(code, SetupOutcome::EXIT_NEEDS_DECISION);
     }
+}
+
+#[test]
+fn not_installed_is_a_kebab_case_word_on_the_wire() {
+    let outcome = SetupOutcome {
+        result: SetupResult::NotInstalled,
+        operation_id: "operation:none".into(),
+        changes: vec![],
+    };
+    let text = serde_json::to_string(&outcome).expect("encode");
+    assert!(text.contains(r#""result":"not-installed""#), "{text}");
+    let back: SetupOutcome = serde_json::from_str(&text).expect("decode");
+    assert_eq!(back, outcome);
 }
 
 #[test]

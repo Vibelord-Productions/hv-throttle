@@ -1407,6 +1407,12 @@ pub enum SetupResult {
     /// work holds the activation, or a held target is being repaired
     /// forward), and `hyper setup status` reports when it has.
     NotReady,
+    /// `hyper setup status` found no installation record in the root: a
+    /// known state, not an unknown one, and `hyper setup` is the fix. It
+    /// exits 4, the registered `command.setup.status` exit for nothing
+    /// installed; the CLI error kind is `not_installed` (owner Reactor,
+    /// class `profile_unqualified`).
+    NotInstalled,
 }
 
 /// One effect the operation made, so a report never claims "nothing changed"
@@ -1458,7 +1464,9 @@ impl SetupOutcome {
     /// receipt lists what changed; a script stops)."
     ///
     /// A refusal is 3 only when [`changes`](Self::changes) is empty; with any
-    /// recorded change it is 7, never 3 or 5.
+    /// recorded change it is 7, never 3 or 5. [`SetupResult::NotInstalled`]
+    /// exits 4: `command.setup.status` is registered to exit "4 when nothing
+    /// is installed (run hyper setup)".
     pub fn exit_code(&self) -> u8 {
         match self.result {
             SetupResult::Ready => Self::EXIT_READY,
@@ -1468,6 +1476,7 @@ impl SetupOutcome {
             SetupResult::Unknown => Self::EXIT_UNKNOWN,
             SetupResult::NeedsDecision => Self::EXIT_NEEDS_DECISION,
             SetupResult::NotReady => Self::EXIT_NOT_READY,
+            SetupResult::NotInstalled => Self::EXIT_UNKNOWN,
         }
     }
 
