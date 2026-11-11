@@ -1,0 +1,2563 @@
+[
+  {
+    "document": "envelope",
+    "rule": "unknown member",
+    "value": {
+      "schema": "hypervibe.node-enrollment/1",
+      "server": "https://control.example:443",
+      "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "unexpected": true
+    }
+  },
+  {
+    "document": "envelope",
+    "rule": "missing schema",
+    "value": {
+      "server": "https://control.example:443",
+      "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }
+  },
+  {
+    "document": "envelope",
+    "rule": "present null schema",
+    "value": {
+      "schema": null,
+      "server": "https://control.example:443",
+      "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }
+  },
+  {
+    "document": "envelope",
+    "rule": "missing server",
+    "value": {
+      "schema": "hypervibe.node-enrollment/1",
+      "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }
+  },
+  {
+    "document": "envelope",
+    "rule": "present null server",
+    "value": {
+      "schema": "hypervibe.node-enrollment/1",
+      "server": null,
+      "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }
+  },
+  {
+    "document": "envelope",
+    "rule": "missing code",
+    "value": {
+      "schema": "hypervibe.node-enrollment/1",
+      "server": "https://control.example:443"
+    }
+  },
+  {
+    "document": "envelope",
+    "rule": "present null code",
+    "value": {
+      "schema": "hypervibe.node-enrollment/1",
+      "server": "https://control.example:443",
+      "code": null
+    }
+  },
+  {
+    "document": "preview_request",
+    "rule": "unknown member",
+    "value": {
+      "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "unexpected": true
+    }
+  },
+  {
+    "document": "preview_request",
+    "rule": "missing code",
+    "value": {}
+  },
+  {
+    "document": "preview_request",
+    "rule": "present null code",
+    "value": {
+      "code": null
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "unknown member",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789,
+      "unexpected": true
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "missing organization",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "present null organization",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": null,
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "missing human_team",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "present null human_team",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": null,
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "missing machine_team",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "present null machine_team",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": null,
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "missing server",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "present null server",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": null,
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "missing permitted_limits",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "present null permitted_limits",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": null,
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "missing expires_at_unix_ms",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      }
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "present null expires_at_unix_ms",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": null
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "missing enrollment_id",
+    "value": {
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "present null enrollment_id",
+    "value": {
+      "enrollment_id": null,
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "identifier exceeds 128 bytes by one: enrollment_id",
+    "value": {
+      "enrollment_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "invalid identifier alphabet: enrollment_id",
+    "value": {
+      "enrollment_id": "invalid id",
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "redeem_request",
+    "rule": "unknown member",
+    "value": {
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "proposed_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "unexpected": true
+    }
+  },
+  {
+    "document": "redeem_request",
+    "rule": "missing operation_id",
+    "value": {
+      "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "proposed_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      }
+    }
+  },
+  {
+    "document": "redeem_request",
+    "rule": "present null operation_id",
+    "value": {
+      "operation_id": null,
+      "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "proposed_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      }
+    }
+  },
+  {
+    "document": "redeem_request",
+    "rule": "missing code",
+    "value": {
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "proposed_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      }
+    }
+  },
+  {
+    "document": "redeem_request",
+    "rule": "present null code",
+    "value": {
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "code": null,
+      "proposed_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      }
+    }
+  },
+  {
+    "document": "redeem_request",
+    "rule": "missing proposed_limits",
+    "value": {
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }
+  },
+  {
+    "document": "redeem_request",
+    "rule": "present null proposed_limits",
+    "value": {
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "proposed_limits": null
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "unknown member",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1,
+      "unexpected": true
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "missing operation_id",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "present null operation_id",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": null,
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "missing standing_id",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "present null standing_id",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": null,
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "missing machine_principal",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "present null machine_principal",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": null,
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "missing machine_team",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "present null machine_team",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": null,
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "missing worker_host",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "present null worker_host",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": null,
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "missing executor_id",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "present null executor_id",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": null,
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "missing owner_epoch",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1"
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "present null owner_epoch",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": null
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "missing enrollment_id",
+    "value": {
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "present null enrollment_id",
+    "value": {
+      "enrollment_id": null,
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "identifier exceeds 128 bytes by one: enrollment_id",
+    "value": {
+      "enrollment_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "invalid identifier alphabet: enrollment_id",
+    "value": {
+      "enrollment_id": "invalid id",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "server",
+    "rule": "unknown member",
+    "value": {
+      "audience": "service-1",
+      "public_base_url": "https://control.example:443",
+      "unexpected": true
+    }
+  },
+  {
+    "document": "server",
+    "rule": "missing audience",
+    "value": {
+      "public_base_url": "https://control.example:443"
+    }
+  },
+  {
+    "document": "server",
+    "rule": "present null audience",
+    "value": {
+      "audience": null,
+      "public_base_url": "https://control.example:443"
+    }
+  },
+  {
+    "document": "server",
+    "rule": "missing public_base_url",
+    "value": {
+      "audience": "service-1"
+    }
+  },
+  {
+    "document": "server",
+    "rule": "present null public_base_url",
+    "value": {
+      "audience": "service-1",
+      "public_base_url": null
+    }
+  },
+  {
+    "document": "membership",
+    "rule": "unknown member",
+    "value": {
+      "machine_team_id": "machine-team-1",
+      "revision": 3,
+      "unexpected": true
+    }
+  },
+  {
+    "document": "membership",
+    "rule": "missing machine_team_id",
+    "value": {
+      "revision": 3
+    }
+  },
+  {
+    "document": "membership",
+    "rule": "present null machine_team_id",
+    "value": {
+      "machine_team_id": null,
+      "revision": 3
+    }
+  },
+  {
+    "document": "membership",
+    "rule": "missing revision",
+    "value": {
+      "machine_team_id": "machine-team-1"
+    }
+  },
+  {
+    "document": "membership",
+    "rule": "present null revision",
+    "value": {
+      "machine_team_id": "machine-team-1",
+      "revision": null
+    }
+  },
+  {
+    "document": "worker_host",
+    "rule": "unknown member",
+    "value": {
+      "host_id": "worker-host-1",
+      "limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "unexpected": true
+    }
+  },
+  {
+    "document": "worker_host",
+    "rule": "missing host_id",
+    "value": {
+      "limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      }
+    }
+  },
+  {
+    "document": "worker_host",
+    "rule": "present null host_id",
+    "value": {
+      "host_id": null,
+      "limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      }
+    }
+  },
+  {
+    "document": "worker_host",
+    "rule": "missing limits",
+    "value": {
+      "host_id": "worker-host-1"
+    }
+  },
+  {
+    "document": "worker_host",
+    "rule": "present null limits",
+    "value": {
+      "host_id": "worker-host-1",
+      "limits": null
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "unknown member",
+    "value": {
+      "max_slots": 8,
+      "disk_limit_bytes": 1073741824,
+      "memory_limit_bytes": 536870912,
+      "unexpected": true
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "missing max_slots",
+    "value": {
+      "disk_limit_bytes": 1073741824,
+      "memory_limit_bytes": 536870912
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "present null max_slots",
+    "value": {
+      "max_slots": null,
+      "disk_limit_bytes": 1073741824,
+      "memory_limit_bytes": 536870912
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "present null disk_limit_bytes",
+    "value": {
+      "max_slots": 8,
+      "disk_limit_bytes": null,
+      "memory_limit_bytes": 536870912
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "present null memory_limit_bytes",
+    "value": {
+      "max_slots": 8,
+      "disk_limit_bytes": 1073741824,
+      "memory_limit_bytes": null
+    }
+  },
+  {
+    "document": "refusal_enrollment_expired",
+    "rule": "unknown member",
+    "value": {
+      "code": "enrollment_expired",
+      "unexpected": true
+    }
+  },
+  {
+    "document": "refusal_enrollment_expired",
+    "rule": "missing code",
+    "value": {}
+  },
+  {
+    "document": "refusal_enrollment_expired",
+    "rule": "present null code",
+    "value": {
+      "code": null
+    }
+  },
+  {
+    "document": "envelope",
+    "rule": "unknown schema",
+    "value": {
+      "schema": "hypervibe.node-enrollment/2",
+      "server": "https://control.example:443",
+      "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }
+  },
+  {
+    "document": "refusal_enrollment_expired",
+    "rule": "unknown refusal word",
+    "value": {
+      "code": "permission_denied"
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "unknown principal kind",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "worker",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "non-machine principal person",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "person",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "non-machine principal device",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "device",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "non-machine principal lane_agent",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "lane_agent",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "identifier exceeds 128 bytes by one: organization",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "empty identifier: organization",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "invalid identifier alphabet: organization",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "invalid id",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "identifier exceeds 128 bytes by one: human_team",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "empty identifier: human_team",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "invalid identifier alphabet: human_team",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "invalid id",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "identifier exceeds 128 bytes by one: machine_team",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "empty identifier: machine_team",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": "",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "invalid identifier alphabet: machine_team",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": "invalid id",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 123456789
+    }
+  },
+  {
+    "document": "server",
+    "rule": "identifier exceeds 128 bytes by one: audience",
+    "value": {
+      "audience": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "public_base_url": "https://control.example:443"
+    }
+  },
+  {
+    "document": "server",
+    "rule": "empty identifier: audience",
+    "value": {
+      "audience": "",
+      "public_base_url": "https://control.example:443"
+    }
+  },
+  {
+    "document": "server",
+    "rule": "invalid identifier alphabet: audience",
+    "value": {
+      "audience": "invalid id",
+      "public_base_url": "https://control.example:443"
+    }
+  },
+  {
+    "document": "membership",
+    "rule": "identifier exceeds 128 bytes by one: machine_team_id",
+    "value": {
+      "machine_team_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "revision": 3
+    }
+  },
+  {
+    "document": "membership",
+    "rule": "empty identifier: machine_team_id",
+    "value": {
+      "machine_team_id": "",
+      "revision": 3
+    }
+  },
+  {
+    "document": "membership",
+    "rule": "invalid identifier alphabet: machine_team_id",
+    "value": {
+      "machine_team_id": "invalid id",
+      "revision": 3
+    }
+  },
+  {
+    "document": "worker_host",
+    "rule": "identifier exceeds 128 bytes by one: host_id",
+    "value": {
+      "host_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      }
+    }
+  },
+  {
+    "document": "worker_host",
+    "rule": "empty identifier: host_id",
+    "value": {
+      "host_id": "",
+      "limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      }
+    }
+  },
+  {
+    "document": "worker_host",
+    "rule": "invalid identifier alphabet: host_id",
+    "value": {
+      "host_id": "invalid id",
+      "limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      }
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "identifier exceeds 128 bytes by one: standing_id",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "empty identifier: standing_id",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "invalid identifier alphabet: standing_id",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "invalid id",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "identifier exceeds 128 bytes by one: machine_principal.id",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "empty identifier: machine_principal.id",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "invalid identifier alphabet: machine_principal.id",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "invalid id",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "identifier exceeds 128 bytes by one: machine_principal.org",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "empty identifier: machine_principal.org",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": ""
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "invalid identifier alphabet: machine_principal.org",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "invalid id"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "executor exceeds 64 bytes by one",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "empty executor",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redeem_request",
+    "rule": "UUID exceeds 36 bytes by one",
+    "value": {
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d0",
+      "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "proposed_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      }
+    }
+  },
+  {
+    "document": "redeem_request",
+    "rule": "not UUIDv7",
+    "value": {
+      "operation_id": "0193f1c2-7a4e-4d10-9b2c-3f5e6a7b8c9d",
+      "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "proposed_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      }
+    }
+  },
+  {
+    "document": "redeem_request",
+    "rule": "not canonical UUID",
+    "value": {
+      "operation_id": "0193F1C2-7A4E-7D10-9B2C-3F5E6A7B8C9D",
+      "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "proposed_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      }
+    }
+  },
+  {
+    "document": "redeem_request",
+    "rule": "wrong UUID variant",
+    "value": {
+      "operation_id": "0193f1c2-7a4e-7d10-7b2c-3f5e6a7b8c9d",
+      "code": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "proposed_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      }
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "UUID exceeds 36 bytes by one",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d0",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "not UUIDv7",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-4d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "not canonical UUID",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193F1C2-7A4E-7D10-9B2C-3F5E6A7B8C9D",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "wrong UUID variant",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-7b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 1
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "max_slots exceeds maximum by one",
+    "value": {
+      "max_slots": 2147483648,
+      "disk_limit_bytes": 1073741824,
+      "memory_limit_bytes": 536870912
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "max_slots negative",
+    "value": {
+      "max_slots": -1,
+      "disk_limit_bytes": 1073741824,
+      "memory_limit_bytes": 536870912
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "max_slots fractional",
+    "value": {
+      "max_slots": 1.5,
+      "disk_limit_bytes": 1073741824,
+      "memory_limit_bytes": 536870912
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "max_slots string",
+    "value": {
+      "max_slots": "1",
+      "disk_limit_bytes": 1073741824,
+      "memory_limit_bytes": 536870912
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "disk_limit_bytes exceeds maximum by one",
+    "value": {
+      "max_slots": 8,
+      "disk_limit_bytes": 9223372036854775808,
+      "memory_limit_bytes": 536870912
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "disk_limit_bytes negative",
+    "value": {
+      "max_slots": 8,
+      "disk_limit_bytes": -1,
+      "memory_limit_bytes": 536870912
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "disk_limit_bytes fractional",
+    "value": {
+      "max_slots": 8,
+      "disk_limit_bytes": 1.5,
+      "memory_limit_bytes": 536870912
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "disk_limit_bytes string",
+    "value": {
+      "max_slots": 8,
+      "disk_limit_bytes": "1",
+      "memory_limit_bytes": 536870912
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "memory_limit_bytes exceeds maximum by one",
+    "value": {
+      "max_slots": 8,
+      "disk_limit_bytes": 1073741824,
+      "memory_limit_bytes": 9223372036854775808
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "memory_limit_bytes negative",
+    "value": {
+      "max_slots": 8,
+      "disk_limit_bytes": 1073741824,
+      "memory_limit_bytes": -1
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "memory_limit_bytes fractional",
+    "value": {
+      "max_slots": 8,
+      "disk_limit_bytes": 1073741824,
+      "memory_limit_bytes": 1.5
+    }
+  },
+  {
+    "document": "limits",
+    "rule": "memory_limit_bytes string",
+    "value": {
+      "max_slots": 8,
+      "disk_limit_bytes": 1073741824,
+      "memory_limit_bytes": "1"
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "exceeds u64 maximum by one",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": 18446744073709551616
+    }
+  },
+  {
+    "document": "preview",
+    "rule": "negative unsigned value",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "organization": "org-1",
+      "human_team": "human-team-1",
+      "machine_team": "machine-team-1",
+      "server": {
+        "audience": "service-1",
+        "public_base_url": "https://control.example:443"
+      },
+      "permitted_limits": {
+        "max_slots": 8,
+        "disk_limit_bytes": 1073741824,
+        "memory_limit_bytes": 536870912
+      },
+      "expires_at_unix_ms": -1
+    }
+  },
+  {
+    "document": "membership",
+    "rule": "exceeds u64 maximum by one",
+    "value": {
+      "machine_team_id": "machine-team-1",
+      "revision": 18446744073709551616
+    }
+  },
+  {
+    "document": "membership",
+    "rule": "negative unsigned value",
+    "value": {
+      "machine_team_id": "machine-team-1",
+      "revision": -1
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "exceeds u64 maximum by one",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": 18446744073709551616
+    }
+  },
+  {
+    "document": "redemption",
+    "rule": "negative unsigned value",
+    "value": {
+      "enrollment_id": "enrollment-01J8Z3Q4XK",
+      "operation_id": "0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d",
+      "standing_id": "standing-1",
+      "machine_principal": {
+        "kind": "machine",
+        "id": "machine-1",
+        "org": "org-1"
+      },
+      "machine_team": {
+        "machine_team_id": "machine-team-1",
+        "revision": 3
+      },
+      "worker_host": {
+        "host_id": "worker-host-1",
+        "limits": {
+          "max_slots": 8,
+          "disk_limit_bytes": 1073741824,
+          "memory_limit_bytes": 536870912
+        }
+      },
+      "executor_id": "executor-1",
+      "owner_epoch": -1
+    }
+  },
+  {
+    "document": "origin",
+    "rule": "empty",
+    "value": ""
+  },
+  {
+    "document": "origin",
+    "rule": "HTTP scheme",
+    "value": "http://example.com"
+  },
+  {
+    "document": "origin",
+    "rule": "missing scheme",
+    "value": "example.com"
+  },
+  {
+    "document": "origin",
+    "rule": "wrong scheme",
+    "value": "ftp://example.com"
+  },
+  {
+    "document": "origin",
+    "rule": "noncanonical scheme",
+    "value": "HTTPS://example.com"
+  },
+  {
+    "document": "origin",
+    "rule": "missing host",
+    "value": "https://"
+  },
+  {
+    "document": "origin",
+    "rule": "hostless slash",
+    "value": "https:///"
+  },
+  {
+    "document": "origin",
+    "rule": "hostless port",
+    "value": "https://:443"
+  },
+  {
+    "document": "origin",
+    "rule": "path",
+    "value": "https://example.com/path"
+  },
+  {
+    "document": "origin",
+    "rule": "double slash path",
+    "value": "https://example.com//"
+  },
+  {
+    "document": "origin",
+    "rule": "query",
+    "value": "https://example.com?q=1"
+  },
+  {
+    "document": "origin",
+    "rule": "empty query",
+    "value": "https://example.com?"
+  },
+  {
+    "document": "origin",
+    "rule": "fragment",
+    "value": "https://example.com#part"
+  },
+  {
+    "document": "origin",
+    "rule": "empty fragment",
+    "value": "https://example.com#"
+  },
+  {
+    "document": "origin",
+    "rule": "userinfo",
+    "value": "https://person@example.com"
+  },
+  {
+    "document": "origin",
+    "rule": "password",
+    "value": "https://person:secret@example.com"
+  },
+  {
+    "document": "origin",
+    "rule": "empty userinfo",
+    "value": "https://@example.com"
+  },
+  {
+    "document": "origin",
+    "rule": "encoded userinfo",
+    "value": "https://person%40example.com"
+  },
+  {
+    "document": "origin",
+    "rule": "whitespace",
+    "value": "https://example.com "
+  },
+  {
+    "document": "origin",
+    "rule": "control",
+    "value": "https://example.com\n"
+  },
+  {
+    "document": "origin",
+    "rule": "backslash",
+    "value": "https://example.com\\path"
+  },
+  {
+    "document": "origin",
+    "rule": "Unicode host",
+    "value": "https://éxample.com"
+  },
+  {
+    "document": "origin",
+    "rule": "encoded host",
+    "value": "https://%65xample.com"
+  },
+  {
+    "document": "origin",
+    "rule": "empty DNS label",
+    "value": "https://example..com"
+  },
+  {
+    "document": "origin",
+    "rule": "DNS leading hyphen",
+    "value": "https://-example.com"
+  },
+  {
+    "document": "origin",
+    "rule": "DNS trailing hyphen",
+    "value": "https://example-.com"
+  },
+  {
+    "document": "origin",
+    "rule": "DNS underscore",
+    "value": "https://bad_host.com"
+  },
+  {
+    "document": "origin",
+    "rule": "DNS label one too long",
+    "value": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com"
+  },
+  {
+    "document": "origin",
+    "rule": "origin one too long",
+    "value": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  {
+    "document": "origin",
+    "rule": "empty port",
+    "value": "https://example.com:"
+  },
+  {
+    "document": "origin",
+    "rule": "negative port",
+    "value": "https://example.com:-1"
+  },
+  {
+    "document": "origin",
+    "rule": "port one too high",
+    "value": "https://example.com:65536"
+  },
+  {
+    "document": "origin",
+    "rule": "nonnumeric port",
+    "value": "https://example.com:https"
+  },
+  {
+    "document": "origin",
+    "rule": "multiple ports",
+    "value": "https://example.com:443:443"
+  },
+  {
+    "document": "origin",
+    "rule": "unbracketed IPv6",
+    "value": "https://::1"
+  },
+  {
+    "document": "origin",
+    "rule": "unclosed IPv6",
+    "value": "https://[::1"
+  },
+  {
+    "document": "origin",
+    "rule": "invalid IPv6",
+    "value": "https://[not-ipv6]"
+  },
+  {
+    "document": "origin",
+    "rule": "IPv6 zone",
+    "value": "https://[fe80::1%25eth0]"
+  },
+  {
+    "document": "origin",
+    "rule": "IPv6 suffix",
+    "value": "https://[::1]junk"
+  },
+  {
+    "document": "origin",
+    "rule": "IPv4 shorthand",
+    "value": "https://127.1"
+  },
+  {
+    "document": "origin",
+    "rule": "IPv4 octal",
+    "value": "https://0177.0.0.1"
+  },
+  {
+    "document": "origin",
+    "rule": "IPv4 hex",
+    "value": "https://0x7f000001"
+  },
+  {
+    "document": "origin",
+    "rule": "IPv4 uppercase hex",
+    "value": "https://0X7F000001"
+  },
+  {
+    "document": "origin",
+    "rule": "IPv4 overflow",
+    "value": "https://256.1.1.1"
+  },
+  {
+    "document": "code",
+    "rule": "empty",
+    "value": ""
+  },
+  {
+    "document": "code",
+    "rule": "one below minimum",
+    "value": "aaaaaaaaaaaaaaa"
+  },
+  {
+    "document": "code",
+    "rule": "one above maximum",
+    "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+    "document": "code",
+    "rule": "base64 padding",
+    "value": "aaaaaaaaaaaaaaaa="
+  },
+  {
+    "document": "code",
+    "rule": "base64 plus",
+    "value": "aaaaaaaaaaaaaaaa+"
+  },
+  {
+    "document": "code",
+    "rule": "base64 slash",
+    "value": "aaaaaaaaaaaaaaaa/"
+  },
+  {
+    "document": "code",
+    "rule": "whitespace",
+    "value": "aaaaaaaaaaaaaaaa "
+  },
+  {
+    "document": "code",
+    "rule": "control",
+    "value": "aaaaaaaaaaaaaaaa\n"
+  },
+  {
+    "document": "code",
+    "rule": "non-ASCII",
+    "value": "aaaaaaaaaaaaaaaaé"
+  },
+  {
+    "document": "code",
+    "rule": "punctuation",
+    "value": "aaaaaaaaaaaaaaaa."
+  },
+  {
+    "document": "code",
+    "rule": "quote",
+    "value": "aaaaaaaaaaaaaaaa\""
+  },
+  {
+    "document": "code",
+    "rule": "backslash",
+    "value": "aaaaaaaaaaaaaaaa\\"
+  },
+  {
+    "document": "code",
+    "rule": "null",
+    "value": null
+  },
+  {
+    "document": "code",
+    "rule": "wrong type",
+    "value": 17
+  },
+  {
+    "document": "code",
+    "rule": "object",
+    "value": {
+      "secret": "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }
+  },
+  {
+    "document": "code",
+    "rule": "array",
+    "value": [
+      "thr_dev_12345678-abcd-4abc-8abc-123456789abc_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    ]
+  }
+]
