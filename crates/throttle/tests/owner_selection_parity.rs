@@ -62,7 +62,6 @@ impl SnapshotFixture {
             family: family("claude"),
             eligibility,
             fingerprint: self.fingerprint,
-            reserved: self.reserved,
         }
     }
 }
@@ -75,7 +74,6 @@ struct Inputs {
     family: ModelFamily,
     eligibility: Eligibility,
     fingerprint: Option<&'static str>,
-    reserved: Option<&'static str>,
 }
 
 fn account(name: &str) -> AccountConfig {
