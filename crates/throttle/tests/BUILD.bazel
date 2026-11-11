@@ -87,6 +87,33 @@ filegroup(
 )
 
 hv_integration_test(
+    name = "admission_trace_replay",
+    package = "crates/throttle",
+    crate_name = "admission_trace_replay",
+    crate_root = "admission_trace_replay.rs",
+    srcs = ["admission_trace_replay.rs"],
+    features = [
+        "default",
+        "full",
+        "monitor",
+        "swarm",
+    ],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_rc",
+        "//crates/hv-inference:hv-inference_throttle",
+        "//crates/throttle-base:throttle-base",
+        "//crates/throttle-providers:throttle-providers",
+        "//crates/throttle:throttle_lib_throttle",
+    ],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
+    build_script = "//crates/throttle:throttle_lib_throttle_build_script",
+    size = "medium",
+)
+
+hv_integration_test(
     name = "anthropic_429_diagnostic",
     package = "crates/throttle",
     crate_name = "anthropic_429_diagnostic",
