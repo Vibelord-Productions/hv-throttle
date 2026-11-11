@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use axum::http::HeaderMap;
 use bytes::Bytes;
 use hv_contracts::ident::Name;
@@ -126,6 +124,8 @@ const CORPUS_NAMES: &[&str] = &[
     "synthetic_speed",
 ];
 
+const REVIEWED_DIFFERENCE_KEYS: &[(&str, &str)] = &[];
+
 fn assert_parity<T>(corpus: &str, fact: &str, actual: T, legacy: T)
 where
     T: std::fmt::Debug + PartialEq,
@@ -181,13 +181,19 @@ fn inv_15_request_facts_match_legacy_on_the_recorded_corpus() {
         names, CORPUS_NAMES,
         "the corpus names must stay sorted and pinned"
     );
-    let unique = names.iter().copied().collect::<HashSet<_>>();
-    assert_eq!(unique.len(), names.len(), "the corpus names must be unique");
+    assert!(
+        names.windows(2).all(|window| window[0] < window[1]),
+        "the corpus names must be strictly sorted and unique"
+    );
 
     let reviewed_keys = REVIEWED_DIFFERENCES
         .iter()
         .map(|difference| (difference.corpus, difference.fact))
         .collect::<Vec<_>>();
+    assert_eq!(
+        reviewed_keys, REVIEWED_DIFFERENCE_KEYS,
+        "reviewed differences must match the pinned key set"
+    );
     let mut sorted_reviewed_keys = reviewed_keys.clone();
     sorted_reviewed_keys.sort_unstable();
     assert_eq!(reviewed_keys, sorted_reviewed_keys);
