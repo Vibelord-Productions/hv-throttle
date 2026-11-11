@@ -12,6 +12,8 @@ package(default_visibility = ["//visibility:public"])
 exports_files(
     [
         "Cargo.toml",
+        "conformance/rocket.app-rpc/cursor_of_another_thread/request.json",
+        "conformance/rocket.app-rpc/cursor_of_another_thread/response.json",
         "conformance/rocket.app/agents_workflow/events.jsonl",
         "conformance/rocket.app/agents_workflow/expect.json",
         "conformance/rocket.app/approvals_race/events.jsonl",
@@ -89,6 +91,7 @@ exports_files(
         "src/ident.rs",
         "src/identity.rs",
         "src/identity/introspection.rs",
+        "src/installation/enrollment.rs",
         "src/installation/home.rs",
         "src/installation/migration.rs",
         "src/installation/mod.rs",
