@@ -483,6 +483,7 @@ impl Shared {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
+    // Read only after taking the state lock, so concurrent events retain tick order.
     fn now(&self) -> Tick {
         Tick(self.epoch.elapsed().as_millis().min(u64::MAX as u128) as u64)
     }
@@ -549,8 +550,9 @@ impl AdmissionOwner {
                                 changed = rx.changed() => { if changed.is_err() { break; } }
                                 _ = tokio::time::sleep_until(deadline) => {
                                     let Some(owner) = owner.upgrade() else { break };
+                                    let mut state = owner.lock();
                                     let now = owner.now();
-                                    owner.lock().transition(pool, now, None, None, None);
+                                    state.transition(pool, now, None, None, None);
                                 }
                             },
                             None => {
@@ -578,8 +580,8 @@ impl AdmissionOwner {
         if self.shared.mode == Mode::Legacy {
             return Admission::Legacy;
         }
-        let now = self.shared.now();
         let mut state = self.shared.lock();
+        let now = self.shared.now();
         let decision = state
             .transition(pool, now, Some((request, authority.clone())), None, None)
             .unwrap_or_else(|| Decision::Refused(cancelled()));
@@ -647,23 +649,24 @@ impl AdmissionOwner {
     /// Retire one shadow turn on the legacy terminal event or cancellation.
     pub(crate) fn finish_audit(&self, pool: PoolId, ticket: Ticket) {
         if self.shared.mode == Mode::Audit {
+            let mut state = self.shared.lock();
             let now = self.shared.now();
-            self.shared.lock().cancel((pool, ticket), now);
+            state.cancel((pool, ticket), now);
         }
     }
 
     /// Refresh authoritative team answers and reevaluate every pool in the same call.
     pub(crate) fn refresh_team(&self, team: &Id, answer: TeamBudgetAnswer) {
-        let now = self.shared.now();
         let mut state = self.shared.lock();
+        let now = self.shared.now();
         state.rows.authority.refresh_team_budget(team, answer);
         state.drain(now);
     }
 
     /// Refresh a person cap without replacing its live reservations, then drain all pools.
     pub(crate) fn refresh_person(&self, person: &PersonKey, cap: u32, revision: u64) {
-        let now = self.shared.now();
         let mut state = self.shared.lock();
+        let now = self.shared.now();
         state
             .rows
             .authority
@@ -678,8 +681,8 @@ impl AdmissionOwner {
         view: Arc<AccountsView>,
         candidates: Vec<ScoredCandidate>,
     ) {
-        let now = self.shared.now();
         let mut state = self.shared.lock();
+        let now = self.shared.now();
         if let Some(pool) = state.pools.get_mut(&pool) {
             pool.pool.view = view;
             pool.pool.candidates = candidates;
@@ -723,8 +726,9 @@ impl Future for Waiting {
             }
             Poll::Ready(result) => {
                 if let Some(key) = self.key.take() {
+                    let mut state = self.shared.lock();
                     let now = self.shared.now();
-                    self.shared.lock().cancel(key, now);
+                    state.cancel(key, now);
                 }
                 Poll::Ready(Err(match result {
                     Ok(Err(refusal)) => refusal,
@@ -738,8 +742,9 @@ impl Future for Waiting {
 impl Drop for Waiting {
     fn drop(&mut self) {
         if let Some(key) = self.key.take() {
+            let mut state = self.shared.lock();
             let now = self.shared.now();
-            self.shared.lock().cancel(key, now);
+            state.cancel(key, now);
         }
     }
 }
@@ -766,8 +771,9 @@ impl LeaseGuard {
 
     fn release(&mut self) {
         if let Some(key) = self.key.take() {
+            let mut state = self.shared.lock();
             let now = self.shared.now();
-            self.shared.lock().release(key, now);
+            state.release(key, now);
         }
     }
 }
