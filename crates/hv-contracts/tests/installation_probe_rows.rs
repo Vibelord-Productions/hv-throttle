@@ -58,12 +58,15 @@ fn credential_row_ids_are_kebab_names_and_sections_hold_dots() {
     for row in &decoded {
         let id = row.id.as_str();
         assert!(!id.is_empty());
-        assert!(id.split('-').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-        }), "probe row id must be a kebab name: {id}");
+        assert!(
+            id.split('-').all(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            }),
+            "probe row id must be a kebab name: {id}"
+        );
         assert!(row.section.as_str() == "lanes" || row.section.as_str() == "inference.custody");
     }
     assert_eq!(
@@ -175,12 +178,7 @@ fn throttle_rows_pin_the_agreed_custody_shape() {
 /// These are the value prefixes used by the existing Lanes credential census
 /// vectors (`crates/lanes-runtime/src/adapters/tmux/argv.rs`) and its
 /// `Bearer ` finding (`crates/lanes-protocol/tests/inference_credential_census.rs`).
-const VALUE_PREFIXES: [&str; 4] = [
-    "Bearer ",
-    "sk-ant-",
-    "sk-proj-",
-    "throttle_owner_bearer_",
-];
+const VALUE_PREFIXES: [&str; 4] = ["Bearer ", "sk-ant-", "sk-proj-", "throttle_owner_bearer_"];
 
 #[test]
 fn evidence_contains_names_only_and_usable_yes_is_ok_only() {
@@ -188,7 +186,9 @@ fn evidence_contains_names_only_and_usable_yes_is_ok_only() {
         for evidence in &row.evidence {
             let value = evidence.as_str();
             assert!(
-                !VALUE_PREFIXES.iter().any(|prefix| value.starts_with(prefix)),
+                !VALUE_PREFIXES
+                    .iter()
+                    .any(|prefix| value.starts_with(prefix)),
                 "probe evidence must not contain a credential value: {value}"
             );
             assert!(!value.contains('='));
