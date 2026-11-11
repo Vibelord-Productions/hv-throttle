@@ -17,6 +17,19 @@ use crate::team_budget::{
 
 /// The policy application's columns as read back: uuids as text, instants as
 /// microseconds since the epoch.
+macro_rules! policy_select {
+    () => {
+        "SELECT organization_id::text, settings_revision,
+        (extract(epoch FROM observed_at) * 1000000)::bigint,
+        (extract(epoch FROM applied_at) * 1000000)::bigint,
+        default_model, daily_budget_pool, daily_budget_kind, daily_budget_micros,
+        per_person_concurrency, cap_source, source, default_model_refusal,
+        budget_valuation_basis
+   FROM hv_inference.policy_applications"
+    };
+}
+
+#[cfg(test)]
 const POLICY_SELECT: &str = "SELECT organization_id::text, settings_revision,
         (extract(epoch FROM observed_at) * 1000000)::bigint,
         (extract(epoch FROM applied_at) * 1000000)::bigint,
@@ -26,6 +39,18 @@ const POLICY_SELECT: &str = "SELECT organization_id::text, settings_revision,
    FROM hv_inference.policy_applications";
 
 /// The burn row's columns as read back: the day as `YYYY-MM-DD`.
+macro_rules! burn_select {
+    () => {
+        "SELECT organization_id::text, pool, kind,
+        to_char(utc_day, 'YYYY-MM-DD'), amount_micros, burn_micros, held_micros,
+        settings_revision, (extract(epoch FROM updated_at) * 1000000)::bigint,
+        valuation_basis, burn_known_micros, burn_unknown_micros, settled_calls,
+        unknown_calls, pending_calls
+   FROM hv_inference.team_budget_burn"
+    };
+}
+
+#[cfg(test)]
 const BURN_SELECT: &str = "SELECT organization_id::text, pool, kind,
         to_char(utc_day, 'YYYY-MM-DD'), amount_micros, burn_micros, held_micros,
         settings_revision, (extract(epoch FROM updated_at) * 1000000)::bigint,
@@ -34,6 +59,14 @@ const BURN_SELECT: &str = "SELECT organization_id::text, pool, kind,
    FROM hv_inference.team_budget_burn";
 
 /// The domain's row: `$1` organization, `$2` pool, `$3` kind, `$4` day.
+macro_rules! domain {
+    () => {
+        "organization_id = $1::text::uuid AND pool = $2::text
+    AND kind = $3::text AND utc_day = $4::text::date"
+    };
+}
+
+#[cfg(test)]
 const DOMAIN: &str = "organization_id = $1::text::uuid AND pool = $2::text
     AND kind = $3::text AND utc_day = $4::text::date";
 
@@ -93,12 +126,7 @@ async fn latest_applied(
 ) -> Result<Option<PolicyApplication>, StoreError> {
     let row = tx
         .query_opt(
-            &format!(
-                "{POLICY_SELECT}
-                  WHERE organization_id = $1::text::uuid AND applied_at IS NOT NULL
-                  ORDER BY settings_revision DESC
-                  LIMIT 1"
-            ),
+            latest_applied_sql(),
             &[&organization_id],
         )
         .await
@@ -149,7 +177,7 @@ async fn read_day_for_update(
 ) -> Result<Option<BudgetRow>, StoreError> {
     let row = tx
         .query_opt(
-            &format!("{BURN_SELECT} WHERE {DOMAIN} FOR UPDATE"),
+            read_locked_sql(),
             &[
                 &organization_id,
                 &BudgetPool::Overflow.wire(),
@@ -302,13 +330,7 @@ impl PgStore {
             return Ok(Admission::Refused(refusal));
         }
         tx.execute(
-            &format!(
-                "UPDATE hv_inference.team_budget_burn
-                    SET held_micros = held_micros + $5::bigint,
-                        pending_calls = pending_calls + 1,
-                        updated_at = timestamptz 'epoch' + $6::bigint * interval '1 microsecond'
-                  WHERE {DOMAIN}"
-            ),
+            admit_team_budget_sql(),
             &[
                 &organization_id,
                 &row.pool,
@@ -364,18 +386,7 @@ impl PgStore {
         }
         let moved = tx
             .execute(
-                &format!(
-                    "UPDATE hv_inference.team_budget_burn
-                        SET held_micros = held_micros - $5::bigint,
-                            pending_calls = pending_calls - 1,
-                            burn_micros = burn_micros + $6::bigint,
-                            burn_known_micros = burn_known_micros + $8::bigint,
-                            burn_unknown_micros = burn_unknown_micros + $9::bigint,
-                            settled_calls = settled_calls + $10::bigint,
-                            unknown_calls = unknown_calls + $11::bigint,
-                            updated_at = timestamptz 'epoch' + $7::bigint * interval '1 microsecond'
-                      WHERE {DOMAIN} AND held_micros >= $5::bigint AND pending_calls >= 1"
-                ),
+                settle_team_budget_sql(),
                 &[
                     &hold.organization_id,
                     &hold.pool,
@@ -460,10 +471,7 @@ impl PgStore {
         let tx = self.org_transaction(organization_id).await?;
         let row = tx
             .query_opt(
-                &format!(
-                    "{POLICY_SELECT}
-                      WHERE organization_id = $1::text::uuid AND settings_revision = $2::bigint"
-                ),
+                policy_application_sql(),
                 &[&organization_id, &settings_revision],
             )
             .await
@@ -482,7 +490,7 @@ impl PgStore {
         let tx = self.org_transaction(organization_id).await?;
         let row = tx
             .query_opt(
-                &format!("{BURN_SELECT} WHERE {DOMAIN}"),
+                team_budget_row_sql(),
                 &[
                     &organization_id,
                     &BudgetPool::Overflow.wire(),
@@ -508,12 +516,7 @@ impl PgStore {
         let tx = self.org_transaction(organization_id).await?;
         let rows = tx
             .query(
-                &format!(
-                    "{BURN_SELECT}
-                      WHERE organization_id = $1::text::uuid
-                      ORDER BY utc_day DESC, pool COLLATE \"C\", kind COLLATE \"C\"
-                      LIMIT $2"
-                ),
+                team_budget_rows_sql(),
                 &[&organization_id, &limit],
             )
             .await
@@ -591,5 +594,169 @@ impl PgStore {
         .map_err(map_err)?;
         tx.commit().await.map_err(map_err)?;
         Ok(())
+    }
+}
+
+fn latest_applied_sql() -> &'static str {
+    concat!(
+        policy_select!(),
+        "
+                  WHERE organization_id = $1::text::uuid AND applied_at IS NOT NULL
+                  ORDER BY settings_revision DESC
+                  LIMIT 1"
+    )
+}
+
+fn read_locked_sql() -> &'static str {
+    concat!(
+        burn_select!(),
+        " WHERE ",
+        domain!(),
+        " FOR UPDATE"
+    )
+}
+
+fn admit_team_budget_sql() -> &'static str {
+    concat!(
+        "UPDATE hv_inference.team_budget_burn
+                    SET held_micros = held_micros + $5::bigint,
+                        pending_calls = pending_calls + 1,
+                        updated_at = timestamptz 'epoch' + $6::bigint * interval '1 microsecond'
+                  WHERE ",
+        domain!()
+    )
+}
+
+fn settle_team_budget_sql() -> &'static str {
+    concat!(
+        "UPDATE hv_inference.team_budget_burn
+                        SET held_micros = held_micros - $5::bigint,
+                            pending_calls = pending_calls - 1,
+                            burn_micros = burn_micros + $6::bigint,
+                            burn_known_micros = burn_known_micros + $8::bigint,
+                            burn_unknown_micros = burn_unknown_micros + $9::bigint,
+                            settled_calls = settled_calls + $10::bigint,
+                            unknown_calls = unknown_calls + $11::bigint,
+                            updated_at = timestamptz 'epoch' + $7::bigint * interval '1 microsecond'
+                      WHERE ",
+        domain!(),
+        " AND held_micros >= $5::bigint AND pending_calls >= 1"
+    )
+}
+
+fn policy_application_sql() -> &'static str {
+    concat!(
+        policy_select!(),
+        "
+                      WHERE organization_id = $1::text::uuid AND settings_revision = $2::bigint"
+    )
+}
+
+fn team_budget_row_sql() -> &'static str {
+    concat!(
+        burn_select!(),
+        " WHERE ",
+        domain!()
+    )
+}
+
+fn team_budget_rows_sql() -> &'static str {
+    concat!(
+        burn_select!(),
+        "
+                      WHERE organization_id = $1::text::uuid
+                      ORDER BY utc_day DESC, pool COLLATE \"C\", kind COLLATE \"C\"
+                      LIMIT $2"
+    )
+}
+
+#[cfg(test)]
+mod sql_text_tests {
+    use super::*;
+
+    #[test]
+    fn latest_applied_sql_preserves_bytes() {
+        assert_eq!(
+            latest_applied_sql(),
+            format!(
+                "{POLICY_SELECT}
+                  WHERE organization_id = $1::text::uuid AND applied_at IS NOT NULL
+                  ORDER BY settings_revision DESC
+                  LIMIT 1"
+            )
+        );
+    }
+
+    #[test]
+    fn read_locked_sql_preserves_bytes() {
+        assert_eq!(
+            read_locked_sql(),
+            format!("{BURN_SELECT} WHERE {DOMAIN} FOR UPDATE")
+        );
+    }
+
+    #[test]
+    fn admit_team_budget_sql_preserves_bytes() {
+        assert_eq!(
+            admit_team_budget_sql(),
+            format!(
+                "UPDATE hv_inference.team_budget_burn
+                    SET held_micros = held_micros + $5::bigint,
+                        pending_calls = pending_calls + 1,
+                        updated_at = timestamptz 'epoch' + $6::bigint * interval '1 microsecond'
+                  WHERE {DOMAIN}"
+            )
+        );
+    }
+
+    #[test]
+    fn settle_team_budget_sql_preserves_bytes() {
+        assert_eq!(
+            settle_team_budget_sql(),
+            format!(
+                    "UPDATE hv_inference.team_budget_burn
+                        SET held_micros = held_micros - $5::bigint,
+                            pending_calls = pending_calls - 1,
+                            burn_micros = burn_micros + $6::bigint,
+                            burn_known_micros = burn_known_micros + $8::bigint,
+                            burn_unknown_micros = burn_unknown_micros + $9::bigint,
+                            settled_calls = settled_calls + $10::bigint,
+                            unknown_calls = unknown_calls + $11::bigint,
+                            updated_at = timestamptz 'epoch' + $7::bigint * interval '1 microsecond'
+                      WHERE {DOMAIN} AND held_micros >= $5::bigint AND pending_calls >= 1"
+                )
+        );
+    }
+
+    #[test]
+    fn policy_application_sql_preserves_bytes() {
+        assert_eq!(
+            policy_application_sql(),
+            format!(
+                    "{POLICY_SELECT}
+                      WHERE organization_id = $1::text::uuid AND settings_revision = $2::bigint"
+                )
+        );
+    }
+
+    #[test]
+    fn team_budget_row_sql_preserves_bytes() {
+        assert_eq!(
+            team_budget_row_sql(),
+            format!("{BURN_SELECT} WHERE {DOMAIN}")
+        );
+    }
+
+    #[test]
+    fn team_budget_rows_sql_preserves_bytes() {
+        assert_eq!(
+            team_budget_rows_sql(),
+            format!(
+                    "{BURN_SELECT}
+                      WHERE organization_id = $1::text::uuid
+                      ORDER BY utc_day DESC, pool COLLATE \"C\", kind COLLATE \"C\"
+                      LIMIT $2"
+                )
+        );
     }
 }
