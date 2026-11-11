@@ -254,9 +254,9 @@ fn install_resize_handler() -> Result<Arc<WakeFd>, ResizeWakeError> {
     if is_handler(replaced.sa_sigaction) {
         // A handler arrived between the read and the install: put it back,
         // so this refusal too leaves the host's handler in place.
-        // SAFETY: sigaction reads `replaced`, the live action it just
-        // returned, and writes no old action (null).
         let restored =
+            // SAFETY: sigaction reads `replaced`, the live action it just
+            // returned, and writes no old action (null).
             cvt(unsafe { libc::sigaction(libc::SIGWINCH, &replaced, std::ptr::null_mut()) });
         RESIZE_FD.store(-1, Ordering::Release);
         restored?;
