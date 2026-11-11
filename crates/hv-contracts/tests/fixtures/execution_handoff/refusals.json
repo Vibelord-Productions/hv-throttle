@@ -1,0 +1,2146 @@
+{
+  "bases": [
+    {
+      "executor_id": "ledger-1",
+      "owner_epoch": 7,
+      "cursor": "page-1",
+      "max_attempts": 1,
+      "wait_ms": 30000
+    },
+    {
+      "items": [
+        {
+          "kind": "dispatch",
+          "attempt_id": "attempt-1",
+          "fence": {
+            "owner_epoch": 7,
+            "executor_id": "ledger-1",
+            "dispatch_generation": 3
+          },
+          "spec": {
+            "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000004",
+            "scope": {
+              "principal": "owner",
+              "session": "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+            },
+            "generation": 1,
+            "thread": "t-1",
+            "turn": "turn-1",
+            "call_id": "call-4",
+            "tool": "shell",
+            "command": "cargo test",
+            "cwd": "crates/hv-engine",
+            "descriptor": {
+              "name": "shell",
+              "version": 1
+            },
+            "payload": {
+              "kind": "shell",
+              "body": {
+                "command": "cargo test",
+                "cwd": "crates/hv-engine",
+                "timeout_ms": 600000,
+                "background": false,
+                "description": "Run the engine tests"
+              }
+            },
+            "footprint": {
+              "reads": [],
+              "writes": [],
+              "network": [],
+              "programs": [],
+              "sudo": false,
+              "pipe_download_to_shell": false,
+              "stream": false,
+              "opaque": true
+            },
+            "arguments_digest": "sha256:c047c90dff6e6d47276713f2a715c9c681c7b91851a163e2d6d284f1a1564d49",
+            "context": {
+              "workspace_root": "/work/repo",
+              "isolation": "none"
+            },
+            "env_refs": [
+              {
+                "scope": "workspace",
+                "workspace": "ws-1",
+                "name": "cargo.registry"
+              }
+            ],
+            "credential_refs": [],
+            "effect_digest": "sha256:84e64afd198d9ea1267ceedaffc25d06644ecbbfd133f009e0f93b918c0d959a",
+            "approval": {
+              "request": "req-1",
+              "revision": 1,
+              "decision": "allow_once",
+              "answered_via": "desk",
+              "principal": null,
+              "approver": {
+                "kind": "person",
+                "id": "owner",
+                "org": "org-1"
+              },
+              "effect_digest": "sha256:84e64afd198d9ea1267ceedaffc25d06644ecbbfd133f009e0f93b918c0d959a",
+              "policy_revision": 1,
+              "expires_at_unix_ms": 1762611060000
+            },
+            "policy_revision": 1,
+            "inline_output_max_bytes": 30000
+          }
+        },
+        {
+          "kind": "control",
+          "attempt_id": "attempt-1",
+          "fence": {
+            "owner_epoch": 7,
+            "executor_id": "ledger-1",
+            "dispatch_generation": 3
+          },
+          "control": "cancel"
+        },
+        {
+          "kind": "control",
+          "attempt_id": "attempt-1",
+          "fence": {
+            "owner_epoch": 7,
+            "executor_id": "ledger-1",
+            "dispatch_generation": 3
+          },
+          "control": {
+            "answer": {
+              "kind": "accept",
+              "body": {
+                "values": [
+                  {
+                    "name": "choice",
+                    "value": "continue"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "control",
+          "attempt_id": "attempt-1",
+          "fence": {
+            "owner_epoch": 7,
+            "executor_id": "ledger-1",
+            "dispatch_generation": 3
+          },
+          "control": {
+            "answer": {
+              "kind": "cancel"
+            }
+          }
+        },
+        {
+          "kind": "reconcile",
+          "attempt_id": "attempt-1",
+          "fence": {
+            "owner_epoch": 7,
+            "executor_id": "ledger-1",
+            "dispatch_generation": 3
+          }
+        }
+      ],
+      "next_cursor": "page-2"
+    },
+    {
+      "attempt_id": "attempt-1",
+      "fence": {
+        "owner_epoch": 7,
+        "executor_id": "ledger-1",
+        "dispatch_generation": 3
+      },
+      "seq": 0,
+      "observation": {
+        "kind": "taken",
+        "isolation": "none"
+      }
+    },
+    {
+      "attempt_id": "attempt-1",
+      "fence": {
+        "owner_epoch": 7,
+        "executor_id": "ledger-1",
+        "dispatch_generation": 3
+      },
+      "highest_seq": 0
+    },
+    {
+      "items": [
+        {
+          "kind": "dispatch",
+          "attempt_id": "attempt-1",
+          "fence": {
+            "owner_epoch": 7,
+            "executor_id": "ledger-1",
+            "dispatch_generation": 3
+          },
+          "spec": {
+            "operation_id": "018f6b1e-7c3a-7d4e-9f00-000000000004",
+            "scope": {
+              "principal": "owner",
+              "session": "rk_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+            },
+            "generation": 1,
+            "thread": "t-1",
+            "turn": "turn-1",
+            "call_id": "call-4",
+            "tool": "shell",
+            "command": "cargo test",
+            "cwd": "crates/hv-engine",
+            "descriptor": {
+              "name": "shell",
+              "version": 1
+            },
+            "payload": {
+              "kind": "shell",
+              "body": {
+                "command": "cargo test",
+                "cwd": "crates/hv-engine",
+                "timeout_ms": 600000,
+                "background": false,
+                "description": "Run the engine tests"
+              }
+            },
+            "footprint": {
+              "reads": [],
+              "writes": [],
+              "network": [],
+              "programs": [],
+              "sudo": false,
+              "pipe_download_to_shell": false,
+              "stream": false,
+              "opaque": true
+            },
+            "arguments_digest": "sha256:c047c90dff6e6d47276713f2a715c9c681c7b91851a163e2d6d284f1a1564d49",
+            "context": {
+              "workspace_root": "/work/repo",
+              "isolation": "none"
+            },
+            "env_refs": [
+              {
+                "scope": "workspace",
+                "workspace": "ws-1",
+                "name": "cargo.registry"
+              }
+            ],
+            "credential_refs": [],
+            "effect_digest": "sha256:84e64afd198d9ea1267ceedaffc25d06644ecbbfd133f009e0f93b918c0d959a",
+            "approval": {
+              "request": "req-1",
+              "revision": 1,
+              "decision": "allow_once",
+              "answered_via": "desk",
+              "principal": null,
+              "approver": {
+                "kind": "person",
+                "id": "owner",
+                "org": "org-1"
+              },
+              "effect_digest": "sha256:84e64afd198d9ea1267ceedaffc25d06644ecbbfd133f009e0f93b918c0d959a",
+              "policy_revision": 1,
+              "expires_at_unix_ms": 1762611060000
+            },
+            "policy_revision": 1,
+            "inline_output_max_bytes": 30000
+          }
+        }
+      ],
+      "next_cursor": "page-2"
+    },
+    {
+      "items": [
+        {
+          "kind": "control",
+          "attempt_id": "attempt-1",
+          "fence": {
+            "owner_epoch": 7,
+            "executor_id": "ledger-1",
+            "dispatch_generation": 3
+          },
+          "control": "cancel"
+        }
+      ],
+      "next_cursor": "page-2"
+    },
+    {
+      "items": [
+        {
+          "kind": "control",
+          "attempt_id": "attempt-1",
+          "fence": {
+            "owner_epoch": 7,
+            "executor_id": "ledger-1",
+            "dispatch_generation": 3
+          },
+          "control": {
+            "answer": {
+              "kind": "accept",
+              "body": {
+                "values": [
+                  {
+                    "name": "choice",
+                    "value": "continue"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "next_cursor": "page-2"
+    },
+    {
+      "items": [
+        {
+          "kind": "control",
+          "attempt_id": "attempt-1",
+          "fence": {
+            "owner_epoch": 7,
+            "executor_id": "ledger-1",
+            "dispatch_generation": 3
+          },
+          "control": {
+            "answer": {
+              "kind": "cancel"
+            }
+          }
+        }
+      ],
+      "next_cursor": "page-2"
+    },
+    {
+      "items": [
+        {
+          "kind": "reconcile",
+          "attempt_id": "attempt-1",
+          "fence": {
+            "owner_epoch": 7,
+            "executor_id": "ledger-1",
+            "dispatch_generation": 3
+          }
+        }
+      ],
+      "next_cursor": "page-2"
+    },
+    {
+      "attempt_id": "attempt-1",
+      "fence": {
+        "owner_epoch": 7,
+        "executor_id": "ledger-1",
+        "dispatch_generation": 3
+      },
+      "seq": 1,
+      "observation": {
+        "kind": "status",
+        "status": "queued"
+      }
+    },
+    {
+      "attempt_id": "attempt-1",
+      "fence": {
+        "owner_epoch": 7,
+        "executor_id": "ledger-1",
+        "dispatch_generation": 3
+      },
+      "seq": 2,
+      "observation": {
+        "kind": "status",
+        "status": "running"
+      }
+    },
+    {
+      "attempt_id": "attempt-1",
+      "fence": {
+        "owner_epoch": 7,
+        "executor_id": "ledger-1",
+        "dispatch_generation": 3
+      },
+      "seq": 3,
+      "observation": {
+        "kind": "status",
+        "status": {
+          "completed": {
+            "exit_code": 101,
+            "output": "error[E0308]: mismatched types\n --> src/main.rs:4:9",
+            "truncated": true,
+            "duration_ms": 4200,
+            "structured": {
+              "kind": "shell",
+              "body": {
+                "session": null,
+                "owner_state": null,
+                "exit_code": 101
+              }
+            },
+            "artifact": {
+              "id": "art-7",
+              "bytes": 200000,
+              "digest": "sha256:ecd02877148f0d811dfdd3553d5c294e5e6dd444b8de5cdb014bcd332724ed9c",
+              "state": "committed",
+              "media_type": "text/plain"
+            },
+            "preimage": null,
+            "postimage": null
+          }
+        }
+      }
+    },
+    {
+      "attempt_id": "attempt-1",
+      "fence": {
+        "owner_epoch": 7,
+        "executor_id": "ledger-1",
+        "dispatch_generation": 3
+      },
+      "seq": 4,
+      "observation": {
+        "kind": "status",
+        "status": {
+          "failed": {
+            "reason": "ran past 600000 ms",
+            "code": "timeout"
+          }
+        }
+      }
+    },
+    {
+      "attempt_id": "attempt-1",
+      "fence": {
+        "owner_epoch": 7,
+        "executor_id": "ledger-1",
+        "dispatch_generation": 3
+      },
+      "seq": 5,
+      "observation": {
+        "kind": "status",
+        "status": "unknown"
+      }
+    },
+    {
+      "attempt_id": "attempt-1",
+      "fence": {
+        "owner_epoch": 7,
+        "executor_id": "ledger-1",
+        "dispatch_generation": 3
+      },
+      "seq": 6,
+      "observation": {
+        "kind": "status",
+        "status": {
+          "failed": {
+            "reason": "the working directory could not be checked: I/O error",
+            "code": "io_failed"
+          }
+        }
+      }
+    },
+    {
+      "attempt_id": "attempt-1",
+      "fence": {
+        "owner_epoch": 7,
+        "executor_id": "ledger-1",
+        "dispatch_generation": 3
+      },
+      "seq": 7,
+      "observation": {
+        "kind": "status",
+        "status": "cancelled"
+      }
+    },
+    {
+      "attempt_id": "attempt-1",
+      "fence": {
+        "owner_epoch": 7,
+        "executor_id": "ledger-1",
+        "dispatch_generation": 3
+      },
+      "seq": 8,
+      "observation": {
+        "kind": "status",
+        "status": {
+          "awaiting_input": {
+            "server": "connector",
+            "message": "Choose an option",
+            "fields": [
+              {
+                "name": "choice",
+                "label": "Choice",
+                "required": true,
+                "secret": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "attempt_id": "attempt-1",
+      "fence": {
+        "owner_epoch": 7,
+        "executor_id": "ledger-1",
+        "dispatch_generation": 3
+      },
+      "seq": 9,
+      "observation": {
+        "kind": "not_held"
+      }
+    },
+    {
+      "attempt_id": "attempt-1",
+      "fence": {
+        "owner_epoch": 7,
+        "executor_id": "ledger-1",
+        "dispatch_generation": 3
+      },
+      "seq": 10,
+      "observation": {
+        "kind": "control_result",
+        "result": "accepted"
+      }
+    },
+    {
+      "attempt_id": "attempt-1",
+      "fence": {
+        "owner_epoch": 7,
+        "executor_id": "ledger-1",
+        "dispatch_generation": 3
+      },
+      "seq": 11,
+      "observation": {
+        "kind": "control_result",
+        "result": "refused"
+      }
+    },
+    {
+      "attempt_id": "attempt-1",
+      "fence": {
+        "owner_epoch": 7,
+        "executor_id": "ledger-1",
+        "dispatch_generation": 3
+      },
+      "seq": 12,
+      "observation": {
+        "kind": "control_result",
+        "result": "unavailable"
+      }
+    },
+    {
+      "attempt_id": "attempt-1",
+      "fence": {
+        "owner_epoch": 7,
+        "executor_id": "ledger-1",
+        "dispatch_generation": 3
+      },
+      "highest_seq": 4,
+      "refusal": "sequence_conflict"
+    }
+  ],
+  "cases": [
+    {
+      "name": "request unknown field",
+      "message": "request",
+      "base": 0,
+      "path": [],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "request missing executor_id",
+      "message": "request",
+      "base": 0,
+      "path": [
+        "executor_id"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "request missing owner_epoch",
+      "message": "request",
+      "base": 0,
+      "path": [
+        "owner_epoch"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "request missing max_attempts",
+      "message": "request",
+      "base": 0,
+      "path": [
+        "max_attempts"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "request missing wait_ms",
+      "message": "request",
+      "base": 0,
+      "path": [
+        "wait_ms"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "response unknown field",
+      "message": "response",
+      "base": 1,
+      "path": [],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "response missing items",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "response missing next_cursor",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "next_cursor"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "report unknown field",
+      "message": "report",
+      "base": 2,
+      "path": [],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "report missing attempt_id",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "attempt_id"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "report missing fence",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "fence"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "report missing seq",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "seq"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "report missing observation",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "observation"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "report attempt id bound",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "attempt_id"
+      ],
+      "op": "string",
+      "value": "a",
+      "count": 129
+    },
+    {
+      "name": "report empty attempt id",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "attempt_id"
+      ],
+      "op": "set",
+      "value": ""
+    },
+    {
+      "name": "report executor id bound",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "fence",
+        "executor_id"
+      ],
+      "op": "string",
+      "value": "e",
+      "count": 65
+    },
+    {
+      "name": "report owner_epoch numeric bound",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "fence",
+        "owner_epoch"
+      ],
+      "op": "set",
+      "value": 18446744073709551616
+    },
+    {
+      "name": "report dispatch_generation numeric bound",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "fence",
+        "dispatch_generation"
+      ],
+      "op": "set",
+      "value": 18446744073709551616
+    },
+    {
+      "name": "report unknown fence member",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "fence"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "report missing fence member",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "fence",
+        "owner_epoch"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "ack unknown field",
+      "message": "ack",
+      "base": 3,
+      "path": [],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "ack missing attempt_id",
+      "message": "ack",
+      "base": 3,
+      "path": [
+        "attempt_id"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "ack missing fence",
+      "message": "ack",
+      "base": 3,
+      "path": [
+        "fence"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "ack attempt id bound",
+      "message": "ack",
+      "base": 3,
+      "path": [
+        "attempt_id"
+      ],
+      "op": "string",
+      "value": "a",
+      "count": 129
+    },
+    {
+      "name": "ack empty attempt id",
+      "message": "ack",
+      "base": 3,
+      "path": [
+        "attempt_id"
+      ],
+      "op": "set",
+      "value": ""
+    },
+    {
+      "name": "ack executor id bound",
+      "message": "ack",
+      "base": 3,
+      "path": [
+        "fence",
+        "executor_id"
+      ],
+      "op": "string",
+      "value": "e",
+      "count": 65
+    },
+    {
+      "name": "ack owner_epoch numeric bound",
+      "message": "ack",
+      "base": 3,
+      "path": [
+        "fence",
+        "owner_epoch"
+      ],
+      "op": "set",
+      "value": 18446744073709551616
+    },
+    {
+      "name": "ack dispatch_generation numeric bound",
+      "message": "ack",
+      "base": 3,
+      "path": [
+        "fence",
+        "dispatch_generation"
+      ],
+      "op": "set",
+      "value": 18446744073709551616
+    },
+    {
+      "name": "ack unknown fence member",
+      "message": "ack",
+      "base": 3,
+      "path": [
+        "fence"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "ack missing fence member",
+      "message": "ack",
+      "base": 3,
+      "path": [
+        "fence",
+        "owner_epoch"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "request executor id bound",
+      "message": "request",
+      "base": 0,
+      "path": [
+        "executor_id"
+      ],
+      "op": "string",
+      "value": "e",
+      "count": 65
+    },
+    {
+      "name": "request owner epoch bound",
+      "message": "request",
+      "base": 0,
+      "path": [
+        "owner_epoch"
+      ],
+      "op": "set",
+      "value": 18446744073709551616
+    },
+    {
+      "name": "request attempt limit 0",
+      "message": "request",
+      "base": 0,
+      "path": [
+        "max_attempts"
+      ],
+      "op": "set",
+      "value": 0
+    },
+    {
+      "name": "request attempt limit 9",
+      "message": "request",
+      "base": 0,
+      "path": [
+        "max_attempts"
+      ],
+      "op": "set",
+      "value": 9
+    },
+    {
+      "name": "request wait bound",
+      "message": "request",
+      "base": 0,
+      "path": [
+        "wait_ms"
+      ],
+      "op": "set",
+      "value": 30001
+    },
+    {
+      "name": "request cursor bound",
+      "message": "request",
+      "base": 0,
+      "path": [
+        "cursor"
+      ],
+      "op": "string",
+      "value": "c",
+      "count": 513
+    },
+    {
+      "name": "request empty cursor",
+      "message": "request",
+      "base": 0,
+      "path": [
+        "cursor"
+      ],
+      "op": "set",
+      "value": ""
+    },
+    {
+      "name": "response cursor bound",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "next_cursor"
+      ],
+      "op": "string",
+      "value": "c",
+      "count": 513
+    },
+    {
+      "name": "response empty cursor",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "next_cursor"
+      ],
+      "op": "set",
+      "value": ""
+    },
+    {
+      "name": "request null cursor",
+      "message": "request",
+      "base": 0,
+      "path": [
+        "cursor"
+      ],
+      "op": "null"
+    },
+    {
+      "name": "response item bound",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items"
+      ],
+      "op": "repeat",
+      "value": {
+        "kind": "reconcile",
+        "attempt_id": "attempt-1",
+        "fence": {
+          "owner_epoch": 7,
+          "executor_id": "ledger-1",
+          "dispatch_generation": 3
+        }
+      },
+      "count": 9
+    },
+    {
+      "name": "item 0 unknown field",
+      "message": "response",
+      "base": 4,
+      "path": [
+        "items",
+        0
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "item 0 missing kind",
+      "message": "response",
+      "base": 4,
+      "path": [
+        "items",
+        0,
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 0 missing attempt_id",
+      "message": "response",
+      "base": 4,
+      "path": [
+        "items",
+        0,
+        "attempt_id"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 0 missing fence",
+      "message": "response",
+      "base": 4,
+      "path": [
+        "items",
+        0,
+        "fence"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 0 missing spec",
+      "message": "response",
+      "base": 4,
+      "path": [
+        "items",
+        0,
+        "spec"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 0 attempt bound",
+      "message": "response",
+      "base": 4,
+      "path": [
+        "items",
+        0,
+        "attempt_id"
+      ],
+      "op": "string",
+      "value": "a",
+      "count": 129
+    },
+    {
+      "name": "item 1 unknown field",
+      "message": "response",
+      "base": 5,
+      "path": [
+        "items",
+        0
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "item 1 missing kind",
+      "message": "response",
+      "base": 5,
+      "path": [
+        "items",
+        0,
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 1 missing attempt_id",
+      "message": "response",
+      "base": 5,
+      "path": [
+        "items",
+        0,
+        "attempt_id"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 1 missing fence",
+      "message": "response",
+      "base": 5,
+      "path": [
+        "items",
+        0,
+        "fence"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 1 missing control",
+      "message": "response",
+      "base": 5,
+      "path": [
+        "items",
+        0,
+        "control"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 1 attempt bound",
+      "message": "response",
+      "base": 5,
+      "path": [
+        "items",
+        0,
+        "attempt_id"
+      ],
+      "op": "string",
+      "value": "a",
+      "count": 129
+    },
+    {
+      "name": "item 2 unknown field",
+      "message": "response",
+      "base": 6,
+      "path": [
+        "items",
+        0
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "item 2 missing kind",
+      "message": "response",
+      "base": 6,
+      "path": [
+        "items",
+        0,
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 2 missing attempt_id",
+      "message": "response",
+      "base": 6,
+      "path": [
+        "items",
+        0,
+        "attempt_id"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 2 missing fence",
+      "message": "response",
+      "base": 6,
+      "path": [
+        "items",
+        0,
+        "fence"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 2 missing control",
+      "message": "response",
+      "base": 6,
+      "path": [
+        "items",
+        0,
+        "control"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 2 attempt bound",
+      "message": "response",
+      "base": 6,
+      "path": [
+        "items",
+        0,
+        "attempt_id"
+      ],
+      "op": "string",
+      "value": "a",
+      "count": 129
+    },
+    {
+      "name": "item 3 unknown field",
+      "message": "response",
+      "base": 7,
+      "path": [
+        "items",
+        0
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "item 3 missing kind",
+      "message": "response",
+      "base": 7,
+      "path": [
+        "items",
+        0,
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 3 missing attempt_id",
+      "message": "response",
+      "base": 7,
+      "path": [
+        "items",
+        0,
+        "attempt_id"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 3 missing fence",
+      "message": "response",
+      "base": 7,
+      "path": [
+        "items",
+        0,
+        "fence"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 3 missing control",
+      "message": "response",
+      "base": 7,
+      "path": [
+        "items",
+        0,
+        "control"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 3 attempt bound",
+      "message": "response",
+      "base": 7,
+      "path": [
+        "items",
+        0,
+        "attempt_id"
+      ],
+      "op": "string",
+      "value": "a",
+      "count": 129
+    },
+    {
+      "name": "item 4 unknown field",
+      "message": "response",
+      "base": 8,
+      "path": [
+        "items",
+        0
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "item 4 missing kind",
+      "message": "response",
+      "base": 8,
+      "path": [
+        "items",
+        0,
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 4 missing attempt_id",
+      "message": "response",
+      "base": 8,
+      "path": [
+        "items",
+        0,
+        "attempt_id"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 4 missing fence",
+      "message": "response",
+      "base": 8,
+      "path": [
+        "items",
+        0,
+        "fence"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "item 4 attempt bound",
+      "message": "response",
+      "base": 8,
+      "path": [
+        "items",
+        0,
+        "attempt_id"
+      ],
+      "op": "string",
+      "value": "a",
+      "count": 129
+    },
+    {
+      "name": "unknown item word",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        0,
+        "kind"
+      ],
+      "op": "set",
+      "value": "future"
+    },
+    {
+      "name": "unknown control word",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        1,
+        "control"
+      ],
+      "op": "set",
+      "value": "future"
+    },
+    {
+      "name": "unknown payload word",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        0,
+        "spec",
+        "payload",
+        "kind"
+      ],
+      "op": "set",
+      "value": "future"
+    },
+    {
+      "name": "unknown principal word",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        0,
+        "spec",
+        "approval",
+        "approver",
+        "kind"
+      ],
+      "op": "set",
+      "value": "future"
+    },
+    {
+      "name": "unknown spec field",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        0,
+        "spec"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "missing spec operation",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        0,
+        "spec",
+        "operation_id"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "spec operation bound",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        0,
+        "spec",
+        "operation_id"
+      ],
+      "op": "string",
+      "value": "a",
+      "count": 37
+    },
+    {
+      "name": "spec thread bound",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        0,
+        "spec",
+        "thread"
+      ],
+      "op": "string",
+      "value": "a",
+      "count": 129
+    },
+    {
+      "name": "spec text bound",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        0,
+        "spec",
+        "command"
+      ],
+      "op": "string",
+      "value": "x",
+      "count": 163841
+    },
+    {
+      "name": "spec utf8 text bound",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        0,
+        "spec",
+        "command"
+      ],
+      "op": "string",
+      "value": "é",
+      "count": 81921
+    },
+    {
+      "name": "spec list bound",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        0,
+        "spec",
+        "footprint",
+        "reads"
+      ],
+      "op": "repeat",
+      "value": "path",
+      "count": 65
+    },
+    {
+      "name": "spec references bound",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        0,
+        "spec",
+        "env_refs"
+      ],
+      "op": "repeat",
+      "value": {
+        "scope": "workspace",
+        "workspace": "ws-1",
+        "name": "cargo.registry"
+      },
+      "count": 65
+    },
+    {
+      "name": "control answers bound",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        2,
+        "control",
+        "answer",
+        "body",
+        "values"
+      ],
+      "op": "repeat",
+      "value": {
+        "name": "choice",
+        "value": "yes"
+      },
+      "count": 65
+    },
+    {
+      "name": "control text bound",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        2,
+        "control",
+        "answer",
+        "body",
+        "values",
+        0,
+        "value"
+      ],
+      "op": "string",
+      "value": "x",
+      "count": 163841
+    },
+    {
+      "name": "observation 0 unknown field",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "observation"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "observation 0 missing kind",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "observation",
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 0 missing isolation",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "observation",
+        "isolation"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 1 unknown field",
+      "message": "report",
+      "base": 9,
+      "path": [
+        "observation"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "observation 1 missing kind",
+      "message": "report",
+      "base": 9,
+      "path": [
+        "observation",
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 1 missing status",
+      "message": "report",
+      "base": 9,
+      "path": [
+        "observation",
+        "status"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 2 unknown field",
+      "message": "report",
+      "base": 10,
+      "path": [
+        "observation"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "observation 2 missing kind",
+      "message": "report",
+      "base": 10,
+      "path": [
+        "observation",
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 2 missing status",
+      "message": "report",
+      "base": 10,
+      "path": [
+        "observation",
+        "status"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 3 unknown field",
+      "message": "report",
+      "base": 11,
+      "path": [
+        "observation"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "observation 3 missing kind",
+      "message": "report",
+      "base": 11,
+      "path": [
+        "observation",
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 3 missing status",
+      "message": "report",
+      "base": 11,
+      "path": [
+        "observation",
+        "status"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 4 unknown field",
+      "message": "report",
+      "base": 12,
+      "path": [
+        "observation"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "observation 4 missing kind",
+      "message": "report",
+      "base": 12,
+      "path": [
+        "observation",
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 4 missing status",
+      "message": "report",
+      "base": 12,
+      "path": [
+        "observation",
+        "status"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 5 unknown field",
+      "message": "report",
+      "base": 13,
+      "path": [
+        "observation"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "observation 5 missing kind",
+      "message": "report",
+      "base": 13,
+      "path": [
+        "observation",
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 5 missing status",
+      "message": "report",
+      "base": 13,
+      "path": [
+        "observation",
+        "status"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 6 unknown field",
+      "message": "report",
+      "base": 14,
+      "path": [
+        "observation"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "observation 6 missing kind",
+      "message": "report",
+      "base": 14,
+      "path": [
+        "observation",
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 6 missing status",
+      "message": "report",
+      "base": 14,
+      "path": [
+        "observation",
+        "status"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 7 unknown field",
+      "message": "report",
+      "base": 15,
+      "path": [
+        "observation"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "observation 7 missing kind",
+      "message": "report",
+      "base": 15,
+      "path": [
+        "observation",
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 7 missing status",
+      "message": "report",
+      "base": 15,
+      "path": [
+        "observation",
+        "status"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 8 unknown field",
+      "message": "report",
+      "base": 16,
+      "path": [
+        "observation"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "observation 8 missing kind",
+      "message": "report",
+      "base": 16,
+      "path": [
+        "observation",
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 8 missing status",
+      "message": "report",
+      "base": 16,
+      "path": [
+        "observation",
+        "status"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 9 unknown field",
+      "message": "report",
+      "base": 17,
+      "path": [
+        "observation"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "observation 9 missing kind",
+      "message": "report",
+      "base": 17,
+      "path": [
+        "observation",
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 10 unknown field",
+      "message": "report",
+      "base": 18,
+      "path": [
+        "observation"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "observation 10 missing kind",
+      "message": "report",
+      "base": 18,
+      "path": [
+        "observation",
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 10 missing result",
+      "message": "report",
+      "base": 18,
+      "path": [
+        "observation",
+        "result"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 11 unknown field",
+      "message": "report",
+      "base": 19,
+      "path": [
+        "observation"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "observation 11 missing kind",
+      "message": "report",
+      "base": 19,
+      "path": [
+        "observation",
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 11 missing result",
+      "message": "report",
+      "base": 19,
+      "path": [
+        "observation",
+        "result"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 12 unknown field",
+      "message": "report",
+      "base": 20,
+      "path": [
+        "observation"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "observation 12 missing kind",
+      "message": "report",
+      "base": 20,
+      "path": [
+        "observation",
+        "kind"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "observation 12 missing result",
+      "message": "report",
+      "base": 20,
+      "path": [
+        "observation",
+        "result"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "unknown observation word",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "observation",
+        "kind"
+      ],
+      "op": "set",
+      "value": "future"
+    },
+    {
+      "name": "unknown isolation word",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "observation",
+        "isolation"
+      ],
+      "op": "set",
+      "value": "future"
+    },
+    {
+      "name": "unknown status word",
+      "message": "report",
+      "base": 9,
+      "path": [
+        "observation",
+        "status"
+      ],
+      "op": "set",
+      "value": "future"
+    },
+    {
+      "name": "unknown control result word",
+      "message": "report",
+      "base": 20,
+      "path": [
+        "observation",
+        "result"
+      ],
+      "op": "set",
+      "value": "future"
+    },
+    {
+      "name": "report sequence bound",
+      "message": "report",
+      "base": 2,
+      "path": [
+        "seq"
+      ],
+      "op": "set",
+      "value": 18446744073709551616
+    },
+    {
+      "name": "status text bound",
+      "message": "report",
+      "base": 11,
+      "path": [
+        "observation",
+        "status",
+        "completed",
+        "output"
+      ],
+      "op": "string",
+      "value": "x",
+      "count": 163841
+    },
+    {
+      "name": "status unknown member",
+      "message": "report",
+      "base": 11,
+      "path": [
+        "observation",
+        "status",
+        "completed"
+      ],
+      "op": "insert",
+      "value": {
+        "unexpected": true
+      }
+    },
+    {
+      "name": "status missing required member",
+      "message": "report",
+      "base": 11,
+      "path": [
+        "observation",
+        "status",
+        "completed",
+        "exit_code"
+      ],
+      "op": "remove"
+    },
+    {
+      "name": "ack sequence bound",
+      "message": "ack",
+      "base": 3,
+      "path": [
+        "highest_seq"
+      ],
+      "op": "set",
+      "value": 18446744073709551616
+    },
+    {
+      "name": "ack unknown refusal word",
+      "message": "ack",
+      "base": 21,
+      "path": [
+        "refusal"
+      ],
+      "op": "set",
+      "value": "future"
+    },
+    {
+      "name": "ack null highest sequence",
+      "message": "ack",
+      "base": 3,
+      "path": [
+        "highest_seq"
+      ],
+      "op": "null"
+    },
+    {
+      "name": "ack null refusal",
+      "message": "ack",
+      "base": 21,
+      "path": [
+        "refusal"
+      ],
+      "op": "null"
+    },
+    {
+      "name": "payload depth bound",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        0,
+        "spec",
+        "command"
+      ],
+      "op": "nest",
+      "value": 0,
+      "count": 30
+    },
+    {
+      "name": "payload object bound",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        0,
+        "spec",
+        "command"
+      ],
+      "op": "object",
+      "value": 0,
+      "count": 65
+    },
+    {
+      "name": "payload field name bound",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items",
+        0,
+        "spec"
+      ],
+      "op": "insert",
+      "value": {
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": 0
+      }
+    },
+    {
+      "name": "response aggregate byte bound",
+      "message": "response",
+      "base": 1,
+      "path": [
+        "items"
+      ],
+      "op": "aggregate",
+      "value": [
+        [
+          0,
+          "spec",
+          "command"
+        ],
+        [
+          0,
+          "spec",
+          "payload",
+          "body",
+          "description"
+        ]
+      ],
+      "count": 262145
+    },
+    {
+      "name": "report aggregate byte bound",
+      "message": "report",
+      "base": 11,
+      "path": [
+        "observation"
+      ],
+      "op": "aggregate",
+      "value": [
+        [
+          "status",
+          "completed",
+          "output"
+        ],
+        [
+          "status",
+          "completed",
+          "artifact",
+          "media_type"
+        ]
+      ],
+      "count": 262145
+    },
+    {
+      "name": "ack missing highest sequence on success",
+      "message": "ack",
+      "base": 3,
+      "path": [
+        "highest_seq"
+      ],
+      "op": "remove"
+    }
+  ]
+}
