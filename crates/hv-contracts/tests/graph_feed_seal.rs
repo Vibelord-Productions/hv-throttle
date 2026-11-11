@@ -17,8 +17,8 @@ use hv_contracts::graph::fact::{
     FEED_GAP_FAMILIES_MAX, FactSource, GRAPH_FACT_MAX_BYTES, ObservedFact,
 };
 use hv_contracts::graph::feed::*;
-use hv_contracts::graph::seal::*;
 use hv_contracts::graph::read::{CoverageGap, CoverageState, SourceCoverage};
+use hv_contracts::graph::seal::*;
 use hv_contracts::graph::vocab::{Authority, FactKind, GRAPH_VOCAB_REVISION, RecordFamily};
 use hv_contracts::ident::{BoundError, BoundedVec, Generation, Revision};
 use hv_contracts::model::WireEnum;
@@ -728,7 +728,10 @@ fn with_lost(families: Vec<RecordFamily>) -> ProjectionSeal {
 fn a_watermark_lists_its_lost_families_under_its_own_authority() {
     let seal = graph_fixtures::seal();
     let json = serde_json::to_value(&seal).unwrap();
-    assert_eq!(json["watermarks"][0]["lost_families"], serde_json::json!([]));
+    assert_eq!(
+        json["watermarks"][0]["lost_families"],
+        serde_json::json!([])
+    );
     // The member is present on the wire; an absent one is refused.
     let mut absent = json;
     absent["watermarks"][0]
@@ -746,12 +749,18 @@ fn a_watermark_lists_its_lost_families_under_its_own_authority() {
         json["watermarks"][2]["lost_families"],
         serde_json::json!(["build.artifact"])
     );
-    assert_eq!(serde_json::from_value::<ProjectionSeal>(json).unwrap(), lost);
+    assert_eq!(
+        serde_json::from_value::<ProjectionSeal>(json).unwrap(),
+        lost
+    );
 
     // A family of another authority, the feed gap family itself, or a family
     // listed twice is refused.
     for (families, family) in [
-        (vec![RecordFamily::WorkCommission], RecordFamily::WorkCommission),
+        (
+            vec![RecordFamily::WorkCommission],
+            RecordFamily::WorkCommission,
+        ),
         (vec![RecordFamily::FeedGap], RecordFamily::FeedGap),
         (
             vec![RecordFamily::BuildJob, RecordFamily::BuildJob],
@@ -777,10 +786,8 @@ fn a_read_of_a_lost_family_is_source_records_lost_and_only_that_family() {
     assert!(mark.lost_any(&[RecordFamily::BuildJob, RecordFamily::BuildArtifact]));
     assert!(!mark.lost_any(&[RecordFamily::BuildJob]));
 
-    let lost = SourceCoverage::of_watermark(
-        mark,
-        &[RecordFamily::BuildJob, RecordFamily::BuildArtifact],
-    );
+    let lost =
+        SourceCoverage::of_watermark(mark, &[RecordFamily::BuildJob, RecordFamily::BuildArtifact]);
     assert_eq!(lost.authority, Authority::Reactor);
     assert_eq!(lost.store, mark.store);
     assert_eq!(lost.through, mark.cursor);

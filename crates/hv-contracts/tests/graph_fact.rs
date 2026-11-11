@@ -1504,7 +1504,8 @@ fn a_feed_gap_payload_is_refused_on_decode_unless_it_names_its_own_families() {
     assert!(from_value(value).is_err());
     // The family list stops at its bound.
     let mut value = good;
-    value["payload"]["families"] = Value::Array(vec![json!("build.job"); FEED_GAP_FAMILIES_MAX + 1]);
+    value["payload"]["families"] =
+        Value::Array(vec![json!("build.job"); FEED_GAP_FAMILIES_MAX + 1]);
     assert!(from_value(value).is_err());
 }
 

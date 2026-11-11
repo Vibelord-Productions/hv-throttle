@@ -130,7 +130,11 @@ fn every_row_is_complete() {
             assert!(row.required.is_empty(), "{kind}");
             continue;
         }
-        assert_eq!(row.authority(), Some(authority), "{kind}: the owner's store");
+        assert_eq!(
+            row.authority(),
+            Some(authority),
+            "{kind}: the owner's store"
+        );
         assert!(row.family.admits(authority), "{kind}");
         if row.node.is_none() {
             assert!(!row.edges.is_empty(), "{kind}: a relationship has edges");
