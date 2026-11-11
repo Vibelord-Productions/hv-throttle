@@ -2226,7 +2226,7 @@ async fn an_interrupted_call_reports_its_attempt_and_cost_basis_before_interrupt
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_flood_of_small_events_past_the_event_bound_is_refused_typed() {
     let daemon = start_daemon_with(|config| {
-        config.inference.stream.events_max = 256;
+        config.pools.inference.stream.events_max = 256;
     })
     .await;
     let call = request(
@@ -2250,7 +2250,7 @@ async fn a_flood_of_small_events_past_the_event_bound_is_refused_typed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stream_past_the_byte_bound_through_many_fragments_is_refused_typed() {
     let daemon = start_daemon_with(|config| {
-        config.inference.stream.retained_bytes_max = 1_048_576;
+        config.pools.inference.stream.retained_bytes_max = 1_048_576;
     })
     .await;
     let call = request(
@@ -2273,7 +2273,7 @@ async fn a_stream_past_the_byte_bound_through_many_fragments_is_refused_typed() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sabotage_removing_the_aggregate_check_turns_the_test_red() {
     let daemon = start_daemon_with(|config| {
-        config.inference.stream.events_max = 256;
+        config.pools.inference.stream.events_max = 256;
     })
     .await;
     let call = request(
@@ -2301,8 +2301,8 @@ async fn sabotage_removing_the_aggregate_check_turns_the_test_red() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_legal_maximum_size_stream_passes_the_aggregate_bounds() {
     let daemon = start_daemon_with(|config| {
-        config.inference.stream.retained_bytes_max = 1_073_741_824;
-        config.inference.stream.events_max = 1_048_576;
+        config.pools.inference.stream.retained_bytes_max = 1_073_741_824;
+        config.pools.inference.stream.events_max = 1_048_576;
     })
     .await;
     let call = request(
@@ -2322,7 +2322,7 @@ async fn a_legal_maximum_size_stream_passes_the_aggregate_bounds() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_aggregate_bounds_are_read_from_their_registered_keys() {
     let daemon = start_daemon_with(|config| {
-        config.inference.stream.events_max = 256;
+        config.pools.inference.stream.events_max = 256;
     })
     .await;
     let call = request(
