@@ -222,8 +222,6 @@ pub trait WireAdapter {
 
 #[cfg(test)]
 mod tests {
-    use super::Verdict;
-
     #[test]
     fn verdict_keys_are_closed_and_sorted() {
         let mut keys = vec![
