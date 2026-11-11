@@ -127,6 +127,11 @@ impl OverflowRefusal {
 
 /// OpenAI auto uses the project's configured tier, which may cost more than Standard.
 /// Capped overflow pins only implicit tiers; an explicit priority tier stays priced as such.
+///
+/// Anthropic bodies remain unchanged because Throttle prices no Anthropic priority tier.
+/// Regardless of `service_tier`, the strict hold prices every prompt byte at the highest
+/// applicable cache-write tariff and reserves the authorized output maximum.
+/// Throttle must not rewrite an Anthropic body that it only forwards.
 pub(crate) fn pin_default_service_tier(value: &mut serde_json::Value) {
     if let Some(object) = value.as_object_mut() {
         if object
