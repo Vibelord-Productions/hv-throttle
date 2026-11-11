@@ -85,8 +85,30 @@ impl LocalListener {
 
     /// The socket and its path lock, for an owner that moves the socket into
     /// an async runtime: keep the lock alive exactly as long as the listener.
+    /// The caller then owns the listener's lifetime, and the shutdown that
+    /// [`LocalListener`]'s drop performs no longer happens: a process that
+    /// forks children while it listens, and binds the same path again in its
+    /// own lifetime, shuts the listener down before closing it.
     pub fn into_parts(self) -> (UnixListener, PathLock) {
-        (self.listener, self.lock)
+        let this = std::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, and each field is read exactly
+        // once, so both values move out without a double drop.
+        unsafe { (std::ptr::read(&this.listener), std::ptr::read(&this.lock)) }
+    }
+}
+
+impl Drop for LocalListener {
+    /// Shuts the listening socket down before it closes. A forked child in
+    /// its window before `exec`, or any other duplicate of the descriptor,
+    /// shares the same socket and keeps it listening after this process
+    /// closes its own descriptor; `connect` on the path then succeeds, and
+    /// the next binder's stale check reports a live socket. Shutdown acts on
+    /// the shared socket, so a later `connect` is refused whoever still holds
+    /// a copy. The lock releases after this, in field order.
+    fn drop(&mut self) {
+        // SAFETY: an owned, open descriptor; a failed shutdown is harmless
+        // because the descriptor closes next.
+        let _ = unsafe { libc::shutdown(self.listener.as_raw_fd(), libc::SHUT_RDWR) };
     }
 }
 
@@ -466,6 +488,33 @@ mod tests {
 
     #[test]
     fn a_duplicate_descriptor_cannot_extend_the_dropped_owners_lock() {
+        const PROBE: &str = "HV_SYS_DUPLICATE_LOCK_PROBE";
+        if std::env::var_os(PROBE).is_none() {
+            // A sibling test can fork while the listener lives. Its child
+            // briefly keeps the socket live even after this owner drops it.
+            // Run the same assertions alone, so only the explicit duplicate
+            // can affect the lock lifetime this test measures.
+            let output = crate::command::child_command(
+                std::env::current_exe().expect("test executable"),
+            )
+            .args([
+                "--exact",
+                "local_socket::tests::a_duplicate_descriptor_cannot_extend_the_dropped_owners_lock",
+                "--nocapture",
+            ])
+            .env(PROBE, "1")
+            .output()
+            .expect("run the duplicate-lock probe");
+            assert!(
+                output.status.success(),
+                "duplicate-lock probe failed: {output:?}"
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("running 1 test"),
+                "the duplicate-lock probe must execute its assertions: {output:?}"
+            );
+            return;
+        }
         let dir = scratch("duplicate-lock");
         let path = dir.join("s.sock");
         let owner = bind(&path).unwrap();
@@ -480,6 +529,36 @@ mod tests {
         drop(inherited);
         assert_eq!(bind(&path).unwrap_err().kind(), io::ErrorKind::AddrInUse);
         drop(next);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_forked_childs_copy_does_not_keep_the_dropped_listener_live() {
+        let dir = scratch("fork-copy");
+        let path = dir.join("s.sock");
+        let owner = bind(&path).unwrap();
+        // The test binary runs other tests that spawn children in parallel. A
+        // child between fork and exec holds a copy of every descriptor, this
+        // listener included. Model that window with a child that only sleeps.
+        // SAFETY: the child calls only async-signal-safe functions (usleep,
+        // then _exit) and never returns into Rust.
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0, "fork: {}", io::Error::last_os_error());
+        if child == 0 {
+            // SAFETY: see the fork above; _exit skips every destructor.
+            unsafe {
+                libc::usleep(300_000);
+                libc::_exit(0);
+            }
+        }
+        drop(owner);
+        let next = bind(&path).expect("a forked child's copy does not keep the path live");
+        assert!(UnixStream::connect(&path).is_ok());
+        drop(next);
+        let mut status = 0;
+        // SAFETY: reaping the child this test forked.
+        let reaped = unsafe { libc::waitpid(child, &mut status, 0) };
+        assert_eq!(reaped, child);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

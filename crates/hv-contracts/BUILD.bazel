@@ -102,6 +102,7 @@ exports_files(
         "src/ports/checkout.rs",
         "src/ports/context.rs",
         "src/ports/execution.rs",
+        "src/ports/execution/handoff.rs",
         "src/ports/hooks.rs",
         "src/ports/identity.rs",
         "src/ports/inference.rs",
