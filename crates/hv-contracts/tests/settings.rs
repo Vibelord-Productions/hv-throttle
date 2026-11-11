@@ -1123,8 +1123,14 @@ fn a_unit_fits_only_a_numeric_type() {
         assert!(registry_of(vec![d]).is_ok(), "{unit:?} on an integer");
     }
     assert_eq!(
-        serde_json::to_value([Unit::Hertz, Unit::Chars, Unit::Usd, Unit::Operations, Unit::Events])
-            .expect("serialize"),
+        serde_json::to_value([
+            Unit::Hertz,
+            Unit::Chars,
+            Unit::Usd,
+            Unit::Operations,
+            Unit::Events
+        ])
+        .expect("serialize"),
         json!(["hertz", "chars", "usd", "operations", "events"])
     );
     for unit in [Unit::Chars, Unit::Thousandths] {

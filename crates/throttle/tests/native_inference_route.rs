@@ -2313,7 +2313,10 @@ async fn a_legal_maximum_size_stream_passes_the_aggregate_bounds() {
     );
     let reply = infer(&daemon.socket, &encode(&call)).await;
     assert_eq!(reply.status, 200);
-    assert!(matches!(decode_events(&reply).last(), Some(InferenceEvent::Completed(_))));
+    assert!(matches!(
+        decode_events(&reply).last(),
+        Some(InferenceEvent::Completed(_))
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

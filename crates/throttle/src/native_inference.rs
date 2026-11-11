@@ -1591,10 +1591,7 @@ fn warn_line_bound(refused: LineTooLarge) {
     );
 }
 
-fn warn_stream_retention(
-    exceeded: stream::RetentionExceeded,
-    request_id: &str,
-) {
+fn warn_stream_retention(exceeded: stream::RetentionExceeded, request_id: &str) {
     let bound = match exceeded.bound {
         stream::RetentionBound::Bytes => "retained_bytes_max",
         stream::RetentionBound::Events => "events_max",
@@ -1818,8 +1815,10 @@ pub fn stream_response(
                     break;
                 }
             }
-            if !emitter.cut && let Some(exceeded) = exceeded {
-                emitter.refuse_retention(exceeded);
+            if !emitter.cut {
+                if let Some(exceeded) = exceeded {
+                    emitter.refuse_retention(exceeded);
+                }
             }
         }
         // Release the serve loop's body so it records the serving attempt,
@@ -2373,10 +2372,7 @@ mod tests {
             integer("inference.stream.retained_bytes_max"),
             (1_048_576, 1_073_741_824)
         );
-        assert_eq!(
-            retained.unit,
-            hv_contracts::settings::Unit::Bytes
-        );
+        assert_eq!(retained.unit, hv_contracts::settings::Unit::Bytes);
         assert_eq!(
             retained.scopes,
             vec![hv_contracts::settings::Scope::Machine]
@@ -2385,10 +2381,7 @@ mod tests {
         assert_eq!(events.default, serde_json::json!(stream.events_max));
         assert_eq!(integer("inference.stream.events_max"), (256, 1_048_576));
         assert_eq!(events.unit, hv_contracts::settings::Unit::Events);
-        assert_eq!(
-            events.scopes,
-            vec![hv_contracts::settings::Scope::Machine]
-        );
+        assert_eq!(events.scopes, vec![hv_contracts::settings::Scope::Machine]);
         for (key, default, range) in [
             (
                 "inference.reasoning_block_retention",

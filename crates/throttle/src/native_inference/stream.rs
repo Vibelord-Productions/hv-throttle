@@ -165,11 +165,7 @@ impl SseDecoder {
 
     /// Decode one chunk while enforcing the aggregate stream limits. A byte
     /// refusal happens before the chunk is copied into decoder state.
-    pub(crate) fn push_limited(
-        &mut self,
-        chunk: &[u8],
-        limits: StreamLimits,
-    ) -> LimitedDecode {
+    pub(crate) fn push_limited(&mut self, chunk: &[u8], limits: StreamLimits) -> LimitedDecode {
         let Some(bytes) = self.retained_bytes.checked_add(chunk.len()) else {
             return LimitedDecode {
                 steps: Vec::new(),
