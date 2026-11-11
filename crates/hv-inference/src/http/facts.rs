@@ -422,7 +422,7 @@ fn fingerprint(value: &Value) -> Result<Option<Fingerprint>, FactsError> {
         return Ok(None);
     }
     let tools = canonical_tools(value.get("tools"));
-    let combined = format!("{system}\x00{first_user}\x00{tools}");
+    let combined = format!("{system}\x00{first_user}\x00{tools}x");
     let digest = hex_lower(&Sha256::digest(combined.as_bytes()));
     Ok(Some(Fingerprint(
         Opaque::new(&digest).map_err(|_| FactsError::InvalidName)?,
