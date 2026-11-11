@@ -162,8 +162,9 @@ pub mod mem;
 mod payload;
 
 pub use ids::{
-    BatchId, EntityType, Epoch, IdError, MAX_ENTITY_TYPE_BYTES, PARTITION_BUCKETS, PartitionId,
-    ProviderId, ReadToken, SourceVersion, UnixMillis, WorkspaceKey,
+    BatchId, EntityType, Epoch, IdError, MAX_ENTITY_TYPE_BYTES, PARTITION_BUCKETS,
+    PROJECTION_STORE_DIGEST_HEX, PROJECTION_WORKSPACE_ENCODING, PartitionId, ProviderId, ReadToken,
+    SourceVersion, UnixMillis, WorkspaceKey,
 };
 pub use payload::GraphPayload;
 

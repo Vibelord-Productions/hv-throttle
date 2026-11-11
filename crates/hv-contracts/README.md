@@ -418,15 +418,27 @@ engine client, transport or async runtime.
   six-line canonical identity (kind, authority, family, owner id, revision or
   occurrence). `GraphFact::check` refuses a malformed fact, and
   `GraphFact::validate` quarantines one that misses a required identity or
-  contradicts its row, naming what is missing. Identities without an
-  hv-contracts type yet travel as a `PendingId` under their AR-3 home.
+  contradicts its row, naming what is missing, or whose subject or ref
+  target is not the canonical spelling of the identity its family is keyed
+  by. Identities without an hv-contracts type yet travel as a `PendingId`
+  under their AR-3 home.
+- `graph::spelling` is the one canonical spelling of each typed identity as
+  the owner-issued id of the record it keys (`CanonicalSubject`): wire text
+  for an operation and a run attempt (`<run>#<number>`),
+  `<kind>:<id>@<org>` with an escaped org for a principal, and the owner's
+  text as is for the session, the turn, a job and every pending home.
+  Producers spell their subject ids with it and the projector its edge
+  endpoints, so edges meet their nodes.
 - `graph::feed` is the `FactFeed` port: the outbox tail by cursor, with a
   resync that names the owner's retained floor, and a snapshot the owner
   generates from its records at one read point, which the tail resumes
-  after.
+  after. `FactFeed::cursor_order` is the owner's cursor order; its default,
+  `None`, is "coverage unknown", never covered.
 - `graph::seal` is the `ProjectionSeal`: the watermark vector
-  (`snapshot_complete` apart from `tail_through`), content versions,
-  revisions, read basis and digest.
+  (`snapshot_complete` apart from `tail_through`; a never-read source names
+  no store and is `not_started`), content versions, revisions, read basis
+  and digest. `ProjectionSeal::cut_coverage` says whether a seal covers one
+  component of a required source cut, given the owner's order.
 - `graph::read` and `graph::products` are the derived-read envelope and
   the v1 products `graph.explain_work`, `graph.explain_cost` and
   `graph.context_refs`, whose rows carry pointers and coverage, never

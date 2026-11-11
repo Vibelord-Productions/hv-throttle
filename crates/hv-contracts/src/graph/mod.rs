@@ -17,11 +17,17 @@
 //!   structural check and its validation, which quarantines a fact missing a
 //!   required identity instead of guessing one, and the
 //!   [`fact::ObservedFact`] a projector reads it as;
+//! * [`spelling`], the one canonical spelling of each typed identity as the
+//!   owner-issued id of the record it keys
+//!   ([`spelling::CanonicalSubject`]), shared by producers' subject ids and
+//!   the projector's edge endpoints;
 //! * [`feed`], the [`feed::FactFeed`] port: one owner store's outbox tail as
-//!   the store port's [`crate::ports::store::OutboxPage`], and the snapshot
-//!   an owner generates from its records for a rebuild;
+//!   the store port's [`crate::ports::store::OutboxPage`], the snapshot an
+//!   owner generates from its records for a rebuild, and the owner's cursor
+//!   order ([`feed::FactFeed::cursor_order`]);
 //! * [`seal`], the [`seal::ProjectionSeal`]: the watermark vector, content
-//!   versions, revisions, read basis and digest of one projection;
+//!   versions, revisions, read basis and digest of one projection, and
+//!   whether it covers a required cut ([`seal::ProjectionSeal::cut_coverage`]);
 //! * [`read`], the [`read::DerivedReadRequest`] and
 //!   [`read::DerivedReadResult`] envelope with its bounds;
 //! * [`products`], the parameters and rows of `graph.explain_work`,
@@ -50,5 +56,6 @@ pub mod feed;
 pub mod products;
 pub mod read;
 pub mod seal;
+pub mod spelling;
 pub mod store;
 pub mod vocab;
