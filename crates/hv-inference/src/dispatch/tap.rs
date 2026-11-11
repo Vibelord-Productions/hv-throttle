@@ -329,7 +329,10 @@ impl StreamScanner {
             None => true,
             Some(TerminalEvent::Complete) => matches!(terminal, TerminalEvent::UpstreamError),
             Some(TerminalEvent::StreamEnd) => {
-                matches!(terminal, TerminalEvent::Complete | TerminalEvent::UpstreamError)
+                matches!(
+                    terminal,
+                    TerminalEvent::Complete | TerminalEvent::UpstreamError
+                )
             }
             Some(TerminalEvent::UpstreamError) => false,
             Some(_) => false,
