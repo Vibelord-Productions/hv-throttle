@@ -168,11 +168,7 @@ impl AdmissionLimiter {
         }
     }
 
-    fn entry<'a>(
-        &self,
-        map: &'a mut HashMap<String, LaneRow>,
-        account: &str,
-    ) -> &'a mut LaneRow {
+    fn entry<'a>(&self, map: &'a mut HashMap<String, LaneRow>, account: &str) -> &'a mut LaneRow {
         let initial_limit = self.initial_limit;
         let initial_rpm = self.initial_rpm;
         map.entry(account.to_owned())

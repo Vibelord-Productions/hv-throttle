@@ -301,7 +301,11 @@ mod tests {
         let limiter_view = limiter.snapshot()["legacy"];
         let probe = limiter.admission_probe("legacy");
         assert_close(row_view.limit, limiter_view.1, "row and limiter limit");
-        assert_close(row_view.rpm_tokens, probe.rpm_tokens, "row and limiter tokens");
+        assert_close(
+            row_view.rpm_tokens,
+            probe.rpm_tokens,
+            "row and limiter tokens",
+        );
         assert_close(row_view.limit, expected_limit, "recorded limit");
         assert_close(row_view.rpm_tokens, expected_tokens, "recorded tokens");
         assert_eq!(row_view.in_flight, probe.in_flight);
