@@ -339,10 +339,10 @@ fn service_tier(
         Value::String(tier) if matches!(tier.as_str(), "default" | "auto") => {
             Ok(ServiceTierDecision::Unspecified)
         }
-        Value::String("priority") => Name::new("priority")
+        Value::String(tier) if tier == "priority" => Name::new("priority")
             .map(ServiceTierDecision::Forward)
             .map_err(|_| FactsError::InvalidName),
-        Value::String(_) | _ => Ok(ServiceTierDecision::Refused),
+        _ => Ok(ServiceTierDecision::Refused),
     }
 }
 
@@ -497,7 +497,6 @@ fn scan_spans(body: &[u8]) -> Result<RequestSpans, FactsError> {
     loop {
         cursor.skip_ws();
         if cursor.byte() == Some(b'}') {
-            cursor.pos += 1;
             break;
         }
         let key_start = cursor.pos;
@@ -523,10 +522,7 @@ fn scan_spans(body: &[u8]) -> Result<RequestSpans, FactsError> {
         cursor.skip_ws();
         match cursor.byte() {
             Some(b',') => cursor.pos += 1,
-            Some(b'}') => {
-                cursor.pos += 1;
-                break;
-            }
+            Some(b'}') => break,
             _ => return Err(FactsError::InvalidJson),
         }
     }
