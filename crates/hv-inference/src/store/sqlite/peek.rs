@@ -17,9 +17,15 @@ use crate::store::registration::{StoreRegistration, CLIENT_JOURNAL, INFERENCE_SQ
 /// are schema zero; a valid SQLite file without a marker is schema one.
 /// An unreadable file, sidecar, or malformed marker is unknown.
 pub fn writer_schema(path: &Path, store: StoreRegistration) -> Option<u64> {
-    let table = match store {
-        INFERENCE_SQLITE => "hv_inference_schema_migrations",
-        CLIENT_JOURNAL => "hv_client_journal_schema_migrations",
+    let (table, schema_query) = match store {
+        INFERENCE_SQLITE => (
+            "hv_inference_schema_migrations",
+            "SELECT min(version), max(version), count(*) FROM hv_inference_schema_migrations",
+        ),
+        CLIENT_JOURNAL => (
+            "hv_client_journal_schema_migrations",
+            "SELECT min(version), max(version), count(*) FROM hv_client_journal_schema_migrations",
+        ),
         _ => return None,
     };
     if !no_sidecars(path) {
@@ -50,13 +56,11 @@ pub fn writer_schema(path: &Path, store: StoreRegistration) -> Option<u64> {
         )
         .ok()?;
     let schema = if present {
-        // The table name comes only from the closed registration match above.
+        // Each registration selects a fixed query; no identifier is interpolated.
         let (min, max, count): (i64, i64, i64) = conn
-            .query_row(
-                &format!("SELECT min(version), max(version), count(*) FROM {table}"),
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
+            .query_row(schema_query, [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
             .ok()?;
         if min != 1 || max != count {
             return None;
