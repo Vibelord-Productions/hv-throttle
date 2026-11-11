@@ -24,15 +24,35 @@ pub struct PaidBankConfig {
 impl PaidBankConfig {
     /// Creates a configuration with positive limits and a consistent ceiling.
     pub fn new(configured_limit: u32, adaptive_limit: u32, adaptive_ceiling: u32) -> Self {
-        let configured_limit = if configured_limit == 0 { 1 } else { configured_limit };
-        let adaptive_ceiling = if adaptive_ceiling == 0 { 1 } else { adaptive_ceiling }.min(configured_limit);
-        let adaptive_limit = if adaptive_limit == 0 { 1 } else { adaptive_limit }.min(adaptive_ceiling);
-        Self { configured_limit, adaptive_limit, adaptive_ceiling }
+        let configured_limit = if configured_limit == 0 {
+            1
+        } else {
+            configured_limit
+        };
+        let adaptive_ceiling = if adaptive_ceiling == 0 {
+            1
+        } else {
+            adaptive_ceiling
+        }
+        .min(configured_limit);
+        let adaptive_limit = if adaptive_limit == 0 {
+            1
+        } else {
+            adaptive_limit
+        }
+        .min(adaptive_ceiling);
+        Self {
+            configured_limit,
+            adaptive_limit,
+            adaptive_ceiling,
+        }
     }
 }
 
 impl Default for PaidBankConfig {
-    fn default() -> Self { Self::new(16, 16, 16) }
+    fn default() -> Self {
+        Self::new(16, 16, 16)
+    }
 }
 
 /// A lease that owns both the configured-bank slot and the adaptive permit.
@@ -100,12 +120,23 @@ pub struct PaidBank {
 impl PaidBank {
     /// Creates an empty paid bank from a bounded configuration.
     pub fn new(config: PaidBankConfig) -> Self {
-        Self { configured_limit: config.configured_limit, adaptive_limit: config.adaptive_limit, adaptive_ceiling: config.adaptive_ceiling, next_lease_id: 1, queued: VecDeque::new(), active: BTreeMap::new() }
+        Self {
+            configured_limit: config.configured_limit,
+            adaptive_limit: config.adaptive_limit,
+            adaptive_ceiling: config.adaptive_ceiling,
+            next_lease_id: 1,
+            queued: VecDeque::new(),
+            active: BTreeMap::new(),
+        }
     }
 
     /// Returns the configured limit, adaptive limit, and current active leases.
     pub fn limits(&self) -> (u32, u32, u32) {
-        (self.configured_limit, self.adaptive_limit, self.active.len() as u32)
+        (
+            self.configured_limit,
+            self.adaptive_limit,
+            self.active.len() as u32,
+        )
     }
 
     /// Queues a ticket once and drains immediately when a paired slot is free.
@@ -113,27 +144,43 @@ impl PaidBank {
     /// A duplicate ticket is ignored, so cancellation and hand-off races do
     /// not create a second grant for one request.
     pub fn enqueue(&mut self, ticket: u64) -> PaidDrain {
-        if !self.queued.contains(&ticket) && !self.active.values().any(|active| *active == ticket) { self.queued.push_back(ticket); }
+        if !self.queued.contains(&ticket) && !self.active.values().any(|active| *active == ticket) {
+            self.queued.push_back(ticket);
+        }
         self.drain()
     }
 
     /// Cancels a queued ticket and drains any capacity exposed by that event.
-    pub fn cancel(&mut self, ticket: u64) -> PaidDrain { self.queued.retain(|queued| *queued != ticket); self.drain() }
+    pub fn cancel(&mut self, ticket: u64) -> PaidDrain {
+        self.queued.retain(|queued| *queued != ticket);
+        self.drain()
+    }
 
     /// Releases a live lease exactly once, then hands capacity to queued work.
-    pub fn release(&mut self, lease: PaidLease) -> PaidDrain { self.active.remove(&lease); self.drain() }
+    pub fn release(&mut self, lease: PaidLease) -> PaidDrain {
+        self.active.remove(&lease);
+        self.drain()
+    }
 
     /// Abandons an unclaimed hand-off and returns its paired capacity units.
-    pub fn abandon(&mut self, grant: PaidGrant) -> PaidDrain { self.release(grant.lease) }
+    pub fn abandon(&mut self, grant: PaidGrant) -> PaidDrain {
+        self.release(grant.lease)
+    }
 
     /// Records an adaptive success and drains newly feasible waiters.
     pub fn adaptive_success(&mut self) -> PaidDrain {
-        self.adaptive_limit = self.adaptive_limit.saturating_add(1).min(self.adaptive_ceiling).min(self.configured_limit);
+        self.adaptive_limit = self
+            .adaptive_limit
+            .saturating_add(1)
+            .min(self.adaptive_ceiling)
+            .min(self.configured_limit);
         self.drain()
     }
 
     /// Recovers the adaptive limit by one permit without requiring traffic.
-    pub fn adaptive_recovery(&mut self) -> PaidDrain { self.adaptive_success() }
+    pub fn adaptive_recovery(&mut self) -> PaidDrain {
+        self.adaptive_success()
+    }
 
     /// Applies a configured-limit change and drains all feasible waiters.
     ///
@@ -146,7 +193,9 @@ impl PaidBank {
         let mut drain = PaidDrain::default();
         if self.configured_limit < old_limit {
             while self.active.len() > self.capacity_limit() {
-                let Some(lease) = self.active.keys().next_back().copied() else { break };
+                let Some(lease) = self.active.keys().next_back().copied() else {
+                    break;
+                };
                 self.active.remove(&lease);
                 drain.retired.push(RetiredLease { lease });
             }
@@ -156,15 +205,25 @@ impl PaidBank {
     }
 
     /// Returns all feasible queued grants after a view or timer event.
-    pub fn drain_now(&mut self) -> PaidDrain { self.drain() }
+    pub fn drain_now(&mut self) -> PaidDrain {
+        self.drain()
+    }
 
-    fn capacity_limit(&self) -> usize { self.configured_limit.min(self.adaptive_limit) as usize }
+    fn capacity_limit(&self) -> usize {
+        self.configured_limit.min(self.adaptive_limit) as usize
+    }
 
     fn drain(&mut self) -> PaidDrain {
         let mut drain = PaidDrain::default();
         while self.active.len() < self.capacity_limit() {
-            let Some(ticket) = self.queued.pop_front() else { break };
-            let lease = PaidLease { id: self.next_lease_id, bank_slot: 1, adaptive_permit: 1 };
+            let Some(ticket) = self.queued.pop_front() else {
+                break;
+            };
+            let lease = PaidLease {
+                id: self.next_lease_id,
+                bank_slot: 1,
+                adaptive_permit: 1,
+            };
             self.next_lease_id = self.next_lease_id.saturating_add(1);
             self.active.insert(lease, ticket);
             drain.grants.push(PaidGrant { ticket, lease });
@@ -177,7 +236,9 @@ impl PaidBank {
 mod tests {
     use super::*;
 
-    fn bank(configured: u32, adaptive: u32, ceiling: u32) -> PaidBank { PaidBank::new(PaidBankConfig::new(configured, adaptive, ceiling)) }
+    fn bank(configured: u32, adaptive: u32, ceiling: u32) -> PaidBank {
+        PaidBank::new(PaidBankConfig::new(configured, adaptive, ceiling))
+    }
 
     #[test]
     fn recovery_refills_after_adaptive_limit_without_a_new_arrival() {
@@ -198,7 +259,10 @@ mod tests {
         assert!(bank.enqueue(2).grants.is_empty());
         assert!(bank.cancel(2).grants.is_empty());
         assert!(bank.enqueue(3).grants.is_empty());
-        let abandoned = bank.abandon(PaidGrant { ticket: 1, lease: first.lease });
+        let abandoned = bank.abandon(PaidGrant {
+            ticket: 1,
+            lease: first.lease,
+        });
         assert_eq!(abandoned.grants[0].ticket, 3);
         let drained = bank.release(abandoned.grants[0].lease);
         assert!(drained.grants.is_empty());
@@ -208,7 +272,9 @@ mod tests {
     #[test]
     fn a_cut_retires_excess_before_handoff() {
         let mut bank = bank(3, 3, 3);
-        for ticket in [1, 2, 3] { let _ = bank.enqueue(ticket); }
+        for ticket in [1, 2, 3] {
+            let _ = bank.enqueue(ticket);
+        }
         assert!(bank.enqueue(4).grants.is_empty());
         let cut = bank.set_configured_limit(1);
         assert_eq!(cut.retired.len(), 2);
@@ -232,7 +298,10 @@ mod tests {
         let _ = bank.enqueue(20);
         let _ = bank.enqueue(30);
         let grants = bank.release(first.lease).grants;
-        assert_eq!(grants.iter().map(|grant| grant.ticket).collect::<Vec<_>>(), [20]);
+        assert_eq!(
+            grants.iter().map(|grant| grant.ticket).collect::<Vec<_>>(),
+            [20]
+        );
         let next = bank.release(grants[0].lease).grants;
         assert_eq!(next[0].ticket, 30);
     }

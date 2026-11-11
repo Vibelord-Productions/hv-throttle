@@ -30,11 +30,19 @@ pub struct SpillRule {
 
 impl SpillRule {
     /// Creates a rule from the registered threshold.
-    pub const fn new(spill_after_ms: u64) -> Self { Self { spill_after_ms } }
+    pub const fn new(spill_after_ms: u64) -> Self {
+        Self { spill_after_ms }
+    }
 
     /// Evaluates the rule using a caller-computed expected subscription wait.
-    pub const fn evaluate(&self, expected_subscription_wait_ms: Option<u64>, paid_allowed: bool) -> SpillDecision {
-        if paid_allowed && matches!(expected_subscription_wait_ms, Some(wait_ms) if wait_ms >= self.spill_after_ms) {
+    pub const fn evaluate(
+        &self,
+        expected_subscription_wait_ms: Option<u64>,
+        paid_allowed: bool,
+    ) -> SpillDecision {
+        if paid_allowed
+            && matches!(expected_subscription_wait_ms, Some(wait_ms) if wait_ms >= self.spill_after_ms)
+        {
             SpillDecision::SpillToPaid
         } else {
             SpillDecision::StaySubscription
@@ -46,8 +54,15 @@ impl SpillRule {
 ///
 /// This helper has the same boundary behavior as [`SpillRule::evaluate`]. It
 /// exists for adapters that already carry the registered key as a scalar.
-pub const fn should_spill(expected_subscription_wait_ms: Option<u64>, spill_after_ms: u64, paid_allowed: bool) -> bool {
-    matches!(SpillRule::new(spill_after_ms).evaluate(expected_subscription_wait_ms, paid_allowed), SpillDecision::SpillToPaid)
+pub const fn should_spill(
+    expected_subscription_wait_ms: Option<u64>,
+    spill_after_ms: u64,
+    paid_allowed: bool,
+) -> bool {
+    matches!(
+        SpillRule::new(spill_after_ms).evaluate(expected_subscription_wait_ms, paid_allowed),
+        SpillDecision::SpillToPaid
+    )
 }
 
 #[cfg(test)]
@@ -57,7 +72,10 @@ mod tests {
     #[test]
     fn spills_at_or_after_registered_wait() {
         let rule = SpillRule::new(100);
-        assert_eq!(rule.evaluate(Some(99), true), SpillDecision::StaySubscription);
+        assert_eq!(
+            rule.evaluate(Some(99), true),
+            SpillDecision::StaySubscription
+        );
         assert_eq!(rule.evaluate(Some(100), true), SpillDecision::SpillToPaid);
         assert!(should_spill(Some(101), 100, true));
     }
@@ -66,7 +84,10 @@ mod tests {
     fn unknown_wait_and_denied_paid_access_never_spill() {
         let rule = SpillRule::new(0);
         assert_eq!(rule.evaluate(None, true), SpillDecision::StaySubscription);
-        assert_eq!(rule.evaluate(Some(1), false), SpillDecision::StaySubscription);
+        assert_eq!(
+            rule.evaluate(Some(1), false),
+            SpillDecision::StaySubscription
+        );
     }
 
     #[test]
