@@ -1,0 +1,201 @@
+//! Contract vectors for the Lanes and Throttle installation probe rows.
+//!
+//! The rows are owner fixtures. Reactor will compose them into `hyper doctor`
+//! after each owner has a qualified probe producer.
+
+use hv_contracts::installation::{DoctorState, ProbeRow};
+
+const FIXTURE: &str = include_str!("fixtures/installation/probe/credential-census.json");
+
+fn rows() -> Vec<ProbeRow> {
+    serde_json::from_str(FIXTURE).expect("credential-census fixture decodes as ProbeRow values")
+}
+
+fn option_text(value: &Option<impl AsRef<str>>) -> Option<&str> {
+    value.as_ref().map(AsRef::as_ref)
+}
+
+fn assert_row(
+    row: &ProbeRow,
+    section: &str,
+    id: &str,
+    state: DoctorState,
+    desired: Option<&str>,
+    observed: Option<&str>,
+    usable: Option<&str>,
+    evidence: &[&str],
+    required_for_readiness: bool,
+) {
+    assert_eq!(row.section.as_str(), section);
+    assert_eq!(row.id.as_str(), id);
+    assert_eq!(row.state, state);
+    assert_eq!(option_text(&row.desired), desired);
+    assert_eq!(option_text(&row.installed), None);
+    assert_eq!(option_text(&row.observed), observed);
+    assert_eq!(option_text(&row.usable), usable);
+    assert_eq!(
+        row.evidence
+            .iter()
+            .map(|value| value.as_str())
+            .collect::<Vec<_>>(),
+        evidence
+    );
+    assert_eq!(row.required_for_readiness, required_for_readiness);
+    assert!(row.compositions.is_empty());
+}
+
+#[test]
+fn credential_rows_round_trip_byte_for_byte() {
+    let decoded = rows();
+    let encoded = serde_json::to_string(&decoded).expect("serialize credential-census rows");
+    assert_eq!(encoded.as_bytes(), FIXTURE.as_bytes());
+}
+
+#[test]
+fn credential_row_ids_are_kebab_names_and_sections_hold_dots() {
+    let decoded = rows();
+    assert_eq!(decoded.len(), 8);
+    for row in &decoded {
+        let id = row.id.as_str();
+        assert!(!id.is_empty());
+        assert!(id.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        }), "probe row id must be a kebab name: {id}");
+        assert!(row.section.as_str() == "lanes" || row.section.as_str() == "inference.custody");
+    }
+    assert_eq!(
+        decoded
+            .iter()
+            .filter(|row| row.section.as_str() == "inference.custody")
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn lanes_rows_pin_the_owner_fixture_values() {
+    let decoded = rows();
+    let lanes = decoded
+        .iter()
+        .filter(|row| row.section.as_str() == "lanes")
+        .collect::<Vec<_>>();
+    assert_eq!(lanes.len(), 3);
+    assert_row(
+        lanes[0],
+        "lanes",
+        "credential-census",
+        DoctorState::Ok,
+        Some("no forbidden inference credentials in Lanes"),
+        Some("credential names: 0; token files: 0"),
+        Some("yes"),
+        &[],
+        true,
+    );
+    assert_row(
+        lanes[1],
+        "lanes",
+        "credential-census",
+        DoctorState::Blocked,
+        Some("no forbidden inference credentials in Lanes"),
+        Some("credential names: 1; token files: 1"),
+        None,
+        &["ANTHROPIC_API_KEY", "~/.lz/throttle-token"],
+        true,
+    );
+    assert_row(
+        lanes[2],
+        "lanes",
+        "credential-census",
+        DoctorState::Unknown,
+        Some("no forbidden inference credentials in Lanes"),
+        Some("credential census unreadable"),
+        None,
+        &["process-environment", "token-file"],
+        true,
+    );
+}
+
+#[test]
+fn throttle_rows_pin_the_agreed_custody_shape() {
+    let decoded = rows();
+    let throttle = decoded
+        .iter()
+        .filter(|row| row.section.as_str() == "inference.custody")
+        .collect::<Vec<_>>();
+    assert_eq!(throttle.len(), 4);
+    assert_row(
+        throttle[0],
+        "inference.custody",
+        "credential-custody",
+        DoctorState::Ok,
+        Some("hv-inferenced custody"),
+        Some("custody: 2 accounts, 0 stray sources"),
+        Some("yes"),
+        &[],
+        true,
+    );
+    assert_row(
+        throttle[1],
+        "inference.custody",
+        "credential-custody",
+        DoctorState::Degraded,
+        Some("hv-inferenced custody"),
+        Some("custody: 2 accounts, 1 stray sources"),
+        None,
+        &["~/.config/anthropic/auth.json"],
+        true,
+    );
+    assert_row(
+        throttle[2],
+        "inference.custody",
+        "credential-custody",
+        DoctorState::Blocked,
+        Some("hv-inferenced custody"),
+        Some("custody: 2 accounts, 1 stray sources"),
+        None,
+        &["ANTHROPIC_API_KEY", "~/.config/openai/auth.json"],
+        true,
+    );
+    assert_row(
+        throttle[3],
+        "inference.custody",
+        "credential-custody",
+        DoctorState::Unknown,
+        Some("hv-inferenced custody"),
+        Some("custody socket unreadable"),
+        None,
+        &["hv-inferenced.sock"],
+        true,
+    );
+}
+
+/// These are the value prefixes used by the existing Lanes credential census
+/// vectors (`crates/lanes-runtime/src/adapters/tmux/argv.rs`) and its
+/// `Bearer ` finding (`crates/lanes-protocol/tests/inference_credential_census.rs`).
+const VALUE_PREFIXES: [&str; 4] = [
+    "Bearer ",
+    "sk-ant-",
+    "sk-proj-",
+    "throttle_owner_bearer_",
+];
+
+#[test]
+fn evidence_contains_names_only_and_usable_yes_is_ok_only() {
+    for row in rows() {
+        for evidence in &row.evidence {
+            let value = evidence.as_str();
+            assert!(
+                !VALUE_PREFIXES.iter().any(|prefix| value.starts_with(prefix)),
+                "probe evidence must not contain a credential value: {value}"
+            );
+            assert!(!value.contains('='));
+            assert!(value.chars().all(|character| !character.is_whitespace()));
+        }
+        if option_text(&row.usable) == Some("yes") {
+            assert_eq!(row.state, DoctorState::Ok, "only an Ok row is usable");
+        }
+    }
+}
