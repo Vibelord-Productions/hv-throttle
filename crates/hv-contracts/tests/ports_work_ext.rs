@@ -2960,17 +2960,32 @@ fn ledger_admission_replays_conflicts_and_preserves_the_prior() {
 #[test]
 fn proposal_details_match_the_scoped_registry_without_refusal_codes() {
     use hv_contracts::ports::work::UnverifiableReason;
-    let registry: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../docs/brand/command-registry.json"
-    )).unwrap();
-    let vocabulary = registry["scopedDetailVocabularies"].as_array().unwrap().iter()
-        .find(|v| v["id"] == "work.proposed.unverifiable").unwrap();
+    let registry: serde_json::Value =
+        serde_json::from_str(include_str!("../../../docs/brand/command-registry.json")).unwrap();
+    let vocabulary = registry["scopedDetailVocabularies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == "work.proposed.unverifiable")
+        .unwrap();
     assert_eq!(vocabulary["owner"], "hypervibe-service");
-    assert_eq!(vocabulary["scope"], "ports.work.Proposed.unverifiable.reason");
-    let words: Vec<_> = UnverifiableReason::ALL.iter().map(|reason| reason.wire()).collect();
+    assert_eq!(
+        vocabulary["scope"],
+        "ports.work.Proposed.unverifiable.reason"
+    );
+    let words: Vec<_> = UnverifiableReason::ALL
+        .iter()
+        .map(|reason| reason.wire())
+        .collect();
     assert_eq!(vocabulary["words"], serde_json::to_value(&words).unwrap());
     for word in words {
-        assert!(registry["refusalCodes"].as_array().unwrap().iter().all(|code| code["code"] != word));
+        assert!(
+            registry["refusalCodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|code| code["code"] != word)
+        );
     }
     assert!(serde_json::from_str::<UnverifiableReason>("\"unknown\"").is_err());
 }

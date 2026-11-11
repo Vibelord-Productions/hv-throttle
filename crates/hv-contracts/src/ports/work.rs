@@ -454,8 +454,10 @@ impl AttemptPayload {
     pub fn arguments_digest(&self) -> String {
         let typed = match self {
             AttemptPayload::Verification { case, verifier } => {
-                return text_digest(&serde_json::to_string(&(case, verifier))
-                    .expect("verification contract values encode"));
+                return text_digest(
+                    &serde_json::to_string(&(case, verifier))
+                        .expect("verification contract values encode"),
+                );
             }
             AttemptPayload::Read(args) => ToolArguments::Read(args.clone()),
             AttemptPayload::Ls(args) => ToolArguments::Ls(args.clone()),

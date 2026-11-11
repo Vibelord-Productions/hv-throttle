@@ -64,7 +64,7 @@ pub struct TaskSpec {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::ident::present"
     )]
-    pub base: Option<crate::eval::GitObjectId>,
+    pub base: Option<crate::ports::checkout::GitObjectId>,
     /// The required outcome. Not empty.
     pub outcome: String,
     /// The description.
