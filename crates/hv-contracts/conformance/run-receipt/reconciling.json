@@ -94,7 +94,8 @@
         "estimated_micros": 7200,
         "estimated_lines": 1,
         "unknown_lines": 1,
-        "complete": false
+        "complete": false,
+        "tokens": null
       }
     },
     {
@@ -165,7 +166,8 @@
         "estimated_micros": null,
         "estimated_lines": 0,
         "unknown_lines": 3,
-        "complete": false
+        "complete": false,
+        "tokens": null
       }
     },
     {
@@ -264,7 +266,8 @@
         "estimated_micros": 20500,
         "estimated_lines": 1,
         "unknown_lines": 3,
-        "complete": false
+        "complete": false,
+        "tokens": null
       }
     }
   ],
@@ -296,6 +299,7 @@
     "estimated_micros": 27700,
     "estimated_lines": 2,
     "unknown_lines": 7,
-    "complete": false
+    "complete": false,
+    "tokens": null
   }
 }

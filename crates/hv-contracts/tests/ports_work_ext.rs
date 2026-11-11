@@ -665,6 +665,14 @@ fn an_elicitation_answer_is_a_control_and_never_shows_its_values() {
 /// on an owner that drops its rule.
 #[derive(Default)]
 struct Ledger {
+    admissions: BTreeMap<
+        OperationId,
+        (
+            WorkScope,
+            hv_contracts::ports::work::CommissionAdmission,
+            CommissionId,
+        ),
+    >,
     views: BTreeMap<(WorkScope, CommissionId), CommissionView>,
     operations: BTreeMap<(WorkScope, OperationId), (AttemptReceipt, AttemptId)>,
     ran: Vec<AttemptSpec>,
@@ -947,6 +955,14 @@ impl Ledger {
     /// The Work operation `operation` names in `scope`, if any; an id
     /// another scope holds is not found, so nothing of its record shows.
     fn use_of(&self, scope: &WorkScope, operation: &OperationId) -> Result<Option<Use>, WorkError> {
+        if let Some((held_scope, _, _)) = self.admissions.get(operation) {
+            return Err(if held_scope == scope {
+                WorkError::Conflicting
+            } else {
+                WorkError::NotFound
+            });
+        }
+
         let any_scope = self.broken == Some(Broken::OperationScope);
         match self.uses.get(operation) {
             None => Ok(None),
@@ -974,6 +990,58 @@ impl Ledger {
 }
 
 impl WorkPort for Ledger {
+    fn admit(
+        &mut self,
+        scope: &WorkScope,
+        admission: hv_contracts::ports::work::CommissionAdmission,
+    ) -> Result<CommissionId, WorkError> {
+        if let Some((held_scope, held, id)) = self.admissions.get(&admission.operation_id) {
+            if held_scope != scope {
+                return Err(WorkError::NotFound);
+            }
+            return if held == &admission {
+                Ok(id.clone())
+            } else {
+                Err(WorkError::Conflicting)
+            };
+        }
+        if self.use_of(scope, &admission.operation_id)?.is_some() {
+            return Err(WorkError::Conflicting);
+        }
+        if let Some(prior) = &admission.revision_of {
+            let prior = self
+                .commissions
+                .get(prior)
+                .ok_or(WorkError::Commission(CommissionRefusal::NotAdmitted))?;
+            if prior.scope != *scope {
+                return Err(WorkError::NotFound);
+            }
+            if let Some(refusal) = prior.refusal() {
+                return Err(WorkError::Commission(refusal));
+            }
+        }
+        let id = CommissionId::new(&format!("commission-{}", admission.operation_id)).unwrap();
+        let mut record = Held::admitted(
+            scope.clone(),
+            admission.spec.acceptance.receiver.clone(),
+            admission.spec.acceptance.decision_timeout_ms,
+        );
+        record.revision_of = admission.revision_of.clone();
+        self.commissions.insert(id.clone(), record);
+        self.views.insert(
+            (scope.clone(), id.clone()),
+            CommissionView {
+                spec: admission.spec.clone(),
+                state: hv_contracts::ports::work::CommissionState::Admitted,
+            },
+        );
+        self.admissions.insert(
+            admission.operation_id.clone(),
+            (scope.clone(), admission, id.clone()),
+        );
+        Ok(id)
+    }
+
     fn submit(&mut self, spec: AttemptSpec) -> Result<AttemptId, WorkError> {
         if self
             .operations
@@ -1411,6 +1479,7 @@ fn accepted_by(by: &PrincipalRef, candidate: &str) -> Disposition {
     Disposition::Accepted {
         receiver: by.clone(),
         candidate: oid(candidate),
+        answered_via: None,
     }
 }
 
@@ -1422,6 +1491,7 @@ fn rejected_by(by: &PrincipalRef, candidate: &str, category: RejectCategory) -> 
             category,
             text: None,
         },
+        answered_via: None,
     }
 }
 
@@ -2820,4 +2890,60 @@ fn commission_view_preserves_sealed_values_and_refuses_unknown_wire_members() {
     assert_eq!(work.views, before);
     assert!(work.operations.is_empty());
     assert!(work.ran.is_empty());
+}
+
+#[test]
+fn commission_admission_wire_goldens_and_refusals() {
+    use hv_contracts::ident::ID_MAX_BYTES;
+    use hv_contracts::ports::work::CommissionAdmission;
+
+    for text in [
+        include_str!("fixtures/ports/work/commission/admit_new.json"),
+        include_str!("fixtures/ports/work/commission/admit_revision.json"),
+    ] {
+        let value: CommissionAdmission = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::to_string(&value).unwrap(), text.trim_end());
+    }
+    for text in [
+        include_str!("fixtures/ports/work/commission/admit_unknown_member.json"),
+        include_str!("fixtures/ports/work/commission/admit_null.json"),
+        include_str!("fixtures/ports/work/commission/admit_over_bound.json"),
+    ] {
+        assert!(serde_json::from_str::<CommissionAdmission>(text).is_err());
+    }
+    let mut value: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/ports/work/commission/admit_revision.json"
+    ))
+    .unwrap();
+    value["revision_of"] = json!("x".repeat(ID_MAX_BYTES));
+    assert!(serde_json::from_value::<CommissionAdmission>(value).is_ok());
+}
+
+#[test]
+fn ledger_admission_replays_conflicts_and_preserves_the_prior() {
+    use hv_contracts::ports::work::CommissionAdmission;
+    let scope = fixture_spec("write").scope;
+    let mut ledger = Ledger::default();
+    let request: CommissionAdmission = serde_json::from_str(include_str!(
+        "fixtures/ports/work/commission/admit_new.json"
+    ))
+    .unwrap();
+    let id = WorkPort::admit(&mut ledger, &scope, request.clone()).unwrap();
+    assert_eq!(
+        WorkPort::admit(&mut ledger, &scope, request.clone()),
+        Ok(id.clone())
+    );
+    let mut changed = request;
+    changed.spec.outcome = "changed".to_owned();
+    assert_eq!(
+        WorkPort::admit(&mut ledger, &scope, changed.clone()),
+        Err(WorkError::Conflicting)
+    );
+    changed.operation_id = OperationId::new("0190b6e2-0000-7000-8000-000000000002").unwrap();
+    changed.revision_of = Some(id.clone());
+    let new = WorkPort::admit(&mut ledger, &scope, changed).unwrap();
+    assert_ne!(new, id);
+    assert_eq!(ledger.commissions[&new].revision_of, Some(id));
+    assert_eq!(ledger.admissions.len(), 2);
+    assert_eq!(ledger.views.len(), 2);
 }

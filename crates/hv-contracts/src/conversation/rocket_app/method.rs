@@ -1061,6 +1061,20 @@ pub struct ThreadListParams {
     pub include_archived: bool,
 }
 
+wire_enum! {
+    /// The engine's attention classification for one `thread/list` row.
+    /// Approval takes precedence over input when both await an answer.
+    /// Clients use this fact instead of inferring attention from a count.
+    pub enum ThreadAttention {
+        /// An approval request awaits an answer.
+        NeedsApproval = "needs_approval",
+        /// An input request awaits an answer, with no approval waiting.
+        NeedsInput = "needs_input",
+        /// No approval or input request awaits an answer.
+        None = "none",
+    }
+}
+
 /// One thread of a `thread/list` page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1073,6 +1087,8 @@ pub struct ThreadSummary {
     pub last_activity_unix_ms: u64,
     /// Server requests awaiting an answer.
     pub open_requests: u32,
+    /// The engine's attention classification, independent of the request count.
+    pub attention: ThreadAttention,
     /// For a thread served by a background owner, that owner's state (PRD
     /// RKT-RT-14); `None` for the foreground thread.
     #[serde(deserialize_with = "crate::ident::nullable")]

@@ -1164,6 +1164,7 @@ pub fn added_results() -> Vec<ResultBody> {
                     item_count: 12,
                     last_activity_unix_ms: T0 + 4_200,
                     open_requests: 1,
+                    attention: ThreadAttention::NeedsApproval,
                     owner_state: None,
                 },
                 ThreadSummary {
@@ -1171,6 +1172,7 @@ pub fn added_results() -> Vec<ResultBody> {
                     item_count: 6,
                     last_activity_unix_ms: T0 + 9_000,
                     open_requests: 0,
+                    attention: ThreadAttention::None,
                     owner_state: Some(BackgroundOwnerState::Completed),
                 },
             ])
