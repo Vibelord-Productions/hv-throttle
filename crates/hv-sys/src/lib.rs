@@ -74,6 +74,3 @@ pub mod process_handle;
 pub mod sandbox;
 #[cfg(unix)]
 pub mod tty;
-
-/// Re-export the pinned libc ABI used by hv-sys callers for syscall policies.
-pub use libc;
