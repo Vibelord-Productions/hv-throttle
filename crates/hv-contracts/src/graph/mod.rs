@@ -24,8 +24,8 @@
 //!   versions, revisions, read basis and digest of one projection;
 //! * [`read`], the [`read::DerivedReadRequest`] and
 //!   [`read::DerivedReadResult`] envelope with its bounds;
-//! * [`products`], the parameters and rows of `graph.explain_work`,
-//!   `graph.explain_cost` and `graph.context_refs`.
+//! * [`products`], the parameters and rows of `graph.work.explain`,
+//!   `graph.cost.explain` and `graph.context.discover`.
 //!
 //! `fact_id` does not include the store, its incarnation or the cursor: the
 //! subject's authority namespace already scopes the owner-issued id, and a

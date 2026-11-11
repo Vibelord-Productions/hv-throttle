@@ -242,7 +242,7 @@ pub struct ProductCall<P> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DerivedReadRequest {
-    /// The product's typed parameters, tagged by the product's ActionId in
+    /// The product's typed parameters, tagged by the product's id in
     /// `product`.
     pub parameters: ProductParameters,
     /// The product revision ([`PRODUCT_REVISION`]).
@@ -333,10 +333,10 @@ wire_enum! {
     pub enum ReadStatusReason {
         /// Refused: the caller is not authorized. §8
         /// `authority_forbidden`; do not resend without new authority.
-        Unauthorized = "unauthorized",
+        Unauthorized = "graph_read_not_granted",
         /// Refused: the request does not decode or check. §8
         /// `profile_unqualified`; fix the request.
-        Malformed = "malformed",
+        Malformed = "graph_request_malformed",
         /// Refused: the continuation's binding no longer holds. §8
         /// `revision_conflict`; restart at a new cut, without the
         /// continuation.

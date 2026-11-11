@@ -89,8 +89,8 @@
 //! * [`graph`], the GraphLake contracts (L23, HV-47): the closed graph
 //!   vocabulary and its kind table, the `GraphFact` envelope every owner
 //!   outbox carries, the `FactFeed` port, the `ProjectionSeal`, and the
-//!   derived-read envelope with the v1 products `graph.explain_work`,
-//!   `graph.explain_cost` and `graph.context_refs`;
+//!   derived-read envelope with the v1 products `graph.work.explain`,
+//!   `graph.cost.explain` and `graph.context.discover`;
 //! * [`env_scrub`], the fixed contract default `tools.env.scrub_keys`:
 //!   the variable names (provider and Throttle credentials, socket paths,
 //!   device-pairing material, grant tokens and other secrets) no process an
