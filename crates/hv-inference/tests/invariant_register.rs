@@ -540,21 +540,32 @@ fn store_hits(text: &str, store_types: &BTreeSet<String>) -> BTreeSet<String> {
     store_hits_with_imports(text, store_types, &BTreeMap::new())
 }
 
-fn store_hits_with_imports(text: &str, store_types: &BTreeSet<String>, declarations: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String> {
+fn store_hits_with_imports(
+    text: &str,
+    store_types: &BTreeSet<String>,
+    declarations: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
     let words = tokens(text);
     let mut local = public_types(&words);
     // Resolve imports by module path and actual declaration, not by a list of
     // approved short names. A same-named store import still contains `store`.
     for (at, word) in words.iter().enumerate() {
-        if *word != "use" { continue; }
-        let end = words[at..].iter().position(|word| *word == ";").unwrap_or(words.len() - at);
+        if *word != "use" {
+            continue;
+        }
+        let end = words[at..]
+            .iter()
+            .position(|word| *word == ";")
+            .unwrap_or(words.len() - at);
         let import = &words[at + 1..at + end];
         let joined = import.join("");
         for (module, names) in declarations {
             let prefix = format!("{module}::");
             if joined.starts_with(&prefix) {
                 for name in names {
-                    if import.contains(&name.as_str()) { local.insert(name.clone()); }
+                    if import.contains(&name.as_str()) {
+                        local.insert(name.clone());
+                    }
                 }
             }
         }
@@ -580,15 +591,19 @@ fn inv_16_no_store_call_runs_on_a_data_runtime_worker() {
         .flat_map(|path| public_types(&tokens(&source(path))))
         .collect();
     let src = root.join("crates/hv-inference/src");
-    let declarations = rust_sources(&src).into_iter()
+    let declarations = rust_sources(&src)
+        .into_iter()
         .filter(|path| !path.starts_with(src.join("store")))
         .map(|path| {
             let relative = path.strip_prefix(&src).unwrap().with_extension("");
             let mut parts: Vec<_> = relative.iter().map(|part| part.to_str().unwrap()).collect();
-            if parts.last() == Some(&"mod") { parts.pop(); }
+            if parts.last() == Some(&"mod") {
+                parts.pop();
+            }
             let module = format!("crate::{}", parts.join("::"));
             (module, public_types(&tokens(&source(&path))))
-        }).collect();
+        })
+        .collect();
     let mut paths = rust_sources(&root.join("crates/hv-inference/src/dispatch"));
     let owner = root.join("crates/hv-inference/src/admission/owner/core.rs");
     assert!(owner.is_file(), "the owner core must be scanned");
@@ -727,10 +742,24 @@ fn static_detectors_reject_store_calls_and_real_time_waits() {
         &store_types
     )
     .is_empty());
-    let declarations = BTreeMap::from([("crate::pure".to_owned(), BTreeSet::from(["Refusal".to_owned()]))]);
-    assert!(store_hits_with_imports("use crate::pure::Refusal; fn pure() -> Refusal {}", &store_types, &declarations).is_empty());
-    assert!(!store_hits_with_imports("use crate::store::Refusal;", &store_types, &declarations).is_empty());
-    assert!(!store_hits_with_imports("use crate::missing::Refusal;", &store_types, &declarations).is_empty());
+    let declarations = BTreeMap::from([(
+        "crate::pure".to_owned(),
+        BTreeSet::from(["Refusal".to_owned()]),
+    )]);
+    assert!(store_hits_with_imports(
+        "use crate::pure::Refusal; fn pure() -> Refusal {}",
+        &store_types,
+        &declarations
+    )
+    .is_empty());
+    assert!(
+        !store_hits_with_imports("use crate::store::Refusal;", &store_types, &declarations)
+            .is_empty()
+    );
+    assert!(
+        !store_hits_with_imports("use crate::missing::Refusal;", &store_types, &declarations)
+            .is_empty()
+    );
     for body in [
         "fn blocked() { std::thread::sleep(d); }",
         "async fn blocked() { tokio::time::sleep(d).await; }",
