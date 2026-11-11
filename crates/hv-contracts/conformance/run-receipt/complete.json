@@ -16,7 +16,8 @@
       "id": "p-7611",
       "org": "org-1"
     },
-    "candidate": "9f3e5a1b2c4d6e8f0a1b2c3d4e5f60718293a4b5"
+    "candidate": "9f3e5a1b2c4d6e8f0a1b2c3d4e5f60718293a4b5",
+    "answered_via": null
   },
   "facts_through": 2,
   "attempts": [
@@ -128,7 +129,8 @@
         "estimated_micros": 55650,
         "estimated_lines": 3,
         "unknown_lines": 0,
-        "complete": true
+        "complete": true,
+        "tokens": 103280
       }
     }
   ],
@@ -139,6 +141,7 @@
     "estimated_micros": 55650,
     "estimated_lines": 3,
     "unknown_lines": 0,
-    "complete": true
+    "complete": true,
+    "tokens": 103280
   }
 }

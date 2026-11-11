@@ -43,7 +43,7 @@
 //! ([`INDEX_NOTE_MAX_BYTES`]). A row with every member at its limit and no
 //! character that JSON escapes fits the row bound (a test builds it); a
 //! publisher shortens a longer source text with [`clip`], and a row whose
-//! escaped encoding still exceeds the bound is refused [`TOO_LARGE`].
+//! escaped encoding still exceeds the bound is refused [`INDEX_ROW_TOO_LARGE`].
 //!
 //! # The key
 //!
@@ -109,8 +109,9 @@
 //! 4. **`index_unavailable` retries with backoff from the outbox.** A
 //!    publisher treats [`INDEX_UNAVAILABLE`] (and a transport failure) as
 //!    retryable: the row stays in the outbox and is offered again after the
-//!    publisher's backoff, a registered setting of its owner. [`TOO_LARGE`],
-//!    [`INVALID_ROW`] and [`REVISION_CONFLICT`] are not retried.
+//!    publisher's backoff, a registered setting of its owner.
+//!    [`INDEX_ROW_TOO_LARGE`], [`INDEX_ROW_INVALID`] and
+//!    [`REVISION_CONFLICT`] are not retried.
 //! 5. **Publishing never blocks or fails the turn or custody.** The decision
 //!    stays local and authoritative (the engine's compare-and-set, the
 //!    host's custody); the index is derived. An index outage delays rows; it
@@ -147,11 +148,11 @@ pub const INDEX_UNAVAILABLE: &str = "index_unavailable";
 
 /// The index's refusal of a row over [`INDEX_ROW_MAX_BYTES`] or a member
 /// over its limit; the detail names the bound. Not retried.
-pub const TOO_LARGE: &str = "too_large";
+pub const INDEX_ROW_TOO_LARGE: &str = "index_row_too_large";
 
 /// The index's refusal of a row that does not decode or breaks a row rule.
 /// Not retried.
-pub const INVALID_ROW: &str = "invalid_row";
+pub const INDEX_ROW_INVALID: &str = "index_row_invalid";
 
 /// The index's refusal of a row whose publish id it already holds with other
 /// content. Not retried.
@@ -500,7 +501,7 @@ pub struct IndexRow {
 }
 
 /// A rule a decoded row breaks. [`IndexRowInvalid::code`] names the rule;
-/// the index answers every one [`INVALID_ROW`] with that detail.
+/// the index answers every one [`INDEX_ROW_INVALID`] with that detail.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum IndexRowInvalid {
     /// A host row carries a `lane` member: its key names the lane.
@@ -550,7 +551,7 @@ pub enum IndexRowInvalid {
 }
 
 impl IndexRowInvalid {
-    /// The rule's word: the detail of an [`INVALID_ROW`] refusal and the
+    /// The rule's word: the detail of an [`INDEX_ROW_INVALID`] refusal and the
     /// refused fixture's file name.
     pub fn code(&self) -> &'static str {
         match self {
@@ -591,14 +592,14 @@ pub enum IndexRowError {
 }
 
 impl IndexRowError {
-    /// The index's refusal code: [`TOO_LARGE`] for the row bound or a
-    /// member over its limit (the detail names the bound), [`INVALID_ROW`]
+    /// The index's refusal code: [`INDEX_ROW_TOO_LARGE`] for the row bound or a
+    /// member over its limit (the detail names the bound), [`INDEX_ROW_INVALID`]
     /// for any other decode refusal and every rule.
     pub fn refusal(&self) -> &'static str {
         match self {
-            Self::TooLarge { .. } => TOO_LARGE,
-            Self::Decode { detail } if is_over_limit(detail) => TOO_LARGE,
-            Self::Decode { .. } | Self::Invalid(_) => INVALID_ROW,
+            Self::TooLarge { .. } => INDEX_ROW_TOO_LARGE,
+            Self::Decode { detail } if is_over_limit(detail) => INDEX_ROW_TOO_LARGE,
+            Self::Decode { .. } | Self::Invalid(_) => INDEX_ROW_INVALID,
         }
     }
 }
