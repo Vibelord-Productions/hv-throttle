@@ -554,14 +554,19 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn descriptor_probe() {
+        // The plain test harness entry has no lock path and may return early;
+        // the parent asserts the observation line, so a launch that drops the
+        // path fails there.
         let Some(path) = std::env::var_os("HV_SYS_COMMAND_LOCK_PATH") else {
             return;
         };
         let path = std::path::PathBuf::from(path);
-        assert!(
-            !descriptor_targets().contains(&path),
-            "child inherited a close-on-exec lock descriptor"
+        let inherited = descriptor_targets().contains(&path);
+        println!(
+            "HV_SYS_DESCRIPTOR_PROBE_OBSERVED inherited={}",
+            if inherited { "yes" } else { "no" }
         );
+        assert!(!inherited, "child inherited a close-on-exec lock descriptor");
     }
 
     #[cfg(target_os = "linux")]
@@ -590,13 +595,13 @@ mod tests {
         assert!(descriptor_targets().contains(&path));
 
         let output = child_command(std::env::current_exe().expect("test executable"))
-            .args(["--exact", "command::tests::descriptor_probe"])
+            .args(["--nocapture", "--exact", "command::tests::descriptor_probe"])
             .env_clear()
             .env("HV_SYS_COMMAND_LOCK_PATH", &path)
             .output()
             .expect("start descriptor probe");
         drop(file);
         std::fs::remove_file(path).expect("remove test lock file");
-        assert_test_passed(&output);
+        assert_probe_passed(output, "HV_SYS_DESCRIPTOR_PROBE_OBSERVED inherited=no");
     }
 }
