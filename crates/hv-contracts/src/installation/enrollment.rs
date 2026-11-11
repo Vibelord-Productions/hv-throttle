@@ -205,6 +205,20 @@ impl<'de> Deserialize<'de> for HttpsOrigin {
 /// The owned bytes are held in `zeroize::Zeroizing` and erased on drop, as for
 /// `PastedCode`. Copies outside this value, such as caller and serializer
 /// buffers, are not cleared. There is no equality: compare serialized forms.
+///
+/// ```
+/// use hv_contracts::installation::enrollment::EnrollmentCode;
+/// fn same_code(a: &EnrollmentCode, b: &EnrollmentCode) -> bool {
+///     serde_json::to_string(a).ok() == serde_json::to_string(b).ok()
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use hv_contracts::installation::enrollment::EnrollmentCode;
+/// fn same_code(a: &EnrollmentCode, b: &EnrollmentCode) -> bool {
+///     a == b
+/// }
+/// ```
 pub struct EnrollmentCode(zeroize::Zeroizing<String>);
 
 impl EnrollmentCode {
