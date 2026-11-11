@@ -20,6 +20,8 @@
 //! limit before exec. The caller chooses the target.
 //! On Linux, [`beneath`] resolves paths under an open directory and reports
 //! descriptor facts and directory entry names. Callers decide which files to admit.
+//! On Linux, [`cgroup`] reads cgroup v2 limits from a process's ancestry.
+//! The caller re-reads that ancestry after a limit change (INC-14).
 //! The poll and wake primitives are what the pausable terminal reader's input
 //! is built on (HVQ-145); hv-terminal's `PausableInput` and `InputWake` traits
 //! are implemented over them in hv-terminal's `input::sys`, behind its `sys`
@@ -55,6 +57,8 @@
 
 #[cfg(target_os = "linux")]
 pub mod beneath;
+#[cfg(target_os = "linux")]
+pub mod cgroup;
 pub mod clock;
 pub mod command;
 #[cfg(unix)]
