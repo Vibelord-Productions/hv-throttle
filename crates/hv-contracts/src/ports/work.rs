@@ -1171,9 +1171,9 @@ pub trait WorkPort {
     /// Record a candidate and schedule its verification in one commit.
     /// The caller must be the full principal of its completed producing attempt.
     /// Repeating the same candidate returns its original result without scheduling.
-    /// Another candidate while the current candidate is pending is refused with
-    /// `candidate_pending`: preserving current acceptance evidence avoids replacing
-    /// an open decision. Missing sealed inputs record an unverifiable candidate.
+    /// Another candidate while any verification is open or the current candidate
+    /// is pending is refused with `candidate_pending`. This preserves the current
+    /// evidence and prevents concurrent verification after an early rejection. Missing sealed inputs record an unverifiable candidate.
     fn propose(
         &mut self,
         scope: &WorkScope,
