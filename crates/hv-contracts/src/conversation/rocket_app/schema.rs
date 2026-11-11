@@ -1601,7 +1601,14 @@ impl WireSchema for RpcError {
 impl WireSchema for ErrorData {
     fn schema() -> Value {
         object(vec![
-            required::<Name>("reason"),
+            required_schema(
+                "reason",
+                json!({
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]*$",
+                    "x-hv-registered": super::rpc::ERROR_REASONS,
+                }),
+            ),
             required_nullable::<Generation>("generation"),
             required_nullable::<Revision>("revision"),
             required_nullable::<OperationId>("operation_id"),
