@@ -51,6 +51,10 @@ pub const PAGE_MAX_ITEMS: usize = 500;
 /// Largest option list of one server request. Source: `limits.rs`
 /// `PROMPT_OPTIONS_MAX`.
 pub const PROMPT_OPTIONS_MAX: usize = 32;
+/// Largest number of questions of one prompt (Claude Code's AskUserQuestion
+/// asks one to four). Source: `lanes-protocol` `limits.rs`
+/// `PROMPT_QUESTIONS_MAX`.
+pub const PROMPT_QUESTIONS_MAX: usize = 4;
 /// Largest number of columns of an inline table (Rocket! interface spec,
 /// part A, A-D5). Derivation: a cell is a label of at most
 /// [`LABEL_MAX_BYTES`], and JSON escapes can double it (`"` and `\` encode
@@ -776,7 +780,9 @@ where
 /// present `null` is refused, so the member has exactly one encoding. A
 /// document written before the member decodes unchanged and re-encodes byte
 /// for byte (the wave-1 contract's additive members on `hv.inference/1`).
-pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+/// Public so a crate that carries a contract type as an additive member
+/// (hv-control's TaskSpec and its admission plan) decodes it the same way.
+pub fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
