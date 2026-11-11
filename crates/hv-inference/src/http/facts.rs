@@ -720,7 +720,7 @@ mod tests {
         );
         assert!(parsed.fingerprint.is_some());
         assert!(parsed.affinity.prompt_cache.is_some());
-        assert_eq!(parsed.classifier.has_tools, true);
+        assert!(parsed.classifier.has_tools);
     }
 
     #[test]
