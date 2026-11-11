@@ -43,6 +43,8 @@
 //! Implementations are internally synchronized (`&self`, `Send + Sync`), so
 //! `hv-agent` can share one executor behind an `Arc`.
 
+pub mod handoff;
+
 use serde::{Deserialize, Serialize};
 
 use super::work::{AttemptControl, AttemptId, AttemptSpec, AttemptStatus};
