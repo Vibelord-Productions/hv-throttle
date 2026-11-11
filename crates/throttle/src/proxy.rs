@@ -29550,7 +29550,7 @@ mod tests {
         use std::sync::mpsc;
 
         let (writer, reader) = UnixStream::pair().unwrap();
-        let (mut mirror, guard, dropped_lines) = crate::logging::non_blocking_stderr(writer);
+        let (mirror, guard, dropped_lines) = crate::logging::non_blocking_stderr(writer);
         let (done_tx, done_rx) = mpsc::channel();
         let mut producers = Vec::new();
         for _ in 0..8 {
