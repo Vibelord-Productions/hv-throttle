@@ -482,7 +482,10 @@ fn decodes(kind: &str, value: &Value) -> bool {
 fn step_store_identity_round_trips_as_null_or_an_object_and_requires_the_member() {
     use hv_contracts::ports::store::{StoreCreation, StoreId};
 
-    let mut result = step_result("control-postgres@89", StepOutcome::Applied { writer_schema: 89 });
+    let mut result = step_result(
+        "control-postgres@89",
+        StepOutcome::Applied { writer_schema: 89 },
+    );
     result.store = id("control-postgres");
     let null = round_trip(&result);
     assert!(null.as_object().unwrap().contains_key("store_identity"));
@@ -500,16 +503,22 @@ fn step_store_identity_round_trips_as_null_or_an_object_and_requires_the_member(
     for created in [true, false] {
         result.store_identity.as_mut().unwrap().created = created;
         let document = round_trip(&result);
-        assert_eq!(document["store_identity"], json!({
-            "store_id": "configured-team-instance",
-            "creation": "0123456789abcdef0123456789abcdef",
-            "created": created
-        }));
+        assert_eq!(
+            document["store_identity"],
+            json!({
+                "store_id": "configured-team-instance",
+                "creation": "0123456789abcdef0123456789abcdef",
+                "created": created
+            })
+        );
         let decoded: StepResult = decode_result(&serde_json::to_vec(&document).unwrap()).unwrap();
         assert_eq!(decoded, result);
         for member in ["store_id", "creation", "created"] {
             let mut missing = document.clone();
-            missing["store_identity"].as_object_mut().unwrap().remove(member);
+            missing["store_identity"]
+                .as_object_mut()
+                .unwrap()
+                .remove(member);
             assert!(!decodes("step", &missing), "identity requires {member}");
         }
         let mut extra = document.clone();
@@ -520,14 +529,19 @@ fn step_store_identity_round_trips_as_null_or_an_object_and_requires_the_member(
             invalid["store_identity"]["creation"] = json!(creation);
             assert!(!decodes("step", &invalid));
         }
-        for store in [String::new(), "s".repeat(hv_contracts::ident::ID_MAX_BYTES + 1)] {
+        for store in [
+            String::new(),
+            "s".repeat(hv_contracts::ident::ID_MAX_BYTES + 1),
+        ] {
             let mut invalid = document.clone();
             invalid["store_identity"]["store_id"] = json!(store);
             assert!(!decodes("step", &invalid));
         }
     }
     result.outcome = StepOutcome::AlreadyApplied { writer_schema: 89 };
-    result.check().expect("an already-applied step at head can report identity");
+    result
+        .check()
+        .expect("an already-applied step at head can report identity");
     result.outcome = StepOutcome::Refused {
         reason: RefusalReason::PreconditionFailed,
         detail: short("another store already exists in this database"),
@@ -1337,7 +1351,9 @@ fn every_document_fits_its_bound_at_its_worst() {
         detail: text::<TEXT_MAX_BYTES>(),
     };
     let full_identity = StepResult {
-        outcome: StepOutcome::Applied { writer_schema: u64::MAX },
+        outcome: StepOutcome::Applied {
+            writer_schema: u64::MAX,
+        },
         store_identity: Some(StoreIdentityResult {
             store_id: hv_contracts::ports::store::StoreId::new(long_id.as_str()).unwrap(),
             creation: hv_contracts::ports::store::StoreCreation::new(&"f".repeat(32)).unwrap(),
@@ -1346,7 +1362,11 @@ fn every_document_fits_its_bound_at_its_worst() {
         ..full_step.clone()
     };
     for (name, bytes, valid) in [
-        ("step with identity", size(&full_identity), full_identity.check().is_ok()),
+        (
+            "step with identity",
+            size(&full_identity),
+            full_identity.check().is_ok(),
+        ),
         ("plan", size(&plan), plan.check().is_ok()),
         ("status", size(&status), status.check().is_ok()),
         ("step", size(&full_step), full_step.check().is_ok()),
