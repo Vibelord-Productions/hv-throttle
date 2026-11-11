@@ -10,7 +10,7 @@ refusal codes and document (`refusal`), the admitted-attempt carrier header
 and its pure join (`run_receipt`), the
 installation contracts, the machine folder's location rule and the version
 report every root prints (`installation`, `installation::home`,
-`installation::version`), bounded wire
+`installation::version`), the GraphLake contracts (`graph`), bounded wire
 values (`ident`), model references and contract enums (`model`), the
 evaluation contracts for one candidate (`eval`: `EvalCase`, `EvalRun` and
 `Verdict`, with pure checks that refuse a mismatched source revision, a
@@ -22,7 +22,8 @@ Rocket! conversation body protocol `rocket.app/1`
 (`conversation::rocket_app`), the small ports the Rocket! engine drives
 (`ports`), the native tool set's typed arguments, schemas, descriptors,
 footprint, resolved effect, secret references and results (`tools`), the
-types an extension package may contribute to the engine (`contribution`), and
+types an extension package may contribute to the engine (`contribution`), the
+package identities: the package id and the pin a run holds (`package`), and
 the one effect and exposure vocabulary (`effect`).
 
 ## Effects and exposure
@@ -163,6 +164,28 @@ An agent definition names actions, never MCP servers: its MCP subset is the
 `docs/architecture/rocket-interfaces.md` indexes every Rocket! interface, its
 owner and its state.
 
+## Package identities and the run pin
+
+`package::RunPin` is the one identity of what a run pins (AR-3): one
+package generation for one run, `{run, package, generation}`. `run` is the
+run as Work names it, the same `Id` that `ports::work::RunAttemptId` holds.
+`package` is a `package::PackageId`: the manifest's reverse-domain id under
+the `hypervibe.extension/1` `package_id` pattern, at most 128 bytes.
+`generation` is the package revision digest, an `ident::Digest`. The pin is
+keyed by the run, not an attempt, and covers every attempt of the run
+(plugins Q4, the R5 grain); `RunPin::covers` answers for a run attempt.
+Pins order by run, then package, then generation, so a pin can key a row.
+
+Rocket!'s journal record `AdoptionRecorded` is the source fact: one fact per
+adoption of a dependency-closed revision vector (RKT-PL-8), carrying every
+pin of the vector. The engine does not record it yet, and its type will be
+the engine's. The registry's `registry.adoptions` row is a projection of
+that fact, one row per pin keyed by the `RunPin`, and never a second pin. A
+Work-only job adopts nothing. The pure state machine around a pin belongs
+to the lifecycle in `hv-extension-sdk`. `tests/run_pin.rs` round-trips the
+golden `tests/fixtures/package/run-pin.json` byte for byte and checks the
+refusals, the order and the attempt grain.
+
 ## Tools
 
 `tools` is feature-free, so the node executor and `hv-policy` decode and
@@ -281,6 +304,21 @@ the registered contract values `exec.exit_codes` and `exec.outcome_exits`.
 It opens no stream and spawns nothing; the `rocket` binary is not in this
 crate. `tests/exec.rs` holds the table as data.
 
+## The environment scrub
+
+`env_scrub` holds `tools.env.scrub_keys`, the fixed contract default
+of PRD RKT-SF-8 ("The scrub", BEY-7555): the variable names no process an
+agent starts may receive, in eight classes (provider credentials, Throttle
+credentials, socket paths, device-pairing material, grant tokens, product variables, tool credentials and other
+secrets), as glob words with `*` only at either end, and `scrub_class`, the
+one matcher every executor shares (`hv-agent`'s spawn path, and Reactor's
+executor under `ExecutionPort`). The Rocket! settings fragment carries this default. Configured patterns may
+only add to it; the executor stores additions only and refuses malformed
+patterns or a resolved setting missing a default. The drift test compares
+the contract, the fragment and the executor delegation.
+The rule that removes a variable whose value names a protected path stays
+with the process root that knows its paths (`hv_agent::child_env`).
+
 ## The conformance kit
 
 `conformance/rocket.app/<stream>/` holds the golden item streams that web
@@ -314,3 +352,49 @@ and fails on any difference. To regenerate, run
 `HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR/schema HV_CONFORMANCE_BLESS=1 HV_CONFORMANCE_OUT=$BUILD_ARTIFACT_DIR/conformance cargo test -p hv-contracts --test run_receipt_export`
 through buildctl, then copy the fetched `run-receipt/` files into place and
 commit them.
+
+## The graph contracts
+
+`graph` holds the GraphLake contracts of L23 and HV-47 (SPEC-GL,
+`docs/architecture/graphlake.md`): types and pure checks only, with no
+engine client, transport or async runtime.
+
+- `graph::vocab` is the closed vocabulary. `FactKind` names every agreed
+  kind as `<domain>.<record>.<transition>` (for example
+  `work.commission.admitted`), plus Reactor's and throttle-platform's
+  proposed ones, and refuses any other spelling. `FACT_KINDS` gives each
+  kind its owner lane, record family and authority, revision or occurrence
+  rule, required identities, node and edge upserts (endpoints as data) and
+  payload shape. Extension namespaces are reserved under `x.` and none is
+  registered. Each kind has a `FactClass`, domain or projection
+  maintenance, and `triggers_projection` is the finite trigger rule (lock
+  A11, L24): maintenance facts (publications, seals, rebuilds and
+  graph-maintenance Work) are kept but never schedule a projection.
+- `graph::fact` is the `GraphFact` envelope. `fact_id` is the SHA-256 of a
+  six-line canonical identity (kind, authority, family, owner id, revision or
+  occurrence). `GraphFact::check` refuses a malformed fact, and
+  `GraphFact::validate` quarantines one that misses a required identity or
+  contradicts its row, naming what is missing. Identities without an
+  hv-contracts type yet travel as a `PendingId` under their AR-3 home.
+- `graph::feed` is the `FactFeed` port: the outbox tail by cursor, with a
+  resync that names the owner's retained floor, and a snapshot the owner
+  generates from its records at one read point, which the tail resumes
+  after.
+- `graph::seal` is the `ProjectionSeal`: the watermark vector
+  (`snapshot_complete` apart from `tail_through`), content versions,
+  revisions, read basis and digest.
+- `graph::read` and `graph::products` are the derived-read envelope and
+  the v1 products `graph.explain_work`, `graph.explain_cost` and
+  `graph.context_refs`, whose rows carry pointers and coverage, never
+  content. Money has one home: line costs are the run receipt's
+  `LineCost` (extended with the `conservative` and `held` estimate bases
+  and the `pending_settlement` unknown reason) and totals its `CostTotals`. A tool call (`ProductCall`) carries only parameters and a sealed
+  continuation token; the host fills the rest. The bounds are the
+  registered `graph.read.*` settings (5 s, 1,000 rows, 1 MiB for the whole
+  serialized result, 10,000 edges, each also the ceiling), in
+  `docs/contracts/graphlake/settings-registry.json`.
+
+`tests/graph_vocab.rs`, `tests/graph_fact.rs`, `tests/graph_feed_seal.rs`
+and `tests/graph_read.rs` hold the table completeness checks, the
+`fact_id` test vectors and the pinned wire form, the quarantine cases for
+every required identity of every kind, and the bound refusals.
