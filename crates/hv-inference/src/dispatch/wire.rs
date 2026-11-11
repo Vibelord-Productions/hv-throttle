@@ -60,11 +60,7 @@ impl Verdict {
             .iter()
             .map(|byte| byte.to_ascii_lowercase())
             .collect::<Vec<_>>();
-        let has = |marker: &[u8]| {
-            lower
-                .windows(marker.len())
-                .any(|window| window == marker)
-        };
+        let has = |marker: &[u8]| lower.windows(marker.len()).any(|window| window == marker);
 
         if has(b"model_not_found")
             || has(b"model unavailable")
@@ -257,5 +253,4 @@ mod tests {
             ]
         );
     }
-
 }
