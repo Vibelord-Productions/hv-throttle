@@ -1479,6 +1479,7 @@ fn accepted_by(by: &PrincipalRef, candidate: &str) -> Disposition {
     Disposition::Accepted {
         receiver: by.clone(),
         candidate: oid(candidate),
+        answered_via: None,
     }
 }
 
@@ -1490,6 +1491,7 @@ fn rejected_by(by: &PrincipalRef, candidate: &str, category: RejectCategory) -> 
             category,
             text: None,
         },
+        answered_via: None,
     }
 }
 

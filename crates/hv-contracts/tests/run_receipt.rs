@@ -648,7 +648,8 @@ fn an_attempt_names_the_receipts_run() {
 }
 
 /// A disposition decides on the receipt's exact candidate, and a verdict
-/// is given on one.
+/// is given on one. The receipt writes the disposition's `answered_via`
+/// always, `null` when Work recorded none (FC-T1; HV-12, CMP-FR-41).
 #[test]
 fn a_disposition_names_the_receipts_candidate() {
     let mut records = run(vec![attempt(1, &[])]);
@@ -672,7 +673,8 @@ fn a_disposition_names_the_receipts_candidate() {
             "kind": "rejected",
             "receiver": { "kind": "person", "id": "p-7611", "org": "org-1" },
             "candidate": CANDIDATE,
-            "reason": { "category": "other", "text": null }
+            "reason": { "category": "other", "text": null },
+            "answered_via": null
         })
     );
     assert_eq!(
@@ -684,7 +686,8 @@ fn a_disposition_names_the_receipts_candidate() {
         json!({
             "kind": "accepted",
             "receiver": { "kind": "person", "id": "p-7611", "org": "org-1" },
-            "candidate": CANDIDATE
+            "candidate": CANDIDATE,
+            "answered_via": null
         })
     );
 
@@ -984,6 +987,7 @@ fn the_largest_receipt_fits_its_bound() {
             category: RejectCategory::InsufficientEvidence,
             text: Some(ShortText::new(&"t".repeat(TEXT_MAX_BYTES)).expect("text")),
         },
+        answered_via: None,
     });
     records.task = id(&"t".repeat(ID_MAX_BYTES));
     records.run = id(&longest_run);

@@ -1205,7 +1205,10 @@ pub trait WorkPort {
     ///   first live execution and records the observation with the operation.
     ///   A caller's time is never trusted. An identical repeat reads the
     ///   original record; recovery never evaluates a disposition (L24 rule 3).
-    /// * `already_decided`: a different disposition already stands.
+    /// * `already_decided`: a different disposition already stands. Where
+    ///   the receiver answered (`answered_via`) is part of the disposition:
+    ///   the same decision answered on another surface is a different
+    ///   disposition, and only an identical repeat replays.
     /// * `not_passed`: applies to `Accepted` only, without a `pass` on
     ///   that candidate. A rejection is allowed whatever the verdict.
     ///

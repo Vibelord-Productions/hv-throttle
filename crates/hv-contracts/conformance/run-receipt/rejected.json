@@ -20,7 +20,8 @@
     "reason": {
       "category": "needs_revision",
       "text": "Add a test for the retry budget, then resubmit."
-    }
+    },
+    "answered_via": null
   },
   "facts_through": 2,
   "attempts": [
