@@ -52,7 +52,7 @@
       "scopes": [
         "account"
       ],
-      "summary": "The boards a principal hides, as workspace ids; a set, so order carries no meaning.",
+      "summary": "The workspaces a principal hides, as workspace ids; a set, so order carries no meaning.",
       "type": {
         "kind": "id_set",
         "max_id_chars": 128,
@@ -76,7 +76,7 @@
         "account",
         "device"
       ],
-      "summary": "The principal's board order, as workspace ids; boards it does not list follow in their own order.",
+      "summary": "Your workspace order, as workspace ids; workspaces it does not list follow in their own order.",
       "type": {
         "kind": "id_list",
         "max_id_chars": 128,
@@ -97,7 +97,7 @@
       "scopes": [
         "account"
       ],
-      "summary": "One viewed-Done mark per lane: the lane's Done revision the principal has seen, never a time.",
+      "summary": "One viewed Done mark per lane: the lane's Done revision the principal has seen, never a time.",
       "type": {
         "kind": "record_set",
         "max_bytes": 1048576,
@@ -236,7 +236,7 @@
       "scopes": [
         "account"
       ],
-      "summary": "Whether the fleet section is folded on every client.",
+      "summary": "Whether the health rows are folded on every client.",
       "type": {
         "kind": "bool"
       },
@@ -324,7 +324,7 @@
       "scopes": [
         "workspace"
       ],
-      "summary": "The board's title; while unset, the catalog title applies.",
+      "summary": "The workspace's title; while unset, the catalog title applies.",
       "type": {
         "kind": "text",
         "max_chars": 128
@@ -340,7 +340,7 @@
       "scopes": [
         "workspace"
       ],
-      "summary": "The lane address that coordinates the board; while unset, the L2d default rule applies.",
+      "summary": "The lane address that coordinates the workspace; while unset, the default rule applies.",
       "type": {
         "kind": "text",
         "max_chars": 160
@@ -356,7 +356,7 @@
       "scopes": [
         "workspace"
       ],
-      "summary": "Where `lanes cursor-commit` lands this board's changes (container, folder, branch, options) or why it skips; while unset, the board is skipped.",
+      "summary": "Where `lanes cursor-commit` commits this workspace's changes (container, folder, branch, options) or why it skips; while unset, the workspace is skipped.",
       "type": {
         "kind": "structured",
         "max_bytes": 16384,
@@ -375,7 +375,7 @@
       "scopes": [
         "workspace"
       ],
-      "summary": "The tmux sessions adopted as lanes of this board outside any repository declaration.",
+      "summary": "The lanes registered in this workspace outside any repository declaration.",
       "type": {
         "kind": "record_set",
         "max_bytes": 131072,
@@ -409,7 +409,7 @@
       "scopes": [
         "lane"
       ],
-      "summary": "The lane's address alias; while unset, `<board>.<slug>` applies.",
+      "summary": "The lane's address; while unset, `<workspace>.<slug>` applies.",
       "type": {
         "kind": "text",
         "max_chars": 160
@@ -493,7 +493,7 @@
       "scopes": [
         "device"
       ],
-      "summary": "Which lane handles the sidebar draws on this device.",
+      "summary": "Which lane addresses the sidebar shows on this device.",
       "type": {
         "kind": "choice",
         "values": [
@@ -750,7 +750,7 @@
       "scopes": [
         "machine"
       ],
-      "summary": "The Lanes 2.0 cutover mode per component (off, shadow or on); a component not listed is off.",
+      "summary": "The component modes (off, shadow or on); a component not listed is off.",
       "type": {
         "kind": "record_set",
         "max_bytes": 16384,
@@ -848,7 +848,7 @@
       "scopes": [
         "machine"
       ],
-      "summary": "Whether the Lanes 2.0 feature switch LANES_CONNECTOR_GITHUB is on for this machine.",
+      "summary": "Whether the GitHub connector is enabled for this machine.",
       "type": {
         "kind": "bool"
       },
@@ -863,7 +863,7 @@
       "scopes": [
         "machine"
       ],
-      "summary": "Whether the Lanes 2.0 feature switch LANES_CONNECTOR_LINEAR is on for this machine.",
+      "summary": "Whether the Linear connector is enabled for this machine.",
       "type": {
         "kind": "bool"
       },
@@ -938,7 +938,7 @@
       "scopes": [
         "machine"
       ],
-      "summary": "Which container slices statusd writes; while unset, every known container.",
+      "summary": "Which containers the status writer covers; while unset, every known container.",
       "type": {
         "kind": "text",
         "max_chars": 4096
@@ -953,7 +953,7 @@
       "scopes": [
         "machine"
       ],
-      "summary": "Whether the daily `lanes gc` ends idle unregistered sessions in write mode.",
+      "summary": "Whether the daily clean-up ends idle unregistered sessions.",
       "type": {
         "kind": "bool"
       },
@@ -967,7 +967,7 @@
       "scopes": [
         "machine"
       ],
-      "summary": "How long a session's last output must lie back before the sweep may end it.",
+      "summary": "How long an unregistered session must have no output before cleanup may end it.",
       "type": {
         "kind": "integer",
         "max": 2592000,
@@ -1385,7 +1385,7 @@
       "scopes": [
         "machine"
       ],
-      "summary": "The Studio Host enrolment configuration (mode, server URL); while unset, the host is not a Studio Host.",
+      "summary": "The host's enrolment (mode, server URL); while unset, the host is not enrolled.",
       "type": {
         "kind": "structured",
         "max_bytes": 16384,
