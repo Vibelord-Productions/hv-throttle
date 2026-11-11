@@ -55,7 +55,7 @@ while IFS=$'\t' read -r configuration features targets; do
     printf '\n%s: cargo %s\n' "$configuration" "${args[*]}"
     log="$results_dir/$configuration.log"
     # With errexit and pipefail, a failing Cargo step stops the script.
-    cargo "${args[@]}" 2>&1 | tee "$log"
+    CARGO_TERM_COLOR=never cargo "${args[@]}" </dev/null 2>&1 | tee "$log"
     python3 - "$configuration" "$log" "${target_names[@]}" <<'PY'
 from pathlib import Path
 import re
