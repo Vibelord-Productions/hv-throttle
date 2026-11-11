@@ -9,15 +9,16 @@ use std::collections::BTreeSet;
 use contract_values::{forbidden_keys, keys_of, list, variant_name};
 use hv_contracts::contribution::{
     AgentContribution, AgentDefinition, CommandContribution, Contribution, ContributionError,
-    ContributionHeader, ContributionKind, EngineContribution, EngineKindContribution,
-    FileContribution, HOOK_BLOCK_EXIT_CODE, HookClass, HookContribution, HookDecision, HookEvent,
-    HookInput, HookResult, InvocationChannel, NarrowingContribution, PROFILE_AGENT_TOOLS,
-    PanelContribution, PermissionRule, ProfileAgent, ROLES, RuleDecision, SelectorPreference, Tier,
-    ToolContribution, check_contribution,
+    ContributionHeader, ContributionKind, ENGINE_ONLY_PORT_EVENTS, EngineContribution,
+    EngineKindContribution, FileContribution, HOOK_BLOCK_EXIT_CODE, HookClass, HookContribution,
+    HookDecision, HookEvent, HookInput, HookResult, InvocationChannel, NarrowingContribution,
+    PROFILE_AGENT_TOOLS, PanelContribution, PermissionRule, PortEvent, ProfileAgent, ROLES,
+    RuleDecision, SelectorPreference, Tier, ToolContribution, check_contribution,
 };
 use hv_contracts::ident::{Generation, Name, ShortText, TEXT_MAX_BYTES};
-use hv_contracts::model::{ModelRef, RequestClass};
+use hv_contracts::model::{ModelRef, RequestClass, WireEnum};
 use hv_contracts::ports::capability::ToolDescriptor;
+use hv_contracts::ports::hooks::HookEvent as PortHookEvent;
 
 /// Keys no contribution may have at any depth (PRD RKT-TH-0, RKT-SF-2,
 /// RKT-CE-4, RKT-PL-2).
@@ -528,6 +529,55 @@ fn file_paths_stay_inside_the_package_and_narrowing_is_fixed() {
         check_contribution(&widening),
         Err(ContributionError::NotNarrowing(ContributionKind::Roles))
     );
+}
+
+#[test]
+fn every_manifest_hook_word_decodes_to_one_port_event() {
+    // Rocket!'s ruling: one hook event enum, the port's. The manifest's words
+    // are an alias table onto it, defined once in HookEvent::port_event and
+    // pinned here.
+    let table: Vec<(String, PortEvent)> = HookEvent::ALL
+        .iter()
+        .map(|event| (variant_name(event), event.port_event()))
+        .collect();
+    let expected = [
+        ("pre_tool", PortEvent::Event(PortHookEvent::PreToolUse)),
+        ("post_tool", PortEvent::Event(PortHookEvent::PostToolUse)),
+        ("turn", PortEvent::Event(PortHookEvent::Stop)),
+        ("session", PortEvent::Unmapped),
+        ("pre_compaction", PortEvent::Pending),
+        ("post_compaction", PortEvent::Pending),
+        ("notification", PortEvent::Unmapped),
+    ]
+    .map(|(word, port)| (word.to_owned(), port));
+    assert_eq!(table, expected);
+
+    // Pending: the compaction hook point has not added the port event yet
+    // (RKT-CM-3, correction X9). Exactly the two compaction words.
+    for event in HookEvent::ALL {
+        assert_eq!(
+            event.port_event() == PortEvent::Pending,
+            event.is_compaction(),
+            "{event:?}"
+        );
+    }
+
+    // Each port event is reached by exactly one manifest word, or by none
+    // and documented as engine-only.
+    for port in PortHookEvent::ALL {
+        let words = HookEvent::ALL
+            .iter()
+            .filter(|event| event.port_event() == PortEvent::Event(*port))
+            .count();
+        let engine_only = ENGINE_ONLY_PORT_EVENTS.contains(port);
+        assert_eq!(
+            (words, engine_only),
+            (usize::from(!engine_only), engine_only),
+            "{port}"
+        );
+    }
+    let distinct: BTreeSet<&PortHookEvent> = ENGINE_ONLY_PORT_EVENTS.iter().collect();
+    assert_eq!(distinct.len(), ENGINE_ONLY_PORT_EVENTS.len());
 }
 
 /// A compaction hook: the compaction class at `event`, with no matcher.

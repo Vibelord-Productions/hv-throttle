@@ -102,6 +102,36 @@ pub struct PgStore {
 }
 
 impl PgStore {
+    /// Commit a live proof's spend, retaining it through `iat + window_secs`.
+    /// `false` means the same proving key already spent this identifier.
+    pub async fn spend_jti(
+        &mut self,
+        key_thumbprint: &str,
+        jti: &str,
+        iat: i64,
+        now: i64,
+        window_secs: i64,
+    ) -> Result<bool, StoreError> {
+        let tx = self.client.transaction().await.map_err(map_err)?;
+        let cutoff = now.saturating_sub(window_secs);
+        tx.execute(
+            "DELETE FROM hv_inference.spent_jti WHERE iat < $1",
+            &[&cutoff],
+        )
+        .await
+        .map_err(map_err)?;
+        let inserted = tx
+            .execute(
+                "INSERT INTO hv_inference.spent_jti (key_thumbprint, jti, iat)
+             VALUES ($1, $2, $3) ON CONFLICT (key_thumbprint, jti) DO NOTHING",
+                &[&key_thumbprint, &jti, &iat],
+            )
+            .await
+            .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)?;
+        Ok(inserted == 1)
+    }
+
     /// Wrap a connected client. It does not migrate.
     pub fn new(client: Client) -> Self {
         PgStore { client }
@@ -181,7 +211,9 @@ impl PgStore {
         Ok(applied)
     }
 
-    #[cfg(test)]
+    // Only the parity test's PostgreSQL half (`pg-tests`) calls this; gate it
+    // the same way so a default-features test build does not warn it unused.
+    #[cfg(all(test, feature = "pg-tests"))]
     pub(super) fn test_client(&self) -> &tokio_postgres::Client {
         &self.client
     }
@@ -613,8 +645,8 @@ impl PgStore {
     }
 
     /// One request record of `organization_id` (`None`: a record refused
-    /// before any organization was known), read under that organization's
-    /// row-level security.
+    /// before any organization was known). The query filters the nullable
+    /// organization explicitly, independently of row-level security.
     pub async fn request(
         &mut self,
         organization_id: Option<&str>,
@@ -631,8 +663,9 @@ impl PgStore {
                         actor_kind, actor_id, role, lane, attribution, settings_revision,
                         capacity_cause, capacity_scope, payload_digest, request_class, catalog_revision, outcome
                    FROM hv_inference.requests
-                  WHERE request_id = $1::text::uuid",
-                &[&request_id],
+                  WHERE request_id = $1::text::uuid
+                    AND organization_id IS NOT DISTINCT FROM $2::text::uuid",
+                &[&request_id, &organization_id],
             )
             .await
             .map_err(map_err)?;
