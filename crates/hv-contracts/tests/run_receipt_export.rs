@@ -503,7 +503,7 @@ fn the_receipt_shows_where_the_receiver_answered() {
         );
 
         let mut records = records;
-        match records.disposition.as_mut().expect("a decided fixture") {
+        match records.run.disposition.as_mut().expect("a decided fixture") {
             Disposition::Accepted { answered_via, .. }
             | Disposition::Rejected { answered_via, .. } => *answered_via = Some(AnsweredVia::Phone),
         }
