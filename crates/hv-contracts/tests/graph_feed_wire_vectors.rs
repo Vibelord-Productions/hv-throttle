@@ -4,9 +4,17 @@
 //! lines through the shared A43 codec and answers exactly as the vector
 //! says. The message schema and the handshake are the feed's, checked after
 //! the codec.
+//!
+//! It also holds [`socket_path`], the one resolution of an owner socket's
+//! name that the server binds with and the projector connects with: a name
+//! relative to `$HYPER_HOME` and under `run/`, refused when it is absolute,
+//! holds `..`, or leaves `run/`.
+
+use std::path::{Path, PathBuf};
 
 use hv_contracts::graph::feed::wire::{
-    FEED_FRAME_BOUND, PROTOCOL, REVISIONS, RefusedCode, ServerMessage, ServerSession, decode,
+    FEED_FRAME_BOUND, PROTOCOL, REACTOR_FACTS_SOCKET, REVISIONS, RefusedCode, SOCKET_DIR,
+    ServerMessage, ServerSession, SocketPathError, decode, socket_path,
 };
 use hv_contracts::graph::feed::{FactFeed, FeedError, SnapshotCursor, SnapshotPage};
 use hv_contracts::ident::ShortText;
@@ -156,5 +164,77 @@ fn every_vector_is_answered_as_the_file_says() {
             ),
         };
         assert_eq!(serve(&input(vector)), expected, "{name}");
+    }
+}
+
+// ------------------------------------------------------------ socket names
+
+const HOME: &str = "/home/someone/.hyper";
+
+fn refused(name: &str) {
+    assert_eq!(
+        socket_path(Path::new(HOME), name),
+        Err(SocketPathError {
+            path: name.to_owned(),
+        }),
+        "{name:?}"
+    );
+}
+
+#[test]
+fn a_socket_name_resolves_under_the_home() {
+    assert_eq!(SOCKET_DIR, "run");
+    assert_eq!(REACTOR_FACTS_SOCKET, "run/reactor-facts.sock");
+    assert_eq!(
+        socket_path(Path::new(HOME), REACTOR_FACTS_SOCKET),
+        Ok(PathBuf::from("/home/someone/.hyper/run/reactor-facts.sock"))
+    );
+    let relative_home = Path::new("installation");
+    assert_eq!(
+        socket_path(relative_home, "run/lanes-facts.sock"),
+        Ok(PathBuf::from("installation/run/lanes-facts.sock"))
+    );
+}
+
+#[test]
+fn an_absolute_socket_name_is_refused() {
+    for name in [
+        "/run/reactor-facts.sock",
+        "/home/someone/.hyper/run/reactor-facts.sock",
+        "//run/reactor-facts.sock",
+        "/",
+    ] {
+        refused(name);
+    }
+}
+
+#[test]
+fn a_socket_name_with_a_dot_dot_component_is_refused() {
+    for name in [
+        "run/../reactor-facts.sock",
+        "../run/reactor-facts.sock",
+        "run/../run/reactor-facts.sock",
+        "run/owner/../../reactor-facts.sock",
+        "run/..",
+        "..",
+    ] {
+        refused(name);
+    }
+}
+
+#[test]
+fn a_socket_name_outside_run_is_refused() {
+    for name in [
+        "state/reactor-facts.sock",
+        "reactor-facts.sock",
+        "runs/reactor-facts.sock",
+        "Run/reactor-facts.sock",
+        "./run/reactor-facts.sock",
+        "",
+        "run",
+        "run/",
+        "run/reactor-facts.sock/",
+    ] {
+        refused(name);
     }
 }
