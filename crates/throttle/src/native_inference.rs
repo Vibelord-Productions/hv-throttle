@@ -94,6 +94,25 @@ pub use render::{render, RenderError, Rendered};
 pub use stream::{line, lines, LineTooLarge, SseDecoder, Step, StreamLimits};
 pub use validate::{open_turn, plan, set_controls, Env, Plan, Refusal, NATIVE_POOL};
 
+/// A test-only guard that disables the native stream's aggregate retention
+/// check until it is dropped. The release build has no such switch.
+#[cfg(feature = "test-support")]
+pub struct AggregateCheckSabotage;
+
+#[cfg(feature = "test-support")]
+impl Drop for AggregateCheckSabotage {
+    fn drop(&mut self) {
+        stream::enable_aggregate_check();
+    }
+}
+
+/// Disable the production aggregate retention check for a sabotage twin.
+#[cfg(feature = "test-support")]
+pub fn disable_aggregate_check_for_test() -> AggregateCheckSabotage {
+    stream::disable_aggregate_check();
+    AggregateCheckSabotage
+}
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;

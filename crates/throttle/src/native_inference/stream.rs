@@ -23,6 +23,9 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(feature = "test-support")]
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use hv_contracts::ident::{BoundError, Id, Label, Name};
 use hv_contracts::model::{ModelRef, ReasoningForm};
 use hv_contracts::ports::inference::{
@@ -61,6 +64,30 @@ pub struct StreamLimits {
     pub retained_bytes_max: usize,
     /// The maximum decoded steps accepted for this stream.
     pub events_max: usize,
+}
+
+#[cfg(feature = "test-support")]
+static AGGREGATE_CHECK_DISABLED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "test-support")]
+pub(crate) fn aggregate_check_enabled() -> bool {
+    !AGGREGATE_CHECK_DISABLED.load(Ordering::Acquire)
+}
+
+#[cfg(not(feature = "test-support"))]
+#[inline]
+fn aggregate_check_enabled() -> bool {
+    true
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn disable_aggregate_check() {
+    AGGREGATE_CHECK_DISABLED.store(true, Ordering::Release);
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn enable_aggregate_check() {
+    AGGREGATE_CHECK_DISABLED.store(false, Ordering::Release);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,6 +193,15 @@ impl SseDecoder {
     /// Decode one chunk while enforcing the aggregate stream limits. A byte
     /// refusal happens before the chunk is copied into decoder state.
     pub(crate) fn push_limited(&mut self, chunk: &[u8], limits: StreamLimits) -> LimitedDecode {
+        if !aggregate_check_enabled() {
+            self.retained_bytes = self.retained_bytes.saturating_add(chunk.len());
+            let steps = self.push(chunk);
+            self.events = self.events.saturating_add(steps.len());
+            return LimitedDecode {
+                steps,
+                exceeded: None,
+            };
+        }
         let Some(bytes) = self.retained_bytes.checked_add(chunk.len()) else {
             return LimitedDecode {
                 steps: Vec::new(),
@@ -176,7 +212,7 @@ impl SseDecoder {
                 }),
             };
         };
-        if bytes > limits.retained_bytes_max {
+        if aggregate_check_enabled() && bytes > limits.retained_bytes_max {
             return LimitedDecode {
                 steps: Vec::new(),
                 exceeded: Some(RetentionExceeded {
@@ -201,11 +237,13 @@ impl SseDecoder {
         self.events = events;
         LimitedDecode {
             steps,
-            exceeded: (events > limits.events_max).then_some(RetentionExceeded {
-                bound: RetentionBound::Events,
-                observed: events,
-                limit: limits.events_max,
-            }),
+            exceeded: (aggregate_check_enabled() && events > limits.events_max).then_some(
+                RetentionExceeded {
+                    bound: RetentionBound::Events,
+                    observed: events,
+                    limit: limits.events_max,
+                },
+            ),
         }
     }
 
@@ -213,6 +251,13 @@ impl SseDecoder {
     /// counted as chunks arrived, so the synthetic terminator adds no bytes.
     pub(crate) fn finish_limited(&mut self, limits: StreamLimits) -> LimitedDecode {
         let steps = self.finish();
+        if !aggregate_check_enabled() {
+            self.events = self.events.saturating_add(steps.len());
+            return LimitedDecode {
+                steps,
+                exceeded: None,
+            };
+        }
         let Some(events) = self.events.checked_add(steps.len()) else {
             return LimitedDecode {
                 steps,
@@ -226,11 +271,13 @@ impl SseDecoder {
         self.events = events;
         LimitedDecode {
             steps,
-            exceeded: (events > limits.events_max).then_some(RetentionExceeded {
-                bound: RetentionBound::Events,
-                observed: events,
-                limit: limits.events_max,
-            }),
+            exceeded: (aggregate_check_enabled() && events > limits.events_max).then_some(
+                RetentionExceeded {
+                    bound: RetentionBound::Events,
+                    observed: events,
+                    limit: limits.events_max,
+                },
+            ),
         }
     }
 
