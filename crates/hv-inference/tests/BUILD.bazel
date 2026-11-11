@@ -46,12 +46,7 @@ hv_integration_test(
     srcs = ["invariant_register.rs"],
     compile_data = [
         "//:docs/implementation/inference/runtime-architecture.md",
-        "//crates/throttle:src/native_inference.rs",
-        "//crates/throttle:src/native_inference/remote.rs",
-        "//crates/throttle:src/pressure.rs",
-        "//crates/throttle:src/proxy.rs",
-        "//crates/throttle:src/quota.rs",
-        "//crates/throttle:src/state_engine/host.rs",
+        "//:docs/implementation/inference/runtime-refactor-packages.json",
     ],
     features = [
         "default",
@@ -63,6 +58,7 @@ hv_integration_test(
         "//crates/hv-inference:hv-inference",
     ],
     data = [
+        "//:repo_files",
         "//crates/hv-inference:package_files",
         ":all_files",
     ],
@@ -77,12 +73,7 @@ hv_integration_test(
     srcs = ["invariant_register.rs"],
     compile_data = [
         "//:docs/implementation/inference/runtime-architecture.md",
-        "//crates/throttle:src/native_inference.rs",
-        "//crates/throttle:src/native_inference/remote.rs",
-        "//crates/throttle:src/pressure.rs",
-        "//crates/throttle:src/proxy.rs",
-        "//crates/throttle:src/quota.rs",
-        "//crates/throttle:src/state_engine/host.rs",
+        "//:docs/implementation/inference/runtime-refactor-packages.json",
     ],
     features = [
         "default",
@@ -96,6 +87,7 @@ hv_integration_test(
         "//crates/hv-inference:hv-inference_hv_all",
     ],
     data = [
+        "//:repo_files",
         "//crates/hv-inference:package_files",
         ":all_files",
     ],
