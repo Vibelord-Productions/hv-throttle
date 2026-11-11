@@ -42,7 +42,8 @@ struct ReviewedDifference {
 const REVIEWED_DIFFERENCES: &[ReviewedDifference] = &[ReviewedDifference {
     corpus: "fixtures/provider/codex/sse-usage-omitted.sse",
     fact: "terminal_seen",
-    reason: "legacy ResponsesCompleted policy keeps [DONE] non-terminal; the legacy value is retained",
+    reason:
+        "legacy ResponsesCompleted policy keeps [DONE] non-terminal; the legacy value is retained",
 }];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -92,8 +93,7 @@ fn corpus() -> Vec<(String, Vec<u8>)> {
         })
         .collect::<Vec<_>>();
     assert_eq!(
-        names,
-        EXPECTED_CORPUS_NAMES,
+        names, EXPECTED_CORPUS_NAMES,
         "the recorded stream corpus changed; review and pin its sorted names"
     );
     paths
@@ -167,9 +167,9 @@ fn tap_terminal_facts(facts: &StreamFacts) -> TapTerminalFacts {
         }
         Some(StreamMarker::ResponseIncomplete) => TerminalKind::Incomplete,
         Some(StreamMarker::ResponseFailed | StreamMarker::Error) => TerminalKind::Failed,
-        Some(StreamMarker::Done) | Some(StreamMarker::MessageStart | StreamMarker::MessageDelta) | None => {
-            TerminalKind::Absent
-        }
+        Some(StreamMarker::Done)
+        | Some(StreamMarker::MessageStart | StreamMarker::MessageDelta)
+        | None => TerminalKind::Absent,
     };
     TapTerminalFacts {
         terminal_seen: matches!(facts.terminal, Some(TerminalEvent::Complete)),
@@ -284,7 +284,10 @@ async fn tap_usage_and_terminal_facts_match_sse_scanner_on_the_recorded_corpus()
             let legacy = run_legacy(&stream_chunks, policy_for(&corpus_name)).await;
 
             assert_eq!(forwarded, stream, "tap changed bytes for {corpus_name}");
-            assert_eq!(legacy.bytes, stream, "legacy scanner changed bytes for {corpus_name}");
+            assert_eq!(
+                legacy.bytes, stream,
+                "legacy scanner changed bytes for {corpus_name}"
+            );
             assert_eq!(tap_facts.forwarded_bytes, stream.len() as u64);
             assert_eq!(tap_facts.parsed_lines, expected_marked_lines);
             assert_eq!(tap_facts.marked_lines, expected_marked_lines);

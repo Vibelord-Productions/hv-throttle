@@ -2137,6 +2137,7 @@ impl Drop for SseScanner {
     }
 }
 
+#[rustfmt::skip]
 #[cfg(test)] #[path = "quota/tap_parity_tests.rs"] mod tap_parity_tests;
 #[cfg(test)]
 mod tests {
