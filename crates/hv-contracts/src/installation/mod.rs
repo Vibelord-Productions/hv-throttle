@@ -636,16 +636,16 @@ impl Document for ReleaseSet {
                     .as_deref()
                     .or(artifact.role.as_deref())
                     .or(artifact.helper.as_deref());
-                if let Some(name) = name {
-                    if !names.insert(name) {
-                        return Err(invalid(
-                            Self::NAME,
-                            format!(
-                                "closure {} names more than one artifact for executable {}",
-                                closure.deployment_profile, name
-                            ),
-                        ));
-                    }
+                if let Some(name) = name
+                    && !names.insert(name)
+                {
+                    return Err(invalid(
+                        Self::NAME,
+                        format!(
+                            "closure {} names more than one artifact for executable {}",
+                            closure.deployment_profile, name
+                        ),
+                    ));
                 }
             }
         }
