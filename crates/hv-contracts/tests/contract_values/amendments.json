@@ -39,7 +39,7 @@
         ]
       },
       "owner": "rocket",
-      "authority": "AR-13; rocket.app/1 events/subscribe and thread/resume refuse a cursor that names another thread, with a hard error rather than a replay horizon.",
+      "authority": "AR-13; rocket.app/1 events/subscribe and thread/resume refuse a cursor that names another thread, with a hard error rather than a replay horizon. ADDITIVE: unknown reason words decode as unknown; the registered list is carried as x-hv-registered.",
       "tracking": "cursor-other-thread-reason"
     },
     {

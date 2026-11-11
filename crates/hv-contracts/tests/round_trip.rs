@@ -484,9 +484,16 @@ fn error_reasons_are_sorted_unique_names() {
     let words = contract_values::list("rocket.app.error_reasons", "values");
     assert_eq!(ERROR_REASONS, words);
     assert_eq!(
-        <ErrorData as schema::WireSchema>::schema()["properties"]["reason"]["enum"],
-        serde_json::json!(words)
+        <ErrorData as schema::WireSchema>::schema()["properties"]["reason"]["type"],
+        "string"
     );
+    let reason_schema = &<ErrorData as schema::WireSchema>::schema()["properties"]["reason"];
+    assert_eq!(reason_schema["pattern"], "^[a-z][a-z0-9_]*$");
+    assert_eq!(
+        serde_json::to_vec(&reason_schema["x-hv-registered"]).unwrap(),
+        serde_json::to_vec(&ERROR_REASONS).unwrap()
+    );
+    assert!(reason_schema.get("enum").is_none());
     for reason in ERROR_REASONS {
         assert!(Name::new(reason).is_ok(), "{reason}");
     }

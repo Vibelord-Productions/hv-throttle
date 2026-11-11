@@ -69,3 +69,32 @@ fn cursor_refusal_conformance_matches_the_builder() {
         assert_eq!(codec::decode(&bytes, BODY_MAX).unwrap(), message);
     }
 }
+
+#[test]
+fn every_rocket_refusal_emission_word_is_registered() {
+    let source = include_str!("../../hv-engine/src/engine.rs");
+    let mut emissions = 0;
+    for line in source.lines() {
+        let Some((_, tail)) = line.split_once("Refusal::rocket(") else {
+            continue;
+        };
+        let argument = tail
+            .split_once(')')
+            .expect("rocket refusal call has a closing parenthesis")
+            .0
+            .trim();
+        let marker = format!("{argument}: &str = \"");
+        let word = source
+            .lines()
+            .find_map(|definition| {
+                definition
+                    .split_once(&marker)
+                    .map(|(_, value)| value)
+                    .and_then(|value| value.strip_suffix("\";"))
+            })
+            .unwrap_or_else(|| panic!("{argument} has no source constant"));
+        assert!(ERROR_REASONS.contains(&word), "{argument} emits {word}");
+        emissions += 1;
+    }
+    assert!(emissions > 0, "the engine has no rocket refusal emissions");
+}

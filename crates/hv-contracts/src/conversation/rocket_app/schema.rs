@@ -1602,7 +1602,11 @@ impl WireSchema for ErrorData {
         object(vec![
             required_schema(
                 "reason",
-                json!({ "type": "string", "enum": super::rpc::ERROR_REASONS }),
+                json!({
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]*$",
+                    "x-hv-registered": super::rpc::ERROR_REASONS,
+                }),
             ),
             required_nullable::<Generation>("generation"),
             required_nullable::<Revision>("revision"),
