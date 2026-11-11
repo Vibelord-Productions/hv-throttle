@@ -1,0 +1,8 @@
+{
+  "host_id": "worker-host-1",
+  "limits": {
+    "max_slots": 8,
+    "disk_limit_bytes": 1073741824,
+    "memory_limit_bytes": 536870912
+  }
+}

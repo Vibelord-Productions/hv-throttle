@@ -24,7 +24,11 @@ Rocket! conversation body protocol `rocket.app/1`
 footprint, resolved effect, secret references and results (`tools`), the
 types an extension package may contribute to the engine (`contribution`), the
 package identities: the package id and the pin a run holds (`package`), and
-the one effect and exposure vocabulary (`effect`).
+the one effect and exposure vocabulary (`effect`). `ident::SqlIdent` is the one
+reviewed SQL identifier helper (decision L25.6 (b), BEY-7873): a name that
+matches `^[a-z_][a-z0-9_]{0,62}$` enters SQL text only as `quoted()`, values
+bind as `$n`, and `build/cargo-check.mjs --sql-scan` lists every other
+non-test site.
 
 ## Effects and exposure
 
@@ -71,7 +75,9 @@ Copy the fetched `device-grants/device_grants.schema.json` into the export direc
 arguments and answer, plus the `command.operation.show` arguments and status.
 It is separate from `command`, which holds command descriptors and dispatch
 ports. The team-layer configuration request remains a separate library contract.
-`command.operation.show` has types and schemas only; this slice adds no handler.
+This crate holds no handler. The `command.operation.show` handler is in
+`apps/hv-service` (`command::operation_show`), and its host half is a seam not
+yet wired.
 
 The four checked-in documents live under `schema/control/`. The shared `schema`
 module holds `WireSchema`, `WireDocument`, and the export helpers. Rocket! keeps
