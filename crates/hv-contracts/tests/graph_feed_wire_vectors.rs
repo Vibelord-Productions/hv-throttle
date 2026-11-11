@@ -8,7 +8,7 @@
 //! It also holds [`socket_path`], the one resolution of an owner socket's
 //! name that the server binds with and the projector connects with: a name
 //! relative to `$HYPER_HOME` and under `run/`, refused when it is absolute,
-//! holds `..`, or leaves `run/`.
+//! holds an empty segment, `.` or `..`, or leaves `run/`.
 
 use std::path::{Path, PathBuf};
 
@@ -229,12 +229,29 @@ fn a_socket_name_outside_run_is_refused() {
         "reactor-facts.sock",
         "runs/reactor-facts.sock",
         "Run/reactor-facts.sock",
-        "./run/reactor-facts.sock",
         "",
         "run",
-        "run/",
-        "run/reactor-facts.sock/",
     ] {
         refused(name);
     }
+}
+
+#[test]
+fn a_socket_name_with_an_empty_or_dot_segment_is_refused() {
+    for name in [
+        "run/./x.sock",
+        "run//x.sock",
+        "run/x.sock/.",
+        "run/x.sock/",
+        "./run/x.sock",
+        "run/",
+        "run/.",
+        "run/owner//x.sock",
+    ] {
+        refused(name);
+    }
+    assert_eq!(
+        socket_path(Path::new(HOME), "run/reactor-facts.sock"),
+        Ok(PathBuf::from("/home/someone/.hyper/run/reactor-facts.sock"))
+    );
 }

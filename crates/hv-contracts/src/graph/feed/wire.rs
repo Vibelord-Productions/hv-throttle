@@ -59,7 +59,7 @@
 
 use core::cmp::Ordering;
 use core::fmt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -96,7 +96,7 @@ pub const REACTOR_FACTS_SOCKET: &str = "run/reactor-facts.sock";
 /// Why a socket name was refused.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "the owner socket path {path:?} is not a relative path under {SOCKET_DIR}/ without `.` or `..`"
+    "the owner socket path {path:?} is not a relative path under {SOCKET_DIR}/ made of normal segments (no empty segment, `.` or `..`)"
 )]
 pub struct SocketPathError {
     /// The refused name.
@@ -105,29 +105,30 @@ pub struct SocketPathError {
 
 /// Resolve an owner socket's name, relative to `$HYPER_HOME`, the one way
 /// the server binds it and the projector connects to it: `home` joined with
-/// `relative`. The name must be relative, start with [`SOCKET_DIR`], name a
-/// file under it, and hold only normal components: an absolute name, `.`
-/// and `..` are refused.
+/// `relative`. The name is checked as a string before any path is built:
+/// split on `/`, its first segment is [`SOCKET_DIR`], at least one segment
+/// follows, and every segment is normal. An empty segment (a leading,
+/// trailing or repeated `/`, so also an absolute name), `.` and `..` are
+/// refused.
 pub fn socket_path(home: &Path, relative: &str) -> Result<PathBuf, SocketPathError> {
     let refused = || SocketPathError {
         path: relative.to_owned(),
     };
-    let path = Path::new(relative);
-    let mut components = path.components();
-    if components.next() != Some(Component::Normal(SOCKET_DIR.as_ref())) {
+    let mut segments = relative.split('/');
+    if segments.next() != Some(SOCKET_DIR) {
         return Err(refused());
     }
     let mut rest = 0usize;
-    for component in components {
-        if !matches!(component, Component::Normal(_)) {
+    for segment in segments {
+        if segment.is_empty() || segment == "." || segment == ".." {
             return Err(refused());
         }
         rest += 1;
     }
-    if rest == 0 || relative.ends_with('/') {
+    if rest == 0 {
         return Err(refused());
     }
-    Ok(home.join(path))
+    Ok(home.join(relative))
 }
 
 // ------------------------------------------------------------ messages
