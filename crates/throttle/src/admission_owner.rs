@@ -664,7 +664,10 @@ impl AdmissionOwner {
     pub(crate) fn refresh_person(&self, person: &PersonKey, cap: u32, revision: u64) {
         let now = self.shared.now();
         let mut state = self.shared.lock();
-        state.rows.authority.refresh_person_cap(person, cap, revision);
+        state
+            .rows
+            .authority
+            .refresh_person_cap(person, cap, revision);
         state.drain(now);
     }
 
