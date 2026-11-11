@@ -765,7 +765,7 @@ impl LeaseGuard {
     }
 
     fn release(&mut self) {
-        if let Some(key) = self.key.take() {
+        if let Some(key) = self.key {
             let now = self.shared.now();
             self.shared.lock().release(key, now);
         }
