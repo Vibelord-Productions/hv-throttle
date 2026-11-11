@@ -990,6 +990,10 @@ struct RequestBehaviour {
     stored_verdict: Option<IntrospectionVerdictRow>,
     /// The identity-less refusal, read as `ORG`: never visible.
     unscoped_as_org: Option<RequestRow>,
+    /// The served request, read without an organization: never visible.
+    scoped_as_unscoped: Option<RequestRow>,
+    /// The served request, read as another organization: never visible.
+    scoped_as_other_org: Option<RequestRow>,
     /// The identity-less refusal, read with no organization.
     unscoped: Option<RequestRow>,
     /// The request whose verdict was refused: rolled back with it.
@@ -1200,6 +1204,8 @@ fn observe_sqlite() -> Result<Observation, StoreError> {
         stored_request: store.request(Some(ORG), &uuid(0x501))?,
         stored_verdict: store.introspection_verdict(None, &uuid(0x504))?,
         unscoped_as_org: store.request(Some(ORG), &uuid(0x503))?,
+        scoped_as_unscoped: store.request(None, &uuid(0x501))?,
+        scoped_as_other_org: store.request(Some(OTHER_ORG), &uuid(0x501))?,
         unscoped: store.request(None, &uuid(0x503))?,
         rolled_back: store.request(None, &uuid(0x50e))?,
         stored_admission: store.admission(ORG, &uuid(0x505))?,
@@ -1464,6 +1470,8 @@ async fn observe_postgres(
         stored_request: checks.request(Some(ORG), &uuid(0x501)).await?,
         stored_verdict: checks.introspection_verdict(None, &uuid(0x504)).await?,
         unscoped_as_org: checks.request(Some(ORG), &uuid(0x503)).await?,
+        scoped_as_unscoped: checks.request(None, &uuid(0x501)).await?,
+        scoped_as_other_org: checks.request(Some(OTHER_ORG), &uuid(0x501)).await?,
         unscoped: checks.request(None, &uuid(0x503)).await?,
         rolled_back: checks.request(None, &uuid(0x50e)).await?,
         stored_admission: checks.admission(ORG, &uuid(0x505)).await?,
@@ -1851,6 +1859,14 @@ fn assert_requests(behaviour: &Behaviour, dialect: Dialect) {
         "{dialect:?}: an organization never reads a record with no organization"
     );
     assert_eq!(
+        requests.scoped_as_unscoped, None,
+        "{dialect:?}: an unscoped read never reads an organization's record"
+    );
+    assert_eq!(
+        requests.scoped_as_other_org, None,
+        "{dialect:?}: an organization never reads another organization's record"
+    );
+    assert_eq!(
         requests.unscoped,
         Some(refused_request(0x503, "malformed_credential")),
         "{dialect:?}"
@@ -1999,6 +2015,9 @@ fn parity_postgres_half_matches_the_sqlite_half() {
                 .batch_execute(&format!("CREATE DATABASE {database}"))
                 .await
                 .expect("create a throwaway database");
+            // Keep the admin client: request isolation must also hold when RLS
+            // is bypassed. hv-inferenced currently composes SQLite records;
+            // BEY-7531 has not supplied a production PostgreSQL connection role.
             let mut config = admin_config.clone();
             config.dbname(database);
             let (client, connection) = config.connect(NoTls).await.expect("connect to it");
