@@ -445,12 +445,12 @@ impl AttemptPayload {
         }
     }
 
-    /// The one canonical arguments digest, `sha256:<hex>`: of the typed
-    /// arguments for a native tool ([`ToolArguments::digest`], the compact
-    /// JSON of the argument struct with members in declaration order), of
-    /// the raw argument text for an MCP or an opaque call. The engine
-    /// computes it before it admits a call and the executor recomputes it
-    /// before it runs one, through this function only.
+    /// The canonical arguments digest, `sha256:<hex>`.
+    ///
+    /// Native tools hash their argument struct as compact JSON in declaration
+    /// order ([`ToolArguments::digest`]). MCP and opaque calls hash raw argument text.
+    /// Verification hashes the complete case and named verifier as compact JSON.
+    /// Producers and executors use this function to bind the admitted payload.
     pub fn arguments_digest(&self) -> String {
         let typed = match self {
             AttemptPayload::Verification { case, verifier } => {
@@ -1170,7 +1170,9 @@ wire_enum! {
 pub trait WorkPort {
     /// Record a candidate and schedule its verification in one commit.
     /// The caller must be the full principal of its completed producing attempt.
-    /// Repeating the same candidate returns its original result without scheduling.
+    /// Repeating the same attempt and digest returns the original result without
+    /// scheduling. The first recorded Git ref remains pinned, even if a repeat
+    /// supplies another ref naming that digest.
     /// Another candidate while any verification is open or the current candidate
     /// is pending is refused with `candidate_pending`. This preserves the current
     /// evidence and prevents concurrent verification after an early rejection. Missing sealed inputs record an unverifiable candidate.
