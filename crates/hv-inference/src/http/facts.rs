@@ -347,7 +347,10 @@ fn service_tier(
 }
 
 fn cache_lifetime(value: &Value) -> CacheLifetime {
-    let mut lifetime = CacheLifetime::Unspecified;
+    // The legacy paid path prices a request with no explicit TTL as the
+    // provider's default five-minute cache write. Keep that default in the
+    // facts so the owner sees the same cache class without reparsing.
+    let mut lifetime = CacheLifetime::FiveMinutes;
     walk_values(value, &mut |candidate| {
         if candidate.get("cache_control").is_some() {
             if let Some(ttl) = candidate

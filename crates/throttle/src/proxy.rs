@@ -23981,6 +23981,8 @@ fn rewrite_json_model(body: &Bytes, target_model: &str) -> Result<Bytes, ProxyEr
     Ok(Bytes::from(rewritten))
 }
 
+#[cfg(test)] #[path = "proxy/request_facts_parity_tests.rs"] mod request_facts_parity_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
