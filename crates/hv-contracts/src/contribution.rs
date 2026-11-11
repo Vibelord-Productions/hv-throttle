@@ -10,8 +10,9 @@
 //! which the engine reaches only through `CapabilityPort`.
 //!
 //! [`Tier::allows`] is the tier table: the declarative and process tiers
-//! allow the kinds it lists, and the script and WASM tiers allow nothing
-//! until decision rows of their own admit them (A45).
+//! allow the kinds it lists, the script tier allows the tools and hooks the
+//! QuickJS compatibility adapter hosts (A45 as amended), and the WASM tier
+//! allows nothing until a decision row of its own admits it.
 //!
 //! Types only. The manifest that carries contributions is
 //! `hv-extension-sdk`'s; signing, the digest chain, the hosts and activation
@@ -40,7 +41,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::command;
-use crate::ident::{Generation, is_payload_digest};
+use crate::ident::{Generation, ShortText, is_payload_digest};
 use crate::model::{ModelRef, RequestClass};
 use crate::ports::capability::ToolDescriptor;
 
@@ -77,7 +78,9 @@ pub const HOOK_BLOCK_EXIT_CODE: i32 = 2;
 
 /// The registered setting that bounds the steers of one compaction:
 /// `hooks.compaction.steer_bytes = 1024`, in bytes, owned by the plugins
-/// lane and stored at workspace scope or wider. Its descriptor is in
+/// lane and stored at workspace scope or wider. Its range ends at
+/// [`crate::ident::TEXT_MAX_BYTES`], the bound of the [`ShortText`] a steer
+/// carries, so one ceiling holds. Its descriptor is in
 /// `docs/contracts/extension/settings-registry.json`, the plugins lane's
 /// descriptor document (HVS-FR-15). The budget is a total per compaction:
 /// steers are taken in contribution id order, and one that does not fit in
@@ -114,10 +117,21 @@ const PROFILE_AGENT: &str = "profile";
 pub enum Tier {
     /// Files are data (PRD RKT-PL-1).
     Declarative,
-    /// A QuickJS isolate with a capability manifest (PRD RKT-PL-2). Deferred:
-    /// it allows nothing until a decision row of its own admits it (A45).
+    /// The QuickJS compatibility adapter, and nothing else (PRD RKT-PL-2;
+    /// A45 as amended by decision 20 in #501). The adapter runs in a
+    /// sandboxed host process with a fresh runtime for every run. A script
+    /// has no ambient access: the adapter's host facades over
+    /// `CapabilityPort`, Work and Reactor are the only way it reaches files,
+    /// exec or fetch, and everything else is denied by default. It hosts
+    /// tools and hooks. A command is never script-tier: it aliases an
+    /// existing ActionId and defines none (PLG-FR-03), so it stays
+    /// declarative. No Node host exists; a Node worker tier needs a decision
+    /// row of its own.
     Script,
-    /// A process speaking `rocket.app/1` (PRD RKT-PL-3).
+    /// An isolated process under hv-node containment (PRD RKT-PL-3). A
+    /// process tool speaks `hypervibe.capability/1` and reaches the engine
+    /// only through `CapabilityPort` (ruling R2, A49). Only an engine speaks
+    /// `rocket.app/1`.
     Process,
     /// WASM components. A decision row comes first (PRD RKT-PL-4, A45); until
     /// it exists the tier allows nothing.
@@ -131,8 +145,10 @@ impl Tier {
     /// The closed allowance table. A kind outside it is refused at
     /// registration, never ignored. A selector preference is data, a reorder
     /// or narrowing inside the effective policy, so it is declarative. The
-    /// script and WASM tiers allow no kind until their decision rows exist
-    /// (A45).
+    /// script tier allows the kinds the QuickJS compatibility adapter hosts,
+    /// tools and hooks (A45); [`check_contribution`] still refuses a
+    /// compaction-class hook there (correction X9). The WASM tier allows no kind until its decision
+    /// row exists (RKT-PL-4).
     pub fn allows(self, kind: ContributionKind) -> bool {
         use ContributionKind as K;
         match self {
@@ -150,8 +166,9 @@ impl Tier {
                     | K::Ratings
                     | K::SelectorPreference
             ),
+            Tier::Script => matches!(kind, K::Tool | K::Hook),
             Tier::Process => matches!(kind, K::Tool | K::Engine | K::Panel),
-            Tier::Script | Tier::Wasm => false,
+            Tier::Wasm => false,
         }
     }
 }
@@ -273,8 +290,9 @@ pub enum ContributionError {
         /// The event.
         event: HookEvent,
     },
-    /// A steer that is empty or over its budget.
-    #[error("a steer of {bytes} B is empty or over the {budget} B budget")]
+    /// A steer over its budget. A steer is never empty: its instructions
+    /// are a [`ShortText`].
+    #[error("a steer of {bytes} B is over the {budget} B budget")]
     BadSteer {
         /// The steer's size in bytes.
         bytes: usize,
@@ -612,8 +630,11 @@ pub enum HookDecision {
     /// privacy hook expresses itself as a steer, and an unmet constraint
     /// fails the compaction, not the hook (correction X9).
     Steer {
-        /// The instructions, within the steer budget.
-        instructions: String,
+        /// The instructions: non-empty text of at most
+        /// [`crate::ident::TEXT_MAX_BYTES`], the ceiling of
+        /// [`STEER_BYTES_SETTING`]. [`HookResult::check_at`] applies the
+        /// registered budget.
+        instructions: ShortText,
     },
 }
 
@@ -686,8 +707,8 @@ impl HookResult {
             return Err(ContributionError::HookDecisionRefused { event });
         }
         if let HookDecision::Steer { instructions } = &self.decision {
-            let bytes = instructions.len();
-            if bytes == 0 || bytes > steer_budget {
+            let bytes = instructions.as_str().len();
+            if bytes > steer_budget {
                 return Err(ContributionError::BadSteer {
                     bytes,
                     budget: steer_budget,
@@ -1021,6 +1042,19 @@ pub fn check_contribution(contribution: &Contribution) -> Result<(), Contributio
     header.check()?;
     let kind = contribution.kind();
     if !header.tier.allows(kind) {
+        return Err(ContributionError::TierForbids {
+            tier: header.tier,
+            kind,
+        });
+    }
+    // The script tier hosts the compatibility adapter's own hook classes,
+    // never the native compaction class (correction X9): foreign script does
+    // not steer a compaction until a hooks profile qualifies it with its own
+    // decision row.
+    if let Contribution::Hook(hook) = contribution
+        && header.tier == Tier::Script
+        && hook.class == HookClass::Compaction
+    {
         return Err(ContributionError::TierForbids {
             tier: header.tier,
             kind,

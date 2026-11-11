@@ -56,7 +56,17 @@ pub const INFERENCE_POSTGRES: StoreRegistration = StoreRegistration {
     compositions: &[Composition::TeamServer, Composition::HostedServer],
 };
 
-/// Both stores.
+/// Metadata-only member store, separate from both inference money adapters.
+/// Release packaging registers this owner/store as `hv-inferenced:client-journal`.
+pub const CLIENT_JOURNAL: StoreRegistration = StoreRegistration {
+    store: "client-journal",
+    dialect: Dialect::Sqlite,
+    compositions: &[Composition::RemoteClient],
+};
+
+const CLIENT_SQL: &str = include_str!("../../migrations/client-journal/0001_metadata.sql");
+
+/// The two money stores. The member-only `CLIENT_JOURNAL` has its own chain.
 pub const STORES: [StoreRegistration; 2] = [INFERENCE_SQLITE, INFERENCE_POSTGRES];
 
 impl StoreRegistration {
@@ -66,14 +76,20 @@ impl StoreRegistration {
     }
 
     /// The writer schema this build moves the store to.
-    pub const fn writer_schema(&self) -> u64 {
+    pub fn writer_schema(&self) -> u64 {
+        if self.store == CLIENT_JOURNAL.store {
+            return 1;
+        }
         WRITER_SCHEMA
     }
 
     /// The step id of every pair, in order: `<store>@1` creates the store
-    /// (schema 0, absent, to 1), and each later one moves it by one version.
+    /// (schema 0, absent, to 1), and each later one moves to its registered version.
     pub fn step_ids(&self) -> Result<Vec<Id>, BoundError> {
         let store = self.id()?;
+        if self.store == CLIENT_JOURNAL.store {
+            return Ok(vec![step_id(&store, 1)?]);
+        }
         MIGRATIONS
             .iter()
             .map(|migration| step_id(&store, migration.version))
@@ -85,12 +101,22 @@ impl StoreRegistration {
     /// table, 0004 adds the store-assigned `fact_seq` and its cursor table,
     /// 0005 adds the remote path's request record, introspection verdict and
     /// per-person admission tables (team wave PR 5).
-    /// None rewrites or removes what an older reader needs. 0004's column is
+    /// 0006 (team wave PR 6) adds nullable fact columns (the cost basis, the
+    /// turn key, the commission, the settlement coverage and the R5 join
+    /// keys), the policy application record and the team budget authority.
+    /// 0007 adds the signer audit and client journal of a remote-client machine.
+    /// 0008 removes the provider CHECK and adds a required catalogue revision
+    /// with a sentinel for existing rows. It preserves old readers' columns.
+    /// 0009 adds quota observations, usage-read audit rows and R5 indexes;
+    /// 0010 adds the restricted economics role and views outside the pinned schema.
+    /// 0011 adds nullable native claim identity columns.
+    /// 0012 adds the durable spent proof table.
+    /// None removes what an older reader needs. 0004's column is
     /// NOT NULL, so a build older than 0004 cannot write a store at 0004; it
     /// already refuses a store ahead of its writer schema, and marking the
     /// plan's boundary belongs to the composition root (BEY-7531).
     pub fn step_kind(&self, to_schema: u64) -> Option<StepKind> {
-        (1..=WRITER_SCHEMA)
+        (1..=self.writer_schema())
             .contains(&to_schema)
             .then_some(StepKind::Expand)
     }
@@ -98,6 +124,11 @@ impl StoreRegistration {
     /// The digest of this store's migration path: sha256 over one line per
     /// pair, `<file name> <sha256 of this dialect's file>`.
     pub fn migration_digest(&self) -> String {
+        if self.store == CLIENT_JOURNAL.store {
+            return sha256_hex(
+                format!("0001_metadata.sql {}\n", sha256_hex(CLIENT_SQL.as_bytes())).as_bytes(),
+            );
+        }
         let lines: String = MIGRATIONS
             .iter()
             .map(|m| format!("{} {}\n", m.file_name(), m.sha256(self.dialect)))
@@ -111,6 +142,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn remote_client_registers_only_the_metadata_chain() {
+        assert_eq!(CLIENT_JOURNAL.store, "client-journal");
+        assert_eq!(CLIENT_JOURNAL.compositions, &[Composition::RemoteClient]);
+        assert_eq!(CLIENT_JOURNAL.writer_schema(), 1);
+        assert_eq!(
+            CLIENT_JOURNAL.step_ids().unwrap()[0].as_str(),
+            "client-journal@1"
+        );
+        assert_eq!(CLIENT_JOURNAL.step_kind(2), None);
+        assert_eq!(CLIENT_JOURNAL.migration_digest().len(), 64);
+        for owner in STORES {
+            assert!(!owner.compositions.contains(&Composition::RemoteClient));
+            assert_ne!(owner.migration_digest(), CLIENT_JOURNAL.migration_digest());
+        }
+    }
+
+    #[test]
     fn the_two_stores_are_valid_contract_ids_with_derivable_step_ids() {
         for registration in STORES {
             let id = registration.id().expect("a bounded id");
@@ -121,15 +169,20 @@ mod tests {
                 .into_iter()
                 .map(Id::into_string)
                 .collect();
-            let expected: Vec<String> = (1..=WRITER_SCHEMA)
-                .map(|v| format!("{}@{v}", registration.store))
+            let expected: Vec<String> = MIGRATIONS
+                .iter()
+                .map(|m| format!("{}@{}", registration.store, m.version))
                 .collect();
             assert_eq!(steps, expected);
-            assert_eq!(registration.writer_schema(), 5);
+            assert_eq!(registration.writer_schema(), 12);
             assert_eq!(registration.step_kind(1), Some(StepKind::Expand));
-            assert_eq!(registration.step_kind(5), Some(StepKind::Expand));
+            assert_eq!(registration.step_kind(6), Some(StepKind::Expand));
+            assert_eq!(registration.step_kind(7), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(0), None);
-            assert_eq!(registration.step_kind(6), None);
+            for version in 7..=12 {
+                assert_eq!(registration.step_kind(version), Some(StepKind::Expand));
+            }
+            assert_eq!(registration.step_kind(13), None);
             assert_eq!(registration.migration_digest().len(), 64);
         }
         assert_ne!(
