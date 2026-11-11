@@ -358,6 +358,7 @@ hv_integration_test(
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
         "//crates/hv-contracts:package_files",
+        "//crates/hv-contracts:schema/device-grants/device_grants.schema.json",
         ":all_files",
     ],
     size = "medium",
@@ -1228,6 +1229,7 @@ hv_integration_test(
     deps = ["//crates/hv-contracts:hv-contracts"],
     data = [
         "//crates/hv-contracts:package_files",
+        "//crates/hv-contracts:schema/device-grants/device_grants.schema.json",
         ":all_files",
     ],
     size = "medium",

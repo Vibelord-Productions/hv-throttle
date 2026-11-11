@@ -38,6 +38,7 @@ exports_files(
         "conformance/rocket.app/streaming_resume/expect.json",
         "conformance/rocket.app/transcript/events.jsonl",
         "conformance/rocket.app/transcript/expect.json",
+        "schema/device-grants/device_grants.schema.json",
         "src/account_identity.rs",
         "src/attempt.rs",
         "src/build/cursor.rs",
