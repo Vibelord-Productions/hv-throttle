@@ -3170,7 +3170,7 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         args: &[Arg::positional("path", true, false), Arg::option("title", "title", false, false), Arg::option("replace", "page", false, false), Arg::option("entry", "path", false, false), Arg::option("kind", "kind", false, false)],
         cli: "hyper page publish <path> [--title <title>] [--replace <page>] [--entry <path>] [--kind <kind>]",
         label: "Publish page",
-        summary: "Publish an HTML or Markdown page, or a directory with its assets, as a versioned page: private by default, with a stable link. --kind is html or markdown; --entry names the entry file of a directory; --replace makes a new revision of a page the caller owns. A page file is at most 4 MiB and a revision at most 32 MiB, 256 assets and depth 4. Refusals: not_in_lane, invalid_title, outside_home, not_a_file, too_large, unsupported_kind, not_owner, secret_detected.",
+        summary: "Publish an HTML or Markdown page, or a directory with its assets, as a versioned page: private by default, with a stable link. --kind is html or markdown; --entry names the entry file of a directory; --replace makes a new revision of a page the caller owns. A page file is at most 4 MiB and a revision at most 32 MiB, 256 assets and depth 4. Refusals: page_not_in_lane, page_path_outside_root, page_not_a_file, page_unsupported_kind, page_no_entry, page_too_large, page_quota_exceeded, page_bytes_changed, page_secret_detected, page_rate_limited, and page_not_found for a --replace of a page the caller cannot see.",
         family: "page",
         product: "Hypervibe",
         effect: "Send",
