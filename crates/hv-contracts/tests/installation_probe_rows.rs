@@ -3,7 +3,7 @@
 //! The rows are owner fixtures. Reactor will compose them into `hyper doctor`
 //! after each owner has a qualified probe producer.
 
-use hv_contracts::installation::{DoctorState, migration::ProbeRow};
+use hv_contracts::installation::{migration::ProbeRow, DoctorState};
 
 const FIXTURE: &str = include_str!("fixtures/installation/probe/credential-census.json");
 
@@ -15,33 +15,11 @@ fn option_text(value: &Option<impl AsRef<str>>) -> Option<&str> {
     value.as_ref().map(AsRef::as_ref)
 }
 
-fn assert_row(
-    row: &ProbeRow,
-    section: &str,
-    id: &str,
-    state: DoctorState,
-    desired: Option<&str>,
-    observed: Option<&str>,
-    usable: Option<&str>,
-    evidence: &[&str],
-    required_for_readiness: bool,
-) {
-    assert_eq!(row.section.as_str(), section);
-    assert_eq!(row.id.as_str(), id);
-    assert_eq!(row.state, state);
-    assert_eq!(option_text(&row.desired), desired);
-    assert_eq!(option_text(&row.installed), None);
-    assert_eq!(option_text(&row.observed), observed);
-    assert_eq!(option_text(&row.usable), usable);
+fn assert_row(row: &ProbeRow, expected: serde_json::Value) {
     assert_eq!(
-        row.evidence
-            .iter()
-            .map(|value| value.as_str())
-            .collect::<Vec<_>>(),
-        evidence
+        serde_json::to_value(row).expect("serialize expected probe row"),
+        expected
     );
-    assert_eq!(row.required_for_readiness, required_for_readiness);
-    assert!(row.compositions.is_empty());
 }
 
 #[test]
@@ -88,36 +66,48 @@ fn lanes_rows_pin_the_owner_fixture_values() {
     assert_eq!(lanes.len(), 3);
     assert_row(
         lanes[0],
-        "lanes",
-        "credential-census",
-        DoctorState::Ok,
-        Some("no forbidden inference credentials in Lanes"),
-        Some("credential names: 0; token files: 0"),
-        Some("yes"),
-        &[],
-        true,
+        serde_json::json!({
+            "id": "credential-census",
+            "section": "lanes",
+            "state": "ok",
+            "desired": "no forbidden inference credentials in Lanes",
+            "installed": null,
+            "observed": "credential names: 0; token files: 0",
+            "usable": "yes",
+            "evidence": [],
+            "required_for_readiness": true,
+            "compositions": []
+        }),
     );
     assert_row(
         lanes[1],
-        "lanes",
-        "credential-census",
-        DoctorState::Blocked,
-        Some("no forbidden inference credentials in Lanes"),
-        Some("credential names: 1; token files: 1"),
-        None,
-        &["ANTHROPIC_API_KEY", "~/.lz/throttle-token"],
-        true,
+        serde_json::json!({
+            "id": "credential-census",
+            "section": "lanes",
+            "state": "blocked",
+            "desired": "no forbidden inference credentials in Lanes",
+            "installed": null,
+            "observed": "credential names: 1; token files: 1",
+            "usable": null,
+            "evidence": ["ANTHROPIC_API_KEY", "~/.lz/throttle-token"],
+            "required_for_readiness": true,
+            "compositions": []
+        }),
     );
     assert_row(
         lanes[2],
-        "lanes",
-        "credential-census",
-        DoctorState::Unknown,
-        Some("no forbidden inference credentials in Lanes"),
-        Some("credential census unreadable"),
-        None,
-        &["process-environment", "token-file"],
-        true,
+        serde_json::json!({
+            "id": "credential-census",
+            "section": "lanes",
+            "state": "unknown",
+            "desired": "no forbidden inference credentials in Lanes",
+            "installed": null,
+            "observed": "credential census unreadable",
+            "usable": null,
+            "evidence": ["process-environment", "token-file"],
+            "required_for_readiness": true,
+            "compositions": []
+        }),
     );
 }
 
@@ -131,47 +121,63 @@ fn throttle_rows_pin_the_agreed_custody_shape() {
     assert_eq!(throttle.len(), 4);
     assert_row(
         throttle[0],
-        "inference.custody",
-        "credential-custody",
-        DoctorState::Ok,
-        Some("hv-inferenced custody"),
-        Some("custody: 2 accounts, 0 stray sources"),
-        Some("yes"),
-        &[],
-        true,
+        serde_json::json!({
+            "id": "credential-custody",
+            "section": "inference.custody",
+            "state": "ok",
+            "desired": "hv-inferenced custody",
+            "installed": null,
+            "observed": "custody: 2 accounts, 0 stray sources",
+            "usable": "yes",
+            "evidence": [],
+            "required_for_readiness": true,
+            "compositions": []
+        }),
     );
     assert_row(
         throttle[1],
-        "inference.custody",
-        "credential-custody",
-        DoctorState::Degraded,
-        Some("hv-inferenced custody"),
-        Some("custody: 2 accounts, 1 stray sources"),
-        None,
-        &["~/.config/anthropic/auth.json"],
-        true,
+        serde_json::json!({
+            "id": "credential-custody",
+            "section": "inference.custody",
+            "state": "degraded",
+            "desired": "hv-inferenced custody",
+            "installed": null,
+            "observed": "custody: 2 accounts, 1 stray sources",
+            "usable": null,
+            "evidence": ["~/.config/anthropic/auth.json"],
+            "required_for_readiness": true,
+            "compositions": []
+        }),
     );
     assert_row(
         throttle[2],
-        "inference.custody",
-        "credential-custody",
-        DoctorState::Blocked,
-        Some("hv-inferenced custody"),
-        Some("custody: 2 accounts, 1 stray sources"),
-        None,
-        &["ANTHROPIC_API_KEY", "~/.config/openai/auth.json"],
-        true,
+        serde_json::json!({
+            "id": "credential-custody",
+            "section": "inference.custody",
+            "state": "blocked",
+            "desired": "hv-inferenced custody",
+            "installed": null,
+            "observed": "custody: 2 accounts, 1 stray sources",
+            "usable": null,
+            "evidence": ["ANTHROPIC_API_KEY", "~/.config/openai/auth.json"],
+            "required_for_readiness": true,
+            "compositions": []
+        }),
     );
     assert_row(
         throttle[3],
-        "inference.custody",
-        "credential-custody",
-        DoctorState::Unknown,
-        Some("hv-inferenced custody"),
-        Some("custody socket unreadable"),
-        None,
-        &["hv-inferenced.sock"],
-        true,
+        serde_json::json!({
+            "id": "credential-custody",
+            "section": "inference.custody",
+            "state": "unknown",
+            "desired": "hv-inferenced custody",
+            "installed": null,
+            "observed": "custody socket unreadable",
+            "usable": null,
+            "evidence": ["hv-inferenced.sock"],
+            "required_for_readiness": true,
+            "compositions": []
+        }),
     );
 }
 
