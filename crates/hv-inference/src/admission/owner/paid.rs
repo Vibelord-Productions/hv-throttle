@@ -23,10 +23,10 @@ pub struct PaidBankConfig {
 
 impl PaidBankConfig {
     /// Creates a configuration with positive limits and a consistent ceiling.
-    pub const fn new(configured_limit: u32, adaptive_limit: u32, adaptive_ceiling: u32) -> Self {
-        let configured_limit = configured_limit.max(1);
-        let adaptive_ceiling = adaptive_ceiling.max(1).min(configured_limit);
-        let adaptive_limit = adaptive_limit.max(1).min(adaptive_ceiling);
+    pub fn new(configured_limit: u32, adaptive_limit: u32, adaptive_ceiling: u32) -> Self {
+        let configured_limit = if configured_limit == 0 { 1 } else { configured_limit };
+        let adaptive_ceiling = if adaptive_ceiling == 0 { 1 } else { adaptive_ceiling }.min(configured_limit);
+        let adaptive_limit = if adaptive_limit == 0 { 1 } else { adaptive_limit }.min(adaptive_ceiling);
         Self { configured_limit, adaptive_limit, adaptive_ceiling }
     }
 }
@@ -133,7 +133,7 @@ impl PaidBank {
     }
 
     /// Recovers the adaptive limit by one permit without requiring traffic.
-    pub fn adaptive_recovery(&mut self) -> PaidDrain { self.adaptive_success() }
+    pub fn adaptive_recovery(&mut self) -> PaidDrain { self.drain() }
 
     /// Applies a configured-limit change and drains all feasible waiters.
     ///
