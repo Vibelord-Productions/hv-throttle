@@ -15,6 +15,12 @@
 //!
 //! This module is feature-free: the ports and the `rocket.app/1` body module
 //! both use it.
+//!
+//! It also holds [`SqlIdent`], the one reviewed SQL identifier helper
+//! (decision L25.6 (b), BEY-7873): a PostgreSQL role, database, schema or
+//! table name that SQL text names, checked against `^[a-z_][a-z0-9_]{0,62}$`
+//! and quoted by [`SqlIdent::quoted`]. Values never enter SQL text: they bind
+//! as `$n` parameters.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -762,6 +768,142 @@ pub type Content = Text<CONTENT_MAX_BYTES>;
 /// An opaque token, such as a cursor: a token of at most [`OPAQUE_MAX_BYTES`].
 pub type Opaque = Token<OPAQUE_MAX_BYTES>;
 
+/// Largest SQL identifier, in bytes: PostgreSQL's `NAMEDATALEN` (64) minus
+/// one. PostgreSQL truncates a longer name silently, so [`SqlIdent`] refuses
+/// it instead.
+pub const SQL_IDENT_MAX_BYTES: usize = 63;
+
+/// Whether `name` is a SQL identifier that [`SqlIdent::new`] accepts:
+/// `^[a-z_][a-z0-9_]{0,62}$`, 1 to [`SQL_IDENT_MAX_BYTES`] bytes. For a
+/// caller that only tests a name; a caller that puts the name into SQL text
+/// holds a [`SqlIdent`] and writes [`SqlIdent::quoted`].
+pub fn is_sql_identifier(name: &str) -> bool {
+    check_sql_ident(name).is_ok()
+}
+
+/// Why a name is not a [`SqlIdent`]. Each variant has a snake_case word,
+/// [`SqlIdentError::code`]: `empty`, `too_long`, `invalid_start` or
+/// `invalid_byte`. The messages name the offending byte and its offset,
+/// never the refused text.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SqlIdentError {
+    /// The name is empty.
+    #[error("sql identifier: empty")]
+    Empty,
+    /// The name is longer than [`SQL_IDENT_MAX_BYTES`].
+    #[error("sql identifier: {len} bytes exceed the {max}-byte bound")]
+    TooLong {
+        /// The bound, [`SQL_IDENT_MAX_BYTES`].
+        max: usize,
+        /// The refused length, in bytes.
+        len: usize,
+    },
+    /// The first byte is not `a-z` or `_` (an uppercase letter, a digit, a
+    /// quote, a space or a non-ASCII byte).
+    #[error("sql identifier: byte 0x{byte:02x} cannot start a name (a-z or _)")]
+    InvalidStart {
+        /// The first byte.
+        byte: u8,
+    },
+    /// A later byte is not `a-z`, `0-9` or `_`.
+    #[error("sql identifier: byte 0x{byte:02x} at offset {offset} is outside a-z, 0-9 and _")]
+    InvalidByte {
+        /// The byte offset of the first offending byte.
+        offset: usize,
+        /// The offending byte.
+        byte: u8,
+    },
+}
+
+impl SqlIdentError {
+    /// The variant's snake_case word: `empty`, `too_long`, `invalid_start`
+    /// or `invalid_byte`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::TooLong { .. } => "too_long",
+            Self::InvalidStart { .. } => "invalid_start",
+            Self::InvalidByte { .. } => "invalid_byte",
+        }
+    }
+}
+
+fn check_sql_ident(name: &str) -> Result<(), SqlIdentError> {
+    let bytes = name.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return Err(SqlIdentError::Empty);
+    };
+    if bytes.len() > SQL_IDENT_MAX_BYTES {
+        return Err(SqlIdentError::TooLong {
+            max: SQL_IDENT_MAX_BYTES,
+            len: bytes.len(),
+        });
+    }
+    if !(first.is_ascii_lowercase() || first == b'_') {
+        return Err(SqlIdentError::InvalidStart { byte: first });
+    }
+    for (offset, &byte) in bytes.iter().enumerate().skip(1) {
+        if !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_') {
+            return Err(SqlIdentError::InvalidByte { offset, byte });
+        }
+    }
+    Ok(())
+}
+
+/// A SQL identifier: a PostgreSQL role, database, schema, table or column
+/// name that SQL text names, the one reviewed quoting helper of decision
+/// L25.6 (b) (BEY-7873).
+///
+/// The rule is `^[a-z_][a-z0-9_]{0,62}$`: 1 to [`SQL_IDENT_MAX_BYTES`] bytes
+/// (PostgreSQL's `NAMEDATALEN` minus one), a lowercase ASCII letter or `_`,
+/// then lowercase ASCII letters, digits or `_`. It refuses an empty name, an
+/// uppercase letter, a leading digit, a quote, a space and every other byte,
+/// so a name never needs an escape and [`SqlIdent::quoted`] only wraps it in
+/// `"`. Quoting keeps a name that is also a keyword (`user`) a name.
+///
+/// Only identifiers enter SQL text, and only through [`SqlIdent::quoted`].
+/// Values never enter SQL text: they bind as `$n` parameters.
+///
+/// Decoding validates (`#[serde(try_from = "String")]`), so no decoded value
+/// breaks the rule.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SqlIdent(String);
+
+impl SqlIdent {
+    /// Check `name` against the rule and wrap it.
+    pub fn new(name: &str) -> Result<SqlIdent, SqlIdentError> {
+        check_sql_ident(name)?;
+        Ok(SqlIdent(name.to_owned()))
+    }
+
+    /// The name as written, unquoted.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The name as a quoted SQL identifier, `"name"`: the only form in which
+    /// a name enters SQL text. The rule excludes `"`, so nothing is escaped.
+    pub fn quoted(&self) -> String {
+        format!("\"{}\"", self.0)
+    }
+}
+
+impl TryFrom<String> for SqlIdent {
+    type Error = SqlIdentError;
+
+    fn try_from(name: String) -> Result<SqlIdent, SqlIdentError> {
+        check_sql_ident(&name)?;
+        Ok(SqlIdent(name))
+    }
+}
+
+impl From<SqlIdent> for String {
+    fn from(name: SqlIdent) -> String {
+        name.0
+    }
+}
+
 /// Deserialize an `Option` that must be present on the wire, as `null` or a
 /// value. Serde's default treats a missing `Option` member as `None`; the
 /// lanes2 subset requires every member (FC-T1: a member that may be null is
@@ -788,4 +930,77 @@ where
     T: Deserialize<'de>,
 {
     T::deserialize(deserializer).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SQL_IDENT_MAX_BYTES, SqlIdent, SqlIdentError, is_sql_identifier};
+
+    #[test]
+    fn sql_ident_accepts_the_rule() {
+        let longest = "a".repeat(SQL_IDENT_MAX_BYTES);
+        for name in ["a", "_", "abc_123", longest.as_str()] {
+            let ident = SqlIdent::new(name).expect(name);
+            assert_eq!(ident.as_str(), name);
+            assert!(is_sql_identifier(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn sql_ident_refuses_everything_else() {
+        let too_long = "a".repeat(SQL_IDENT_MAX_BYTES + 1);
+        let cases = [
+            ("", "empty"),
+            (too_long.as_str(), "too_long"),
+            ("A", "invalid_start"),
+            ("1a", "invalid_start"),
+            ("a-b", "invalid_byte"),
+            ("a\"b", "invalid_byte"),
+            ("a b", "invalid_byte"),
+            ("\u{e4}", "invalid_start"),
+        ];
+        for (name, expected) in cases {
+            let code = SqlIdent::new(name).err().map(|error| error.code());
+            assert_eq!(code, Some(expected), "{name:?}");
+            assert!(!is_sql_identifier(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn sql_ident_errors_name_the_offending_byte() {
+        let too_long = "a".repeat(SQL_IDENT_MAX_BYTES + 1);
+        assert_eq!(
+            SqlIdent::new(&too_long),
+            Err(SqlIdentError::TooLong { max: 63, len: 64 })
+        );
+        assert_eq!(
+            SqlIdent::new("1a"),
+            Err(SqlIdentError::InvalidStart { byte: b'1' })
+        );
+        assert_eq!(
+            SqlIdent::new("ab\"c"),
+            Err(SqlIdentError::InvalidByte {
+                offset: 2,
+                byte: b'"',
+            })
+        );
+    }
+
+    #[test]
+    fn sql_ident_quotes_with_double_quotes() {
+        let quoted = SqlIdent::new("foo").map(|name| name.quoted());
+        assert_eq!(quoted.as_deref(), Ok("\"foo\""));
+    }
+
+    #[test]
+    fn sql_ident_decoding_validates() {
+        let decoded: SqlIdent = serde_json::from_str("\"abc_123\"").expect("a valid name");
+        assert_eq!(decoded.as_str(), "abc_123");
+        let encoded = serde_json::to_string(&decoded).ok();
+        assert_eq!(encoded.as_deref(), Some("\"abc_123\""));
+        for refused in ["\"\"", "\"A\"", "\"a b\"", "\"a\\\"b\""] {
+            let decoded = serde_json::from_str::<SqlIdent>(refused);
+            assert!(decoded.is_err(), "{refused}");
+        }
+    }
 }
