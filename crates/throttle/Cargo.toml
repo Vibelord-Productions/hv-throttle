@@ -363,3 +363,7 @@ required-features = ["sqlite", "heavy"]
 [[test]]
 name = "native_inference_durability"
 required-features = ["sqlite", "test-support"]
+
+# Content-free legacy admission replay; no store is required.
+[[test]]
+name = "admission_trace_replay"
