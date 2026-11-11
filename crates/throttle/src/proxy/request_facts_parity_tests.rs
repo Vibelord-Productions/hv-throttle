@@ -191,11 +191,10 @@ fn inv_15_request_facts_match_legacy_on_the_recorded_corpus() {
     let mut sorted_reviewed_keys = reviewed_keys.clone();
     sorted_reviewed_keys.sort_unstable();
     assert_eq!(reviewed_keys, sorted_reviewed_keys);
-    assert_eq!(
+    assert!(
         reviewed_keys
             .windows(2)
             .all(|window| window[0] != window[1]),
-        true,
         "reviewed differences must be unique"
     );
 
