@@ -392,3 +392,45 @@ mod tests {
         shutdown.cancel();
     }
 }
+
+#[cfg(test)]
+mod no_account_client_test {
+    use super::*;
+    use hv_contracts::ports::inference::{InferenceError, InferenceRefusal, InferenceRequest};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct Owner;
+    impl NativeAdmission for Owner {
+        fn admit(&self, peer: RawFd) -> Result<NativePrincipal, String> {
+            let peer = hv_sys::local_socket::peer_cred_fd(peer).map_err(|_| "peer".to_owned())?;
+            if peer.uid != hv_sys::local_socket::effective_uid() { return Err("owner".to_owned()); }
+            Ok(NativePrincipal::local_person(peer.uid))
+        }
+    }
+    async fn no_account(axum::Json(request): axum::Json<InferenceRequest>) -> Response {
+        let refused = super::super::validate::plan(&request, &super::super::validate::Env {
+            revision: Ok(()), native_account: false, principal: "local:test",
+        }, None, &mut |_, _| None).unwrap_err();
+        refusal_response(NativeRefusal::Inference(refused.refusal), refused.control, refused.part_index, &refused.detail)
+    }
+    #[tokio::test]
+    async fn no_account_connected_is_served_to_a_native_socket_client_as_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("native.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let stop = ShutdownToken::new();
+        let server = tokio::spawn(serve(listener,
+            Router::new().route(NATIVE_ROUTE_PATH, axum::routing::post(no_account)),
+            Arc::new(Owner), Arc::new(NativeServices::default()), stop.clone()));
+        let body = include_str!("../../../hv-contracts/tests/fixtures/ports/inference/request.unset_controls.json");
+        let mut client = tokio::net::UnixStream::connect(&path).await.unwrap();
+        client.write_all(format!("POST {NATIVE_ROUTE_PATH} HTTP/1.1\r\nHost: localhost\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", super::super::MEDIA_TYPE, body.len()).as_bytes()).await.unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 409"));
+        let error: InferenceError = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert!(matches!(error, InferenceError::Refused { refusal: InferenceRefusal::NoAccountConnected, control: None, part_index: None }));
+        stop.cancel();
+        server.await.unwrap().unwrap();
+    }
+}

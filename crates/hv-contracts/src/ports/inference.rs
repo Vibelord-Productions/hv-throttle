@@ -3239,10 +3239,16 @@ impl ConnectedAccount {
     /// Registered disconnect command for this opaque reference and revision.
     pub fn disconnect_command(&self) -> Option<String> {
         let reference = self.account_ref.as_str();
-        if !reference.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
+        if !reference
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
             return None;
         }
-        Some(format!("hyper inference account disconnect {reference} --expected-revision {}", self.revision))
+        Some(format!(
+            "hyper inference account disconnect {reference} --expected-revision {}",
+            self.revision
+        ))
     }
 }
 
