@@ -24,7 +24,7 @@ pg = ["dep:tokio-postgres"]
 # one it reports that it did not run, and HV_INFERENCE_REQUIRE_PG=1 makes that
 # a failure. No Hypervibe job has a PostgreSQL server until Fleet's Postgres
 # build profile exists (hypervibe #148), so this half is unproven there.
-pg-tests = ["pg"]
+pg-tests = ["pg", "dep:tokio"]
 
 [dependencies]
 # One edge, two readers, a declared edge of the dependency map: the inference
@@ -46,7 +46,7 @@ rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"]
 tokio-postgres = { version = "0.7", optional = true }
 # Only the parity test's PostgreSQL half drives a runtime; the adapter runs
 # on whichever runtime its caller owns.
-tokio = { version = "1", default-features = false, features = ["rt"] }
+tokio = { version = "1", optional = true, default-features = false, features = ["rt"] }
 
 [dev-dependencies]
 rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"] }
