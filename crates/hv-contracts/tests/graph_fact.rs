@@ -17,7 +17,7 @@ use std::num::NonZeroU32;
 use hv_contracts::graph::fact::*;
 use hv_contracts::graph::spelling::*;
 use hv_contracts::graph::vocab::*;
-use hv_contracts::ident::{BoundError, BoundedVec, Id, OperationId, Revision};
+use hv_contracts::ident::{BoundError, BoundedVec, Id, Opaque, OperationId, Revision, ShortText};
 use hv_contracts::identity::{MembershipRole, PrincipalKind, PrincipalRef};
 use hv_contracts::model::WireEnum;
 use hv_contracts::money::MicroDollars;
@@ -987,6 +987,7 @@ fn a_disposition_word_derives_from_the_one_disposition() {
     let accepted = Disposition::Accepted {
         receiver: principal(),
         candidate: git('d'),
+        answered_via: None,
     };
     let rejected = Disposition::Rejected {
         receiver: principal(),
@@ -995,6 +996,7 @@ fn a_disposition_word_derives_from_the_one_disposition() {
             category: RejectCategory::Incorrect,
             text: None,
         },
+        answered_via: None,
     };
     assert_eq!(DispositionWord::from(&accepted), DispositionWord::Accepted);
     assert_eq!(DispositionWord::from(&rejected), DispositionWord::Rejected);
@@ -1334,4 +1336,242 @@ fn a_ref_target_in_a_keyed_family_is_canonical() {
     }])
     .unwrap();
     assert_eq!(revised.validate(), Validation::Valid);
+}
+
+// ------------------------------------------------------------ feed gaps (C5)
+
+/// The subject id of [`feed_gap`]: see the test vector below.
+const FEED_GAP_VECTOR_ID: &str =
+    "sha256:9e34bed4ecbfd999d93ad59667f4cb429cedff3db17159c0ec80bf941b8379f5";
+
+#[test]
+fn a_feed_gap_subject_id_is_derived_from_its_source_and_range() {
+    let gap = feed_gap();
+    // The pinned vector: the SHA-256 of `hv.graph.feed-gap-id/1`, a line
+    // break and
+    // `{"source":"build_receipts","from":"receipt:100","to":"receipt:180"}`.
+    let id = feed_gap_id(&gap.source, gap.from.as_ref(), gap.to.as_ref());
+    assert_eq!(id.as_str(), FEED_GAP_VECTOR_ID);
+    assert_eq!(FEED_GAP_ID_ENCODING, "hv.graph.feed-gap-id/1");
+
+    // A re-export of the same gap reproduces the subject and the fact_id.
+    let first = fact(FactKind::FeedGapRecorded);
+    let again = fact(FactKind::FeedGapRecorded);
+    assert_eq!(first.subject, gap.subject(GAP_AUTHORITY));
+    assert_eq!(first.subject.id, id);
+    assert_eq!(first.fact_id, again.fact_id);
+    assert_eq!(first.sequence, Sequence::Occurrence(1));
+
+    // Every member of the range moves the id, an absent end included.
+    let mut ids = BTreeSet::from([id.clone()]);
+    let other = ShortText::new("activation_journal").unwrap();
+    let at = |text: &str| Opaque::new(text).unwrap();
+    for (source, from, to) in [
+        (&other, gap.from.clone(), gap.to.clone()),
+        (&gap.source, None, gap.to.clone()),
+        (&gap.source, gap.from.clone(), None),
+        (&gap.source, None, None),
+        (&gap.source, Some(at("receipt:101")), gap.to.clone()),
+        // The ends are not interchangeable.
+        (&gap.source, gap.to.clone(), gap.from.clone()),
+    ] {
+        assert!(ids.insert(feed_gap_id(source, from.as_ref(), to.as_ref())));
+    }
+    // The emitting store's authority scopes the subject, so two owners'
+    // equal ranges are two facts.
+    let mut service = gap.clone();
+    service.families = BoundedVec::new(vec![RecordFamily::WorkJob]).unwrap();
+    let service_subject = service.subject(Authority::Service);
+    assert_eq!(service_subject.id, id);
+    assert_ne!(
+        fact_id(
+            FactKind::FeedGapRecorded,
+            &service_subject,
+            Sequence::Occurrence(1)
+        ),
+        first.fact_id
+    );
+
+    // `Subject::new` refuses a family with no authority of its own.
+    assert_eq!(
+        Subject::new(RecordFamily::FeedGap, id.as_str()),
+        Err(FactError::NoFamilyAuthority(RecordFamily::FeedGap))
+    );
+}
+
+#[test]
+fn a_feed_gap_round_trips_with_its_wire_shape() {
+    let fact = fact(FactKind::FeedGapRecorded);
+    let value = to_value(&fact);
+    assert_eq!(value["kind"], json!("feed.gap.recorded"));
+    assert_eq!(
+        value["subject"],
+        json!({
+            "authority": "reactor",
+            "family": "feed.gap",
+            "id": fact.subject.id.as_str(),
+        })
+    );
+    assert_eq!(value["sequence"], json!({"occurrence": 1}));
+    assert_eq!(
+        value["payload"],
+        json!({
+            "shape": "feed_gap",
+            "source": "build_receipts",
+            "from": "receipt:100",
+            "to": "receipt:180",
+            "reason": "source_pruned",
+            "families": ["build.job", "build.artifact"],
+        })
+    );
+    assert_eq!(from_value(value.clone()), Ok(fact.clone()));
+    // An absent end is null on the wire, and present.
+    let mut open = value.clone();
+    open["payload"]["from"] = Value::Null;
+    open["subject"]["id"] = json!(
+        feed_gap_id(
+            &ShortText::new("build_receipts").unwrap(),
+            None,
+            Some(&Opaque::new("receipt:180").unwrap())
+        )
+        .as_str()
+    );
+    let mut open = from_value_unchecked(open);
+    open = rekeyed(open);
+    assert_eq!(open.check(), Ok(()));
+    assert_eq!(open.validate(), Validation::Valid);
+    let mut absent = value;
+    absent["payload"].as_object_mut().unwrap().remove("from");
+    assert!(from_value(absent).is_err());
+    assert_eq!(
+        FeedGapReason::ALL
+            .iter()
+            .map(|reason| reason.wire())
+            .collect::<Vec<_>>(),
+        ["source_pruned", "source_reset", "source_unavailable"]
+    );
+}
+
+/// `value` decoded without [`GraphFact::check`], so a test can rekey it.
+fn from_value_unchecked(value: Value) -> GraphFact {
+    serde_json::from_value(value).expect("a graph fact's shape")
+}
+
+#[test]
+fn a_feed_gap_payload_is_refused_on_decode_unless_it_names_its_own_families() {
+    let good = to_value(&fact(FactKind::FeedGapRecorded));
+    assert!(from_value(good.clone()).is_ok());
+
+    // No family.
+    let mut value = good.clone();
+    value["payload"]["families"] = json!([]);
+    assert_eq!(
+        from_value(value),
+        Err(FactError::Payload("a feed gap names at least one family"))
+    );
+    // A family twice.
+    let mut value = good.clone();
+    value["payload"]["families"] = json!(["build.job", "build.job"]);
+    assert_eq!(
+        from_value(value),
+        Err(FactError::Payload("a feed gap names a family twice"))
+    );
+    // A family of another authority than the emitting store's: Reactor
+    // reporting the service's commissions, or naming the gap family itself.
+    for foreign in ["work.commission", "feed.gap"] {
+        let mut value = good.clone();
+        value["payload"]["families"] = json!(["build.job", foreign]);
+        assert_eq!(
+            from_value(value),
+            Err(FactError::Payload(
+                "a feed gap names a family of another authority than the emitting store's"
+            )),
+            "{foreign}"
+        );
+    }
+    // An unknown reason, an unknown family, an unknown member.
+    for (member, bad) in [
+        ("reason", json!("source_deleted")),
+        ("reason", json!("unknown")),
+        ("families", json!(["build.jobs"])),
+        ("source", json!("")),
+        ("from", json!("receipt 100")),
+    ] {
+        let mut value = good.clone();
+        value["payload"][member] = bad.clone();
+        assert!(from_value(value).is_err(), "{member}: {bad}");
+    }
+    let mut value = good.clone();
+    value["payload"]["records"] = json!(80);
+    assert!(from_value(value).is_err());
+    // The family list stops at its bound.
+    let mut value = good;
+    value["payload"]["families"] =
+        Value::Array(vec![json!("build.job"); FEED_GAP_FAMILIES_MAX + 1]);
+    assert!(from_value(value).is_err());
+}
+
+#[test]
+fn a_feed_gap_that_contradicts_its_kind_is_quarantined() {
+    let good = fact(FactKind::FeedGapRecorded);
+    assert_eq!(good.validate(), Validation::Valid);
+
+    // A subject id that is not the gap's derived id.
+    let mut wrong = good.clone();
+    wrong.subject.id = Id::new("gap-1").unwrap();
+    let wrong = rekeyed(wrong);
+    assert_eq!(wrong.check(), Ok(()));
+    assert_eq!(
+        wrong.validate(),
+        quarantined(vec![], QuarantineReason::SubjectMismatch)
+    );
+    // A second occurrence: a re-export is the same fact, never a new one.
+    let mut again = good.clone();
+    again.sequence = Sequence::Occurrence(2);
+    let again = rekeyed(again);
+    assert_eq!(
+        again.validate(),
+        quarantined(vec![], QuarantineReason::SubjectMismatch)
+    );
+    // A revision where the kind takes an occurrence.
+    let mut revised = good.clone();
+    revised.sequence = Sequence::Revision(Revision(1));
+    let revised = rekeyed(revised);
+    assert_eq!(
+        revised.validate(),
+        quarantined(vec![], QuarantineReason::SequenceMismatch)
+    );
+    // The projector's journal emits no feed gap (A11): a `graph` subject is
+    // refused even when its families are the journal's.
+    let mut journal = good.clone();
+    let FactPayload::FeedGap(gap) = &mut journal.payload else {
+        unreachable!("the fixture is a feed gap")
+    };
+    gap.families = BoundedVec::new(vec![RecordFamily::GraphSeal]).unwrap();
+    journal.subject.authority = Authority::Graph;
+    let journal = rekeyed(journal);
+    assert_eq!(journal.check(), Ok(()));
+    assert_eq!(
+        journal.validate(),
+        quarantined(vec![], QuarantineReason::SubjectMismatch)
+    );
+    // Another kind's payload on the gap kind, and the gap payload on another
+    // kind.
+    let mut other = good.clone();
+    other.payload = FactPayload::None {};
+    assert_eq!(
+        other.validate(),
+        quarantined(vec![], QuarantineReason::PayloadMismatch)
+    );
+    let mut misplaced = fact(FactKind::BuildJobEnded);
+    misplaced.payload = FactPayload::FeedGap(feed_gap());
+    assert_eq!(misplaced.check(), Ok(()));
+    assert_eq!(
+        misplaced.validate(),
+        quarantined(vec![], QuarantineReason::PayloadMismatch)
+    );
+    // A gap with no identities at all is valid: it requires none.
+    let mut bare = good;
+    bare.ids = FactIds::default();
+    assert_eq!(bare.validate(), Validation::Valid);
 }

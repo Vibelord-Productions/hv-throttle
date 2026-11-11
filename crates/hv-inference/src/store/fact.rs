@@ -118,6 +118,9 @@ pub struct FactRow {
     /// `known` | `pending` | `unknown`: how much of the fact's valuation is
     /// settled (L24 A09/A10).
     pub settlement_coverage: Option<String>,
+    /// The admitted catalogue revision as 13 lowercase hex digits (0008).
+    /// Absent is refused NOT NULL; admission belongs to the runtime writer.
+    pub catalog_revision: Option<String>,
 }
 
 impl FactRow {
@@ -262,6 +265,7 @@ impl FactRow {
             ("request_id", uuid(&self.request_id)),
             ("operation_id", uuid(&self.operation_id)),
             ("settlement_coverage", text(&self.settlement_coverage)),
+            ("catalog_revision", text(&self.catalog_revision)),
         ]
     }
 }

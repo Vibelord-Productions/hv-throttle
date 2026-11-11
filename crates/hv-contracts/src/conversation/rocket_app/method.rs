@@ -4,7 +4,10 @@
 //! [`Params`] and [`ResultBody`] are adjacently tagged by `method` and
 //! `body`, so a parameter object can never be read as another method's.
 //!
-//! The protocol grows by addition only (one major, `rocket.app/1`). The ten
+//! The protocol grows by addition (one major, `rocket.app/1`). The one
+//! retirement is the architecture lock's: `input/acquire`, `input/release`
+//! and `input/transfer` are gone, because input ownership lives on the
+//! bridge's `input_owner` (Rocket! Q3); no engine served them. The ten
 //! client methods of the first cut are the base set. Every method added
 //! after it needs a capability word ([`MethodName::capability`]): a client
 //! that did not ask for it, or was not granted it at `initialize`, gets
@@ -21,6 +24,7 @@ use super::input::{
     OwnershipTransition,
 };
 use super::item::{Item, PagePart};
+use super::replay::ReplayReport;
 use super::request::{Answer, AnswerResult, ServerRequest, Withdrawal};
 use super::telemetry::{UsageReport, UsageView};
 use super::thread::{Thread, Turn};
@@ -88,14 +92,6 @@ wire_enum! {
         /// Queue a follow-up after the active turn (client; capability
         /// `turn/queue`).
         TurnQueue = "turn/queue",
-        /// Take input ownership of a thread (client; capability
-        /// `input/acquire`).
-        InputAcquire = "input/acquire",
-        /// Give input ownership back (client; capability `input/release`).
-        InputRelease = "input/release",
-        /// Hand input ownership to another connection (client; capability
-        /// `input/transfer`).
-        InputTransfer = "input/transfer",
         /// Read an input-bearing call's disposition by operation id
         /// (client; capability `input/status`).
         InputStatus = "input/status",
@@ -193,9 +189,6 @@ impl MethodName {
             | MethodName::ThreadPageFrom
             | MethodName::ThreadUpdate
             | MethodName::TurnQueue
-            | MethodName::InputAcquire
-            | MethodName::InputRelease
-            | MethodName::InputTransfer
             | MethodName::InputStatus
             | MethodName::ConnectionClose
             | MethodName::ReviewStart
@@ -313,15 +306,6 @@ pub enum Params {
     /// `turn/queue`.
     #[serde(rename = "turn/queue")]
     TurnQueue(TurnQueueParams),
-    /// `input/acquire`.
-    #[serde(rename = "input/acquire")]
-    InputAcquire(InputAcquireParams),
-    /// `input/release`.
-    #[serde(rename = "input/release")]
-    InputRelease(InputReleaseParams),
-    /// `input/transfer`.
-    #[serde(rename = "input/transfer")]
-    InputTransfer(InputTransferParams),
     /// `input/status`.
     #[serde(rename = "input/status")]
     InputStatus(InputStatusParams),
@@ -422,9 +406,6 @@ impl Params {
             Params::ThreadPageFrom(_) => MethodName::ThreadPageFrom,
             Params::ThreadUpdate(_) => MethodName::ThreadUpdate,
             Params::TurnQueue(_) => MethodName::TurnQueue,
-            Params::InputAcquire(_) => MethodName::InputAcquire,
-            Params::InputRelease(_) => MethodName::InputRelease,
-            Params::InputTransfer(_) => MethodName::InputTransfer,
             Params::InputStatus(_) => MethodName::InputStatus,
             Params::ConnectionClose(_) => MethodName::ConnectionClose,
             Params::ReviewStart(_) => MethodName::ReviewStart,
@@ -538,15 +519,6 @@ pub enum ResultBody {
     /// `turn/queue`.
     #[serde(rename = "turn/queue")]
     TurnQueue(TurnQueueResult),
-    /// `input/acquire`.
-    #[serde(rename = "input/acquire")]
-    InputAcquire(InputOwnershipResult),
-    /// `input/release`.
-    #[serde(rename = "input/release")]
-    InputRelease(InputOwnershipResult),
-    /// `input/transfer`.
-    #[serde(rename = "input/transfer")]
-    InputTransfer(InputOwnershipResult),
     /// `input/status`.
     #[serde(rename = "input/status")]
     InputStatus(InputDispositionView),
@@ -647,9 +619,6 @@ impl ResultBody {
             ResultBody::ThreadPageFrom(_) => MethodName::ThreadPageFrom,
             ResultBody::ThreadUpdate(_) => MethodName::ThreadUpdate,
             ResultBody::TurnQueue(_) => MethodName::TurnQueue,
-            ResultBody::InputAcquire(_) => MethodName::InputAcquire,
-            ResultBody::InputRelease(_) => MethodName::InputRelease,
-            ResultBody::InputTransfer(_) => MethodName::InputTransfer,
             ResultBody::InputStatus(_) => MethodName::InputStatus,
             ResultBody::ConnectionClose(_) => MethodName::ConnectionClose,
             ResultBody::ReviewStart(_) => MethodName::ReviewStart,
@@ -934,21 +903,34 @@ pub enum EventPayload {
         /// The item.
         item: Item,
     },
-    /// A chunk of an item's text. Live-only: its event has no cursor. `seq`
-    /// restarts at 0 for every item.
+    /// A chunk of an item's text. Live-only: its event has no cursor.
+    /// `seq` is the per-item delta ordinal (architecture lock L19): it
+    /// restarts at 0 for every item and rises by one per chunk, so a client
+    /// recognizes a duplicate or an older chunk by its number.
     ItemDelta {
         /// The item.
         item: ItemId,
-        /// The chunk's sequence number.
+        /// The chunk's per-item ordinal.
         seq: u64,
         /// The chunk.
         text: Content,
     },
     /// A durable partial-item checkpoint, so a client resuming mid-stream
-    /// sees the partial item (PRD section 5B.12, "Events and resume").
+    /// sees the partial item (PRD section 5B.12, "Events and resume"). The
+    /// item's content includes every chunk up to `covered_through`
+    /// (architecture lock L19): a client replaces its text with the
+    /// checkpoint's, continues at chunk `covered_through + 1`, and drops any
+    /// chunk numbered at or below it. A checkpoint that covers less than
+    /// the client already holds is stale and never rolls text back
+    /// (HV-CT-16).
     ItemCheckpoint {
         /// The item so far.
         item: Item,
+        /// The ordinal of the last chunk the item's content includes;
+        /// `None` when it includes no chunk (a tool item, or a checkpoint
+        /// taken before the first chunk).
+        #[serde(deserialize_with = "crate::ident::nullable")]
+        covered_through: Option<u64>,
     },
     /// An item finished; its status is terminal. Durable.
     ItemCompleted {
@@ -1015,6 +997,13 @@ pub enum EventPayload {
         /// The report.
         report: UsageReport,
     },
+    /// What Throttle did with each journaled provider artefact when it
+    /// rendered one request (architecture lock L11; hyper-swift Q10).
+    /// Durable; a client shows each entry beside its item as a quiet note.
+    ReplayReported {
+        /// The report.
+        report: ReplayReport,
+    },
 }
 
 /// `thread/fork` parameters: a new thread from a committed boundary (PRD
@@ -1072,6 +1061,20 @@ pub struct ThreadListParams {
     pub include_archived: bool,
 }
 
+wire_enum! {
+    /// The engine's attention classification for one `thread/list` row.
+    /// Approval takes precedence over input when both await an answer.
+    /// Clients use this fact instead of inferring attention from a count.
+    pub enum ThreadAttention {
+        /// An approval request awaits an answer.
+        NeedsApproval = "needs_approval",
+        /// An input request awaits an answer, with no approval waiting.
+        NeedsInput = "needs_input",
+        /// No approval or input request awaits an answer.
+        None = "none",
+    }
+}
+
 /// One thread of a `thread/list` page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1084,6 +1087,8 @@ pub struct ThreadSummary {
     pub last_activity_unix_ms: u64,
     /// Server requests awaiting an answer.
     pub open_requests: u32,
+    /// The engine's attention classification, independent of the request count.
+    pub attention: ThreadAttention,
     /// For a thread served by a background owner, that owner's state (PRD
     /// RKT-RT-14); `None` for the foreground thread.
     #[serde(deserialize_with = "crate::ident::nullable")]
@@ -1199,53 +1204,6 @@ pub type TurnQueueParams = TurnStartParams;
 pub struct TurnQueueResult {
     /// The disposition.
     pub view: InputDispositionView,
-}
-
-/// `input/acquire` parameters: take input ownership of a thread. On the
-/// bridge, Lanes' `take_input` becomes this method.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InputAcquireParams {
-    /// The call's operation id.
-    pub operation_id: OperationId,
-    /// The thread.
-    pub thread: ThreadId,
-    /// The engine generation the client expects.
-    pub expected_generation: Generation,
-}
-
-/// `input/release` parameters: give input ownership back. On the bridge,
-/// Lanes' `release_input` becomes this method.
-pub type InputReleaseParams = InputAcquireParams;
-
-/// `input/transfer` parameters: hand input ownership to another connection.
-/// The sender is downgraded to `read_only` in the same journaled step.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InputTransferParams {
-    /// The call's operation id.
-    pub operation_id: OperationId,
-    /// The thread.
-    pub thread: ThreadId,
-    /// The engine generation the client expects.
-    pub expected_generation: Generation,
-    /// The connection that takes input.
-    pub to: ConnectionId,
-}
-
-/// The result of `input/acquire`, `input/release` and `input/transfer`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InputOwnershipResult {
-    /// The thread.
-    pub thread: ThreadId,
-    /// The caller's own connection, as the engine knows it.
-    pub connection: ConnectionId,
-    /// What the caller may do now.
-    pub ownership: InputOwnership,
-    /// How many connections hold input now. Several may; one approval
-    /// answer still wins.
-    pub holders: u32,
 }
 
 /// `input/status` parameters: the disposition of an earlier input-bearing
