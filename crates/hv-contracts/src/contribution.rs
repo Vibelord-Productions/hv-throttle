@@ -475,7 +475,8 @@ pub enum HookEvent {
     /// journaled (PRD RKT-CM-3). A hook may steer the summary. Its input
     /// carries only references and counts: the pre-compaction branch's head
     /// record id, item counts by kind, byte totals, the compaction reason
-    /// (`manual`, `auto` or `resume`) and the pinned constraints' ids. It
+    /// (rocket.app/1 `CompactionReason`: `threshold`, `manual`, or
+    /// `context_limit`) and the pinned constraints' ids. It
     /// never carries span or summary bytes (L17). A pending port event
     /// ([`PortEvent::Pending`]).
     PreCompaction,
