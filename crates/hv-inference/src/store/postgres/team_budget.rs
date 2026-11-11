@@ -125,10 +125,7 @@ async fn latest_applied(
     organization_id: &str,
 ) -> Result<Option<PolicyApplication>, StoreError> {
     let row = tx
-        .query_opt(
-            latest_applied_sql(),
-            &[&organization_id],
-        )
+        .query_opt(latest_applied_sql(), &[&organization_id])
         .await
         .map_err(map_err)?;
     Ok(row.as_ref().map(read_policy))
@@ -515,10 +512,7 @@ impl PgStore {
             .map_err(|_| StoreError::InvalidInput(format!("limit {limit} is out of range")))?;
         let tx = self.org_transaction(organization_id).await?;
         let rows = tx
-            .query(
-                team_budget_rows_sql(),
-                &[&organization_id, &limit],
-            )
+            .query(team_budget_rows_sql(), &[&organization_id, &limit])
             .await
             .map_err(map_err)?;
         tx.commit().await.map_err(map_err)?;
@@ -608,12 +602,7 @@ fn latest_applied_sql() -> &'static str {
 }
 
 fn read_locked_sql() -> &'static str {
-    concat!(
-        burn_select!(),
-        " WHERE ",
-        domain!(),
-        " FOR UPDATE"
-    )
+    concat!(burn_select!(), " WHERE ", domain!(), " FOR UPDATE")
 }
 
 fn admit_team_budget_sql() -> &'static str {
@@ -653,11 +642,7 @@ fn policy_application_sql() -> &'static str {
 }
 
 fn team_budget_row_sql() -> &'static str {
-    concat!(
-        burn_select!(),
-        " WHERE ",
-        domain!()
-    )
+    concat!(burn_select!(), " WHERE ", domain!())
 }
 
 fn team_budget_rows_sql() -> &'static str {
@@ -714,7 +699,7 @@ mod sql_text_tests {
         assert_eq!(
             settle_team_budget_sql(),
             format!(
-                    "UPDATE hv_inference.team_budget_burn
+                "UPDATE hv_inference.team_budget_burn
                         SET held_micros = held_micros - $5::bigint,
                             pending_calls = pending_calls - 1,
                             burn_micros = burn_micros + $6::bigint,
@@ -724,7 +709,7 @@ mod sql_text_tests {
                             unknown_calls = unknown_calls + $11::bigint,
                             updated_at = timestamptz 'epoch' + $7::bigint * interval '1 microsecond'
                       WHERE {DOMAIN} AND held_micros >= $5::bigint AND pending_calls >= 1"
-                )
+            )
         );
     }
 
@@ -733,9 +718,9 @@ mod sql_text_tests {
         assert_eq!(
             policy_application_sql(),
             format!(
-                    "{POLICY_SELECT}
+                "{POLICY_SELECT}
                       WHERE organization_id = $1::text::uuid AND settings_revision = $2::bigint"
-                )
+            )
         );
     }
 
@@ -752,11 +737,11 @@ mod sql_text_tests {
         assert_eq!(
             team_budget_rows_sql(),
             format!(
-                    "{BURN_SELECT}
+                "{BURN_SELECT}
                       WHERE organization_id = $1::text::uuid
                       ORDER BY utc_day DESC, pool COLLATE \"C\", kind COLLATE \"C\"
                       LIMIT $2"
-                )
+            )
         );
     }
 }

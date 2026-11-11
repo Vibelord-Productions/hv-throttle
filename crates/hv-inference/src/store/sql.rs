@@ -36,8 +36,7 @@ impl SqlIdent {
 }
 
 fn ident(name: &str) -> Result<SqlIdent, StoreError> {
-    SqlIdent::new(name)
-        .map_err(|_| StoreError::InvalidInput("invalid SQL identifier".to_owned()))
+    SqlIdent::new(name).map_err(|_| StoreError::InvalidInput("invalid SQL identifier".to_owned()))
 }
 
 fn table_name(dialect: Dialect, table: &str) -> Result<String, StoreError> {
@@ -47,7 +46,11 @@ fn table_name(dialect: Dialect, table: &str) -> Result<String, StoreError> {
             let (schema, table) = table.split_once('.').ok_or_else(|| {
                 StoreError::InvalidInput("expected a schema-qualified SQL table".to_owned())
             })?;
-            Ok(format!("{}.{}", ident(schema)?.quoted(), ident(table)?.quoted()))
+            Ok(format!(
+                "{}.{}",
+                ident(schema)?.quoted(),
+                ident(table)?.quoted()
+            ))
         }
     }
 }
@@ -151,16 +154,32 @@ mod tests {
         assert_eq!(
             accepted,
             BTreeSet::from([
-                "alphabet", "digits_after_first", "leading_underscore", "length_63",
-                "letter", "underscore",
+                "alphabet",
+                "digits_after_first",
+                "leading_underscore",
+                "length_63",
+                "letter",
+                "underscore",
             ])
         );
         assert_eq!(
             refused,
             BTreeSet::from([
-                "dash", "dollar", "dot", "empty", "leading_digit", "length_64",
-                "mixed_case", "newline", "nul", "quote", "semicolon", "single_quote",
-                "space", "unicode", "uppercase",
+                "dash",
+                "dollar",
+                "dot",
+                "empty",
+                "leading_digit",
+                "length_64",
+                "mixed_case",
+                "newline",
+                "nul",
+                "quote",
+                "semicolon",
+                "single_quote",
+                "space",
+                "unicode",
+                "uppercase",
             ])
         );
         for (_, name, valid) in cases {

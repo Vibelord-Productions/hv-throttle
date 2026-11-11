@@ -118,22 +118,15 @@ fn latest_applied(
     conn: &Connection,
     organization_id: &str,
 ) -> Result<Option<PolicyApplication>, StoreError> {
-    conn.query_row(
-        latest_applied_sql(),
-        [organization_id],
-        read_policy,
-    )
-    .optional()
-    .map_err(map_err)
+    conn.query_row(latest_applied_sql(), [organization_id], read_policy)
+        .optional()
+        .map_err(map_err)
 }
 
 /// Seed `row` when its domain has none; an existing row is never rewritten.
 fn seed_if_absent(conn: &Connection, row: &BudgetRow) -> Result<(), StoreError> {
-    conn.execute(
-        seed_if_absent_sql(),
-        burn_params!(row),
-    )
-    .map_err(map_err)?;
+    conn.execute(seed_if_absent_sql(), burn_params!(row))
+        .map_err(map_err)?;
     Ok(())
 }
 
@@ -453,10 +446,7 @@ impl SqliteStore {
         require_uuid("organization", organization_id)?;
         let limit = i64::try_from(limit)
             .map_err(|_| StoreError::InvalidInput(format!("limit {limit} is out of range")))?;
-        let mut statement = self
-            .conn
-            .prepare(team_budget_rows_sql())
-            .map_err(map_err)?;
+        let mut statement = self.conn.prepare(team_budget_rows_sql()).map_err(map_err)?;
         let rows = statement
             .query_map(params![organization_id, limit], read_burn)
             .map_err(map_err)?
@@ -513,35 +503,73 @@ impl SqliteStore {
     }
 }
 
+fn latest_applied_sql() -> &'static str {
+    concat!(
+        "SELECT ",
+        policy_columns!(),
+        " FROM hv_inference_policy_applications
+              WHERE organization_id = ?1 AND applied_at IS NOT NULL
+              ORDER BY settings_revision DESC
+              LIMIT 1"
+    )
+}
+
+fn seed_if_absent_sql() -> &'static str {
+    concat!(
+        "INSERT INTO hv_inference_team_budget_burn (",
+        burn_columns!(),
+        ")
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             ON CONFLICT (organization_id, pool, kind, utc_day) DO NOTHING"
+    )
+}
+
+fn read_day_sql() -> &'static str {
+    concat!(
+        "SELECT ",
+        burn_columns!(),
+        " FROM hv_inference_team_budget_burn
+              WHERE organization_id = ?1 AND pool = ?2 AND kind = ?3 AND utc_day = ?4"
+    )
+}
+
+fn record_policy_proposal_sql() -> &'static str {
+    concat!(
+        "INSERT INTO hv_inference_policy_applications (",
+        policy_columns!(),
+        ")
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+    )
+}
+
+fn policy_application_sql() -> &'static str {
+    concat!(
+        "SELECT ",
+        policy_columns!(),
+        " FROM hv_inference_policy_applications
+                      WHERE organization_id = ?1 AND settings_revision = ?2"
+    )
+}
+
+fn team_budget_rows_sql() -> &'static str {
+    concat!(
+        "SELECT ",
+        burn_columns!(),
+        " FROM hv_inference_team_budget_burn
+                  WHERE organization_id = ?1
+                  ORDER BY utc_day DESC, pool, kind
+                  LIMIT ?2"
+    )
+}
+
 #[cfg(test)]
 mod request_tests {
     use super::*;
     use crate::team_budget::{AdmissionContext, TeamSettingsDocument, DAILY_BUDGET_KEY};
 
-    macro_rules! org {
-    () => {
-        "22222222-2222-4222-8222-222222222222"
-    };
-}
-
-#[cfg(test)]
-const ORG: &str = "22222222-2222-4222-8222-222222222222";
-    macro_rules! request {
-    () => {
-        "11111111-1111-4111-8111-111111111111"
-    };
-}
-
-#[cfg(test)]
-const REQUEST: &str = "11111111-1111-4111-8111-111111111111";
-    macro_rules! refused {
-    () => {
-        "33333333-3333-4333-8333-333333333333"
-    };
-}
-
-#[cfg(test)]
-const REFUSED: &str = "33333333-3333-4333-8333-333333333333";
+    const ORG: &str = "22222222-2222-4222-8222-222222222222";
+    const REQUEST: &str = "11111111-1111-4111-8111-111111111111";
+    const REFUSED: &str = "33333333-3333-4333-8333-333333333333";
 
     fn store() -> SqliteStore {
         let mut store = SqliteStore::open_in_memory().unwrap();
@@ -644,65 +672,6 @@ const REFUSED: &str = "33333333-3333-4333-8333-333333333333";
     }
 }
 
-fn latest_applied_sql() -> &'static str {
-    concat!(
-        "SELECT ",
-        policy_columns!(),
-        " FROM hv_inference_policy_applications
-              WHERE organization_id = ?1 AND applied_at IS NOT NULL
-              ORDER BY settings_revision DESC
-              LIMIT 1"
-    )
-}
-
-fn seed_if_absent_sql() -> &'static str {
-    concat!(
-        "INSERT INTO hv_inference_team_budget_burn (",
-        burn_columns!(),
-        ")
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
-             ON CONFLICT (organization_id, pool, kind, utc_day) DO NOTHING"
-    )
-}
-
-fn read_day_sql() -> &'static str {
-    concat!(
-        "SELECT ",
-        burn_columns!(),
-        " FROM hv_inference_team_budget_burn
-              WHERE organization_id = ?1 AND pool = ?2 AND kind = ?3 AND utc_day = ?4"
-    )
-}
-
-fn record_policy_proposal_sql() -> &'static str {
-    concat!(
-        "INSERT INTO hv_inference_policy_applications (",
-        policy_columns!(),
-        ")
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
-    )
-}
-
-fn policy_application_sql() -> &'static str {
-    concat!(
-        "SELECT ",
-        policy_columns!(),
-        " FROM hv_inference_policy_applications
-                      WHERE organization_id = ?1 AND settings_revision = ?2"
-    )
-}
-
-fn team_budget_rows_sql() -> &'static str {
-    concat!(
-        "SELECT ",
-        burn_columns!(),
-        " FROM hv_inference_team_budget_burn
-                  WHERE organization_id = ?1
-                  ORDER BY utc_day DESC, pool, kind
-                  LIMIT ?2"
-    )
-}
-
 #[cfg(test)]
 mod sql_text_tests {
     use super::*;
@@ -712,11 +681,11 @@ mod sql_text_tests {
         assert_eq!(
             latest_applied_sql(),
             format!(
-            "SELECT {POLICY_COLUMNS} FROM hv_inference_policy_applications
+                "SELECT {POLICY_COLUMNS} FROM hv_inference_policy_applications
               WHERE organization_id = ?1 AND applied_at IS NOT NULL
               ORDER BY settings_revision DESC
               LIMIT 1"
-        )
+            )
         );
     }
 
@@ -725,10 +694,10 @@ mod sql_text_tests {
         assert_eq!(
             seed_if_absent_sql(),
             format!(
-            "INSERT INTO hv_inference_team_budget_burn ({BURN_COLUMNS})
+                "INSERT INTO hv_inference_team_budget_burn ({BURN_COLUMNS})
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT (organization_id, pool, kind, utc_day) DO NOTHING"
-        )
+            )
         );
     }
 
@@ -737,9 +706,9 @@ mod sql_text_tests {
         assert_eq!(
             read_day_sql(),
             format!(
-            "SELECT {BURN_COLUMNS} FROM hv_inference_team_budget_burn
+                "SELECT {BURN_COLUMNS} FROM hv_inference_team_budget_burn
               WHERE organization_id = ?1 AND pool = ?2 AND kind = ?3 AND utc_day = ?4"
-        )
+            )
         );
     }
 
@@ -748,9 +717,9 @@ mod sql_text_tests {
         assert_eq!(
             record_policy_proposal_sql(),
             format!(
-                    "INSERT INTO hv_inference_policy_applications ({POLICY_COLUMNS})
+                "INSERT INTO hv_inference_policy_applications ({POLICY_COLUMNS})
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
-                )
+            )
         );
     }
 
@@ -759,9 +728,9 @@ mod sql_text_tests {
         assert_eq!(
             policy_application_sql(),
             format!(
-                    "SELECT {POLICY_COLUMNS} FROM hv_inference_policy_applications
+                "SELECT {POLICY_COLUMNS} FROM hv_inference_policy_applications
                       WHERE organization_id = ?1 AND settings_revision = ?2"
-                )
+            )
         );
     }
 

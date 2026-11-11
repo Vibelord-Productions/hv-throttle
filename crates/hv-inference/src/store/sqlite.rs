@@ -1216,6 +1216,33 @@ fn constraint_columns(message: &str) -> Vec<String> {
         .collect()
 }
 
+fn fact_insert_sql(columns: &[(&str, Value<'_>)]) -> Result<String, StoreError> {
+    let mut statement_columns = columns.to_vec();
+    statement_columns.push(("ingest_xid8", Value::Int64(None)));
+    statement_columns.push(("fact_seq", Value::Int64(None)));
+    insert_sql(
+        Dialect::Sqlite,
+        "hv_inference_usage_facts",
+        &statement_columns,
+    )
+}
+
+fn native_claim_sql(names: &[&str]) -> Result<String, StoreError> {
+    let mut sql = String::from("SELECT ");
+    sql.push_str(&super::sql::column_names(names.iter().copied())?);
+    sql.push_str(" FROM hv_inference_requests WHERE organization_id IS ?1 \
+             AND operation_id = ?2 AND route = 'served' AND outcome IS NULL AND payload_digest IS NOT NULL \
+             ORDER BY received_at DESC LIMIT 1");
+    Ok(sql)
+}
+
+fn request_sql(names: &[&str]) -> Result<String, StoreError> {
+    let mut sql = String::from("SELECT ");
+    sql.push_str(&super::sql::column_names(names.iter().copied())?);
+    sql.push_str(" FROM hv_inference_requests WHERE request_id = ?1 AND organization_id IS ?2");
+    Ok(sql)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1522,29 +1549,6 @@ mod tests {
     }
 }
 
-fn fact_insert_sql(columns: &[(&str, Value<'_>)]) -> Result<String, StoreError> {
-    let mut statement_columns = columns.to_vec();
-    statement_columns.push(("ingest_xid8", Value::Int64(None)));
-    statement_columns.push(("fact_seq", Value::Int64(None)));
-    insert_sql(Dialect::Sqlite, "hv_inference_usage_facts", &statement_columns)
-}
-
-fn native_claim_sql(names: &[&str]) -> Result<String, StoreError> {
-    let mut sql = String::from("SELECT ");
-    sql.push_str(&super::sql::column_names(names.iter().copied())?);
-    sql.push_str(" FROM hv_inference_requests WHERE organization_id IS ?1 \
-             AND operation_id = ?2 AND route = 'served' AND outcome IS NULL AND payload_digest IS NOT NULL \
-             ORDER BY received_at DESC LIMIT 1");
-    Ok(sql)
-}
-
-fn request_sql(names: &[&str]) -> Result<String, StoreError> {
-    let mut sql = String::from("SELECT ");
-    sql.push_str(&super::sql::column_names(names.iter().copied())?);
-    sql.push_str(" FROM hv_inference_requests WHERE request_id = ?1 AND organization_id IS ?2");
-    Ok(sql)
-}
-
 #[cfg(test)]
 mod sql_identifier_tests {
     use super::*;
@@ -1552,8 +1556,14 @@ mod sql_identifier_tests {
 
     fn previous_insert(table: &str, columns: &[(&str, Value<'_>)]) -> String {
         let names: Vec<_> = columns.iter().map(|(name, _)| *name).collect();
-        let placeholders = (1..=names.len()).map(|i| format!("?{i}")).collect::<Vec<_>>();
-        format!("INSERT INTO {table} ({}) VALUES ({})", names.join(", "), placeholders.join(", "))
+        let placeholders = (1..=names.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>();
+        format!(
+            "INSERT INTO {table} ({}) VALUES ({})",
+            names.join(", "),
+            placeholders.join(", ")
+        )
     }
 
     #[test]
@@ -1564,9 +1574,15 @@ mod sql_identifier_tests {
         previous_columns.push(("ingest_xid8", Value::Int64(None)));
         previous_columns.push(("fact_seq", Value::Int64(None)));
         let actual = fact_insert_sql(&columns).unwrap();
-        assert_eq!(actual.replace('"', ""), previous_insert("hv_inference_usage_facts", &previous_columns));
+        assert_eq!(
+            actual.replace('"', ""),
+            previous_insert("hv_inference_usage_facts", &previous_columns)
+        );
         assert!(actual.starts_with("INSERT INTO \"hv_inference_usage_facts\" ("));
-        assert!(matches!(fact_insert_sql(&[("bad\"name", Value::Text(None))]), Err(StoreError::InvalidInput(_))));
+        assert!(matches!(
+            fact_insert_sql(&[("bad\"name", Value::Text(None))]),
+            Err(StoreError::InvalidInput(_))
+        ));
     }
 
     #[test]
@@ -1581,7 +1597,10 @@ mod sql_identifier_tests {
             ("flag", Value::Bool(None)),
         ];
         let actual = insert_sql(Dialect::Sqlite, "hv_inference_usage_facts", &columns).unwrap();
-        assert_eq!(actual.replace('"', ""), previous_insert("hv_inference_usage_facts", &columns));
+        assert_eq!(
+            actual.replace('"', ""),
+            previous_insert("hv_inference_usage_facts", &columns)
+        );
         assert_eq!(actual, "INSERT INTO \"hv_inference_usage_facts\" (\"id\", \"at\", \"small\", \"medium\", \"large\", \"label\", \"flag\") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)");
     }
 
@@ -1595,13 +1614,24 @@ mod sql_identifier_tests {
             ("column_empty", "hv_inference_usage_facts", ""),
             ("column_digit", "hv_inference_usage_facts", "1id"),
         ];
-        let refused: BTreeSet<_> = cases.into_iter().filter_map(|(key, table, column)| {
-            let result = insert_sql(Dialect::Sqlite, table, &[(column, Value::Text(None))]);
-            matches!(result, Err(StoreError::InvalidInput(_))).then_some(key)
-        }).collect();
-        assert_eq!(refused, BTreeSet::from([
-            "column_digit", "column_empty", "column_quote", "table_empty", "table_quote", "table_uppercase",
-        ]));
+        let refused: BTreeSet<_> = cases
+            .into_iter()
+            .filter_map(|(key, table, column)| {
+                let result = insert_sql(Dialect::Sqlite, table, &[(column, Value::Text(None))]);
+                matches!(result, Err(StoreError::InvalidInput(_))).then_some(key)
+            })
+            .collect();
+        assert_eq!(
+            refused,
+            BTreeSet::from([
+                "column_digit",
+                "column_empty",
+                "column_quote",
+                "table_empty",
+                "table_quote",
+                "table_uppercase",
+            ])
+        );
     }
 }
 
@@ -1622,7 +1652,10 @@ mod request_sql_tests {
         );
         assert_eq!(actual.replace('"', ""), previous);
         assert!(actual.starts_with("SELECT \"request_id\", \"operation_id\""));
-        assert!(matches!(native_claim_sql(&["bad\""]), Err(StoreError::InvalidInput(_))));
+        assert!(matches!(
+            native_claim_sql(&["bad\""]),
+            Err(StoreError::InvalidInput(_))
+        ));
     }
 
     #[test]
@@ -1635,13 +1668,17 @@ mod request_sql_tests {
         );
         assert_eq!(actual.replace('"', ""), previous);
         assert!(actual.starts_with("SELECT \"request_id\", \"operation_id\""));
-        assert!(matches!(request_sql(&["bad\""]), Err(StoreError::InvalidInput(_))));
+        assert!(matches!(
+            request_sql(&["bad\""]),
+            Err(StoreError::InvalidInput(_))
+        ));
     }
 
     #[test]
     fn refused_names_do_not_reach_sqlite_and_hostile_values_are_bound() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute("CREATE TABLE records (value TEXT)", []).unwrap();
+        conn.execute("CREATE TABLE records (value TEXT)", [])
+            .unwrap();
         let cases = [
             ("table_quote", "records\"", "value"),
             ("table_empty", "", "value"),
@@ -1650,16 +1687,32 @@ mod request_sql_tests {
             ("column_empty", "records", ""),
             ("column_digit", "records", "1value"),
         ];
-        let refused: BTreeSet<_> = cases.into_iter().filter_map(|(key, table, column)| {
-            let result = insert_row(&conn, table, &[(column, Value::Text(Some("poison")))]);
-            matches!(result, Err(StoreError::InvalidInput(_))).then_some(key)
-        }).collect();
-        assert_eq!(refused, BTreeSet::from([
-            "column_digit", "column_empty", "column_quote", "table_empty", "table_quote", "table_uppercase",
-        ]));
-        let read = || conn.prepare("SELECT value FROM records ORDER BY value").unwrap()
-            .query_map([], |row| row.get::<_, String>(0)).unwrap()
-            .collect::<Result<BTreeSet<_>, _>>().unwrap();
+        let refused: BTreeSet<_> = cases
+            .into_iter()
+            .filter_map(|(key, table, column)| {
+                let result = insert_row(&conn, table, &[(column, Value::Text(Some("poison")))]);
+                matches!(result, Err(StoreError::InvalidInput(_))).then_some(key)
+            })
+            .collect();
+        assert_eq!(
+            refused,
+            BTreeSet::from([
+                "column_digit",
+                "column_empty",
+                "column_quote",
+                "table_empty",
+                "table_quote",
+                "table_uppercase",
+            ])
+        );
+        let read = || {
+            conn.prepare("SELECT value FROM records ORDER BY value")
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<BTreeSet<_>, _>>()
+                .unwrap()
+        };
         assert_eq!(read(), BTreeSet::new());
         let hostile = "'); DROP TABLE records; --";
         insert_row(&conn, "records", &[("value", Value::Text(Some(hostile)))]).unwrap();

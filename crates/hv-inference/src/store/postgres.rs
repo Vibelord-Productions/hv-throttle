@@ -1065,7 +1065,11 @@ fn map_err(error: tokio_postgres::Error) -> StoreError {
 fn fact_insert_sql(columns: &[(&str, Value<'_>)]) -> Result<String, StoreError> {
     let mut statement_columns = columns.to_vec();
     statement_columns.push(("fact_seq", Value::Int64(None)));
-    insert_sql(Dialect::Postgres, "hv_inference.usage_facts", &statement_columns)
+    insert_sql(
+        Dialect::Postgres,
+        "hv_inference.usage_facts",
+        &statement_columns,
+    )
 }
 
 #[cfg(test)]
@@ -1075,8 +1079,16 @@ mod sql_identifier_tests {
 
     fn previous_insert(table: &str, columns: &[(&str, Value<'_>)]) -> String {
         let names: Vec<_> = columns.iter().map(|(name, _)| *name).collect();
-        let placeholders = columns.iter().enumerate().map(|(i, (_, value))| placeholder(i + 1, value)).collect::<Vec<_>>();
-        format!("INSERT INTO {table} ({}) VALUES ({})", names.join(", "), placeholders.join(", "))
+        let placeholders = columns
+            .iter()
+            .enumerate()
+            .map(|(i, (_, value))| placeholder(i + 1, value))
+            .collect::<Vec<_>>();
+        format!(
+            "INSERT INTO {table} ({}) VALUES ({})",
+            names.join(", "),
+            placeholders.join(", ")
+        )
     }
 
     #[test]
@@ -1087,9 +1099,15 @@ mod sql_identifier_tests {
 
         previous_columns.push(("fact_seq", Value::Int64(None)));
         let actual = fact_insert_sql(&columns).unwrap();
-        assert_eq!(actual.replace('"', ""), previous_insert("hv_inference.usage_facts", &previous_columns));
+        assert_eq!(
+            actual.replace('"', ""),
+            previous_insert("hv_inference.usage_facts", &previous_columns)
+        );
         assert!(actual.starts_with("INSERT INTO \"hv_inference\".\"usage_facts\" ("));
-        assert!(matches!(fact_insert_sql(&[("bad\"name", Value::Text(None))]), Err(StoreError::InvalidInput(_))));
+        assert!(matches!(
+            fact_insert_sql(&[("bad\"name", Value::Text(None))]),
+            Err(StoreError::InvalidInput(_))
+        ));
     }
 
     #[test]
@@ -1104,7 +1122,10 @@ mod sql_identifier_tests {
             ("flag", Value::Bool(None)),
         ];
         let actual = insert_sql(Dialect::Postgres, "hv_inference.usage_facts", &columns).unwrap();
-        assert_eq!(actual.replace('"', ""), previous_insert("hv_inference.usage_facts", &columns));
+        assert_eq!(
+            actual.replace('"', ""),
+            previous_insert("hv_inference.usage_facts", &columns)
+        );
         assert_eq!(actual, "INSERT INTO \"hv_inference\".\"usage_facts\" (\"id\", \"at\", \"small\", \"medium\", \"large\", \"label\", \"flag\") VALUES ($1::text::uuid, timestamptz 'epoch' + $2::bigint * interval '1 microsecond', $3::smallint, $4::integer, $5::bigint, $6::text, $7::boolean)");
     }
 
@@ -1118,12 +1139,23 @@ mod sql_identifier_tests {
             ("column_empty", "hv_inference.usage_facts", ""),
             ("column_digit", "hv_inference.usage_facts", "1id"),
         ];
-        let refused: BTreeSet<_> = cases.into_iter().filter_map(|(key, table, column)| {
-            let result = insert_sql(Dialect::Postgres, table, &[(column, Value::Text(None))]);
-            matches!(result, Err(StoreError::InvalidInput(_))).then_some(key)
-        }).collect();
-        assert_eq!(refused, BTreeSet::from([
-            "column_digit", "column_empty", "column_quote", "table_empty", "table_quote", "table_uppercase",
-        ]));
+        let refused: BTreeSet<_> = cases
+            .into_iter()
+            .filter_map(|(key, table, column)| {
+                let result = insert_sql(Dialect::Postgres, table, &[(column, Value::Text(None))]);
+                matches!(result, Err(StoreError::InvalidInput(_))).then_some(key)
+            })
+            .collect();
+        assert_eq!(
+            refused,
+            BTreeSet::from([
+                "column_digit",
+                "column_empty",
+                "column_quote",
+                "table_empty",
+                "table_quote",
+                "table_uppercase",
+            ])
+        );
     }
 }
