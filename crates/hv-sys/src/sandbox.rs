@@ -39,6 +39,14 @@ pub enum OnViolation {
 pub struct SelfSandbox<'a> {
     pub allow: &'a [libc::c_long],
     pub on_violation: OnViolation,
+    /// Allow `clone` only for threads: `CLONE_THREAD` and `CLONE_VM` both
+    /// set in its flags argument (the low word of `seccomp_data.args[0]`,
+    /// little-endian on both supported targets). Any other `clone`, so a
+    /// fork or a plain process clone, gets `on_violation`. `clone3`, whose
+    /// flags live in a struct seccomp cannot read, answers `ENOSYS`, so glibc
+    /// and std fall back to `clone`. These two rules come before `allow`;
+    /// do not list `clone`, `clone3`, `fork` or `vfork` there.
+    pub clone_threads_only: bool,
 }
 
 /// Details of a successfully installed sandbox.
@@ -254,7 +262,8 @@ fn build_filter(spec: &SelfSandbox<'_>) -> Result<Vec<libc::sock_filter>, Sandbo
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     {
         // Linux classic BPF admits at most 4096 instructions in one program.
-        let overhead = if cfg!(target_arch = "x86_64") { 7 } else { 5 };
+        let overhead = if cfg!(target_arch = "x86_64") { 7 } else { 5 }
+            + if spec.clone_threads_only { 8 } else { 0 };
         if spec.allow.len() > (4096 - overhead) / 2 {
             return Err(SandboxError::Seccomp(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -285,6 +294,28 @@ fn build_filter(spec: &SelfSandbox<'_>) -> Result<Vec<libc::sock_filter>, Sandbo
             ));
             filter.push(instruction(ret, 0, 0, libc::SECCOMP_RET_KILL_PROCESS));
         }
+        if spec.clone_threads_only {
+            let threads = (libc::CLONE_THREAD | libc::CLONE_VM) as u32;
+            let and = libc::BPF_ALU | libc::BPF_AND | libc::BPF_K;
+            // clone3 hides its flags in a struct: refuse it with ENOSYS so the
+            // caller's libc falls back to clone, which the next rule can read.
+            filter.push(instruction(equal, 0, 1, libc::SYS_clone3 as u32));
+            filter.push(instruction(
+                ret,
+                0,
+                0,
+                libc::SECCOMP_RET_ERRNO | (libc::ENOSYS as u32 & libc::SECCOMP_RET_DATA),
+            ));
+            // clone: allow only CLONE_THREAD | CLONE_VM. The block returns in
+            // both branches, so a non-clone syscall skips its five instructions
+            // with nr still loaded for the allowlist below.
+            filter.push(instruction(equal, 0, 5, libc::SYS_clone as u32));
+            filter.push(instruction(load, 0, 0, 16)); // seccomp_data.args[0], low word.
+            filter.push(instruction(and, 0, 0, threads));
+            filter.push(instruction(equal, 0, 1, threads));
+            filter.push(instruction(ret, 0, 0, libc::SECCOMP_RET_ALLOW));
+            filter.push(instruction(ret, 0, 0, violation(spec.on_violation)));
+        }
         for &number in spec.allow {
             let number = u32::try_from(number).map_err(|_| {
                 SandboxError::Seccomp(io::Error::new(
@@ -297,14 +328,19 @@ fn build_filter(spec: &SelfSandbox<'_>) -> Result<Vec<libc::sock_filter>, Sandbo
             filter.push(instruction(equal, 0, 1, number));
             filter.push(instruction(ret, 0, 0, libc::SECCOMP_RET_ALLOW));
         }
-        let action = match spec.on_violation {
-            OnViolation::Kill => libc::SECCOMP_RET_KILL_PROCESS,
-            OnViolation::Errno(error) => {
-                libc::SECCOMP_RET_ERRNO | (error as u32 & libc::SECCOMP_RET_DATA)
-            }
-        };
-        filter.push(instruction(ret, 0, 0, action));
+        filter.push(instruction(ret, 0, 0, violation(spec.on_violation)));
         Ok(filter)
+    }
+}
+
+/// The seccomp return value for a syscall outside the policy.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn violation(on_violation: OnViolation) -> u32 {
+    match on_violation {
+        OnViolation::Kill => libc::SECCOMP_RET_KILL_PROCESS,
+        OnViolation::Errno(error) => {
+            libc::SECCOMP_RET_ERRNO | (error as u32 & libc::SECCOMP_RET_DATA)
+        }
     }
 }
 
@@ -532,6 +568,49 @@ mod tests {
     }
 
     #[test]
+    fn clone_threads_only_allows_threads_and_refuses_fork() {
+        let mut child = RunningChild::spawn("threads");
+        let (status, lines) = child.finish();
+        assert_eq!(status.code(), Some(SUCCESS), "{lines:?}");
+        assert!(lines
+            .iter()
+            .any(|line| line == "ran: threads allowed, fork refused, clone3 ENOSYS"));
+    }
+
+    #[test]
+    fn the_clone_block_comes_before_the_allowlist() {
+        let plain = build_filter(&SelfSandbox {
+            allow: &[libc::SYS_write],
+            on_violation: OnViolation::Kill,
+            clone_threads_only: false,
+        })
+        .unwrap();
+        let threads = build_filter(&SelfSandbox {
+            allow: &[libc::SYS_write],
+            on_violation: OnViolation::Kill,
+            clone_threads_only: true,
+        })
+        .unwrap();
+        assert_eq!(threads.len(), plain.len() + 8);
+        let start = if cfg!(target_arch = "x86_64") { 6 } else { 4 };
+        assert_eq!(threads[start].k, libc::SYS_clone3 as u32);
+        assert_eq!(
+            threads[start + 1].k,
+            libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32
+        );
+        assert_eq!(threads[start + 2].k, libc::SYS_clone as u32);
+        assert_eq!(threads[start + 2].jf, 5);
+        assert_eq!(threads[start + 3].k, 16);
+        assert_eq!(
+            threads[start + 5].k,
+            (libc::CLONE_THREAD | libc::CLONE_VM) as u32
+        );
+        assert_eq!(threads[start + 6].k, libc::SECCOMP_RET_ALLOW);
+        assert_eq!(threads[start + 7].k, libc::SECCOMP_RET_KILL_PROCESS);
+        assert_eq!(threads[start + 8].k, libc::SYS_write as u32);
+    }
+
+    #[test]
     fn kill_violation_signals_sigsys() {
         let mut child = RunningChild::spawn("kill");
         // Verify setup succeeded before interpreting any terminating signal.
@@ -552,7 +631,7 @@ mod tests {
         };
         assert!(matches!(
             role.as_str(),
-            "errno" | "landlock" | "status" | "kill"
+            "errno" | "landlock" | "status" | "kill" | "threads"
         ));
         if role == "errno" || role == "landlock" {
             drop(fs::File::open("/etc/hostname").expect("hostname readable before sandbox"));
@@ -585,6 +664,18 @@ mod tests {
         if role == "landlock" {
             named_allow.push(("openat", libc::SYS_openat));
         }
+        if role == "threads" {
+            // What a std thread needs beyond the base set; clone itself comes
+            // from clone_threads_only, never from this list.
+            named_allow.extend([
+                ("set_robust_list", libc::SYS_set_robust_list),
+                ("rseq", libc::SYS_rseq),
+                ("sched_getaffinity", libc::SYS_sched_getaffinity),
+                ("gettid", libc::SYS_gettid),
+                ("getpid", libc::SYS_getpid),
+                ("prctl", libc::SYS_prctl),
+            ]);
+        }
         eprintln!("allowlist: {named_allow:?}");
         let allow: Vec<_> = named_allow.iter().map(|(_, number)| *number).collect();
         let on_violation = if role == "kill" {
@@ -595,6 +686,7 @@ mod tests {
         match enter_self(&SelfSandbox {
             allow: &allow,
             on_violation,
+            clone_threads_only: role == "threads",
         }) {
             Ok(applied) => {
                 eprintln!(
@@ -635,6 +727,33 @@ mod tests {
                 unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
                 std::process::exit(1);
             }
+            "threads" => {
+                let joined = std::thread::spawn(|| 7_u8).join();
+                assert_eq!(
+                    joined.ok(),
+                    Some(7),
+                    "a thread runs under clone_threads_only"
+                );
+                // SAFETY: fork takes no arguments; the filter refuses it before
+                // the kernel creates a process, so no child exists to manage.
+                let pid = unsafe { libc::fork() };
+                assert_eq!(pid, -1, "fork must be refused");
+                let errno = io::Error::last_os_error().raw_os_error();
+                assert!(
+                    errno == Some(libc::EPERM) || errno == Some(libc::ENOSYS),
+                    "fork refused with {errno:?}"
+                );
+                // SAFETY: clone3 with a null struct and zero size; the filter
+                // answers ENOSYS before the kernel reads anything.
+                let rc =
+                    unsafe { libc::syscall(libc::SYS_clone3, std::ptr::null::<u8>(), 0_usize) };
+                assert_eq!(rc, -1);
+                assert_eq!(
+                    io::Error::last_os_error().raw_os_error(),
+                    Some(libc::ENOSYS)
+                );
+                eprintln!("ran: threads allowed, fork refused, clone3 ENOSYS");
+            }
             "status" => {}
             _ => unreachable!("role validated before sandbox entry"),
         }
@@ -657,7 +776,8 @@ mod tests {
         assert!(matches!(
             enter_self(&SelfSandbox {
                 allow: &[],
-                on_violation: OnViolation::Kill
+                on_violation: OnViolation::Kill,
+                clone_threads_only: false,
             }),
             Err(SandboxError::EmptyAllowlist)
         ));
@@ -743,6 +863,7 @@ mod tests {
         let filter = build_filter(&SelfSandbox {
             allow: &[libc::SYS_write, libc::SYS_exit, libc::SYS_exit_group],
             on_violation: OnViolation::Errno(libc::EPERM),
+            clone_threads_only: false,
         })
         .unwrap();
         assert_eq!(
@@ -826,7 +947,8 @@ mod tests {
             assert!(matches!(
                 build_filter(&SelfSandbox {
                     allow,
-                    on_violation: OnViolation::Kill
+                    on_violation: OnViolation::Kill,
+                    clone_threads_only: false,
                 }),
                 Err(SandboxError::Seccomp(_))
             ));
@@ -835,6 +957,7 @@ mod tests {
             let filter = build_filter(&SelfSandbox {
                 allow: &[libc::SYS_write],
                 on_violation: action,
+                clone_threads_only: false,
             })
             .unwrap();
             let expected = match action {
