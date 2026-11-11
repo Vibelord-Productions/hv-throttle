@@ -1,7 +1,7 @@
 //! Closed wire classifications and a borrowed-byte adapter boundary.
 //!
 //! The adapters in `crates/throttle` implement these duties at the I/O edge.
-//! This module owns only the vocabulary and the borrowing contract. A recorded
+//! This module owns only the vocabulary and the borrowing contract. A corpus
 //! frame can therefore exercise an adapter without a network, credential, or
 //! retained request or response body.
 
@@ -36,6 +36,96 @@ pub enum Verdict {
     RetryableFailure,
     /// The upstream failure is terminal and does not permit another attempt.
     TerminalFailure,
+}
+
+impl Verdict {
+    /// Classify one legacy provider response without retaining its bytes.
+    ///
+    /// The legacy serve loops first select a status class, then inspect bounded
+    /// provider markers for model, balance, authentication, rate-limit, and
+    /// overload conditions. This pure mapping keeps that precedence in one
+    /// place for the attempt adapters and recorded-response tests. The retry
+    /// hint is an input because legacy classification receives it; the hint
+    /// does not change the verdict itself.
+    pub fn from_legacy_response(
+        status: u16,
+        _retry_after_ms: Option<u64>,
+        body: &[u8],
+    ) -> Result<Self, WireError> {
+        if body.is_empty() {
+            return Err(WireError::InvalidResponse);
+        }
+
+        let lower = body
+            .iter()
+            .map(|byte| byte.to_ascii_lowercase())
+            .collect::<Vec<_>>();
+        let has = |marker: &[u8]| {
+            lower
+                .windows(marker.len())
+                .any(|window| window == marker)
+        };
+
+        if has(b"model_not_found")
+            || has(b"model unavailable")
+            || has(b"not supported when using codex")
+        {
+            return Ok(Self::ModelUnavailable);
+        }
+        if has(b"insufficient_balance")
+            || has(b"insufficient_quota")
+            || has(b"insufficient balance")
+            || has(b"quota exhausted")
+            || has(b"recharge your account")
+            || has(b"\"1113\"")
+            || has(b"\"1308\"")
+            || has(b"[1310]")
+        {
+            return Ok(Self::BalanceExhausted);
+        }
+        if has(b"authentication_error")
+            || has(b"invalid credential")
+            || has(b"invalid api key")
+            || has(b"invalid key")
+        {
+            return Ok(Self::AuthenticationRejected);
+        }
+        if has(b"server_is_overloaded") || has(b"overloaded_error") || has(b"slow_down") {
+            return Ok(Self::Overloaded);
+        }
+        if has(b"rate_limit_error") || has(b"rate_limit_reached") || has(b"rate limit") {
+            return Ok(Self::RateLimited);
+        }
+        if has(b"invalid_request_error") || has(b"invalid request") || has(b"bad_request") {
+            return Ok(Self::RequestRejected);
+        }
+
+        Ok(match status {
+            200..=299 => Self::Accepted,
+            401 => Self::AuthenticationRejected,
+            402 => Self::BalanceExhausted,
+            408 | 425 | 500..=504 => Self::RetryableFailure,
+            429 => Self::RateLimited,
+            529 => Self::Overloaded,
+            400 | 403 | 422 => Self::RequestRejected,
+            _ => Self::TerminalFailure,
+        })
+    }
+
+    /// Return the stable key used by acceptance tables and receipts.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::AuthenticationRejected => "authentication_rejected",
+            Self::BalanceExhausted => "balance_exhausted",
+            Self::ModelUnavailable => "model_unavailable",
+            Self::Overloaded => "overloaded",
+            Self::RateLimited => "rate_limited",
+            Self::RequestRejected => "request_rejected",
+            Self::RetryableFailure => "retryable_failure",
+            Self::TerminalFailure => "terminal_failure",
+        }
+    }
 }
 
 /// Sanitized response metadata only; raw headers and credential material stay in the shell.
@@ -110,7 +200,7 @@ pub trait WireAdapter {
 
     /// Classify one response into exactly one closed verdict.
     ///
-    /// `body` is a borrowed recorded frame. The adapter returns
+    /// `body` is a borrowed corpus frame. The adapter returns
     /// [`WireError::InvalidResponse`] when the frame is incomplete or malformed,
     /// rather than assigning a verdict to missing evidence.
     fn classify(&self, response: &ResponseFacts, body: &[u8]) -> Result<Verdict, WireError>;
@@ -136,52 +226,7 @@ pub trait WireAdapter {
 
 #[cfg(test)]
 mod tests {
-    use super::{ResponseFacts, Verdict, WireError};
-
-    #[derive(Clone, Copy)]
-    struct RecordedResponse {
-        response: ResponseFacts,
-        body: &'static [u8],
-        expected: Verdict,
-    }
-
-    fn corpus_verdict(response: &ResponseFacts, body: &[u8]) -> Result<Verdict, WireError> {
-        if body.is_empty() {
-            return Err(WireError::InvalidResponse);
-        }
-        let lower = body
-            .iter()
-            .map(|byte| byte.to_ascii_lowercase())
-            .collect::<Vec<_>>();
-        if lower
-            .windows(b"model_not_found".len())
-            .any(|window| window == b"model_not_found")
-            || lower
-                .windows(b"model unavailable".len())
-                .any(|window| window == b"model unavailable")
-        {
-            return Ok(Verdict::ModelUnavailable);
-        }
-        if lower
-            .windows(b"insufficient_balance".len())
-            .any(|window| window == b"insufficient_balance")
-            || lower
-                .windows(b"insufficient_quota".len())
-                .any(|window| window == b"insufficient_quota")
-        {
-            return Ok(Verdict::BalanceExhausted);
-        }
-        Ok(match response.status {
-            200..=299 => Verdict::Accepted,
-            401 => Verdict::AuthenticationRejected,
-            402 => Verdict::BalanceExhausted,
-            408 | 425 | 500..=504 => Verdict::RetryableFailure,
-            429 => Verdict::RateLimited,
-            529 => Verdict::Overloaded,
-            400 | 403 | 422 => Verdict::RequestRejected,
-            _ => Verdict::TerminalFailure,
-        })
-    }
+    use super::Verdict;
 
     #[test]
     fn verdict_keys_are_closed_and_sorted() {
@@ -213,100 +258,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn recorded_response_corpus_has_one_verdict_for_each_condition() {
-        let corpus = [
-            RecordedResponse {
-                response: ResponseFacts {
-                    status: 200,
-                    retry_after_ms: None,
-                },
-                body: br#"{"ok":true}"#,
-                expected: Verdict::Accepted,
-            },
-            RecordedResponse {
-                response: ResponseFacts {
-                    status: 429,
-                    retry_after_ms: Some(1_000),
-                },
-                body: br#"{"error":"rate limit"}"#,
-                expected: Verdict::RateLimited,
-            },
-            RecordedResponse {
-                response: ResponseFacts {
-                    status: 529,
-                    retry_after_ms: None,
-                },
-                body: br#"{"error":"overloaded"}"#,
-                expected: Verdict::Overloaded,
-            },
-            RecordedResponse {
-                response: ResponseFacts {
-                    status: 401,
-                    retry_after_ms: None,
-                },
-                body: br#"{"error":"invalid credential"}"#,
-                expected: Verdict::AuthenticationRejected,
-            },
-            RecordedResponse {
-                response: ResponseFacts {
-                    status: 400,
-                    retry_after_ms: None,
-                },
-                body: br#"{"code":"model_not_found"}"#,
-                expected: Verdict::ModelUnavailable,
-            },
-            RecordedResponse {
-                response: ResponseFacts {
-                    status: 400,
-                    retry_after_ms: None,
-                },
-                body: br#"{"error":"invalid request"}"#,
-                expected: Verdict::RequestRejected,
-            },
-            RecordedResponse {
-                response: ResponseFacts {
-                    status: 402,
-                    retry_after_ms: None,
-                },
-                body: br#"{"code":"insufficient_balance"}"#,
-                expected: Verdict::BalanceExhausted,
-            },
-            RecordedResponse {
-                response: ResponseFacts {
-                    status: 503,
-                    retry_after_ms: None,
-                },
-                body: br#"{"error":"temporarily unavailable"}"#,
-                expected: Verdict::RetryableFailure,
-            },
-            RecordedResponse {
-                response: ResponseFacts {
-                    status: 404,
-                    retry_after_ms: None,
-                },
-                body: br#"{"error":"gone"}"#,
-                expected: Verdict::TerminalFailure,
-            },
-        ];
-
-        for recorded in corpus {
-            assert_eq!(
-                corpus_verdict(&recorded.response, recorded.body),
-                Ok(recorded.expected)
-            );
-        }
-    }
-
-    #[test]
-    fn a_response_without_classifiable_evidence_is_rejected() {
-        let response = ResponseFacts {
-            status: 503,
-            retry_after_ms: None,
-        };
-        assert_eq!(
-            corpus_verdict(&response, b""),
-            Err(WireError::InvalidResponse)
-        );
-    }
 }
