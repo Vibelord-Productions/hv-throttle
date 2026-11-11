@@ -403,7 +403,7 @@ pub fn validate_loopback_url(value: &str) -> Result<SocketAddr, AddressError> {
 }
 
 /// A configured upstream server. Its state contains only routing metadata and
-/// counters; fixture bytes are generated inside the response task.
+/// counters by default. Fixture-only proofs may enable bounded body capture.
 pub struct MockUpstream {
     addr: SocketAddr,
     state: Arc<ServerState>,
