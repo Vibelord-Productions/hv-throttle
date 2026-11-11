@@ -714,6 +714,22 @@
             {
               "additionalProperties": false,
               "properties": {
+                "answered_via": {
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "desk",
+                        "phone",
+                        "conversation",
+                        "directory"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "candidate": {
                   "maxLength": 64,
                   "minLength": 40,
@@ -762,13 +778,30 @@
               "required": [
                 "kind",
                 "receiver",
-                "candidate"
+                "candidate",
+                "answered_via"
               ],
               "type": "object"
             },
             {
               "additionalProperties": false,
               "properties": {
+                "answered_via": {
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "desk",
+                        "phone",
+                        "conversation",
+                        "directory"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "candidate": {
                   "maxLength": 64,
                   "minLength": 40,
@@ -853,7 +886,8 @@
                 "kind",
                 "receiver",
                 "candidate",
-                "reason"
+                "reason",
+                "answered_via"
               ],
               "type": "object"
             }

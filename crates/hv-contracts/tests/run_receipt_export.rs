@@ -410,6 +410,9 @@ fn as_integer(value: &Value) -> Option<i128> {
 /// must refuse: the golden's file name, the case and the edit.
 type Sabotage = (&'static str, &'static str, fn(&mut Value));
 
+/// A golden's file name and the builder of its fixture records.
+type Fixture = (&'static str, fn() -> run_receipt_fixtures::Records);
+
 /// The validator refuses what the decoder refuses: an amount on an unknown
 /// line, a missing verdict member, a spelling outside the vocabulary, an
 /// over-long id, an unknown member, a rejection with an unknown category or
@@ -419,7 +422,7 @@ type Sabotage = (&'static str, &'static str, fn(&mut Value));
 fn the_validator_refuses_what_the_decoder_refuses() {
     let schema = schema::document();
     let goldens = goldens();
-    let edits: [Sabotage; 11] = [
+    let edits: [Sabotage; 14] = [
         ("incomplete.json", "an amount on an unknown line", |v| {
             v["attempts"][1]["lines"][0]["cost"]["micros"] = json!(0);
         }),
@@ -460,6 +463,26 @@ fn the_validator_refuses_what_the_decoder_refuses() {
         ("complete.json", "a short candidate", |v| {
             v["disposition"]["candidate"] = json!("9f3e5a1b");
         }),
+        ("complete.json", "a disposition without answered_via", |v| {
+            v["disposition"]
+                .as_object_mut()
+                .expect("object")
+                .remove("answered_via");
+        }),
+        (
+            "rejected.json",
+            "answered_via outside the vocabulary",
+            |v| {
+                v["disposition"]["answered_via"] = json!("mobile");
+            },
+        ),
+        (
+            "rejected.json",
+            "an unknown member beside answered_via",
+            |v| {
+                v["disposition"]["answered_on"] = json!("phone");
+            },
+        ),
     ];
     for (golden, case, edit) in edits {
         let (receipt, _) = goldens.get(golden).expect("the golden");
@@ -470,6 +493,69 @@ fn the_validator_refuses_what_the_decoder_refuses() {
         assert!(!valid(&schema, &value), "the schema accepts {case}");
         let bytes = serde_json::to_vec(&value).expect("bytes");
         assert!(decode(&bytes).is_err(), "the decoder accepts {case}");
+    }
+}
+
+/// HV-12, CMP-FR-41: the receipt shows where the receiver answered. Work's
+/// disposition omits `answered_via` when none is recorded; the receipt
+/// writes it as `null` then (FC-T1), and as the word when recorded.
+#[test]
+fn the_receipt_shows_where_the_receiver_answered() {
+    use hv_contracts::conversation::index::AnsweredVia;
+    use hv_contracts::eval::Disposition;
+
+    let schema = schema::document();
+    let fixtures: [Fixture; 2] = [
+        ("complete.json", complete_run),
+        ("rejected.json", rejected_run),
+    ];
+    for (name, fixture) in fixtures {
+        let unrecorded = serde_json::to_value(fixture().assemble().expect("assembles")).unwrap();
+        assert_eq!(
+            unrecorded["disposition"]["answered_via"],
+            Value::Null,
+            "{name}: not recorded is null on the receipt"
+        );
+
+        let mut records = fixture();
+        match records.run.disposition.as_mut().expect("a decided fixture") {
+            Disposition::Accepted { answered_via, .. }
+            | Disposition::Rejected { answered_via, .. } => {
+                *answered_via = Some(AnsweredVia::Phone)
+            }
+        }
+        let receipt = records.assemble().expect("assembles");
+        let value = serde_json::to_value(&receipt).expect("serialize");
+        assert_eq!(
+            value["disposition"]["answered_via"],
+            json!("phone"),
+            "{name}"
+        );
+        assert!(
+            valid(&schema, &value),
+            "{name}: the export accepts a phone answer"
+        );
+        let bytes = serde_json::to_vec(&value).expect("bytes");
+        let back = decode(&bytes).expect("the decoder accepts a phone answer");
+        assert_eq!(back, receipt, "{name}: the receipt round-trips");
+        assert_eq!(
+            back.disposition
+                .as_ref()
+                .and_then(Disposition::answered_via),
+            Some(AnsweredVia::Phone)
+        );
+
+        let mut null_kept = value.clone();
+        null_kept["disposition"]["answered_via"] = Value::Null;
+        assert!(valid(&schema, &null_kept), "{name}: null validates");
+        let decoded = decode(&serde_json::to_vec(&null_kept).unwrap()).expect("null decodes");
+        assert_eq!(
+            decoded
+                .disposition
+                .as_ref()
+                .and_then(Disposition::answered_via),
+            None
+        );
     }
 }
 
@@ -510,14 +596,17 @@ fn the_export_and_the_decoder_keep_an_unknown_cause() {
 
 /// The additive words of GraphLake's round 4 (`conservative`, `held`,
 /// `pending_settlement`) change no existing receipt: every golden is byte
-/// for byte what it was.
+/// for byte what it was. The disposition's `answered_via` (HV-12,
+/// CMP-FR-41) adds exactly `"answered_via": null` to each decided golden
+/// (complete and rejected), re-pinned with it; the undecided goldens keep
+/// their bytes.
 #[test]
 fn every_golden_receipt_is_byte_unchanged() {
     use sha2::{Digest as _, Sha256};
     for (name, digest) in [
         (
             "complete.json",
-            "4738717f4973d21e4818d0e5b846ccbe65c813015199b1ab7aed2bfbbc50c543",
+            "d2345e1c47e255ac36aed0da5191d9943c8cbedbfe60327b9ae622ed7403a7a2",
         ),
         (
             "incomplete.json",
@@ -529,7 +618,7 @@ fn every_golden_receipt_is_byte_unchanged() {
         ),
         (
             "rejected.json",
-            "88e70e6f5e3600f1743a7d246b48ef0fca384b934cb4f0fddeb88e7f53893d0f",
+            "2381295e515e869645dbe0a8af672f5494e7fe7ec3a4dc660d161fd074fc35ed",
         ),
     ] {
         let bytes = fs::read(golden_dir().join(name)).expect("a golden receipt");

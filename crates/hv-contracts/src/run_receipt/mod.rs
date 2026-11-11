@@ -83,6 +83,112 @@ use crate::ports::work::{AttemptStatus, RunAttemptId};
 pub mod join;
 pub mod schema;
 
+/// The receipt's encoding of [`RunReceipt::disposition`]: the one
+/// [`Disposition`] with its `answered_via` member always present, `null`
+/// when not recorded. The receipt's export keeps the lanes2 subset, where a
+/// member that may be empty is present as `null` (FC-T1). The Work store and
+/// the Work port encode the disposition itself, where the member is absent
+/// when not recorded, so a stored disposition re-encodes byte for byte.
+mod disposition_member {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::conversation::index::AnsweredVia;
+    use crate::eval::{Disposition, RejectReason};
+    use crate::identity::PrincipalRef;
+    use crate::ports::checkout::GitObjectId;
+
+    /// [`Disposition`] as the receipt writes it. Each conversion matches
+    /// every variant, so a new disposition does not compile until the
+    /// receipt encodes it.
+    #[derive(Serialize, Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+    enum ReceiptDisposition {
+        Accepted {
+            receiver: PrincipalRef,
+            candidate: GitObjectId,
+            #[serde(deserialize_with = "crate::ident::nullable")]
+            answered_via: Option<AnsweredVia>,
+        },
+        Rejected {
+            receiver: PrincipalRef,
+            candidate: GitObjectId,
+            reason: RejectReason,
+            #[serde(deserialize_with = "crate::ident::nullable")]
+            answered_via: Option<AnsweredVia>,
+        },
+    }
+
+    impl From<Disposition> for ReceiptDisposition {
+        fn from(disposition: Disposition) -> Self {
+            match disposition {
+                Disposition::Accepted {
+                    receiver,
+                    candidate,
+                    answered_via,
+                } => Self::Accepted {
+                    receiver,
+                    candidate,
+                    answered_via,
+                },
+                Disposition::Rejected {
+                    receiver,
+                    candidate,
+                    reason,
+                    answered_via,
+                } => Self::Rejected {
+                    receiver,
+                    candidate,
+                    reason,
+                    answered_via,
+                },
+            }
+        }
+    }
+
+    impl From<ReceiptDisposition> for Disposition {
+        fn from(shown: ReceiptDisposition) -> Self {
+            match shown {
+                ReceiptDisposition::Accepted {
+                    receiver,
+                    candidate,
+                    answered_via,
+                } => Self::Accepted {
+                    receiver,
+                    candidate,
+                    answered_via,
+                },
+                ReceiptDisposition::Rejected {
+                    receiver,
+                    candidate,
+                    reason,
+                    answered_via,
+                } => Self::Rejected {
+                    receiver,
+                    candidate,
+                    reason,
+                    answered_via,
+                },
+            }
+        }
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        disposition: &Option<Disposition>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        disposition
+            .clone()
+            .map(ReceiptDisposition::from)
+            .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Disposition>, D::Error> {
+        Ok(Option::<ReceiptDisposition>::deserialize(deserializer)?.map(Disposition::from))
+    }
+}
+
 pub use crate::build::JobState;
 
 pub use join::{
@@ -128,8 +234,10 @@ pub struct RunReceipt {
     pub unverified_reason: Option<UnverifiedReason>,
     /// The named receiver's decision on the candidate, the one
     /// [`Disposition`] (tag `kind`). `null` means not decided yet, which
-    /// reads "awaiting acceptance".
-    #[serde(deserialize_with = "crate::ident::nullable")]
+    /// reads "awaiting acceptance". The receipt always writes the
+    /// disposition's `answered_via` member, `null` when Work recorded none
+    /// (FC-T1); the disposition's own encoding omits it then.
+    #[serde(with = "disposition_member")]
     pub disposition: Option<Disposition>,
     /// The watermark of the usage read the receipt was assembled from: the
     /// `fact_seq` the reader states it read up to. A receipt at a higher

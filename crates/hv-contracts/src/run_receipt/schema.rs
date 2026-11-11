@@ -16,6 +16,7 @@ use super::{
     RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, SentOutcome,
     UnknownReason, UnverifiedReason,
 };
+use crate::conversation::index::AnsweredVia;
 use crate::eval::{Outcome, RejectCategory};
 use crate::ident::{
     ALPHABET_TEXT, ALPHABET_TOKEN, ID_MAX_BYTES, NAME_MAX_BYTES, OPERATION_ID_BYTES, TEXT_MAX_BYTES,
@@ -168,19 +169,22 @@ fn reject_reason() -> Value {
     ])
 }
 
-/// The one [`Disposition`](crate::eval::Disposition), tagged by `kind`.
+/// The one [`Disposition`](crate::eval::Disposition), tagged by `kind`,
+/// with `answered_via` present as `null` when Work recorded none (FC-T1).
 fn disposition() -> Value {
     json!({ "oneOf": [
         object(vec![
             ("kind", constant("accepted")),
             ("receiver", principal()),
             ("candidate", git_object_id()),
+            ("answered_via", nullable(wire::<AnsweredVia>())),
         ]),
         object(vec![
             ("kind", constant("rejected")),
             ("receiver", principal()),
             ("candidate", git_object_id()),
             ("reason", reject_reason()),
+            ("answered_via", nullable(wire::<AnsweredVia>())),
         ]),
     ]})
 }
