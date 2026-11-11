@@ -410,6 +410,9 @@ fn as_integer(value: &Value) -> Option<i128> {
 /// must refuse: the golden's file name, the case and the edit.
 type Sabotage = (&'static str, &'static str, fn(&mut Value));
 
+/// A golden's file name and the builder of its fixture records.
+type Fixture = (&'static str, fn() -> run_receipt_fixtures::Records);
+
 /// The validator refuses what the decoder refuses: an amount on an unknown
 /// line, a missing verdict member, a spelling outside the vocabulary, an
 /// over-long id, an unknown member, a rejection with an unknown category or
@@ -502,7 +505,7 @@ fn the_receipt_shows_where_the_receiver_answered() {
     use hv_contracts::eval::Disposition;
 
     let schema = schema::document();
-    let fixtures: [(&str, fn() -> run_receipt_fixtures::Records); 2] = [
+    let fixtures: [Fixture; 2] = [
         ("complete.json", complete_run),
         ("rejected.json", rejected_run),
     ];
