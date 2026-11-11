@@ -14,7 +14,9 @@
 //!
 //! - the **owner lane** that emits and reviews the kind ([`OwnerLane`]);
 //! - the **record family** of the subject, whose [`Authority`] is the store
-//!   owner's namespace ([`RecordFamily::authority`]);
+//!   owner's namespace ([`RecordFamily::authority`]). One family,
+//!   `feed.gap`, has no authority of its own: its subject is under the
+//!   authority of the store that emits it (see "Feed gaps" below);
 //! - the **sequence rule**: a mutable owner record carries its revision, an
 //!   observation carries its occurrence ([`SequenceRule`]);
 //! - the **effect**: whether the fact asserts its subject's current state or
@@ -52,7 +54,24 @@
 //!   jobs and model calls) stay [`FactClass::Domain`].
 //!
 //! A projection triggered by domain facts can therefore only produce facts
-//! that trigger nothing, and the chain ends. Ordinary evaluation evidence
+//! that trigger nothing, and the chain ends.
+//!
+//! **Feed gaps** (SPEC-GL "Post-commit exporter", conditions 5 and 6). A
+//! store that cannot produce a fact for a source record, because the record
+//! is gone, reports the loss as a fact of its own: `feed.gap.recorded`
+//! ([`FactKind::FeedGapRecorded`]). It belongs to the feed contract, so its
+//! owner is the GraphLake lane, and any exporter store emits it. Its subject
+//! family is `feed.gap` ([`RecordFamily::FeedGap`]), and its subject's
+//! authority is the emitting store's: SPEC-GL GL-03 makes a subject's
+//! authority the owner of the store whose outbox carries the fact, and every
+//! store may carry one. A fixed authority would claim one owner's lost
+//! records for another (the projector's, `graph`) or tie the kind to one
+//! owner. The payload names the families whose records were lost, each of
+//! the subject's authority (`fact::FeedGapPayload`). The kind is domain
+//! evidence: it changes coverage, so it triggers a publication. The
+//! projector's journal never emits one, since it emits only projection
+//! maintenance, so `feed.gap` admits every authority but `graph`
+//! ([`RecordFamily::admits`]). Ordinary evaluation evidence
 //! (`eval.run.recorded`, `eval.verdict.recorded`, `work.verdict.recorded`)
 //! stays domain evidence, even though an evaluation also runs as Work. A
 //! completeness seal declares the access domain it covers
@@ -111,7 +130,8 @@ wire_enum! {
         Reactor = "reactor",
         /// Lanes: the host outbox.
         Lanes = "lanes",
-        /// The GraphLake lane: the projector's publication journal.
+        /// The GraphLake lane: the projector's publication journal, and the
+        /// feed contract: any exporter store emits `feed.gap.recorded`.
         GraphLake = "graphlake",
     }
 }
@@ -340,6 +360,9 @@ wire_enum! {
         /// A graph-maintenance job ended (projection maintenance; proposed
         /// name).
         WorkGraphMaintenanceEnded = "work.graph_maintenance.ended",
+        /// A store reported that source records of some of its families are
+        /// gone: the feed contract's gap, emitted by any exporter store.
+        FeedGapRecorded = "feed.gap.recorded",
     }
 }
 
@@ -473,14 +496,21 @@ wire_enum! {
         GraphRebuild = "graph.rebuild",
         /// A graph-maintenance job run as Work.
         WorkGraphMaintenance = "work.graph_maintenance",
+        /// A gap a store reported in its own source records. It has no
+        /// authority of its own: its subject is under the emitting store's
+        /// authority ([`RecordFamily::admits`]). It is coverage only, with no
+        /// node.
+        FeedGap = "feed.gap",
     }
 }
 
 impl RecordFamily {
-    /// The authority namespace of the family's records.
-    pub fn authority(self) -> Authority {
+    /// The authority namespace of the family's records, or `None` for
+    /// [`RecordFamily::FeedGap`], whose subject is under the authority of
+    /// the store that emits it.
+    pub fn authority(self) -> Option<Authority> {
         use RecordFamily as F;
-        match self {
+        Some(match self {
             F::WorkCommission
             | F::WorkRunAttempt
             | F::WorkAttempt
@@ -527,6 +557,18 @@ impl RecordFamily {
             | F::EvalVerdict
             | F::ResourceGeneration => Authority::Reactor,
             F::GraphProjection | F::GraphSeal | F::GraphRebuild => Authority::Graph,
+            F::FeedGap => return None,
+        })
+    }
+
+    /// Whether a subject of this family may be under `authority`: the
+    /// family's own authority, or, for [`RecordFamily::FeedGap`], the
+    /// authority of any store but the projector's journal (`graph`), which
+    /// emits only projection maintenance (lock A11).
+    pub fn admits(self, authority: Authority) -> bool {
+        match self.authority() {
+            Some(own) => own == authority,
+            None => authority != Authority::Graph,
         }
     }
 
@@ -582,7 +624,8 @@ impl RecordFamily {
             | F::LanesLaneInWorkspace
             | F::LanesLaneHostedBy
             | F::LanesLaneRunsSession
-            | F::LanesLaneJob => return None,
+            | F::LanesLaneJob
+            | F::FeedGap => return None,
         })
     }
 }
@@ -1028,6 +1071,8 @@ wire_enum! {
         Rebuild = "rebuild",
         /// A graph-maintenance job.
         MaintenanceJob = "maintenance_job",
+        /// A feed gap.
+        FeedGap = "feed_gap",
     }
 }
 
@@ -1075,7 +1120,8 @@ pub struct FactKindRow {
     /// The identities a fact of this kind must carry.
     pub required: &'static [RequiredId],
     /// The node the subject upserts: the family's node, or `None` for a
-    /// relationship record.
+    /// relationship record (which has edges) or a feed gap (coverage only,
+    /// with no edges).
     pub node: Option<NodeKind>,
     /// The edges the fact upserts.
     pub edges: &'static [EdgeRule],
@@ -1088,8 +1134,9 @@ pub struct FactKindRow {
 }
 
 impl FactKindRow {
-    /// The authority of the kind's subject.
-    pub fn authority(&self) -> Authority {
+    /// The authority of the kind's subject: its family's, or `None` for a
+    /// family with no authority of its own ([`RecordFamily::admits`]).
+    pub fn authority(&self) -> Option<Authority> {
         self.family.authority()
     }
 
@@ -2295,4 +2342,19 @@ pub static FACT_KINDS: &[FactKindRow] = &[
         PayloadShape::MaintenanceJob,
         Proposed,
     )),
+    // ---------------------------------------------------- feed contract
+    // Coverage only: no node, no edges, no required identity. Domain
+    // evidence, so it triggers a publication.
+    row(
+        FactKind::FeedGapRecorded,
+        OwnerLane::GraphLake,
+        RecordFamily::FeedGap,
+        Occurrence,
+        Assert,
+        NONE_REQUIRED,
+        None,
+        NO_EDGES,
+        PayloadShape::FeedGap,
+        Agreed,
+    ),
 ];
