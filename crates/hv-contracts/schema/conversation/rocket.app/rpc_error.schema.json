@@ -42,7 +42,9 @@
                   ]
                 },
                 "reason": {
-                  "enum": [
+                  "pattern": "^[a-z][a-z0-9_]*$",
+                  "type": "string",
+                  "x-hv-registered": [
                     "agent_not_found",
                     "body_too_large",
                     "capability_missing",
@@ -74,8 +76,7 @@
                     "turn_not_active",
                     "work_refused",
                     "work_unavailable"
-                  ],
-                  "type": "string"
+                  ]
                 },
                 "revision": {
                   "oneOf": [
