@@ -1270,6 +1270,43 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "mock_upstream_contract",
+    package = "crates/throttle",
+    crate_name = "mock_upstream_contract",
+    crate_root = "mock_upstream_contract.rs",
+    srcs = [
+        "mock_upstream_contract.rs",
+        "support/mock_upstream/mod.rs",
+    ],
+    compile_data = [
+        "golden/in_anthropic_stream.sse",
+        "golden/in_openai_stream.sse",
+    ],
+    features = [
+        "default",
+        "full",
+        "monitor",
+        "sqlite",
+        "swarm",
+        "test-support",
+    ],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_rc",
+        "//crates/hv-inference:hv-inference_rc",
+        "//crates/throttle-base:throttle-base",
+        "//crates/throttle-providers:throttle-providers",
+        "//crates/throttle:throttle_lib_throttle_sqlite_durability",
+    ],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
+    build_script = "//crates/throttle:throttle_lib_throttle_sqlite_durability_build_script",
+    tags = ["manual"],
+    size = "large",
+)
+
+hv_integration_test(
     name = "monitor_parity_fixtures",
     package = "crates/throttle",
     crate_name = "monitor_parity_fixtures",
