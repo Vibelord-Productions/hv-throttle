@@ -3,6 +3,8 @@
 //! Claude Code client scopes and refresh-token rotation, revocation, and
 //! account-email lookup.
 
+use std::io::BufRead as _;
+
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
@@ -311,27 +313,13 @@ pub async fn fetch_oauth_profile_at(
 pub async fn run_oauth_flow() -> Result<OAuthCredential> {
     use std::io::{self, Write};
 
-    let pkce = generate_pkce();
-    let state = random_state();
-
-    let auth_url = format!(
-        "{OAUTH_AUTHORIZE_URL}?response_type=code\
-         &client_id={client_id}\
-         &redirect_uri={redirect}\
-         &scope={scope}\
-         &state={state}\
-         &code_challenge={challenge}\
-         &code_challenge_method=S256",
-        client_id = OAUTH_CLIENT_ID,
-        redirect = urlencoding::encode(OAUTH_REDIRECT_URI),
-        scope = urlencoding::encode(OAUTH_SCOPE),
-        state = state,
-        challenge = pkce.challenge,
-    );
-
-    println!("\nClaude sign-in: open this link in a browser (another device is fine):");
+    let flow = PasteBackFlow::begin();
+    let auth_url = flow.authorization_url();
+    println!("\nConnect a Claude account: open this link in a browser (another device is fine):");
     println!("  {auth_url}\n");
-    open_browser(&auth_url);
+    if open_browser(auth_url) {
+        println!("Asked your browser to open it…");
+    }
 
     println!("After you authorize, the page will show an authorization code.");
     println!("Copy it and paste it here.");
@@ -339,21 +327,154 @@ pub async fn run_oauth_flow() -> Result<OAuthCredential> {
     print!("Paste code: ");
     io::stdout().flush()?;
 
-    let mut pasted = String::new();
-    io::stdin().read_line(&mut pasted)?;
+    let pasted = zeroize::Zeroizing::new(read_pasted_code(
+        rpassword::read_password,
+        &mut io::stdin().lock(),
+    )?);
     let pasted = pasted.trim();
 
     // The callback page renders "code#state"; a bare paste keeps the local state.
     let (code, exchanged_state) = match pasted.split_once('#') {
         Some((c, s)) => (c.trim(), s.trim()),
-        None => (pasted, state.as_str()),
+        None => (pasted, flow.state.as_str()),
     };
     if code.is_empty() {
         bail!("No code entered.");
     }
 
-    exchange_code(code, exchanged_state, OAUTH_REDIRECT_URI, &pkce.verifier).await
+    exchange_code(code, exchanged_state, OAUTH_REDIRECT_URI, &flow.verifier).await
 }
+
+// Prefer the controlling terminal without echo. A headless CLI keeps its
+// imported stdin contract. The daemon never calls this presenting helper.
+fn read_pasted_code(
+    tty: impl FnOnce() -> std::io::Result<String>,
+    stdin: &mut impl std::io::BufRead,
+) -> std::io::Result<String> {
+    match tty() {
+        Ok(value) => Ok(value),
+        Err(_) => {
+            let mut value = String::new();
+            std::io::Read::take(stdin, 8193).read_line(&mut value)?;
+            if value.len() > 8192 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "authorization code is too long",
+                ));
+            }
+            Ok(value)
+        }
+    }
+}
+
+/// A paste-back session shared by the imported CLI and hv-inferenced's presenter.
+/// The verifier never leaves the provider flow. Debug and serialization are absent.
+pub struct PasteBackFlow {
+    verifier: zeroize::Zeroizing<String>,
+    state: String,
+    authorization_url: String,
+}
+
+impl PasteBackFlow {
+    /// Begin Throttle's own PKCE flow; never read a foreign CLI credential.
+    pub fn begin() -> Self {
+        let pkce = generate_pkce();
+        let state = random_state();
+
+        let auth_url = format!(
+            "{OAUTH_AUTHORIZE_URL}?response_type=code\
+             &client_id={client_id}\
+             &redirect_uri={redirect}\
+             &scope={scope}\
+             &state={state}\
+             &code_challenge={challenge}\
+             &code_challenge_method=S256",
+            client_id = OAUTH_CLIENT_ID,
+            redirect = urlencoding::encode(OAUTH_REDIRECT_URI),
+            scope = urlencoding::encode(OAUTH_SCOPE),
+            state = state,
+            challenge = pkce.challenge,
+        );
+
+        Self {
+            verifier: zeroize::Zeroizing::new(pkce.verifier),
+            state,
+            authorization_url: auth_url,
+        }
+    }
+
+    /// Public browser URL. It contains a challenge, never the verifier or code.
+    pub fn authorization_url(&self) -> &str {
+        &self.authorization_url
+    }
+
+    /// Validate the paste locally before sending its code to the token endpoint.
+    pub fn accepts(&self, pasted: &str) -> bool {
+        let Some((code, state)) = pasted.trim().split_once('#') else {
+            return false;
+        };
+        !code.is_empty()
+            && pasted.len() <= 4096
+            && code
+                .as_bytes()
+                .iter()
+                .all(|byte| byte.is_ascii_graphic() && *byte != b'#')
+            && state == self.state
+    }
+
+    /// Exchange one validated paste. Errors expose only the closed refusal code.
+    pub async fn finish(
+        self,
+        pasted: &str,
+    ) -> std::result::Result<OAuthCredential, ConnectRefusal> {
+        self.finish_at(pasted, OAUTH_TOKEN_URL).await
+    }
+
+    /// Explicit upstream seam for the same PKCE exchange. No automatic retry.
+    pub async fn finish_at(
+        self,
+        pasted: &str,
+        token_url: &str,
+    ) -> std::result::Result<OAuthCredential, ConnectRefusal> {
+        if pasted.trim().is_empty() {
+            return Err(ConnectRefusal::NoCode);
+        }
+        if !self.accepts(pasted) {
+            return Err(ConnectRefusal::CodeNotAccepted);
+        }
+        let (code, state) = pasted.trim().split_once('#').expect("validated paste");
+        exchange_code_at(code, state, OAUTH_REDIRECT_URI, &self.verifier, token_url)
+            .await
+            .map_err(|error| {
+                error
+                    .downcast_ref::<ConnectRefusal>()
+                    .copied()
+                    .unwrap_or(ConnectRefusal::Unreachable)
+            })
+    }
+}
+
+/// Provider failures safe for a receipt. Never carry the provider's raw response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectRefusal {
+    CodeNotAccepted,
+    NoCode,
+    OauthNotAllowedForOrganization,
+    Unreachable,
+}
+
+impl std::fmt::Display for ConnectRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::CodeNotAccepted => "code_not_accepted",
+            Self::NoCode => "no_code",
+            Self::OauthNotAllowedForOrganization => "oauth_not_allowed_for_organization",
+            Self::Unreachable => "unreachable",
+        })
+    }
+}
+
+impl std::error::Error for ConnectRefusal {}
 
 /// Exchange an authorization code for tokens. Anthropic's exchange takes a
 /// **JSON** body, as refresh does.
@@ -363,8 +484,18 @@ async fn exchange_code(
     redirect_uri: &str,
     verifier: &str,
 ) -> Result<OAuthCredential> {
+    exchange_code_at(code, state, redirect_uri, verifier, OAUTH_TOKEN_URL).await
+}
+
+async fn exchange_code_at(
+    code: &str,
+    state: &str,
+    redirect_uri: &str,
+    verifier: &str,
+    token_url: &str,
+) -> Result<OAuthCredential> {
     let resp = http_client()
-        .post(OAUTH_TOKEN_URL)
+        .post(token_url)
         .header("content-type", "application/json")
         .header("anthropic-version", ANTHROPIC_VERSION)
         .json(&serde_json::json!({
@@ -381,11 +512,28 @@ async fn exchange_code(
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let detail = match bounded_response_text(resp, "Anthropic token exchange error").await {
-            Ok(body) => parse_error_body(&body),
+        let body = bounded_response_text(resp, "Anthropic token exchange error").await;
+        let detail = match &body {
+            Ok(body) => parse_error_body(body),
             Err(error) => format!("unreadable bounded error body: {error:#}"),
         };
-        bail!("token exchange failed ({status}): {detail}");
+        // Retain imported CLI diagnostics, but redact reflected exchange secrets.
+        let detail = [code, state, verifier]
+            .into_iter()
+            .filter(|value| !value.is_empty())
+            .fold(detail, |detail, secret| {
+                detail.replace(secret, "[REDACTED]")
+            });
+        let body = body.unwrap_or_default();
+        let refusal = if parse_error_evidence(body.as_bytes()).organization_oauth_blocked() {
+            ConnectRefusal::OauthNotAllowedForOrganization
+        } else if judged_by_the_endpoint(status) {
+            ConnectRefusal::CodeNotAccepted
+        } else {
+            ConnectRefusal::Unreachable
+        };
+        return Err(anyhow::Error::new(refusal)
+            .context(format!("token exchange failed ({status}): {detail}")));
     }
 
     let body: serde_json::Value = bounded_response_json(resp, "Anthropic token exchange").await?;
@@ -473,12 +621,21 @@ impl RefreshRefusal {
     /// any client error except `429`, which describes the endpoint's load, not
     /// the request, and spends nothing.
     fn retries_scopeless(&self) -> bool {
-        self.status.is_client_error() && self.status != reqwest::StatusCode::TOO_MANY_REQUESTS
+        judged_by_the_endpoint(self.status)
     }
 
     fn into_error(self) -> anyhow::Error {
         anyhow::anyhow!("token refresh failed ({}): {}", self.status, self.detail)
     }
+}
+
+/// Whether a token-endpoint status judged the request itself: any client
+/// error except `429`, which describes the endpoint's load, not the request.
+/// The exchange reads it as `code_not_accepted` and the refresh ladder as the
+/// one scopeless retry. This classifies an upstream answer; it emits no local
+/// 429, and it is this file's one registered rate-limit comparison site.
+fn judged_by_the_endpoint(status: reqwest::StatusCode) -> bool {
+    status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS
 }
 
 /// The OAuth error code of a token-endpoint error body: a string `error`, or
@@ -585,8 +742,13 @@ pub async fn revoke_token(access_token: &str) -> bool {
 /// failure (non-fatal). Prefers a dedicated email field containing `@`, else
 /// strips `"'s Organization"` off `organization_name`.
 pub async fn fetch_account_email(access_token: &str) -> Option<String> {
+    fetch_account_email_at(access_token, ROLES_URL).await
+}
+
+/// Explicit upstream seam for account observation after the PKCE exchange.
+pub async fn fetch_account_email_at(access_token: &str, roles_url: &str) -> Option<String> {
     let resp = http_client()
-        .get(ROLES_URL)
+        .get(roles_url)
         .timeout(std::time::Duration::from_secs(8))
         .header("authorization", format!("Bearer {access_token}"))
         .header("anthropic-version", ANTHROPIC_VERSION)
@@ -614,10 +776,108 @@ pub async fn fetch_account_email(access_token: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn paste_falls_back_to_piped_stdin_without_a_controlling_terminal() {
+        let mut input = std::io::Cursor::new(b"test-code#test-state\n");
+        let pasted = super::read_pasted_code(
+            || Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            &mut input,
+        )
+        .unwrap();
+        assert_eq!(pasted.trim(), "test-code#test-state");
+        let pasted = super::read_pasted_code(|| Ok("from-tty".into()), &mut input).unwrap();
+        assert_eq!(pasted, "from-tty");
+    }
+
     use super::*;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn pkce_url_contains_challenge_and_state_but_never_verifier() {
+        let flow = PasteBackFlow::begin();
+        let auth_url = flow.authorization_url();
+        assert!(auth_url.contains("code_challenge="));
+        assert!(auth_url.contains(&format!("state={}", flow.state)));
+        assert!(!auth_url.contains(flow.verifier.as_str()));
+        assert!(!auth_url.contains("code_verifier"));
+        assert!(flow.accepts(&format!("test-code#{}", flow.state)));
+        for invalid in [
+            String::new(),
+            "bare-code".into(),
+            "code#wrong-state".into(),
+            format!("bad code#{}", flow.state),
+            format!("{}#{}", "x".repeat(4096), flow.state),
+        ] {
+            assert!(!flow.accepts(&invalid));
+        }
+    }
+
+    #[tokio::test]
+    async fn real_pkce_exchange_classifies_provider_status_without_retry() {
+        for (status, body, expected) in [
+            (
+                "400 Bad Request",
+                r#"{"error":"invalid_grant"}"#,
+                ConnectRefusal::CodeNotAccepted,
+            ),
+            (
+                "403 Forbidden",
+                r#"{"error":{"error_code":"oauth_not_allowed_for_organization","message":"blocked"}}"#,
+                ConnectRefusal::OauthNotAllowedForOrganization,
+            ),
+            (
+                "429 Too Many Requests",
+                r#"{"error":"rate_limited"}"#,
+                ConnectRefusal::Unreachable,
+            ),
+            (
+                "500 Internal Server Error",
+                r#"{"error":"upstream"}"#,
+                ConnectRefusal::Unreachable,
+            ),
+        ] {
+            let capture = Arc::new(Mutex::new(String::new()));
+            let endpoint = mock_token_endpoint(status, body, capture.clone()).await;
+            let flow = PasteBackFlow::begin();
+            let paste = format!("test-code#{}", flow.state);
+            let result = flow.finish_at(&paste, &endpoint).await;
+            assert!(matches!(result, Err(refusal) if refusal == expected));
+            let request = capture.lock().unwrap();
+            assert!(request.starts_with("POST /v1/oauth/token "));
+            assert!(request.contains("code_verifier"));
+        }
+    }
+
+    #[tokio::test]
+    async fn imported_login_keeps_status_and_body_detail_but_redacts_reflected_secrets() {
+        let capture = Arc::new(Mutex::new(String::new()));
+        let endpoint = mock_token_endpoint(
+            "400 Bad Request",
+            r#"{"error_description":"expired test-private-code"}"#,
+            capture,
+        )
+        .await;
+        let error = exchange_code_at(
+            "test-private-code",
+            "test-state",
+            OAUTH_REDIRECT_URI,
+            "test-verifier",
+            &endpoint,
+        )
+        .await
+        .err()
+        .unwrap();
+        let detail = error.to_string();
+        assert!(detail.contains("token exchange failed (400 Bad Request)"));
+        assert!(detail.contains("expired [REDACTED]"));
+        assert!(!detail.contains("test-private-code"));
+        assert_eq!(
+            error.downcast_ref::<ConnectRefusal>(),
+            Some(&ConnectRefusal::CodeNotAccepted)
+        );
+    }
 
     fn cred() -> OAuthCredential {
         OAuthCredential {

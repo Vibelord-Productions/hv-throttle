@@ -20,5 +20,6 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$here/../../../scripts/verify-pg.sh"
 require_pg_server
 export HV_INFERENCE_REQUIRE_PG=1
-echo "pg-parity: HV_INFERENCE_REQUIRE_PG=1; running the parity test with --features pg-tests" >&2
+echo "pg-parity: HV_INFERENCE_REQUIRE_PG=1; validating the registered chain, including 0008 sentinel backfill and catalogue revision CHECKs" >&2
+cargo test --locked -p hv-inference --features pg-tests --lib store::catalog_revision:: -- --nocapture
 cargo test --locked -p hv-inference --features pg-tests --lib store::parity:: -- --nocapture

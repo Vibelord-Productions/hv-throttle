@@ -738,6 +738,9 @@ fn twin_lane_bus_unknown_collapsed_to_failed_is_detected() {
 // `StateStore` and a destination that outlives the proxy process.
 // ---------------------------------------------------------------------------
 
+#[path = "support/isolated_install_identity.rs"]
+mod isolated_install_identity;
+
 mod inference {
     use super::*;
 
@@ -751,13 +754,13 @@ mod inference {
     use serde_json::{json, Value};
     use tokio::net::TcpListener;
 
+    use super::isolated_install_identity::create_app_with_state;
     use throttle::config::{
         AccountConfig, ApiOverflowConfig, Config, PoolsConfig, RoutingStrategy, ServerConfig,
     };
     use throttle::credential::Credential;
     use throttle::oauth::OAuthCredential;
     use throttle::provider::Provider;
-    use throttle::proxy::create_app_with_state;
     use throttle::state::StateStore;
 
     const MODEL: &str = "claude-sonnet-4-6";

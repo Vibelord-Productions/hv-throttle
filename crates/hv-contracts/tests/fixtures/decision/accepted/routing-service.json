@@ -1,0 +1,26 @@
+{
+  "schema": "lanes.routing/1",
+  "prompt_id": "p-0002",
+  "revision": 1,
+  "routing": {
+    "audience": {
+      "role": "coordinator:hypervibe"
+    },
+    "deadline_unix_ms": 1762703600000,
+    "escalation": [
+      {
+        "audience": {
+          "role": "coordinator:hypervibe"
+        },
+        "after_s": 300
+      }
+    ],
+    "escalation_cap_s": null,
+    "fallback": "keep_waiting",
+    "authority": "service",
+    "link": {
+      "route": "/w/hypervibe"
+    },
+    "mirror": null
+  }
+}

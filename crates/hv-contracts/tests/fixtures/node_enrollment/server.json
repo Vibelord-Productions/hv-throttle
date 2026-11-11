@@ -1,0 +1,4 @@
+{
+  "audience": "service-1",
+  "public_base_url": "https://control.example:443"
+}
