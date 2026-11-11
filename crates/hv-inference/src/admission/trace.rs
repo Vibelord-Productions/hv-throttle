@@ -24,7 +24,6 @@ pub struct WaitTrace {
     pub causes: Vec<WaitDuration>,
 }
 
-
 use crate::admission::owner::core::Tick;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -227,7 +226,10 @@ pub enum ReplayError {
 /// A timestamp regression is rejected before the adapter receives any input.
 /// Outputs must follow their triggering input before the next command. Replay
 /// stops at the first divergence; it never sorts grants or drives dispatch.
-pub fn replay(trace: &AdmissionTrace, admission: &mut impl ReplayAdmission) -> Result<(), ReplayError> {
+pub fn replay(
+    trace: &AdmissionTrace,
+    admission: &mut impl ReplayAdmission,
+) -> Result<(), ReplayError> {
     for (index, pair) in trace.events.windows(2).enumerate() {
         if pair[1].at < pair[0].at {
             return Err(ReplayError::TimeReversed { index: index + 1 });
