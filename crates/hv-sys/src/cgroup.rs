@@ -2,6 +2,15 @@
 //!
 //! A limit change must re-read the ancestry after its write. This module
 //! reports the bound it observes and never changes a limit or desired state.
+//!
+//! The walk sees only the hierarchy below the cgroup2 mount root it is given.
+//! Inside a cgroup namespace, or in a container whose `/sys/fs/cgroup` is a
+//! bind-mounted subtree, limits above that root are invisible, so `effective`
+//! can be looser than the real bound. That is INC-14's own failure: a
+//! container at 32,768 tasks under an unseen 8,192-task slice. Run the INC-14
+//! check, and any receipted limit change, where the host hierarchy is visible.
+//! A caller inside a container must report that levels above its namespace
+//! root were not read; [`Ancestry::root`] records where the walk stopped.
 
 use std::fs;
 use std::io;
@@ -150,6 +159,11 @@ pub struct Ancestry {
     /// The index of the binding level, or `None` when nothing binds.
     /// Equal bounds choose the level nearest the leaf.
     pub binding: Option<usize>,
+    /// The top level actually read: the canonical mount root the walk was
+    /// given. Limits above it, outside a cgroup namespace or a bind-mounted
+    /// subtree, are not visible here; a receipt records this path so a reader
+    /// can tell where the walk stopped.
+    pub root: PathBuf,
 }
 
 /// Read a cgroup v2 limit at `cgroup` and every ancestor through `root`.
@@ -157,6 +171,10 @@ pub struct Ancestry {
 /// `cgroup` is below the mount and may start with `/`, as proc paths do.
 /// This read-only walk refuses traversal and symlinks. It does not read desired
 /// state. Re-read it after any limit write to report a bound that still binds.
+///
+/// It stops at `root`. Under a cgroup namespace or a bind-mounted
+/// `/sys/fs/cgroup`, levels above that root are not read and `effective` may
+/// be looser than the bound the kernel applies (see the module docs).
 pub fn ancestry(root: &Path, cgroup: &Path, key: LimitKey) -> io::Result<Ancestry> {
     let relative = validate_cgroup_path(cgroup)?;
     let root = fs::canonicalize(root)?;
@@ -204,6 +222,7 @@ pub fn ancestry(root: &Path, cgroup: &Path, key: LimitKey) -> io::Result<Ancestr
         levels,
         effective,
         binding,
+        root,
     })
 }
 
@@ -356,6 +375,33 @@ mod tests {
         assert_eq!(result.levels[2].limit, Some(Limit::Value(8192)));
         assert_eq!(result.levels[3].limit, None);
         assert_eq!(result.levels[2].path, tree.0.join("slice"));
+        assert_eq!(
+            result.root,
+            fs::canonicalize(&tree.0).expect("canonical root")
+        );
+    }
+
+    #[test]
+    fn a_namespace_root_hides_the_binding_slice() {
+        // Inside a cgroup namespace, or a bind-mounted /sys/fs/cgroup, the walk's
+        // root is the container's own cgroup: the 8,192-task slice above it is not
+        // read, so the reported bound is the looser 32,768 (INC-14's failure). The
+        // recorded root shows where the walk stopped.
+        let tree = TempTree::new();
+        tree.dir("slice/container/leaf");
+        tree.file("slice/pids.max", "8192\n");
+        tree.file("slice/container/pids.max", "32768\n");
+        tree.file("slice/container/leaf/pids.max", "max\n");
+
+        let namespaced = tree.0.join("slice/container");
+        let result =
+            ancestry(&namespaced, Path::new("/leaf"), LimitKey::PidsMax).expect("read ancestry");
+        assert_eq!(result.effective, Limit::Value(32768));
+        assert_eq!(result.levels.len(), 2);
+        assert_eq!(
+            result.root,
+            fs::canonicalize(&namespaced).expect("canonical root")
+        );
     }
 
     #[test]
