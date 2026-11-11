@@ -12,9 +12,9 @@
 use serde_json::{Map, Value, json};
 
 use super::{
-    AttemptState, ErrorCause, ErrorClass, EstimateBasis, JobPurpose, JobState,
-    RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, SentOutcome,
-    UnknownReason, UnverifiedReason,
+    AttemptState, CapacityBasis, ErrorCause, ErrorClass, EstimateBasis, JobPurpose, JobState,
+    RUN_RECEIPT_ATTEMPTS_MAX, RUN_RECEIPT_LINES_MAX, RUN_RECEIPT_SCHEMA, SentOutcome, Settlement,
+    UnknownReason, UnverifiedReason, Valuation,
 };
 use crate::conversation::index::AnsweredVia;
 use crate::eval::{Outcome, RejectCategory};
@@ -28,6 +28,9 @@ use crate::model::{RequestClass, WireEnum};
 pub const DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 /// The export's file name.
 pub const FILE_NAME: &str = "run_receipt.schema.json";
+/// The evidence schema's file name. It lives outside the receipt directory
+/// because `hv.inference/1` owns the read body.
+pub const EVIDENCE_FILE_NAME: &str = "usage_evidence.schema.json";
 /// The export's title.
 pub const TITLE: &str = "Run receipt hypervibe.run-receipt/1 (BEY-7611)";
 
@@ -257,8 +260,14 @@ fn cost_line() -> Value {
             ("request_id", nullable(id())),
             ("fact_seq", nullable(unsigned())),
             ("sent", nullable(wire::<SentOutcome>())),
+            ("sent_at_us", nullable(signed())),
             ("request_class", nullable(wire::<RequestClass>())),
             ("model", nullable(name())),
+            ("valuation", nullable(wire::<Valuation>())),
+            ("settlement", nullable(wire::<Settlement>())),
+            ("catalog_revision", nullable(name())),
+            ("capacity_basis", nullable(wire::<CapacityBasis>())),
+            ("holder", nullable(id())),
             ("tokens", tokens()),
             ("cost", line_cost()),
         ]),
@@ -296,6 +305,87 @@ fn attempt() -> Value {
     ])
 }
 
+fn work_cut() -> Value {
+    object(vec![("generation", unsigned()), ("commit", unsigned())])
+}
+
+fn coverage() -> Value {
+    object(vec![
+        ("usage", wire::<super::AttributionCoverage>()),
+        ("hidden_operations", unsigned()),
+        ("journal", wire::<super::JournalState>()),
+    ])
+}
+
+fn usage_evidence() -> Value {
+    object(vec![
+        ("usage_generation", unsigned()),
+        ("facts_through", unsigned()),
+        (
+            "facts",
+            array(
+                object(vec![
+                    ("fact_seq", unsigned()),
+                    ("operation_id", nullable(operation_id())),
+                    ("request_id", nullable(id())),
+                    ("request_class", nullable(wire::<RequestClass>())),
+                    ("model", nullable(name())),
+                    ("tokens", tokens()),
+                    ("settled_micros", nullable(unsigned())),
+                    ("list_micros", nullable(unsigned())),
+                    ("valuation", nullable(wire::<Valuation>())),
+                    ("settlement", nullable(wire::<Settlement>())),
+                    ("catalog_revision", nullable(name())),
+                    ("capacity_basis", nullable(wire::<CapacityBasis>())),
+                    ("holder", nullable(id())),
+                ]),
+                RUN_RECEIPT_LINES_MAX,
+            ),
+        ),
+        (
+            "journal",
+            object(vec![
+                ("state", wire::<super::JournalState>()),
+                (
+                    "rows",
+                    array(
+                        object(vec![
+                            ("operation_id", operation_id()),
+                            ("request_id", nullable(id())),
+                            ("started_at_us", signed()),
+                            ("outcome", wire::<SentOutcome>()),
+                        ]),
+                        RUN_RECEIPT_LINES_MAX,
+                    ),
+                ),
+            ]),
+        ),
+        (
+            "coverage",
+            object(vec![
+                ("attribution", wire::<super::AttributionCoverage>()),
+                ("hidden_operations", unsigned()),
+            ]),
+        ),
+        ("next", nullable(name())),
+    ])
+}
+
+/// The schema for the bounded `usage.evidence` owner read.
+pub fn evidence_document() -> Value {
+    let mut schema = match usage_evidence() {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+    schema.insert("$schema".to_owned(), Value::from(DIALECT));
+    schema.insert("$id".to_owned(), Value::from(EVIDENCE_FILE_NAME));
+    schema.insert(
+        "title".to_owned(),
+        Value::from("Usage evidence hv.inference/1"),
+    );
+    Value::Object(schema)
+}
+
 /// The receipt's schema, with the dialect, id and title.
 pub fn document() -> Value {
     let mut schema = match object(vec![
@@ -313,7 +403,9 @@ pub fn document() -> Value {
         ("verdict", nullable(outcome())),
         ("unverified_reason", nullable(wire::<UnverifiedReason>())),
         ("disposition", nullable(disposition())),
+        ("work_cut", work_cut()),
         ("facts_through", unsigned()),
+        ("coverage", coverage()),
         ("attempts", array(attempt(), RUN_RECEIPT_ATTEMPTS_MAX)),
         ("orphans", array(cost_line(), RUN_RECEIPT_LINES_MAX)),
         ("totals", totals()),

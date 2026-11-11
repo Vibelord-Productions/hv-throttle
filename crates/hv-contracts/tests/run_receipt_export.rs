@@ -32,6 +32,12 @@ fn schema_dir() -> PathBuf {
         .join(SUBDIR)
 }
 
+fn evidence_schema_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("schema")
+        .join("inference")
+}
+
 fn golden_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("conformance")
@@ -65,6 +71,13 @@ fn export() -> BTreeMap<String, String> {
     BTreeMap::from([(
         schema::FILE_NAME.to_owned(),
         schema::render(&schema::document()),
+    )])
+}
+
+fn evidence_export() -> BTreeMap<String, String> {
+    BTreeMap::from([(
+        schema::EVIDENCE_FILE_NAME.to_owned(),
+        schema::render(&schema::evidence_document()),
     )])
 }
 
@@ -123,6 +136,21 @@ fn checked_in_export_matches_the_generated_schema() {
     assert!(
         problems.is_empty(),
         "run receipt schema drift (bless with HV_SCHEMA_BLESS=1):\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn checked_in_evidence_export_matches_the_generated_schema() {
+    let problems = compare(
+        &evidence_schema_dir(),
+        &evidence_export(),
+        "HV_SCHEMA_BLESS",
+        "HV_SCHEMA_OUT_EVIDENCE",
+    );
+    assert!(
+        problems.is_empty(),
+        "usage evidence schema drift (bless with HV_SCHEMA_BLESS=1):\n{}",
         problems.join("\n")
     );
 }
@@ -594,8 +622,8 @@ fn the_export_and_the_decoder_keep_an_unknown_cause() {
     }
 }
 
-/// Every golden receipt is pinned byte for byte, so a change that moves a
-/// golden says so here. The additive words of GraphLake's round 4
+/// Every golden receipt is pinned byte for byte for revision 6, so a future
+/// change that moves a golden says so here. The additive words of GraphLake's round 4
 /// (`conservative`, `held`, `pending_settlement`) moved none. The
 /// disposition's `answered_via` (HV-12, CMP-FR-41) adds exactly
 /// `"answered_via": null` to each decided golden (complete and rejected);
@@ -606,19 +634,19 @@ fn every_golden_receipt_is_byte_unchanged() {
     for (name, digest) in [
         (
             "complete.json",
-            "2efbca1562c4635e3e92111caba712e23de781f22545322e2abd0dc1b0128b9a",
+            "7a7670cd855d1f50763c542e751010851ff283a42bf9ce28bc5cd7897a88f546",
         ),
         (
             "incomplete.json",
-            "16e58d3559e332c5c2afcae0d266110196c2ed7427300d8737ec817d01695f4a",
+            "a54cf21de32e5072a0b73219ae18d3a8e5bd4995b90fababed9aae44f008cbbf",
         ),
         (
             "reconciling.json",
-            "edccb9d47cb5d5ff2a8758fefc603f98d9e18cfd254cd8f882b5e58f2575d052",
+            "55905d74621630cc5b27fd2027457587d1da03641a1fb7cb56bc50c493995f39",
         ),
         (
             "rejected.json",
-            "3e6ac3f5ec488502491582fe662823867fc044d39d6f120d528d76ecc22b5b68",
+            "76aca86e3d21cb80987ab712985108e70c93a6d3113690449d24ee930d44171a",
         ),
     ] {
         let bytes = fs::read(golden_dir().join(name)).expect("a golden receipt");
