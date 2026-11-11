@@ -1,0 +1,1 @@
+{"commission":"commission-1","plan_revision":1,"role":"verifier","owner":"throttle","operation_id":"0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9d","reservation":"thr-hold-4f2a","owner_generation":7,"asked":{"inference":{"micros":2000000,"tokens":400000}},"granted":{"inference":{"micros":1500000,"tokens":400000}},"expires_at_unix_ms":1700000000000,"state":"held"}

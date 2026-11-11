@@ -1,0 +1,382 @@
+{
+  "$id": "routing.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "prompt_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
+    },
+    "revision": {
+      "maximum": 18446744073709551615,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "routing": {
+      "additionalProperties": false,
+      "properties": {
+        "audience": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "subject": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "kind": {
+                      "enum": [
+                        "person",
+                        "device",
+                        "machine",
+                        "lane_agent",
+                        "team",
+                        "workspace"
+                      ],
+                      "type": "string"
+                    },
+                    "org": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id",
+                    "org"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "subject"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "role": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                }
+              },
+              "required": [
+                "role"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "authority": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "engine": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                }
+              },
+              "required": [
+                "engine"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "host": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                }
+              },
+              "required": [
+                "host"
+              ],
+              "type": "object"
+            },
+            {
+              "const": "service"
+            }
+          ]
+        },
+        "deadline_unix_ms": {
+          "oneOf": [
+            {
+              "maximum": 18446744073709551615,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "escalation": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "after_s": {
+                "maximum": 4294967295,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "audience": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "subject": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "maxLength": 128,
+                            "minLength": 1,
+                            "type": "string",
+                            "x-lanes-alphabet": "token",
+                            "x-lanes-max-bytes": 128
+                          },
+                          "kind": {
+                            "enum": [
+                              "person",
+                              "device",
+                              "machine",
+                              "lane_agent",
+                              "team",
+                              "workspace"
+                            ],
+                            "type": "string"
+                          },
+                          "org": {
+                            "maxLength": 128,
+                            "minLength": 1,
+                            "type": "string",
+                            "x-lanes-alphabet": "token",
+                            "x-lanes-max-bytes": 128
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "id",
+                          "org"
+                        ],
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "subject"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "role": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string",
+                        "x-lanes-alphabet": "token",
+                        "x-lanes-max-bytes": 128
+                      }
+                    },
+                    "required": [
+                      "role"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "audience",
+              "after_s"
+            ],
+            "type": "object"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
+        "escalation_cap_s": {
+          "oneOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fallback": {
+          "oneOf": [
+            {
+              "const": "keep_waiting"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "option": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 128
+                }
+              },
+              "required": [
+                "option"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "link": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "lane": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "host": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    "lane": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "authority": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        "lane_id": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 128
+                        },
+                        "workspace_id": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 128
+                        }
+                      },
+                      "required": [
+                        "authority",
+                        "workspace_id",
+                        "lane_id"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "lane",
+                    "host"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "lane"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "route": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 256
+                }
+              },
+              "required": [
+                "route"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "mirror": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "issue": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-lanes-alphabet": "token",
+                  "x-lanes-max-bytes": 64
+                }
+              },
+              "required": [
+                "issue"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "audience",
+        "deadline_unix_ms",
+        "escalation",
+        "escalation_cap_s",
+        "fallback",
+        "authority",
+        "link",
+        "mirror"
+      ],
+      "type": "object"
+    },
+    "schema": {
+      "const": "lanes.routing/1"
+    }
+  },
+  "required": [
+    "schema",
+    "prompt_id",
+    "revision",
+    "routing"
+  ],
+  "title": "Routing block lanes.routing/1 (LNS-FR-15)",
+  "type": "object"
+}

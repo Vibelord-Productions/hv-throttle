@@ -15,6 +15,12 @@
 //!   (A47), with their projections to the engine's effect and visibility
 //!   classes, the gateway's effect word and the command registry's effect
 //!   words;
+//! * [`package`], the package identities: the [`package::PackageId`] a
+//!   manifest declares, and [`package::RunPin`], the one identity of the
+//!   package generation a run pins for every attempt of the run (AR-3,
+//!   plugins Q4). Rocket!'s adoption journal record is its source fact, and
+//!   the registry's `registry.adoptions` row is a projection of it, never a
+//!   second pin;
 //! * [`money`], the money types and arithmetic over supplied integer rates
 //!   (HVT-EDGE-03), whose rate source is the inference domain's price table;
 //! * [`usage`], the `QuotaObservation` v1 usage observation types: the raw
@@ -81,9 +87,24 @@
 //!   schemas, native descriptors, request footprint, resolved effect,
 //!   secret references and typed results (PRD RKT-TL-1), feature-free so
 //!   the node executor and `hv-policy` read them without the body protocol;
-//! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
-//!   compiled only with the cargo feature `conv-rocket-app` (PRD section
-//!   5B.22 rule 1, O-HC5 option (c)).
+//! * [`graph`], the GraphLake contracts (L23, HV-47): the closed graph
+//!   vocabulary and its kind table, the `GraphFact` envelope every owner
+//!   outbox carries, the `FactFeed` port, the `ProjectionSeal`, and the
+//!   derived-read envelope with the v1 products `graph.explain_work`,
+//!   `graph.explain_cost` and `graph.context_refs`;
+//! * [`env_scrub`], the fixed contract default `tools.env.scrub_keys`:
+//!   the variable names (provider and Throttle credentials, socket paths,
+//!   device-pairing material, grant tokens and other secrets) no process an
+//!   agent starts may receive, with the one matcher every executor shares
+//!   (PRD RKT-SF-8, RKT-SF-2; BEY-7555);
+//! * [`conversation`]: the Lanes-owned decision members that grow outside
+//!   the frozen `lanes-protocol::envelope` (the routing block and its
+//!   `lanes.routing/1` sibling, the `command.inbox.reassign` payload and
+//!   the single home of the lane identity, `LaneIdentity`;
+//!   LNS-FR-15, LNS-FR-18, LNS-FR-58), the decisions-index row with its
+//!   publisher contract (LNS-FR-16), and the Rocket!-owned `rocket.app/1`
+//!   body protocol, compiled only with the cargo feature `conv-rocket-app`
+//!   (PRD section 5B.22 rule 1, O-HC5 option (c)).
 //!
 //! The crate does no I/O and starts no process. Its root denies
 //! `clippy::disallowed_methods`, as every production crate root does.
@@ -96,18 +117,23 @@ pub mod attempt;
 pub mod build;
 pub mod command;
 pub mod contribution;
+pub mod control;
 pub mod conversation;
 pub mod effect;
+pub mod env_scrub;
 pub mod eval;
+pub mod graph;
 pub mod ident;
 pub mod identity;
 pub mod installation;
 pub mod mention;
 pub mod model;
 pub mod money;
+pub mod package;
 pub mod ports;
 pub mod refusal;
 pub mod run_receipt;
+pub mod schema;
 pub mod settings;
 pub mod tools;
 pub mod usage;

@@ -1,0 +1,97 @@
+//! Sealed commission values shared by Work and its readers.
+//!
+//! These are the existing record types moved from hv-control. Their member
+//! types and wire spellings stay unchanged. Validation, digesting, sealing,
+//! and state derivation remain in hv-control; this module adds no record
+//! writer. The commission is named by the port's bounded
+//! [`super::CommissionId`].
+//!
+//! **Transitional exception (AR-3):** the moved `String` and `Vec<String>`
+//! members (`outcome`, `description`, `allowed_effects`, the acceptance
+//! `criteria`), like hv-control's record `CommissionId(String)`, are not
+//! bounded yet. Bounding them changes stored and wire values, so it waits
+//! for a follow-up that first measures the values stored today.
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::wire_enum;
+
+use crate::identity::PrincipalRef;
+
+use super::admission::AdmissionPlan;
+
+/// What decides whether a candidate is accepted (native-work's
+/// AcceptanceContract). It is part of the TaskSpec, so it is versioned with
+/// it and sealed with it at admission.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptanceContract {
+    /// The acceptance criteria, each a stable id or a sentence. At least one.
+    pub criteria: Vec<String>,
+    /// The independent verifier. It may not be the candidate's producer.
+    pub verifier: PrincipalRef,
+    /// The authorized receiver, the only principal who records a
+    /// disposition. It may not be the candidate's producer.
+    pub receiver: PrincipalRef,
+    /// How long after a candidate is proposed the receiver may stay silent
+    /// before the candidate reads no decision; `None` waits indefinitely.
+    /// The timeout records no disposition.
+    pub decision_timeout_ms: Option<u64>,
+}
+
+/// The required outcome and its acceptance contract (native-work's
+/// TaskSpec, the fields this cut carries).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskSpec {
+    /// The required outcome. Not empty.
+    pub outcome: String,
+    /// The description.
+    pub description: String,
+    /// The effects attempts under this spec may have, as tool or action
+    /// words. Recorded and sealed; enforcement belongs to policy and the
+    /// executor.
+    pub allowed_effects: Vec<String>,
+    /// The acceptance contract.
+    pub acceptance: AcceptanceContract,
+    /// The admission plan: the producer and verifier envelopes with their
+    /// demand per owner, sealed with the spec at admission (L24 A07 as
+    /// amended; `docs/contracts/hypervibe-service/work-admission-plan.md`).
+    /// Absent on a spec written before plans existed, which then reads
+    /// `plan: none`, and absent is its one spelling: a present `null` is
+    /// refused. A present plan is checked with the spec
+    /// by hv-control; the admission order that reserves it is
+    /// Work's and lands with it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub plan: Option<AdmissionPlan>,
+}
+
+wire_enum! {
+    /// The commission's Work state, derived from the existing record.
+    /// Acceptance evidence stays separate; only receiver acceptance closes it.
+    pub enum CommissionState {
+        /// Admission sealed the spec and work remains open.
+        Admitted = "admitted",
+        /// Work waits for a recorded blocker to clear.
+        Blocked = "blocked",
+        /// The receiver accepted the latest candidate.
+        Closed = "closed",
+    }
+}
+
+/// The sealed intent and the current Work state. The acceptance contract is
+/// the spec's own (`view.spec.acceptance`): one copy, so it can never
+/// disagree with what was admitted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommissionView {
+    /// The TaskSpec sealed at admission, including its acceptance contract
+    /// and its optional plan.
+    pub spec: TaskSpec,
+    /// The state derived from the commission record.
+    pub state: CommissionState,
+}
