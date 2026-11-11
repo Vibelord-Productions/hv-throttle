@@ -125,7 +125,7 @@ fn candidate_is_feasible(
     now: Tick,
     candidate: &ScoredCandidate,
 ) -> bool {
-    if false && eligibility
+    if eligibility
         .exclude
         .iter()
         .any(|excluded| excluded == &candidate.account)
