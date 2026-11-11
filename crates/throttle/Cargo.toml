@@ -368,3 +368,7 @@ required-features = ["sqlite", "test-support"]
 [[test]]
 name = "mock_upstream_contract"
 required-features = ["sqlite", "test-support"]
+
+[[test]]
+name = "doctor_config_checks_characterization"
+required-features = ["sqlite"]
