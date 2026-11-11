@@ -48,8 +48,14 @@ const PENDING_CEILING: &[(&str, &str)] = &[
 // HV-TRR-03 declared later packages' public types in these files. Keep their
 // exact byte digests until the pending pairs retire; never refresh these pins.
 const PENDING_FIRST_FILE_PINS: &[(&str, &str)] = &[
-    ("crates/hv-inference/src/accounts/view.rs", "a5e3b34873767e1ef2671b71a10f6e97d07ff8b59db10f9bdbff6049bd779c29"),
-    ("crates/hv-inference/src/http/facts.rs", "4a1811eed5db9b88c010fff9e27dfe1032f36873561fc016d23bd4137b7f6ac6"),
+    (
+        "crates/hv-inference/src/accounts/view.rs",
+        "a5e3b34873767e1ef2671b71a10f6e97d07ff8b59db10f9bdbff6049bd779c29",
+    ),
+    (
+        "crates/hv-inference/src/http/facts.rs",
+        "4a1811eed5db9b88c010fff9e27dfe1032f36873561fc016d23bd4137b7f6ac6",
+    ),
     ("crates/throttle/src/state_engine/ingest_queue.rs", "absent"),
 ];
 
@@ -438,19 +444,42 @@ fn architecture_and_register_pin_the_sorted_invariant_keys() {
     );
     assert_eq!(
         PENDING_CEILING,
-        [("INV-01", "HV-TRR-63"), ("INV-11", "HV-TRR-66"), ("INV-15", "HV-TRR-50")]
+        [
+            ("INV-01", "HV-TRR-63"),
+            ("INV-11", "HV-TRR-66"),
+            ("INV-15", "HV-TRR-50")
+        ]
     );
     assert!(PENDING_CEILING.windows(2).all(|pair| pair[0] < pair[1]));
-    assert!(PENDING_FIRST_FILE_PINS.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    assert!(PENDING_FIRST_FILE_PINS
+        .windows(2)
+        .all(|pair| pair[0].0 < pair[1].0));
     assert!(PENDING_FIRST_FILE_PINS.iter().all(|(_, pin)| {
-        *pin == "absent" || (pin.len() == 64 && pin.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()))
+        *pin == "absent"
+            || (pin.len() == 64
+                && pin
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()))
     }));
     let plan: serde_json::Value = serde_json::from_str(PACKAGES).unwrap();
-    let first_files: BTreeSet<_> = plan["packages"].as_array().unwrap().iter()
-        .filter(|package| PENDING_CEILING.iter().any(|(_, id)| Some(*id) == package["id"].as_str()))
+    let first_files: BTreeSet<_> = plan["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|package| {
+            PENDING_CEILING
+                .iter()
+                .any(|(_, id)| Some(*id) == package["id"].as_str())
+        })
         .map(|package| package["files"][0].as_str().unwrap())
         .collect();
-    assert_eq!(first_files, PENDING_FIRST_FILE_PINS.iter().map(|(path, _)| *path).collect());
+    assert_eq!(
+        first_files,
+        PENDING_FIRST_FILE_PINS
+            .iter()
+            .map(|(path, _)| *path)
+            .collect()
+    );
 }
 
 #[test]
