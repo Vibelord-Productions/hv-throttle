@@ -367,3 +367,7 @@ required-features = ["sqlite", "test-support"]
 # Content-free legacy admission replay; no store is required.
 [[test]]
 name = "admission_trace_replay"
+
+[[test]]
+name = "doctor_config_checks_characterization"
+required-features = ["sqlite"]
