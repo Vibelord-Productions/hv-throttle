@@ -575,15 +575,14 @@ fn remove_json_member(body: &[u8], span: ByteSpan, output: &mut Vec<u8>) -> Resu
     while start > 0 && body[start - 1].is_ascii_whitespace() {
         start -= 1;
     }
-    if start > 0 && body[start - 1] == b',' {
-        start -= 1;
-    }
     let mut end = span.end;
     while end < body.len() && body[end].is_ascii_whitespace() {
         end += 1;
     }
     if end < body.len() && body[end] == b',' {
         end += 1;
+    } else if start > 0 && body[start - 1] == b',' {
+        start -= 1;
     }
     output.clear();
     output.extend_from_slice(&body[..start]);
