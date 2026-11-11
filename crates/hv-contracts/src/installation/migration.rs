@@ -924,9 +924,10 @@ impl MigrationResult for BackupEvidence {
 /// The answer to `apply`. `store` names the migration chain, such as
 /// `control-postgres`; `store_identity.store_id` names the configured instance.
 /// `store_identity` is always present, as an object or `null` (FC-T1).
-/// An object reports a successful apply that leaves an identity-bearing
-/// control chain at this build's head, including an already-applied step.
-/// Other owners and steps report `null`.
+/// `outcome` reports only whether this call applied the migration step or the
+/// journal already had it. An object reports the identity at the control
+/// chain's head, including when this call repairs a missing identity or reuses
+/// an existing one. Other owners and steps report `null`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StepResult {
