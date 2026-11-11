@@ -93,6 +93,8 @@ use throttle::usage_fact::{UsageFact, UsageFactSink};
 use throttle_base::product::{RuntimePaths, PRODUCTION_IDENTITY};
 use throttle_base::ManagedLocalClientTokens;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(feature = "test-support")]
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
 // ---------------------------------------------------------------------------
@@ -162,9 +164,9 @@ const MIN_RETAINED_BYTES: usize = 1_048_576;
 const MIN_EVENTS: usize = 256;
 
 #[cfg(feature = "test-support")]
-fn aggregate_test_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
+async fn aggregate_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<AsyncMutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| AsyncMutex::new(())).lock().await
 }
 
 /// A provider stream that answers `200`, streams content, then fails.
@@ -2301,7 +2303,7 @@ async fn an_interrupted_call_reports_its_attempt_and_cost_basis_before_interrupt
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_flood_of_small_events_past_the_event_bound_is_refused_typed() {
     #[cfg(feature = "test-support")]
-    let _aggregate_lock = aggregate_test_lock();
+    let _aggregate_lock = aggregate_test_lock().await;
     let daemon = start_daemon_with(|config| {
         config.pools.inference.stream.events_max = 256;
     })
@@ -2327,7 +2329,7 @@ async fn a_flood_of_small_events_past_the_event_bound_is_refused_typed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stream_past_the_byte_bound_through_many_fragments_is_refused_typed() {
     #[cfg(feature = "test-support")]
-    let _aggregate_lock = aggregate_test_lock();
+    let _aggregate_lock = aggregate_test_lock().await;
     let daemon = start_daemon_with(|config| {
         config.pools.inference.stream.retained_bytes_max = 1_048_576;
     })
@@ -2352,7 +2354,7 @@ async fn a_stream_past_the_byte_bound_through_many_fragments_is_refused_typed() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn captured_output_mutation_is_only_a_weak_aggregate_control() {
     #[cfg(feature = "test-support")]
-    let _aggregate_lock = aggregate_test_lock();
+    let _aggregate_lock = aggregate_test_lock().await;
     let daemon = start_daemon_with(|config| {
         config.pools.inference.stream.events_max = 256;
     })
@@ -2385,7 +2387,7 @@ async fn captured_output_mutation_is_only_a_weak_aggregate_control() {
 #[cfg(feature = "test-support")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sabotage_removing_the_aggregate_check_turns_the_flood_tests_red() {
-    let _aggregate_lock = aggregate_test_lock();
+    let _aggregate_lock = aggregate_test_lock().await;
     let _sabotage = throttle::native_inference::disable_aggregate_check_for_test();
     let daemon = start_daemon_with(|config| {
         config.pools.inference.stream.retained_bytes_max = MIN_RETAINED_BYTES;
@@ -2442,7 +2444,7 @@ async fn a_legal_maximum_size_stream_passes_the_aggregate_bounds() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn aggregate_bounds_accept_exact_minimums_and_refuse_one_over() {
     #[cfg(feature = "test-support")]
-    let _aggregate_lock = aggregate_test_lock();
+    let _aggregate_lock = aggregate_test_lock().await;
     let daemon = start_daemon_with(|config| {
         config.pools.inference.stream.retained_bytes_max = MIN_RETAINED_BYTES;
         config.pools.inference.stream.events_max = MIN_EVENTS;
@@ -2485,7 +2487,7 @@ async fn aggregate_bounds_accept_exact_minimums_and_refuse_one_over() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_aggregate_bounds_are_read_from_their_registered_keys() {
     #[cfg(feature = "test-support")]
-    let _aggregate_lock = aggregate_test_lock();
+    let _aggregate_lock = aggregate_test_lock().await;
     let daemon = start_daemon_with(|config| {
         config.pools.inference.stream.events_max = 256;
     })
