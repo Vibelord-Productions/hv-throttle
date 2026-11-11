@@ -566,7 +566,10 @@ mod tests {
             "HV_SYS_DESCRIPTOR_PROBE_OBSERVED inherited={}",
             if inherited { "yes" } else { "no" }
         );
-        assert!(!inherited, "child inherited a close-on-exec lock descriptor");
+        assert!(
+            !inherited,
+            "child inherited a close-on-exec lock descriptor"
+        );
     }
 
     #[cfg(target_os = "linux")]
