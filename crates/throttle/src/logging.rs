@@ -24,7 +24,7 @@ const LIVE_LOG_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const LIVE_LOG_CHECK_SECS: u64 = 60;
 
 /// Maximum number of stderr lines held before the mirror drops new lines.
-const STDERR_BUFFERED_LINES_LIMIT: usize = 1024;
+const STDERR_BUFFERED_LINES_LIMIT: usize = 64;
 
 /// Prometheus series for lines that the stderr mirror dropped at capacity.
 const STDERR_DROPPED_LINES_METRIC: &str = "throttle_stderr_log_dropped_lines_total";
@@ -116,7 +116,7 @@ where
 {
     let (writer, guard) = NonBlockingBuilder::default()
         .buffered_lines_limit(STDERR_BUFFERED_LINES_LIMIT)
-        .lossy(true)
+        .lossy(false)
         .thread_name("throttle-stderr")
         .finish(writer);
     let dropped_lines = writer.error_counter();
@@ -438,8 +438,9 @@ mod tests {
         let (done_tx, done_rx) = mpsc::channel();
         let producer = std::thread::spawn(move || {
             let (mut mirror, guard, _dropped_lines) = non_blocking_stderr(writer);
+            let request_line = vec![b'x'; 4 * 1024];
             for _ in 0..1_000 {
-                mirror.write_all(b"request\n").unwrap();
+                mirror.write_all(&request_line).unwrap();
             }
             done_tx.send(()).unwrap();
             drop(mirror);
