@@ -864,6 +864,26 @@ fn check_sql_ident(name: &str) -> Result<(), SqlIdentError> {
 /// Only identifiers enter SQL text, and only through [`SqlIdent::quoted`].
 /// Values never enter SQL text: they bind as `$n` parameters.
 ///
+/// ```
+/// use hv_contracts::ident::SqlIdent;
+///
+/// let table = SqlIdent::new("usage_facts")?;
+/// let sql = format!("SELECT count(*) FROM {} WHERE id = $1", table.quoted());
+/// assert_eq!(sql, "SELECT count(*) FROM \"usage_facts\" WHERE id = $1");
+/// # Ok::<(), hv_contracts::ident::SqlIdentError>(())
+/// ```
+///
+/// `SqlIdent` has no `Display`, so the bare name cannot be interpolated by
+/// accident; this does not compile:
+///
+/// ```compile_fail,E0277
+/// use hv_contracts::ident::SqlIdent;
+///
+/// let table = SqlIdent::new("usage_facts")?;
+/// let sql = format!("SELECT count(*) FROM {}", table);
+/// # Ok::<(), hv_contracts::ident::SqlIdentError>(())
+/// ```
+///
 /// Decoding validates (`#[serde(try_from = "String")]`), so no decoded value
 /// breaks the rule.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
