@@ -645,8 +645,8 @@ impl PgStore {
     }
 
     /// One request record of `organization_id` (`None`: a record refused
-    /// before any organization was known), read under that organization's
-    /// row-level security.
+    /// before any organization was known). The query filters the nullable
+    /// organization explicitly, independently of row-level security.
     pub async fn request(
         &mut self,
         organization_id: Option<&str>,
@@ -663,8 +663,9 @@ impl PgStore {
                         actor_kind, actor_id, role, lane, attribution, settings_revision,
                         capacity_cause, capacity_scope, payload_digest, request_class, catalog_revision, outcome
                    FROM hv_inference.requests
-                  WHERE request_id = $1::text::uuid",
-                &[&request_id],
+                  WHERE request_id = $1::text::uuid
+                    AND organization_id IS NOT DISTINCT FROM $2::text::uuid",
+                &[&request_id, &organization_id],
             )
             .await
             .map_err(map_err)?;
