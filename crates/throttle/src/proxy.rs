@@ -23980,12 +23980,10 @@ fn rewrite_json_model(body: &Bytes, target_model: &str) -> Result<Bytes, ProxyEr
     rewritten.extend_from_slice(&bytes[copied_through..]);
     Ok(Bytes::from(rewritten))
 }
-
+#[cfg(test)] #[path = "proxy/request_facts_parity_tests.rs"] mod request_facts_parity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(test)] #[path = "proxy/request_facts_parity_tests.rs"] mod request_facts_parity_tests;
 
     #[test]
     fn cp16_strict_admission_refused_debug_redacts_every_payload() {
