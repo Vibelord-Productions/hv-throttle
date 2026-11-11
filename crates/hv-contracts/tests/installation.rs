@@ -3,7 +3,7 @@
 
 use hv_contracts::identity::SigningPurpose;
 use hv_contracts::installation::{
-    ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, ContractError, DoctorReport,
+    ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, Closure, ContractError, DoctorReport,
     DoctorState, Document, InstallationPolicy, KeyPurpose, LocalInstallation, NodeBootstrap,
     Publication, ReadinessResult, ReleaseSet, ReleaseSigning, SetupOutcome, SetupResult,
     TrustPolicy, UNRESOLVED, UNSIGNED,
@@ -296,6 +296,7 @@ fn an_executable_lists_each_signer_purpose_once() {
         (SigningPurpose::Usage, "usage"),
         (SigningPurpose::PlatformAdmin, "platform-admin"),
         (SigningPurpose::Session, "session"),
+        (SigningPurpose::Worker, "worker"),
     ];
     for (purpose, word) in wire {
         let json = serde_json::to_string(&purpose).expect("serialize");
@@ -305,6 +306,45 @@ fn an_executable_lists_each_signer_purpose_once() {
             purpose
         );
     }
+}
+
+#[test]
+fn release_set_closure_digest_is_order_independent_and_binds_digests() {
+    let mut release: ReleaseSet = parse(&resolve_all(&example("release-set")));
+    release.deployment_profiles = vec!["integrated-local".into()];
+    release.artifacts.truncate(3);
+    release.artifacts[0].id = "artifact:hyper".into();
+    release.artifacts[0].digest = "sha256:".to_owned() + &"a".repeat(64);
+    release.artifacts[1].id = "artifact:agent".into();
+    release.artifacts[1].digest = "sha256:".to_owned() + &"b".repeat(64);
+    release.artifacts[2].id = "artifact:inferenced".into();
+    release.artifacts[2].digest = "sha256:".to_owned() + &"c".repeat(64);
+    release.closures = vec![Closure {
+        deployment_profile: "integrated-local".into(),
+        artifacts: vec!["artifact:inferenced".into(), "artifact:hyper".into(), "artifact:agent".into()],
+        basis: "decision:docs/architecture/decisions.md@revision#L7".into(),
+    }];
+    release.check().expect("closure structure");
+    let first = release.closure_digest("integrated-local").expect("digest");
+    release.closures[0].artifacts.reverse();
+    assert_eq!(release.closure_digest("integrated-local"), Some(first.clone()));
+    release.artifacts[1].digest = "sha256:".to_owned() + &"d".repeat(64);
+    assert_ne!(release.closure_digest("integrated-local"), Some(first));
+}
+
+#[test]
+fn release_set_closure_rejects_unknown_artifacts_and_unoffered_profiles() {
+    let mut release: ReleaseSet = parse(&resolve_all(&example("release-set")));
+    release.deployment_profiles = vec!["integrated-local".into()];
+    release.closures = vec![Closure {
+        deployment_profile: "other".into(),
+        artifacts: vec![release.artifacts[0].id.clone()],
+        basis: "decision:test".into(),
+    }];
+    assert!(invalid(release.check()).contains("not for an offered deployment profile"));
+    release.closures[0].deployment_profile = "integrated-local".into();
+    release.closures[0].artifacts = vec!["artifact:missing".into()];
+    assert!(invalid(release.check()).contains("not in the set"));
 }
 
 /// The internal (unsigned) release-set example with its build-time values
