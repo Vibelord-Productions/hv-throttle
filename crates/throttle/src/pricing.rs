@@ -465,7 +465,8 @@ pub fn strict_api_cost_micros_at(
 /// otherwise a burst of small-output requests would each reserve the worst case
 /// and self-block the lane well before the daily budget is truly spent. The
 /// forwarded request still permits up to `max_output_tokens`, and real usage is
-/// reconciled from the response, so the budget is never actually exceeded.
+/// reconciled from the response. The daily budget is soft and can overshoot;
+/// a separate strict hold bounds liability against the emergency ceiling.
 ///
 /// The prompt side prices `prompt_tokens` entirely as the exact model row's
 /// default/five-minute cache CREATION class because the cache split is
@@ -564,9 +565,135 @@ pub fn reserved_request_hold_micros(
     )
 }
 
+/// Read the output maximum from the same bundled catalogue used by discovery.
+/// This remains available before a listener has a fixed port or live inventory.
+pub(crate) fn bundled_overflow_output_maximum(model: &str) -> Option<u64> {
+    use std::collections::BTreeMap;
+    use std::sync::OnceLock;
+    static LIMITS: OnceLock<Option<BTreeMap<String, u64>>> = OnceLock::new();
+    LIMITS
+        .get_or_init(|| {
+            let registry: serde_json::Value =
+                serde_json::from_str(include_str!("model_catalog/metadata.json")).ok()?;
+            if registry.get("schema")?.as_str()? != "throttle.model-metadata.v1" {
+                return None;
+            }
+            let mut limits = BTreeMap::<String, u64>::new();
+            for row in registry.get("models")?.as_array()? {
+                if !matches!(
+                    row.get("surface")?.as_str()?,
+                    "claude" | "codex" | "openai-api"
+                ) {
+                    continue;
+                }
+                let model = row.get("id")?.as_str()?;
+                let output = row.get("limits")?.get("output")?.as_u64()?;
+                if output == 0 {
+                    return None;
+                }
+                let maximum = limits.entry(model.to_owned()).or_default();
+                *maximum = (*maximum).max(output);
+            }
+            Some(limits)
+        })
+        .as_ref()?
+        .get(model)
+        .copied()
+}
+
+/// Strict overflow hold, including the most expensive supported cache-write TTL.
+/// Integer arithmetic rounds each priced class upward (A15).
+pub fn strict_overflow_request_hold_micros(
+    model: &str,
+    fast: bool,
+    body_bytes: u64,
+    max_output_tokens: u64,
+) -> Result<Option<MicroDollars>, PricingError> {
+    let Some(rates) = strict_api_price_rates_at(model, fast) else {
+        return Ok(None);
+    };
+    let spend = TokenSpend {
+        cache_creation: body_bytes,
+        output: max_output_tokens,
+        ..TokenSpend::default()
+    };
+    let mut rates = long_context_rates(model, rates, &spend);
+    // Even a provider's unexpected prompt split cannot cost more than this.
+    rates.cache_creation = rates
+        .input
+        .max(rates.cache_read)
+        .max(rates.cache_creation)
+        .max(rates.cache_creation_1h.unwrap_or(0));
+    checked_cost_micros(rates, rates.cache_creation, spend).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overflow_without_an_output_limit_uses_the_catalogue_maximum() {
+        assert_eq!(bundled_overflow_output_maximum("gpt-5.4"), Some(128_000));
+        assert_eq!(
+            bundled_overflow_output_maximum("claude-sonnet-5"),
+            Some(128_000)
+        );
+        assert_eq!(
+            bundled_overflow_output_maximum("not-in-the-catalogue"),
+            None
+        );
+        let maximum = bundled_overflow_output_maximum("gpt-5.4").unwrap();
+        let strict = strict_overflow_request_hold_micros("gpt-5.4", false, 0, maximum)
+            .unwrap()
+            .unwrap();
+        assert_eq!(strict.0, 1_920_000);
+    }
+
+    #[test]
+    fn overflow_strict_hold_never_under_reserves_any_prompt_class_or_output_tariff() {
+        assert_eq!(
+            strict_overflow_request_hold_micros("claude-sonnet-5", false, 4, 2),
+            Ok(Some(MicroDollars(54)))
+        );
+        assert_eq!(
+            strict_overflow_request_hold_micros("claude-opus-5", true, 1, 1),
+            Ok(Some(MicroDollars(70)))
+        );
+        for model in [
+            "claude-sonnet-5",
+            "claude-opus-5",
+            "claude-haiku-5-5",
+            "gpt-6-astra",
+        ] {
+            for fast in [false, true] {
+                for prompt in [1, 4, 1_000, 400_000] {
+                    let hold = strict_overflow_request_hold_micros(model, fast, prompt, 32_768)
+                        .unwrap()
+                        .unwrap()
+                        .0;
+                    for class in 0..4 {
+                        let mut spend = TokenSpend {
+                            output: 32_768,
+                            ..TokenSpend::default()
+                        };
+                        match class {
+                            0 => spend.input = prompt,
+                            1 => spend.cache_read = prompt,
+                            2 => spend.cache_creation = prompt,
+                            _ => spend.cache_creation_1h = prompt,
+                        }
+                        if let Some(actual) = strict_api_cost_micros_at(model, fast, spend).unwrap()
+                        {
+                            assert!(
+                                hold >= actual.0,
+                                "{model}, fast={fast}, prompt={prompt}, class={class}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn model_prices_current_lineup() {

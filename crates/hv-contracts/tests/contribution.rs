@@ -9,15 +9,16 @@ use std::collections::BTreeSet;
 use contract_values::{forbidden_keys, keys_of, list, variant_name};
 use hv_contracts::contribution::{
     AgentContribution, AgentDefinition, CommandContribution, Contribution, ContributionError,
-    ContributionHeader, ContributionKind, EngineContribution, EngineKindContribution,
-    FileContribution, HOOK_BLOCK_EXIT_CODE, HookClass, HookContribution, HookDecision, HookEvent,
-    HookInput, HookResult, InvocationChannel, NarrowingContribution, PROFILE_AGENT_TOOLS,
-    PanelContribution, PermissionRule, ProfileAgent, ROLES, RuleDecision, SelectorPreference, Tier,
-    ToolContribution, check_contribution,
+    ContributionHeader, ContributionKind, ENGINE_ONLY_PORT_EVENTS, EngineContribution,
+    EngineKindContribution, FileContribution, HOOK_BLOCK_EXIT_CODE, HookClass, HookContribution,
+    HookDecision, HookEvent, HookInput, HookResult, InvocationChannel, NarrowingContribution,
+    PROFILE_AGENT_TOOLS, PanelContribution, PermissionRule, PortEvent, ProfileAgent, ROLES,
+    RuleDecision, SelectorPreference, Tier, ToolContribution, check_contribution,
 };
-use hv_contracts::ident::{Generation, Name};
-use hv_contracts::model::{ModelRef, RequestClass};
+use hv_contracts::ident::{Generation, Name, ShortText, TEXT_MAX_BYTES};
+use hv_contracts::model::{ModelRef, RequestClass, WireEnum};
 use hv_contracts::ports::capability::ToolDescriptor;
+use hv_contracts::ports::hooks::HookEvent as PortHookEvent;
 
 /// Keys no contribution may have at any depth (PRD RKT-TH-0, RKT-SF-2,
 /// RKT-CE-4, RKT-PL-2).
@@ -164,10 +165,11 @@ fn tier_table_is_closed() {
         K::SelectorPreference,
     ];
     let process = [K::Tool, K::Engine, K::Panel];
+    let script = [K::Tool, K::Hook];
     for kind in ContributionKind::ALL {
         assert_eq!(Tier::Declarative.allows(kind), declarative.contains(&kind));
         assert_eq!(Tier::Process.allows(kind), process.contains(&kind));
-        assert!(!Tier::Script.allows(kind), "{kind:?}");
+        assert_eq!(Tier::Script.allows(kind), script.contains(&kind));
         assert!(!Tier::Wasm.allows(kind), "{kind:?}");
     }
     // Every kind is allowed by some tier.
@@ -227,44 +229,56 @@ fn at_tier(mut contribution: Contribution, tier: Tier) -> Contribution {
 }
 
 #[test]
-fn script_and_wasm_tiers_allow_nothing() {
-    // A45: no kind runs at the deferred tiers until their decision rows
-    // exist, including the four the script tier once carried.
-    for tier in [Tier::Script, Tier::Wasm] {
-        for kind in ContributionKind::ALL {
-            assert!(!tier.allows(kind), "{tier:?} allows {kind:?}");
-        }
-        for contribution in every_contribution() {
-            let kind = contribution.kind();
-            assert_eq!(
-                check_contribution(&at_tier(contribution, tier)),
-                Err(ContributionError::TierForbids { tier, kind }),
-                "{tier:?} {kind:?}"
-            );
+fn script_tier_allows_only_the_adapter_kinds() {
+    // A45 as amended by decision 20: the script tier is the QuickJS
+    // compatibility adapter, which hosts tools and hooks. A command stays a
+    // declarative alias of an existing ActionId (PLG-FR-03). The WASM tier
+    // still allows nothing.
+    use ContributionKind as K;
+    let adapter = [K::Tool, K::Hook];
+    for kind in ContributionKind::ALL {
+        assert_eq!(
+            Tier::Script.allows(kind),
+            adapter.contains(&kind),
+            "{kind:?}"
+        );
+        assert!(!Tier::Wasm.allows(kind), "Wasm allows {kind:?}");
+    }
+    assert!(!Tier::Script.allows(K::Command));
+    for contribution in every_contribution() {
+        let kind = contribution.kind();
+        for tier in [Tier::Script, Tier::Wasm] {
+            let checked = check_contribution(&at_tier(contribution.clone(), tier));
+            if tier == Tier::Script && adapter.contains(&kind) {
+                assert_eq!(checked, Ok(()), "{tier:?} {kind:?}");
+            } else {
+                let refused = ContributionError::TierForbids { tier, kind };
+                assert_eq!(checked, Err(refused), "{tier:?} {kind:?}");
+            }
         }
     }
-    // Every kind keeps a tier, and only the declarative and process tiers
-    // allow anything.
+    // Every kind keeps a declarative or process tier, so no kind depends on
+    // the adapter, and no kind runs at the WASM tier.
     for kind in ContributionKind::ALL {
         let tiers: Vec<Tier> = Tier::ALL
             .into_iter()
             .filter(|tier| tier.allows(kind))
             .collect();
-        assert!(!tiers.is_empty(), "{kind:?} has no tier");
         assert!(
             tiers
                 .iter()
-                .all(|t| matches!(t, Tier::Declarative | Tier::Process)),
+                .any(|t| matches!(t, Tier::Declarative | Tier::Process)),
             "{kind:?}: {tiers:?}"
         );
+        assert!(!tiers.contains(&Tier::Wasm), "{kind:?}: {tiers:?}");
     }
 }
 
 #[test]
 fn selector_preference_is_declarative() {
     // A45: a selector preference is data, a reorder or narrowing inside the
-    // effective policy, so it keeps a tier now that the script tier allows
-    // nothing.
+    // effective policy, so it is declarative and never script: the script
+    // tier hosts only tools and hooks.
     use ContributionKind as K;
     assert!(Tier::Declarative.allows(K::SelectorPreference));
     for tier in [Tier::Script, Tier::Process, Tier::Wasm] {
@@ -514,5 +528,266 @@ fn file_paths_stay_inside_the_package_and_narrowing_is_fixed() {
     assert_eq!(
         check_contribution(&widening),
         Err(ContributionError::NotNarrowing(ContributionKind::Roles))
+    );
+}
+
+#[test]
+fn every_manifest_hook_word_decodes_to_one_port_event() {
+    // Rocket!'s ruling: one hook event enum, the port's. The manifest's words
+    // are an alias table onto it, defined once in HookEvent::port_event and
+    // pinned here.
+    let table: Vec<(String, PortEvent)> = HookEvent::ALL
+        .iter()
+        .map(|event| (variant_name(event), event.port_event()))
+        .collect();
+    let expected = [
+        ("pre_tool", PortEvent::Event(PortHookEvent::PreToolUse)),
+        ("post_tool", PortEvent::Event(PortHookEvent::PostToolUse)),
+        ("turn", PortEvent::Event(PortHookEvent::Stop)),
+        ("session", PortEvent::Unmapped),
+        ("pre_compaction", PortEvent::Pending),
+        ("post_compaction", PortEvent::Pending),
+        ("notification", PortEvent::Unmapped),
+    ]
+    .map(|(word, port)| (word.to_owned(), port));
+    assert_eq!(table, expected);
+
+    // Pending: the compaction hook point has not added the port event yet
+    // (RKT-CM-3, correction X9). Exactly the two compaction words.
+    for event in HookEvent::ALL {
+        assert_eq!(
+            event.port_event() == PortEvent::Pending,
+            event.is_compaction(),
+            "{event:?}"
+        );
+    }
+
+    // Each port event is reached by exactly one manifest word, or by none
+    // and documented as engine-only.
+    for port in PortHookEvent::ALL {
+        let words = HookEvent::ALL
+            .iter()
+            .filter(|event| event.port_event() == PortEvent::Event(*port))
+            .count();
+        let engine_only = ENGINE_ONLY_PORT_EVENTS.contains(port);
+        assert_eq!(
+            (words, engine_only),
+            (usize::from(!engine_only), engine_only),
+            "{port}"
+        );
+    }
+    let distinct: BTreeSet<&PortHookEvent> = ENGINE_ONLY_PORT_EVENTS.iter().collect();
+    assert_eq!(distinct.len(), ENGINE_ONLY_PORT_EVENTS.len());
+}
+
+/// A compaction hook: the compaction class at `event`, with no matcher.
+fn compaction_hook(event: HookEvent, blocking: bool) -> HookContribution {
+    HookContribution {
+        header: header("pkg/keep-targets", Tier::Declarative),
+        event,
+        class: HookClass::Compaction,
+        matcher: None,
+        timeout_ms: Some(2_000),
+        blocking,
+    }
+}
+
+#[test]
+fn hook_wire_spellings_are_pinned() {
+    // Correction X9 splits compaction into two events and adds one class.
+    let events: Vec<String> = HookEvent::ALL.iter().map(variant_name).collect();
+    assert_eq!(
+        events,
+        [
+            "pre_tool",
+            "post_tool",
+            "turn",
+            "session",
+            "pre_compaction",
+            "post_compaction",
+            "notification",
+        ]
+    );
+    let compaction: Vec<HookEvent> = HookEvent::ALL
+        .into_iter()
+        .filter(|event| event.is_compaction())
+        .collect();
+    assert_eq!(
+        compaction,
+        [HookEvent::PreCompaction, HookEvent::PostCompaction]
+    );
+    // The single event that ran "around compaction" no longer decodes.
+    let old = serde_json::from_value::<HookEvent>(serde_json::json!("compaction"));
+    assert!(old.is_err());
+
+    // The classes are the contract value `hooks.classes` plus the one X9
+    // adds, which fails open.
+    let classes: Vec<String> = HookClass::ALL.iter().map(variant_name).collect();
+    let mut expected = list("hooks.classes", "values");
+    expected.push("compaction".to_owned());
+    assert_eq!(classes, expected);
+    assert!(!HookClass::Compaction.fails_closed());
+}
+
+#[test]
+fn compaction_hooks_keep_their_bounds() {
+    // Valid: a pre-compaction hook the summary call waits for, and a
+    // post-compaction hook nothing waits for.
+    for hook in [
+        compaction_hook(HookEvent::PreCompaction, true),
+        compaction_hook(HookEvent::PreCompaction, false),
+        compaction_hook(HookEvent::PostCompaction, false),
+    ] {
+        assert_eq!(hook.check(), Ok(()), "{hook:?}");
+        assert_eq!(check_contribution(&Contribution::Hook(hook)), Ok(()));
+    }
+    let refused = |hook: &HookContribution| ContributionError::CompactionHook {
+        event: hook.event,
+        class: hook.class,
+    };
+    // A compaction event takes only the compaction class: a fail-closed
+    // class could stop compaction, and an advisory one could block.
+    for class in [HookClass::Security, HookClass::Privacy, HookClass::Advisory] {
+        for event in [HookEvent::PreCompaction, HookEvent::PostCompaction] {
+            let mut hook = compaction_hook(event, false);
+            hook.class = class;
+            assert_eq!(hook.check(), Err(refused(&hook)), "{class:?} {event:?}");
+            let contribution = Contribution::Hook(hook.clone());
+            assert_eq!(check_contribution(&contribution), Err(refused(&hook)));
+        }
+    }
+    // The compaction class runs at no other event.
+    for event in HookEvent::ALL.into_iter().filter(|e| !e.is_compaction()) {
+        let mut hook = compaction_hook(HookEvent::PreCompaction, false);
+        hook.event = event;
+        assert_eq!(hook.check(), Err(refused(&hook)), "{event:?}");
+    }
+    // A compaction hook matches no tool call.
+    let mut matched = compaction_hook(HookEvent::PreCompaction, true);
+    matched.matcher = Some("shell".to_owned());
+    assert_eq!(matched.check(), Err(refused(&matched)));
+    // Nothing waits for a post-compaction hook.
+    let waits = compaction_hook(HookEvent::PostCompaction, true);
+    assert_eq!(waits.check(), Err(refused(&waits)));
+    // The deferred tiers allow no compaction hook either.
+    for tier in [Tier::Script, Tier::Wasm] {
+        let hook = Contribution::Hook(compaction_hook(HookEvent::PreCompaction, true));
+        assert_eq!(
+            check_contribution(&at_tier(hook, tier)),
+            Err(ContributionError::TierForbids {
+                tier,
+                kind: ContributionKind::Hook,
+            })
+        );
+    }
+    // Other hooks are untouched.
+    let mut tool_hook = compaction_hook(HookEvent::PreTool, true);
+    tool_hook.class = HookClass::Security;
+    tool_hook.matcher = Some("shell".to_owned());
+    assert_eq!(tool_hook.check(), Ok(()));
+}
+
+/// A steer result.
+fn steer(text: &str) -> HookResult {
+    HookResult::new(
+        HookDecision::Steer {
+            instructions: ShortText::new(text).unwrap(),
+        },
+        0,
+    )
+    .unwrap()
+}
+
+/// The refusal of a decision the event does not take.
+fn refused_at(event: HookEvent) -> Result<(), ContributionError> {
+    Err(ContributionError::HookDecisionRefused { event })
+}
+
+#[test]
+fn a_compaction_hook_continues_or_steers_only() {
+    const BUDGET: usize = 1024;
+    let go_on = HookResult::new(HookDecision::Continue, 0).unwrap();
+    let block = HookResult::new(
+        HookDecision::Block {
+            reason: "no".to_owned(),
+        },
+        HOOK_BLOCK_EXIT_CODE,
+    )
+    .unwrap();
+    let rewrite = HookResult::new(
+        HookDecision::Rewrite {
+            arguments: "x".to_owned(),
+        },
+        0,
+    )
+    .unwrap();
+    let keep = steer("Keep the failing target labels and the invocation id.");
+
+    // Before the summary call: go on or steer, inside the budget.
+    let pre = HookEvent::PreCompaction;
+    assert_eq!(go_on.check_at(pre, BUDGET), Ok(()));
+    assert_eq!(keep.check_at(pre, BUDGET), Ok(()));
+    // After the swap: go on only.
+    let post = HookEvent::PostCompaction;
+    assert_eq!(go_on.check_at(post, BUDGET), Ok(()));
+    assert_eq!(keep.check_at(post, BUDGET), refused_at(post));
+    // A compaction hook never blocks or rewrites: compaction goes on.
+    for event in [pre, post] {
+        assert_eq!(block.check_at(event, BUDGET), refused_at(event));
+        assert_eq!(rewrite.check_at(event, BUDGET), refused_at(event));
+    }
+    // Only a compaction steers; other events keep their decisions.
+    for event in HookEvent::ALL.into_iter().filter(|e| !e.is_compaction()) {
+        assert_eq!(keep.check_at(event, BUDGET), refused_at(event));
+        assert_eq!(block.check_at(event, BUDGET), Ok(()));
+        assert_eq!(rewrite.check_at(event, BUDGET), Ok(()));
+    }
+    // The budget is an input (a registered setting): a steer over it
+    // contributes nothing.
+    let over = steer(&"k".repeat(BUDGET + 1));
+    assert_eq!(
+        over.check_at(pre, BUDGET),
+        Err(ContributionError::BadSteer {
+            bytes: BUDGET + 1,
+            budget: BUDGET,
+        })
+    );
+    assert_eq!(steer(&"k".repeat(BUDGET)).check_at(pre, BUDGET), Ok(()));
+    // A steer is short text: never empty, and never above the setting's
+    // ceiling, TEXT_MAX_BYTES, whatever the budget.
+    for instructions in [String::new(), "k".repeat(TEXT_MAX_BYTES + 1)] {
+        let wire = serde_json::json!({
+            "decision": { "steer": { "instructions": instructions } },
+            "exit_code": 0,
+        });
+        assert!(serde_json::from_value::<HookResult>(wire).is_err());
+    }
+    let ceiling = steer(&"k".repeat(TEXT_MAX_BYTES));
+    assert_eq!(ceiling.check_at(pre, TEXT_MAX_BYTES), Ok(()));
+    assert!(keep.check_at(pre, 8).is_err());
+
+    // The wire form: a steer is a decision with exit code 0, never 2.
+    let json = serde_json::to_value(&keep).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "decision": {
+                "steer": {
+                    "instructions": "Keep the failing target labels and the invocation id."
+                }
+            },
+            "exit_code": 0,
+        })
+    );
+    assert_eq!(serde_json::from_value::<HookResult>(json).unwrap(), keep);
+    let steer_with_two = serde_json::json!({
+        "decision": { "steer": { "instructions": "keep" } },
+        "exit_code": 2,
+    });
+    assert!(serde_json::from_value::<HookResult>(steer_with_two).is_err());
+    // A steer carries no control field.
+    assert_eq!(
+        forbidden_keys(&serde_json::to_value(&keep).unwrap(), CONTROL_KEYS),
+        Vec::<String>::new()
     );
 }

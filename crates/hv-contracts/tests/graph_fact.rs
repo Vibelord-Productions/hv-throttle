@@ -987,6 +987,7 @@ fn a_disposition_word_derives_from_the_one_disposition() {
     let accepted = Disposition::Accepted {
         receiver: principal(),
         candidate: git('d'),
+        answered_via: None,
     };
     let rejected = Disposition::Rejected {
         receiver: principal(),
@@ -995,6 +996,7 @@ fn a_disposition_word_derives_from_the_one_disposition() {
             category: RejectCategory::Incorrect,
             text: None,
         },
+        answered_via: None,
     };
     assert_eq!(DispositionWord::from(&accepted), DispositionWord::Accepted);
     assert_eq!(DispositionWord::from(&rejected), DispositionWord::Rejected);
