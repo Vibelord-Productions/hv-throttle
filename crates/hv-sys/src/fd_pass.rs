@@ -5,7 +5,8 @@
 
 use std::io;
 use std::mem::size_of;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::sync::Mutex;
 
 // SAFETY: CMSG_SPACE computes a size from a small constant; it dereferences nothing.
 const CONTROL_LEN: usize = unsafe { libc::CMSG_SPACE(size_of::<libc::c_int>() as _) as usize };
@@ -264,6 +265,109 @@ pub fn recv_packet(sock: BorrowedFd<'_>, tag: &mut [u8]) -> io::Result<Packet> {
     }
 }
 
+/// Sockets already handed out by [`take_inherited_seqpacket`], by device and
+/// inode, so one inherited socket is owned at most once per process.
+static TAKEN: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+/// Take ownership of an inherited `AF_UNIX` `SOCK_SEQPACKET` socket.
+///
+/// For a process that may not use `unsafe` (the compat host's fd 3): the
+/// descriptor must be open (`NotFound` otherwise), must be a socket of
+/// family `AF_UNIX` and type `SOCK_SEQPACKET` (`InvalidInput` otherwise), and
+/// gets `FD_CLOEXEC` before it is returned. Each socket, identified by its
+/// device and inode, is taken at most once per process; a second take is
+/// `InvalidInput`.
+///
+/// The caller must not own the descriptor through any other handle: this is
+/// for a descriptor the process inherited at exec and has not wrapped. The
+/// type check and the once-per-socket guard narrow misuse, but they cannot
+/// see an owner hv-sys did not create.
+pub fn take_inherited_seqpacket(fd: RawFd) -> io::Result<OwnedFd> {
+    if fd < 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a descriptor number is not negative",
+        ));
+    }
+    let mut taken = TAKEN.lock().unwrap_or_else(|error| error.into_inner());
+    // SAFETY: F_GETFD reads the descriptor's flags; it takes no pointer and
+    // changes nothing. EBADF means the number is not open.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags == -1 {
+        let error = io::Error::last_os_error();
+        return Err(match error.raw_os_error() {
+            Some(libc::EBADF) => {
+                io::Error::new(io::ErrorKind::NotFound, "the descriptor is not open")
+            }
+            _ => error,
+        });
+    }
+    let option = |name: libc::c_int| -> io::Result<libc::c_int> {
+        let mut value: libc::c_int = 0;
+        let mut len = size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: value and len are live, writable and sized for one c_int;
+        // getsockopt writes at most len bytes and updates len.
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                name,
+                std::ptr::addr_of_mut!(value).cast(),
+                &mut len,
+            )
+        };
+        if rc == -1 {
+            let error = io::Error::last_os_error();
+            return Err(match error.raw_os_error() {
+                Some(libc::ENOTSOCK) => io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the descriptor is not a socket",
+                ),
+                _ => error,
+            });
+        }
+        Ok(value)
+    };
+    if option(libc::SO_DOMAIN)? != libc::AF_UNIX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the socket is not AF_UNIX",
+        ));
+    }
+    if option(libc::SO_TYPE)? != libc::SOCK_SEQPACKET {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the socket is not SOCK_SEQPACKET",
+        ));
+    }
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: stat points to writable storage for one libc::stat; fstat
+    // fills it on success and touches nothing else.
+    if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the successful fstat initialized the whole stat.
+    let stat = unsafe { stat.assume_init() };
+    let identity = (stat.st_dev as u64, stat.st_ino as u64);
+    if taken.contains(&identity) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "this socket was already taken",
+        ));
+    }
+    if flags & libc::FD_CLOEXEC == 0 {
+        // SAFETY: F_SETFD takes an integer flag word; no pointer, no ownership change.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    taken.push(identity);
+    // SAFETY: fd is open (F_GETFD succeeded), is the inherited socket this
+    // function checked, and hv-sys has handed it out for the first time
+    // (the guard above); the caller asserts no other handle owns it.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
 fn invalid_data(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
@@ -500,6 +604,60 @@ mod tests {
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn an_inherited_seqpacket_socket_is_taken_once_with_cloexec() {
+        use std::os::fd::IntoRawFd;
+        let (sender, receiver) = seqpacket_pair().unwrap();
+        let raw = receiver.into_raw_fd();
+        // Clear CLOEXEC, as an inherited descriptor would have it cleared.
+        // SAFETY: raw is open and owned by this test; F_SETFD takes a flag word.
+        assert_eq!(unsafe { libc::fcntl(raw, libc::F_SETFD, 0) }, 0);
+        let taken = take_inherited_seqpacket(raw).unwrap();
+        // SAFETY: taken is live; F_GETFD only reads its flags.
+        let flags = unsafe { libc::fcntl(taken.as_raw_fd(), libc::F_GETFD) };
+        assert_ne!(flags & libc::FD_CLOEXEC, 0);
+        assert_eq!(
+            take_inherited_seqpacket(raw).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        send_data(sender.as_fd(), b"still the same socket").unwrap();
+        let mut buf = [0; 32];
+        assert!(matches!(
+            recv_packet(taken.as_fd(), &mut buf).unwrap(),
+            Packet::Data { len: 21 }
+        ));
+    }
+
+    #[test]
+    fn other_descriptors_are_not_taken() {
+        use std::os::fd::IntoRawFd;
+        let (stream, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let stream_raw = stream.into_raw_fd();
+        assert_eq!(
+            take_inherited_seqpacket(stream_raw).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        // SAFETY: stream_raw is open and owned by this test alone.
+        drop(unsafe { OwnedFd::from_raw_fd(stream_raw) });
+        let file = std::fs::File::open("/proc/self/stat").unwrap();
+        assert_eq!(
+            take_inherited_seqpacket(file.as_raw_fd())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        // A number far above any descriptor limit is never open, so the
+        // check is deterministic even with tests opening sockets in parallel.
+        assert_eq!(
+            take_inherited_seqpacket(1_000_000).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            take_inherited_seqpacket(-1).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
         );
     }
 }
