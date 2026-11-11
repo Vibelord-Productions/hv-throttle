@@ -133,7 +133,7 @@ fn restore_single_change(current: &Value, valid: &Value) -> Option<Value> {
         }
         (Value::Array(current), Value::Array(valid)) => {
             if current.len() != valid.len() {
-                return Some(valid.clone());
+                return Some(Value::Array(valid.clone()));
             }
             let differing_indices: Vec<usize> = current
                 .iter()
