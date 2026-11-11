@@ -267,11 +267,44 @@ impl StreamScanner {
                 ),
                 UsageFacts::Unknown => (0, 0, None, None),
             };
+            let (input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens) =
+                match marker {
+                    Some(StreamMarker::MessageDelta) => (
+                        previous.0,
+                        output
+                            .map(|value| previous.1.saturating_add(value))
+                            .unwrap_or(previous.1),
+                        cache_read.or(previous.2),
+                        cache_creation.or(previous.3),
+                    ),
+                    Some(StreamMarker::MessageStart) => (
+                        input
+                            .map(|value| previous.0.saturating_add(value))
+                            .unwrap_or(previous.0),
+                        output.unwrap_or(previous.1).max(previous.1),
+                        cache_read
+                            .map(|value| previous.2.unwrap_or(0).saturating_add(value))
+                            .or(previous.2),
+                        cache_creation
+                            .map(|value| previous.3.unwrap_or(0).saturating_add(value))
+                            .or(previous.3),
+                    ),
+                    _ => (
+                        input.unwrap_or(previous.0).max(previous.0),
+                        output.unwrap_or(previous.1).max(previous.1),
+                        cache_read
+                            .map(|value| previous.2.map_or(value, |old| old.max(value)))
+                            .or(previous.2),
+                        cache_creation
+                            .map(|value| previous.3.map_or(value, |old| old.max(value)))
+                            .or(previous.3),
+                    ),
+                };
             self.facts.usage = UsageFacts::Known {
-                input_tokens: input.unwrap_or(previous.0).max(previous.0),
-                output_tokens: output.unwrap_or(previous.1).max(previous.1),
-                cache_read_tokens: cache_read.or(previous.2),
-                cache_creation_tokens: cache_creation.or(previous.3),
+                input_tokens,
+                output_tokens,
+                cache_read_tokens,
+                cache_creation_tokens,
             };
         }
     }
@@ -421,5 +454,21 @@ mod tests {
         let (_, facts) = scan_at_offsets(CORPUS[0], &[]);
         assert_eq!(facts.first_event, Some(StreamMarker::MessageStart));
         assert_eq!(facts.end_event, None);
+    }
+
+    #[test]
+    fn anthropic_delta_usage_accumulates_across_frames() {
+        let fixture = b"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":3}}\n\
+event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":2}}\n";
+        let (_, facts) = scan_at_offsets(fixture, &[]);
+        assert_eq!(
+            facts.usage,
+            UsageFacts::Known {
+                input_tokens: 0,
+                output_tokens: 5,
+                cache_read_tokens: None,
+                cache_creation_tokens: None,
+            }
+        );
     }
 }
