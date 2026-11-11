@@ -10,6 +10,18 @@
 //! * [`ProviderId`] — `<workspace-ulid>/<stream>`: one provider per authorized
 //!   workspace capture stream. The workspace part is the workspace's 128-bit
 //!   platform id (a UUID) written in ULID text form ([`WorkspaceKey`]).
+//!   A GraphLake projection provider, one per (access domain, owner store,
+//!   record family), uses the same grammar with one canonical encoding,
+//!   [`ProviderId::for_projection`]:
+//!   `<domain workspace>/<family>.s<store digest>`. The workspace half is
+//!   [`WorkspaceKey::for_access_domain`], the first 16 bytes of the SHA-256
+//!   of [`PROJECTION_WORKSPACE_ENCODING`], `scope=<scope>` and `id=<id>`,
+//!   each line ending in a line feed, so every provider of one domain shares
+//!   it and no two domains do. The stream half is the family's wire name,
+//!   `.s`, and the first [`PROJECTION_STORE_DIGEST_HEX`] lowercase hex
+//!   digits of the SHA-256 of the store id: stable across restarts, and
+//!   never derived from a display name. It is the projector's (J2)
+//!   encoding, and the grammar above is unchanged.
 //! * [`BatchId`] — 26-character Crockford base32 (ULID layout: 48-bit
 //!   milliseconds then 80 bits of caller-supplied entropy; this crate owns no
 //!   clock and no random source).
@@ -26,6 +38,16 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{GraphError, MAX_SOURCE_VERSION_BYTES};
+use crate::graph::fact::AccessDomain;
+use crate::graph::vocab::RecordFamily;
+use crate::ports::store::StoreId;
+
+/// The version line of a projection provider's workspace digest
+/// ([`WorkspaceKey::for_access_domain`]).
+pub const PROJECTION_WORKSPACE_ENCODING: &str = "hv.graph.domain-workspace/1";
+/// The hex digits of the store digest in a projection provider's stream
+/// ([`ProviderId::for_projection`]).
+pub const PROJECTION_STORE_DIGEST_HEX: usize = 12;
 
 /// A typed identifier refusal.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -137,6 +159,23 @@ impl WorkspaceKey {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The workspace half of every GraphLake projection provider of
+    /// `domain`: the first 16 bytes of the SHA-256 of
+    /// `hv.graph.domain-workspace/1\nscope=<scope>\nid=<id>\n`
+    /// ([`PROJECTION_WORKSPACE_ENCODING`]), in ULID text.
+    #[must_use]
+    pub fn for_access_domain(domain: &AccessDomain) -> WorkspaceKey {
+        let text = format!(
+            "{PROJECTION_WORKSPACE_ENCODING}\nscope={}\nid={}\n",
+            domain.scope,
+            domain.id.as_str()
+        );
+        let digest = Sha256::digest(text.as_bytes());
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        WorkspaceKey::from_bytes(bytes)
+    }
 }
 
 /// One capture stream of one workspace: `<workspace-ulid>/<stream>`.
@@ -195,6 +234,26 @@ impl ProviderId {
             .map_err(|_| invalid("provider id", text, "workspace part is not ULID text"))?;
         ProviderId::new(&workspace, stream)
             .map_err(|_| invalid("provider id", text, "invalid stream"))
+    }
+
+    /// The provider id of the GraphLake projection of `family` from the
+    /// owner store `store` into access domain `domain`:
+    /// `<domain workspace>/<family>.s<store digest>`, the canonical
+    /// encoding of a projection provider (module docs). Every family's wire
+    /// name is at most 24 characters of `[a-z._]` starting with a letter,
+    /// so the stream is always valid and at most 38 characters.
+    #[must_use]
+    pub fn for_projection(
+        domain: &AccessDomain,
+        store: &StoreId,
+        family: RecordFamily,
+    ) -> ProviderId {
+        let digest = hex::encode(Sha256::digest(store.as_str().as_bytes()));
+        let stream = format!("{family}.s{}", &digest[..PROJECTION_STORE_DIGEST_HEX]);
+        ProviderId(format!(
+            "{}/{stream}",
+            WorkspaceKey::for_access_domain(domain).as_str()
+        ))
     }
 
     /// The workspace half.
@@ -614,9 +673,58 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::{
-        EntityType, Epoch, MAX_ENTITY_TYPE_BYTES, PARTITION_BUCKETS, PartitionId, ReadToken,
+        EntityType, Epoch, MAX_ENTITY_TYPE_BYTES, PARTITION_BUCKETS, PartitionId, ProviderId,
+        ReadToken, WorkspaceKey,
     };
+    use crate::graph::fact::{AccessDomain, DomainScope};
     use crate::graph::store::GraphError;
+    use crate::graph::vocab::RecordFamily;
+    use crate::ident::Id;
+    use crate::model::WireEnum;
+    use crate::ports::store::StoreId;
+
+    fn install(scope: DomainScope) -> AccessDomain {
+        AccessDomain {
+            scope,
+            id: Id::new("install-1").expect("domain id"),
+        }
+    }
+
+    /// The projector's (J2) provider encoding, pinned: the workspace half
+    /// is the domain digest in ULID text, the stream half the family and
+    /// 12 hex digits of the store digest, and every family's id parses back
+    /// under the unchanged grammar.
+    #[test]
+    fn a_projection_provider_id_is_the_canonical_encoding() {
+        let domain = install(DomainScope::Personal);
+        let store = StoreId::new("hv-control-1").expect("store id");
+        let id = ProviderId::for_projection(&domain, &store, RecordFamily::WorkCommission);
+        assert_eq!(
+            id.as_str(),
+            "1SP4ANMNTW4ZC981RV6X9MHGGW/work.commission.sdca7e7983ac1"
+        );
+        assert_eq!(id.workspace(), WorkspaceKey::for_access_domain(&domain));
+        for family in RecordFamily::ALL.iter().copied() {
+            let id = ProviderId::for_projection(&domain, &store, family);
+            assert_eq!(ProviderId::parse(id.as_str()), Ok(id.clone()), "{family}");
+            assert_eq!(id.stream(), format!("{family}.sdca7e7983ac1"));
+            assert_eq!(id.workspace().as_str(), "1SP4ANMNTW4ZC981RV6X9MHGGW");
+        }
+        let team = ProviderId::for_projection(
+            &install(DomainScope::Team),
+            &store,
+            RecordFamily::WorkCommission,
+        );
+        assert_ne!(team.workspace(), id.workspace(), "another domain");
+        assert_eq!(team.stream(), id.stream());
+        let other = ProviderId::for_projection(
+            &domain,
+            &StoreId::new("hv-control-2").expect("store id"),
+            RecordFamily::WorkCommission,
+        );
+        assert_eq!(other.workspace(), id.workspace());
+        assert_ne!(other.stream(), id.stream(), "another store");
+    }
 
     #[test]
     fn read_token_parses_obs1_service_incarnation_epoch() {

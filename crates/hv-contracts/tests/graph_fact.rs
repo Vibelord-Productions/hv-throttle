@@ -3,21 +3,27 @@
 //! test vectors, the wire form is pinned, every kind's fact round-trips and
 //! validates, a fact missing any required identity is quarantined with that
 //! identity named, contradictions are quarantined, and malformed or
-//! out-of-bound facts are refused.
+//! out-of-bound facts are refused. Each typed identity has one pinned
+//! canonical spelling, and a subject or ref target not spelled so is
+//! quarantined, family by family (C4).
 
 mod graph_fixtures;
 
 use graph_fixtures::*;
 use hv_contracts::eval::{Disposition, DispositionWord, RejectCategory, RejectReason};
+use std::collections::BTreeSet;
+use std::num::NonZeroU32;
+
 use hv_contracts::graph::fact::*;
+use hv_contracts::graph::spelling::*;
 use hv_contracts::graph::vocab::*;
-use hv_contracts::ident::{BoundError, BoundedVec, OperationId, Revision};
-use hv_contracts::identity::MembershipRole;
+use hv_contracts::ident::{BoundError, BoundedVec, Id, OperationId, Revision};
+use hv_contracts::identity::{MembershipRole, PrincipalKind, PrincipalRef};
 use hv_contracts::model::WireEnum;
 use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::inference::{ReplayDisposition, ReplayDispositionWord};
 use hv_contracts::ports::store::{OUTBOX_CURSOR_MAX_BYTES, OutboxCursor};
-use hv_contracts::ports::work::AttemptId;
+use hv_contracts::ports::work::{AttemptId, RunAttemptId};
 use hv_contracts::run_receipt::{EstimateBasis, LineCost, UnknownReason};
 use serde_json::{Value, json};
 
@@ -478,6 +484,7 @@ fn a_quarantine_is_typed_and_never_guesses() {
             "edge_not_allowed",
             "edge_endpoint_mismatch",
             "missing_required_ref",
+            "not_canonical_id",
         ]
     );
 }
@@ -1082,4 +1089,249 @@ fn fact_id_does_not_include_the_store() {
     assert!(docs.contains(
         "a restore or a new incarnation of the store must keep the same fact identity so that a replayed fact deduplicates"
     ));
+}
+
+// ------------------------------------------------ canonical spellings (C4)
+
+#[test]
+fn each_identity_has_one_pinned_spelling() {
+    let ids = all_ids();
+    let spelled = |key: RequiredId| {
+        ids.canonical_subject(key)
+            .map(|spelling| spelling.expect("fits").as_str().to_owned())
+    };
+    assert_eq!(spelled(RequiredId::OperationId).as_deref(), Some(OPERATION));
+    assert_eq!(
+        spelled(RequiredId::RunAttempt).as_deref(),
+        Some("ra-0001#1")
+    );
+    assert_eq!(spelled(RequiredId::Attempt).as_deref(), Some("at-0001"));
+    assert_eq!(
+        spelled(RequiredId::Principal).as_deref(),
+        Some("person:u-1@org-1")
+    );
+    assert_eq!(spelled(RequiredId::Session).as_deref(), Some(SESSION));
+    assert_eq!(spelled(RequiredId::Turn).as_deref(), Some("turn-1"));
+    assert_eq!(spelled(RequiredId::Job).as_deref(), Some("job-0001"));
+    assert_eq!(spelled(RequiredId::CatalogRevision), None, "keys no record");
+    for home in RequiredId::ALL.iter().copied() {
+        if home.is_pending_home() {
+            assert_eq!(spelled(home), Some(format!("{home}-1")), "{home} as is");
+        }
+        // Every spelling the fixture carries is canonical for its identity.
+        if let Some(text) = spelled(home) {
+            assert!(is_canonical_spelling(home, &text), "{home}: {text}");
+        }
+    }
+    // An absent identity has no spelling.
+    assert_eq!(
+        FactIds::default().canonical_subject(RequiredId::Principal),
+        None
+    );
+    // The typed values spell the same through the trait.
+    assert_eq!(
+        principal().canonical_subject().unwrap().as_str(),
+        "person:u-1@org-1"
+    );
+    assert_eq!(
+        principal().canonical_subject().unwrap().as_str(),
+        principal().to_string(),
+        "the display text when org holds neither % nor @"
+    );
+}
+
+#[test]
+fn a_principal_spelling_carries_kind_id_and_org_unambiguously() {
+    let spell =
+        |kind, id: &str, org: &str| principal_spelling(&PrincipalRef::new(kind, id, org).unwrap());
+    // The kind and the organization both change the spelling.
+    let person = spell(PrincipalKind::Person, "u-1", "org-1");
+    assert_ne!(person, spell(PrincipalKind::Device, "u-1", "org-1"));
+    assert_ne!(person, spell(PrincipalKind::Person, "u-1", "org-2"));
+    // `@` and `:` in the id stay; `%` and `@` in the org are escaped, so a
+    // split of the same characters between id and org spells differently.
+    let lane = PrincipalRef::new(PrincipalKind::LaneAgent, "@hv.graph:lake", "o@x%y").unwrap();
+    let text = principal_spelling(&lane);
+    assert_eq!(text, "lane_agent:@hv.graph:lake@o%40x%25y");
+    assert_eq!(parse_principal_spelling(&text), Some(lane));
+    let left = spell(PrincipalKind::Person, "a@b", "c");
+    let right = spell(PrincipalKind::Person, "a", "b@c");
+    assert_eq!(left, "person:a@b@c");
+    assert_eq!(right, "person:a@b%40c");
+    assert_ne!(left, right);
+    for text in [&left, &right, &person] {
+        let back = parse_principal_spelling(text).unwrap();
+        assert_eq!(&principal_spelling(&back), text);
+        assert!(is_canonical_spelling(RequiredId::Principal, text));
+    }
+    for bad in [
+        "u-1",
+        "person:u-1",
+        "robot:u-1@org-1",
+        "person:@org-1",
+        "person:u-1@",
+        "person:u-1@org%41",
+        "person:u-1@org%4",
+        "Person:u-1@org-1",
+    ] {
+        assert_eq!(parse_principal_spelling(bad), None, "{bad}");
+        assert!(!is_canonical_spelling(RequiredId::Principal, bad), "{bad}");
+    }
+}
+
+#[test]
+fn a_spelling_longer_than_an_id_is_refused_never_shortened() {
+    let run = Id::new(&"r".repeat(127)).unwrap();
+    let attempt = RunAttemptId::new(run, NonZeroU32::new(12).unwrap()).unwrap();
+    assert_eq!(
+        attempt.canonical_subject(),
+        Err(BoundError::TooLong { max: 128, len: 130 })
+    );
+    let long =
+        PrincipalRef::new(PrincipalKind::Person, &"u".repeat(100), &"o".repeat(100)).unwrap();
+    assert!(matches!(
+        long.canonical_subject(),
+        Err(BoundError::TooLong { .. })
+    ));
+    // A fact keyed by such an identity is quarantined.
+    let mut fact = fact(FactKind::WorkRunAttemptStarted);
+    fact.ids.run_attempt = Some(attempt);
+    assert_eq!(
+        fact.validate(),
+        quarantined(vec![], QuarantineReason::NotCanonicalId)
+    );
+}
+
+#[test]
+fn typed_spellings_refuse_other_forms() {
+    for (key, good, bad) in [
+        (
+            RequiredId::OperationId,
+            OPERATION,
+            "01890A5D-AC96-774B-BCCE-B302099A8057",
+        ),
+        (RequiredId::RunAttempt, "ra-0001#1", "ra-0001#01"),
+        (RequiredId::RunAttempt, "ra-0001#1", "ra-0001"),
+        (
+            RequiredId::Session,
+            SESSION,
+            "rk_01jc3x9v8q7m5n4p2r1t0w6yza",
+        ),
+        (RequiredId::Job, "job-0001", "-job"),
+        (RequiredId::Principal, "person:u-1@org-1", "u-1"),
+    ] {
+        assert!(is_canonical_spelling(key, good), "{key}: {good}");
+        assert!(!is_canonical_spelling(key, bad), "{key}: {bad}");
+    }
+    // An identity spelled as is admits any id; the catalogue revision none.
+    for key in [
+        RequiredId::Attempt,
+        RequiredId::Turn,
+        RequiredId::Commission,
+    ] {
+        assert!(is_canonical_spelling(key, "anything-1"), "{key}");
+    }
+    assert!(!is_canonical_spelling(RequiredId::CatalogRevision, "7"));
+}
+
+#[test]
+fn a_subject_not_spelled_as_its_key_is_quarantined_in_every_keyed_family() {
+    let mut families = BTreeSet::new();
+    for row in FACT_KINDS {
+        let Some(key) = row.subject_key() else {
+            continue;
+        };
+        families.insert(row.family.wire());
+        let good = fact(row.kind);
+        assert_eq!(good.validate(), Validation::Valid, "{}", row.kind);
+        assert_eq!(good.subject.id.as_str(), spelled(key), "{}", row.kind);
+
+        // The fact carries its key, and the subject is spelled otherwise.
+        let mut wrong = good.clone();
+        wrong.subject.id = Id::new("other-0001").unwrap();
+        let wrong = rekeyed(wrong);
+        assert_eq!(wrong.check(), Ok(()), "{}", row.kind);
+        assert_eq!(
+            wrong.validate(),
+            quarantined(vec![], QuarantineReason::NotCanonicalId),
+            "{}",
+            row.kind
+        );
+
+        // The fact does not carry its key: an as-is key admits any id, a
+        // typed one only its own form.
+        if !row.required.contains(&key) {
+            let mut bare = wrong.clone();
+            bare.ids = without(bare.ids, key);
+            let expected = if is_canonical_spelling(key, "other-0001") {
+                Validation::Valid
+            } else {
+                quarantined(vec![], QuarantineReason::NotCanonicalId)
+            };
+            assert_eq!(bare.validate(), expected, "{} without {key}", row.kind);
+            let mut spelled_bare = good.clone();
+            spelled_bare.ids = without(spelled_bare.ids, key);
+            assert_eq!(
+                spelled_bare.validate(),
+                Validation::Valid,
+                "{} without {key}",
+                row.kind
+            );
+        }
+    }
+    // Every keyed family that is some kind's subject was exercised.
+    let expected: BTreeSet<&str> = RecordFamily::ALL
+        .iter()
+        .copied()
+        .filter(|family| {
+            family.keyed_by().is_some() && FACT_KINDS.iter().any(|row| row.family == *family)
+        })
+        .map(|family| family.wire())
+        .collect();
+    assert_eq!(families, expected);
+    assert_eq!(
+        families,
+        BTreeSet::from([
+            "build.job",
+            "inference.call",
+            "lanes.lane",
+            "lanes.workspace",
+            "principal",
+            "rocket.context_snapshot",
+            "rocket.turn",
+            "work.attempt",
+            "work.commission",
+            "work.run_attempt",
+        ])
+    );
+}
+
+#[test]
+fn a_ref_target_in_a_keyed_family_is_canonical() {
+    let good = fact(FactKind::GrantIssued);
+    assert_eq!(good.validate(), Validation::Valid);
+    let granted_to = good
+        .refs
+        .iter()
+        .find(|reference| reference.edge == EdgeKind::GrantedTo)
+        .expect("the fixture grants to a principal");
+    assert_eq!(granted_to.target.id.as_str(), "person:u-1@org-1");
+    let mut wrong = good.clone();
+    wrong.refs = BoundedVec::new(vec![FactRef {
+        edge: EdgeKind::GrantedTo,
+        target: Subject::new(RecordFamily::Principal, "u-1").unwrap(),
+    }])
+    .unwrap();
+    assert_eq!(
+        wrong.validate(),
+        quarantined(vec![], QuarantineReason::NotCanonicalId)
+    );
+    // A target in a family spelled as is takes any id.
+    let mut revised = fact(FactKind::WorkCommissionRevised);
+    revised.refs = BoundedVec::new(vec![FactRef {
+        edge: EdgeKind::Revises,
+        target: Subject::new(RecordFamily::WorkCommission, "cm-0000").unwrap(),
+    }])
+    .unwrap();
+    assert_eq!(revised.validate(), Validation::Valid);
 }
