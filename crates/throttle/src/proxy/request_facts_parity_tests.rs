@@ -29,11 +29,16 @@ struct ReviewedDifference {
 // when it is empty so a future legacy mismatch must be named and explained.
 const REVIEWED_DIFFERENCES: &[ReviewedDifference] = &[];
 
-const SYNTHETIC_1M_SUFFIX: &[u8] = br#"{"model":"claude-opus-4-8[1m]","messages":[{"role":"user","content":"one"}]}"#;
-const SYNTHETIC_FALLBACK: &[u8] = br#"{"model":"claude-opus-4-8","messages":[{"role":"user","content":"fallback"}]}"#;
-const SYNTHETIC_MAX_OUTPUT_TOKENS: &[u8] = br#"{"model":"gpt-5.4","max_output_tokens":9000,"input":"hello"}"#;
-const SYNTHETIC_SERVICE_TIER: &[u8] = br#"{"model":"gpt-5.4","service_tier":"priority","input":"hello"}"#;
-const SYNTHETIC_SPEED: &[u8] = br#"{"model":"claude-opus-5","speed":"fast","messages":[{"role":"user","content":"fast"}]}"#;
+const SYNTHETIC_1M_SUFFIX: &[u8] =
+    br#"{"model":"claude-opus-4-8[1m]","messages":[{"role":"user","content":"one"}]}"#;
+const SYNTHETIC_FALLBACK: &[u8] =
+    br#"{"model":"claude-opus-4-8","messages":[{"role":"user","content":"fallback"}]}"#;
+const SYNTHETIC_MAX_OUTPUT_TOKENS: &[u8] =
+    br#"{"model":"gpt-5.4","max_output_tokens":9000,"input":"hello"}"#;
+const SYNTHETIC_SERVICE_TIER: &[u8] =
+    br#"{"model":"gpt-5.4","service_tier":"priority","input":"hello"}"#;
+const SYNTHETIC_SPEED: &[u8] =
+    br#"{"model":"claude-opus-5","speed":"fast","messages":[{"role":"user","content":"fast"}]}"#;
 
 const CORPUS: &[CorpusCase] = &[
     CorpusCase {
@@ -147,9 +152,7 @@ fn affinity_key(value: &str) -> AffinityKey {
     AffinityKey(u64::from_be_bytes(bytes))
 }
 
-fn expected_service_tier(
-    decision: super::CodexPaidTierDecision,
-) -> ServiceTierDecision {
+fn expected_service_tier(decision: super::CodexPaidTierDecision) -> ServiceTierDecision {
     match decision {
         super::CodexPaidTierDecision::Standard => ServiceTierDecision::Unspecified,
         super::CodexPaidTierDecision::Priority => {
@@ -174,7 +177,10 @@ fn parsed(body: &[u8]) -> Value {
 #[test]
 fn inv_15_request_facts_match_legacy_on_the_recorded_corpus() {
     let names = CORPUS.iter().map(|case| case.name).collect::<Vec<_>>();
-    assert_eq!(names, CORPUS_NAMES, "the corpus names must stay sorted and pinned");
+    assert_eq!(
+        names, CORPUS_NAMES,
+        "the corpus names must stay sorted and pinned"
+    );
     let unique = names.iter().copied().collect::<HashSet<_>>();
     assert_eq!(unique.len(), names.len(), "the corpus names must be unique");
 
@@ -186,7 +192,9 @@ fn inv_15_request_facts_match_legacy_on_the_recorded_corpus() {
     sorted_reviewed_keys.sort_unstable();
     assert_eq!(reviewed_keys, sorted_reviewed_keys);
     assert_eq!(
-        reviewed_keys.windows(2).all(|window| window[0] != window[1]),
+        reviewed_keys
+            .windows(2)
+            .all(|window| window[0] != window[1]),
         true,
         "reviewed differences must be unique"
     );
@@ -286,14 +294,17 @@ fn inv_15_request_facts_match_legacy_on_the_recorded_corpus() {
         );
 
         let target = Name::new("parity-target").expect("target is a valid name");
-        let expected_model_bytes = rewrite_json_model(
-            &Bytes::copy_from_slice(case.body),
-            target.as_str(),
-        )
-        .unwrap_or_else(|error| panic!("{}: legacy model rewrite failed: {error:?}", case.name));
+        let expected_model_bytes =
+            rewrite_json_model(&Bytes::copy_from_slice(case.body), target.as_str()).unwrap_or_else(
+                |error| panic!("{}: legacy model rewrite failed: {error:?}", case.name),
+            );
         let mut actual_model_bytes = Vec::new();
         facts
-            .edit(case.body, FactEdit::Model(target.clone()), &mut actual_model_bytes)
+            .edit(
+                case.body,
+                FactEdit::Model(target.clone()),
+                &mut actual_model_bytes,
+            )
             .unwrap_or_else(|error| panic!("{}: facts model edit failed: {error}", case.name));
         assert_parity(
             case.name,
@@ -308,8 +319,14 @@ fn inv_15_request_facts_match_legacy_on_the_recorded_corpus() {
             expected["max_tokens"] = json!(requested.min(cap));
             let mut actual = Vec::new();
             facts
-                .edit(case.body, FactEdit::MaxTokens(requested.min(cap)), &mut actual)
-                .unwrap_or_else(|error| panic!("{}: facts max_tokens edit failed: {error}", case.name));
+                .edit(
+                    case.body,
+                    FactEdit::MaxTokens(requested.min(cap)),
+                    &mut actual,
+                )
+                .unwrap_or_else(|error| {
+                    panic!("{}: facts max_tokens edit failed: {error}", case.name)
+                });
             assert_parity(
                 case.name,
                 "edit.max_tokens.value",
@@ -330,7 +347,10 @@ fn inv_15_request_facts_match_legacy_on_the_recorded_corpus() {
                     &mut actual,
                 )
                 .unwrap_or_else(|error| {
-                    panic!("{}: facts max_output_tokens edit failed: {error}", case.name)
+                    panic!(
+                        "{}: facts max_output_tokens edit failed: {error}",
+                        case.name
+                    )
                 });
             assert_parity(
                 case.name,
