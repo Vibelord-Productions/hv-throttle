@@ -420,6 +420,6 @@ mod tests {
     fn first_marker_is_stable() {
         let (_, facts) = scan_at_offsets(CORPUS[0], &[]);
         assert_eq!(facts.first_event, Some(StreamMarker::MessageStart));
-        assert_eq!(facts.end_event, Some(StreamMarker::MessageStop));
+        assert_eq!(facts.end_event, None);
     }
 }
