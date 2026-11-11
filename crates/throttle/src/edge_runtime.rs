@@ -410,15 +410,7 @@ pub fn test_support_app(
     usage_sink: Option<crate::usage_fact::SharedUsageFactSink>,
 ) -> anyhow::Result<axum::Router> {
     let (app, _) = crate::proxy::create_proxy_app_with_telemetry_and_tokens(
-        config,
-        state,
-        None,
-        None,
-        None,
-        runtime,
-        tokens,
-        usage_sink,
-        None,
+        config, state, None, None, None, runtime, tokens, usage_sink, None,
     )?;
     Ok(app)
 }
