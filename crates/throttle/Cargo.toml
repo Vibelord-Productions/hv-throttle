@@ -363,3 +363,8 @@ required-features = ["sqlite", "heavy"]
 [[test]]
 name = "native_inference_durability"
 required-features = ["sqlite", "test-support"]
+
+# HV-TRR-10 loopback scripted-stream contract.
+[[test]]
+name = "mock_upstream_contract"
+required-features = ["sqlite", "test-support"]
