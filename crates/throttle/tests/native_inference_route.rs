@@ -93,6 +93,8 @@ use throttle::usage_fact::{UsageFact, UsageFactSink};
 use throttle_base::product::{RuntimePaths, PRODUCTION_IDENTITY};
 use throttle_base::ManagedLocalClientTokens;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(feature = "test-support")]
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
 // ---------------------------------------------------------------------------
@@ -149,6 +151,23 @@ const REFUSE_AT_THE_HEAD: &str = "refuse the call at the head";
 const FLOOD_SMALL_EVENTS: &str = "flood small events past the event bound";
 /// A marker for a stream whose fragments exceed the configured byte bound.
 const FLOOD_MANY_FRAGMENTS: &str = "stream many fragments past the byte bound";
+/// A marker for a stream whose provider body is exactly the byte bound.
+const EXACT_BYTE_BOUND: &str = "stream exactly at the byte bound";
+/// A marker for a stream whose provider body is one byte over the byte bound.
+const BYTE_BOUND_PLUS_ONE: &str = "stream one byte over the byte bound";
+/// A marker for a stream with exactly the event bound's decoded steps.
+const EXACT_EVENT_BOUND: &str = "stream exactly at the event bound";
+/// A marker for a stream with one decoded step over the event bound.
+const EVENT_BOUND_PLUS_ONE: &str = "stream one event over the event bound";
+
+const MIN_RETAINED_BYTES: usize = 1_048_576;
+const MIN_EVENTS: usize = 256;
+
+#[cfg(feature = "test-support")]
+async fn aggregate_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<AsyncMutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| AsyncMutex::new(())).lock().await
+}
 
 /// A provider stream that answers `200`, streams content, then fails.
 const MID_STREAM_FAILURE: &str = concat!(
@@ -191,6 +210,32 @@ fn aggregate_flood(events: usize, text_bytes: usize) -> String {
     }
     stream.push_str("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
     stream
+}
+
+/// Build a valid SSE body with exactly `bytes` provider bytes. The aggregate
+/// byte check counts every provider byte accepted by the decoder, including
+/// framing and line endings, so the text payload fills the remaining bytes.
+fn exact_byte_stream(bytes: usize) -> String {
+    let prefix = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-4-6\",\"usage\":{}}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"",
+    );
+    let suffix = concat!(
+        "\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    assert!(bytes >= prefix.len() + suffix.len());
+    format!(
+        "{prefix}{}{suffix}",
+        "x".repeat(bytes - prefix.len() - suffix.len())
+    )
 }
 
 fn fragmented_body(stream: String) -> axum::body::Body {
@@ -286,6 +331,38 @@ impl Upstream {
                 .status(200)
                 .header("content-type", "text/event-stream")
                 .body(fragmented_body(aggregate_flood(10_000, 128)))
+                .unwrap();
+        }
+        if body_text.contains(EXACT_BYTE_BOUND) {
+            return self
+                .window(Response::builder())
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(fragmented_body(exact_byte_stream(MIN_RETAINED_BYTES)))
+                .unwrap();
+        }
+        if body_text.contains(BYTE_BOUND_PLUS_ONE) {
+            return self
+                .window(Response::builder())
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(fragmented_body(exact_byte_stream(MIN_RETAINED_BYTES + 1)))
+                .unwrap();
+        }
+        if body_text.contains(EXACT_EVENT_BOUND) {
+            return self
+                .window(Response::builder())
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(fragmented_body(aggregate_flood(MIN_EVENTS - 2, 1)))
+                .unwrap();
+        }
+        if body_text.contains(EVENT_BOUND_PLUS_ONE) {
+            return self
+                .window(Response::builder())
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(fragmented_body(aggregate_flood(MIN_EVENTS - 1, 1)))
                 .unwrap();
         }
         if fail || cut {
@@ -2225,6 +2302,8 @@ async fn an_interrupted_call_reports_its_attempt_and_cost_basis_before_interrupt
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_flood_of_small_events_past_the_event_bound_is_refused_typed() {
+    #[cfg(feature = "test-support")]
+    let _aggregate_lock = aggregate_test_lock().await;
     let daemon = start_daemon_with(|config| {
         config.pools.inference.stream.events_max = 256;
     })
@@ -2249,6 +2328,8 @@ async fn a_flood_of_small_events_past_the_event_bound_is_refused_typed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stream_past_the_byte_bound_through_many_fragments_is_refused_typed() {
+    #[cfg(feature = "test-support")]
+    let _aggregate_lock = aggregate_test_lock().await;
     let daemon = start_daemon_with(|config| {
         config.pools.inference.stream.retained_bytes_max = 1_048_576;
     })
@@ -2271,7 +2352,9 @@ async fn a_stream_past_the_byte_bound_through_many_fragments_is_refused_typed() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sabotage_removing_the_aggregate_check_turns_the_test_red() {
+async fn captured_output_mutation_is_only_a_weak_aggregate_control() {
+    #[cfg(feature = "test-support")]
+    let _aggregate_lock = aggregate_test_lock().await;
     let daemon = start_daemon_with(|config| {
         config.pools.inference.stream.events_max = 256;
     })
@@ -2298,6 +2381,41 @@ async fn sabotage_removing_the_aggregate_check_turns_the_test_red() {
     ));
 }
 
+/// The twin disables the production aggregate check itself. Both flood
+/// streams then complete without the typed refusal, so the positive tests
+/// depend on that production check rather than on captured output mutation.
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sabotage_removing_the_aggregate_check_turns_the_flood_tests_red() {
+    let _aggregate_lock = aggregate_test_lock().await;
+    let _sabotage = throttle::native_inference::disable_aggregate_check_for_test();
+    let daemon = start_daemon_with(|config| {
+        config.pools.inference.stream.retained_bytes_max = MIN_RETAINED_BYTES;
+        config.pools.inference.stream.events_max = MIN_EVENTS;
+    })
+    .await;
+
+    for marker in [FLOOD_SMALL_EVENTS, FLOOD_MANY_FRAGMENTS] {
+        let call = request(
+            daemon.revision,
+            sonnet(),
+            vec![text(PromptRole::User, marker)],
+            None,
+        );
+        let reply = infer(&daemon.socket, &encode(&call)).await;
+        assert_eq!(reply.status, 200);
+        let events = decode_events(&reply);
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            InferenceEvent::Failed { reason, .. } if reason == "stream_retention_exceeded"
+        )));
+        assert!(
+            matches!(events.last(), Some(InferenceEvent::Completed(_))),
+            "{events:#?}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_legal_maximum_size_stream_passes_the_aggregate_bounds() {
     let daemon = start_daemon_with(|config| {
@@ -2319,8 +2437,57 @@ async fn a_legal_maximum_size_stream_passes_the_aggregate_bounds() {
     ));
 }
 
+/// The byte check counts every provider byte accepted by the decoder,
+/// including SSE framing and line endings. The event check counts decoded
+/// steps retained for emission: one `ServedModel`, one step per text delta,
+/// and one final stop. The smallest registered limits are 1 MiB and 256.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn aggregate_bounds_accept_exact_minimums_and_refuse_one_over() {
+    #[cfg(feature = "test-support")]
+    let _aggregate_lock = aggregate_test_lock().await;
+    let daemon = start_daemon_with(|config| {
+        config.pools.inference.stream.retained_bytes_max = MIN_RETAINED_BYTES;
+        config.pools.inference.stream.events_max = MIN_EVENTS;
+    })
+    .await;
+
+    let cases = [
+        (EXACT_BYTE_BOUND, true),
+        (BYTE_BOUND_PLUS_ONE, false),
+        (EXACT_EVENT_BOUND, true),
+        (EVENT_BOUND_PLUS_ONE, false),
+    ];
+    for (marker, should_complete) in cases {
+        let call = request(
+            daemon.revision,
+            sonnet(),
+            vec![text(PromptRole::User, marker)],
+            None,
+        );
+        let reply = infer(&daemon.socket, &encode(&call)).await;
+        assert_eq!(reply.status, 200);
+        let events = decode_events(&reply);
+        if should_complete {
+            assert!(
+                matches!(events.last(), Some(InferenceEvent::Completed(_))),
+                "{events:#?}"
+            );
+        } else {
+            assert_eq!(
+                events.last(),
+                Some(&InferenceEvent::Failed {
+                    reason: "stream_retention_exceeded".to_owned(),
+                    retryable: false,
+                })
+            );
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_aggregate_bounds_are_read_from_their_registered_keys() {
+    #[cfg(feature = "test-support")]
+    let _aggregate_lock = aggregate_test_lock().await;
     let daemon = start_daemon_with(|config| {
         config.pools.inference.stream.events_max = 256;
     })
