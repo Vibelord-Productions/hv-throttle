@@ -2,6 +2,7 @@
   "claims": [
     "C1"
   ],
+  "client_render_cases": [],
   "final_turn_state": "completed",
   "gaps": [],
   "hidden_text": [],

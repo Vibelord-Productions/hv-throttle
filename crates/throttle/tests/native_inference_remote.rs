@@ -21,6 +21,10 @@
 //! with the admission's stamp; the person's permit is held while the call is
 //! in flight and returns when the connection drops.
 
+#[cfg(feature = "test-support")]
+#[path = "support/cp17_probe.rs"]
+mod cp17_probe;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,6 +41,7 @@ use hv_contracts::ports::inference::{
 };
 use hv_inference::admission::identity::LeaseActorIdentity;
 use hv_inference::store::request::{AdmissionRow, IntrospectionVerdictRow, RequestRow};
+use hv_inference::team_budget::{BudgetRefusal, BudgetRow, Cost, Hold};
 use throttle::config::{AccountConfig, Config, ServerConfig};
 use throttle::credential::Credential;
 use throttle::model_catalog::{Modality, ModelCapabilities, ModelDeclaration, ModelLimits};
@@ -45,6 +50,9 @@ use throttle::native_inference::remote::{
     RemoteStamp,
 };
 use throttle::native_inference::socket::NativeAdmission;
+use throttle::native_inference::team_budget::{
+    GateFuture, ModelListing, SettledCall, TeamBudgetGate, TeamBudgetMount,
+};
 use throttle::native_inference::{NativePrincipal, NativeServices, MEDIA_TYPE};
 use throttle::oauth::OAuthCredential;
 use throttle::provider::Provider;
@@ -80,6 +88,8 @@ const HOLD_BEFORE_HEAD: &str = "hold the call before the head";
 #[derive(Clone, Default)]
 struct Upstream {
     bodies: Arc<Mutex<Vec<Vec<u8>>>>,
+    admission: Option<Arc<Double>>,
+    rows_at_dispatch: Arc<Mutex<Vec<Vec<RequestRow>>>>,
 }
 
 impl Upstream {
@@ -88,6 +98,19 @@ impl Upstream {
     }
 
     async fn handle(&self, request: Request) -> Response {
+        #[cfg(feature = "test-support")]
+        if let Ok(root) = std::env::var("HV_CP17_ROOT") {
+            cp17_probe::observe_dispatch(Path::new(&root));
+        }
+        if let Some(admission) = &self.admission {
+            self.rows_at_dispatch.lock().unwrap().push(
+                admission
+                    .records()
+                    .into_iter()
+                    .map(|(row, _)| row)
+                    .collect(),
+            );
+        }
         let body = axum::body::to_bytes(request.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -183,6 +206,29 @@ impl Double {
 }
 
 impl RemoteAdmission for Double {
+    fn update_projection(&self, request: RequestRow) -> Result<(), String> {
+        #[cfg(feature = "test-support")]
+        if let Ok(root) = std::env::var("HV_CP17_ROOT") {
+            let mut store = hv_inference::store::sqlite::SqliteStore::open(
+                &Path::new(&root).join("remote.sqlite"),
+            )
+            .map_err(|error| error.to_string())?;
+            store
+                .update_request_projection(&request)
+                .map_err(|error| error.to_string())?;
+        }
+        let mut records = self.records.lock().unwrap();
+        let (row, _) = records
+            .iter_mut()
+            .find(|(row, _)| row.request_id == request.request_id)
+            .ok_or_else(|| "missing admission".to_owned())?;
+        row.route = request.route;
+        row.refusal = request.refusal;
+        row.capacity_cause = request.capacity_cause;
+        row.capacity_scope = request.capacity_scope;
+        Ok(())
+    }
+
     fn admit(&self, call: RemoteCall) -> AdmitFuture<'_> {
         Box::pin(async move {
             self.calls.fetch_add(1, Ordering::SeqCst);
@@ -243,9 +289,50 @@ impl RemoteAdmission for Double {
         request: RequestRow,
         verdict: Option<IntrospectionVerdictRow>,
         admission: Option<AdmissionRow>,
-    ) {
-        self.records.lock().unwrap().push((request, verdict));
+    ) -> Result<(), String> {
+        #[cfg(feature = "test-support")]
+        if let Ok(root) = std::env::var("HV_CP17_ROOT") {
+            let mut store = hv_inference::store::sqlite::SqliteStore::open(
+                &Path::new(&root).join("remote.sqlite"),
+            )
+            .map_err(|error| error.to_string())?;
+            store.migrate().map_err(|error| error.to_string())?;
+            store
+                .insert_request(&request, verdict.as_ref(), admission.as_ref())
+                .map_err(|error| error.to_string())?;
+        }
+        let mut records = self.records.lock().unwrap();
+        records.retain(|(row, _)| row.request_id != request.request_id);
+        records.push((request, verdict));
         self.admissions.lock().unwrap().extend(admission);
+        Ok(())
+    }
+}
+
+impl TeamBudgetGate for Double {
+    fn admit(
+        &self,
+        organization_id: &str,
+        reserve_micros: u64,
+        _lists_model: ModelListing,
+    ) -> GateFuture<'_, Result<Hold, BudgetRefusal>> {
+        let hold = Hold {
+            organization_id: organization_id.to_owned(),
+            pool: "overflow".to_owned(),
+            kind: "daily".to_owned(),
+            utc_day: "1970-01-01".to_owned(),
+            reserved_micros: reserve_micros,
+            settings_revision: 7,
+        };
+        Box::pin(async { Ok(hold) })
+    }
+
+    fn settle(&self, _hold: Hold, _cost: Cost, _call: SettledCall) -> GateFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    fn state(&self) -> GateFuture<'_, Vec<BudgetRow>> {
+        Box::pin(async { Vec::new() })
     }
 }
 
@@ -359,12 +446,21 @@ async fn start_daemon(forwarder: Forwarder) -> Daemon {
         scratch.path().join("data"),
     );
     let tokens = ManagedLocalClientTokens::establish_for(&PRODUCTION_IDENTITY, &paths).unwrap();
-    let upstream = Upstream::default();
+    let double = Arc::new(Double::default());
+    let upstream = Upstream {
+        admission: Some(double.clone()),
+        ..Upstream::default()
+    };
     let url = start_upstream(upstream.clone()).await;
+    let state_path = scratch.path().join("state.json");
+    #[cfg(feature = "test-support")]
+    let state_path = std::env::var("HV_CP17_ROOT")
+        .map(|root| PathBuf::from(root).join("state.json"))
+        .unwrap_or(state_path);
     let runtime = Arc::new(throttle::proxy::Runtime::new());
     let (app, _) = throttle::proxy::create_proxy_app_with_telemetry_and_tokens(
         config(url),
-        StateStore::new_empty(),
+        StateStore::load(&state_path),
         None,
         None,
         None,
@@ -378,7 +474,6 @@ async fn start_daemon(forwarder: Forwarder) -> Daemon {
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let shutdown = CancellationToken::new();
-    let double = Arc::new(Double::default());
     // Only an admitted forwarder can read the catalogue revision first.
     let admitted = forwarder.0.is_ok();
     tokio::spawn(throttle::native_inference::remote::serve(
@@ -386,7 +481,10 @@ async fn start_daemon(forwarder: Forwarder) -> Daemon {
         app,
         Arc::new(forwarder),
         double.clone(),
-        Arc::new(NativeServices::default()),
+        Arc::new(NativeServices {
+            team_budget: Some(TeamBudgetMount(double.clone())),
+            ..NativeServices::default()
+        }),
         shutdown.clone(),
     ));
     let mut daemon = Daemon {
@@ -411,7 +509,9 @@ async fn start_daemon(forwarder: Forwarder) -> Daemon {
 fn caddy() -> Forwarder {
     Forwarder(Ok(NativePrincipal {
         principal: format!("forwarder:{FORWARDER_UID}"),
+        principal_id: format!("forwarder:{FORWARDER_UID}"),
         uid: FORWARDER_UID,
+        organization: None,
     }))
 }
 
@@ -488,7 +588,7 @@ fn infer_request(extra_headers: &str, body: &[u8]) -> Vec<u8> {
 
 const OPERATION: &str = "018f6b1e-7c3a-7d4e-9f00-0123456789ab";
 
-fn request(revision: CatalogRevision, text: &str) -> Vec<u8> {
+fn request_struct(revision: CatalogRevision, text: &str) -> InferenceRequest {
     let mut request: InferenceRequest = serde_json::from_value(serde_json::json!({
         "operation_id": OPERATION,
         "request_class": "main",
@@ -506,7 +606,11 @@ fn request(revision: CatalogRevision, text: &str) -> Vec<u8> {
     .unwrap();
     request.controls.max_output_tokens = Some(4096);
     request.catalog_revision = revision;
-    serde_json::to_vec(&request).unwrap()
+    request
+}
+
+fn request(revision: CatalogRevision, text: &str) -> Vec<u8> {
+    serde_json::to_vec(&request_struct(revision, text)).unwrap()
 }
 
 fn events(reply: &Reply) -> Vec<InferenceEvent> {
@@ -884,4 +988,110 @@ async fn a_forwarder_that_is_not_admitted_is_refused_before_any_byte() {
     );
     assert!(daemon.double.records().is_empty());
     assert_eq!(daemon.double.calls.load(Ordering::SeqCst), 0);
+}
+
+// CP17: calling the writer is a necessary condition for committing its row.
+// This first detector observes that condition at provider arrival. A passing
+// result still requires a committed-store witness and crash recovery proof.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_request_row_commits_before_dispatch_on_the_remote_listener_path() {
+    let daemon = start_daemon(caddy()).await;
+    let reply = exchange(
+        &daemon.socket,
+        &infer_request(&credentials(LIVE), &request(daemon.revision, "list files")),
+    )
+    .await;
+    assert_eq!(reply.status, 200);
+    let request_id = completed_request_id(&reply);
+    assert_eq!(daemon.upstream.len(), 1, "the real pipeline dispatched");
+    let observations = daemon.upstream.rows_at_dispatch.lock().unwrap();
+    assert_eq!(observations.len(), 1);
+    let row = observations[0]
+        .iter()
+        .find(|row| row.request_id == request_id)
+        .expect("CP17: the remote request writer must run before the provider receives the call");
+    assert_eq!(row.operation_id.as_deref(), Some(OPERATION));
+    assert_eq!(row.ingress, "remote");
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cp17_process_helper() {
+    let Ok(root) = std::env::var("HV_CP17_ROOT") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let mode = std::env::var("HV_CP17_MODE").unwrap();
+    let daemon = start_daemon(caddy()).await;
+    let frame_path = root.join("frame.json");
+    let call: InferenceRequest = if frame_path.exists() {
+        serde_json::from_slice(&std::fs::read(&frame_path).unwrap()).unwrap()
+    } else {
+        let call = request_struct(daemon.revision, "list files");
+        std::fs::write(&frame_path, serde_json::to_vec(&call).unwrap()).unwrap();
+        call
+    };
+    if mode == "prepare" {
+        let mut store =
+            hv_inference::store::sqlite::SqliteStore::open(&root.join("state.sqlite")).unwrap();
+        store.migrate().unwrap();
+        return;
+    }
+    let call = if mode == "race" || mode == "terminal_conflict" {
+        let racer = std::env::var("HV_CP17_RACER").unwrap_or_else(|_| "conflict".to_owned());
+        let mut changed = request_struct(daemon.revision, &format!("race payload {racer}"));
+        changed.operation_id = call.operation_id;
+        std::fs::write(
+            root.join(format!("frame-{racer}.json")),
+            serde_json::to_vec(&changed).unwrap(),
+        )
+        .unwrap();
+        changed
+    } else {
+        call
+    };
+    if mode == "fail" {
+        let conn = rusqlite::Connection::open(root.join("remote.sqlite")).unwrap();
+        conn.execute_batch("CREATE TRIGGER refuse_claim BEFORE INSERT ON hv_inference_requests BEGIN SELECT RAISE(ABORT, 'proof commit failure'); END;").unwrap();
+    }
+    let reply = exchange(
+        &daemon.socket,
+        &infer_request(&credentials(LIVE), &serde_json::to_vec(&call).unwrap()),
+    )
+    .await;
+    std::fs::write(
+        root.join(
+            std::env::var("HV_CP17_RACER")
+                .map(|id| format!("reply-{id}"))
+                .unwrap_or_else(|_| "reply".to_owned()),
+        ),
+        format!("{}\n{}", reply.status, String::from_utf8_lossy(&reply.body)),
+    )
+    .unwrap();
+    if mode == "race" {
+        assert!(reply.status == 200 || reply.status == 409);
+        if reply.status == 409 {
+            assert!(String::from_utf8_lossy(&reply.body).contains("operation_in_custody"));
+        }
+    } else if mode == "terminal_conflict" {
+        assert_eq!(reply.status, 409);
+        assert!(String::from_utf8_lossy(&reply.body).contains("operation_conflict"));
+    } else if mode == "replay" {
+        assert_eq!(reply.status, 409);
+        assert!(String::from_utf8_lossy(&reply.body).contains("operation_in_custody"));
+        let mut conflict = request_struct(daemon.revision, "another payload");
+        conflict.operation_id = call.operation_id;
+        let refused = exchange(
+            &daemon.socket,
+            &infer_request(&credentials(LIVE), &serde_json::to_vec(&conflict).unwrap()),
+        )
+        .await;
+        assert_eq!(refused.status, 409);
+        assert!(String::from_utf8_lossy(&refused.body).contains("operation_in_custody"));
+    } else if mode == "fail" {
+        assert_eq!(reply.status, 503);
+        assert!(String::from_utf8_lossy(&reply.body).contains("native_record_unavailable"));
+    } else {
+        assert_eq!(reply.status, 200);
+    }
 }

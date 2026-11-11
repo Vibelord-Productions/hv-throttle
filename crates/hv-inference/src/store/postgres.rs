@@ -30,6 +30,15 @@ use super::rollup::{
 };
 use super::{now_ms, require_uuid, MigrationRefusal, Refusal, StoreError};
 
+// The team usage read (team wave PR 8): the snapshot, the audit row, the
+// quota readings and the economics ledger read, in their own file.
+mod team_usage;
+pub use team_usage::ECONOMICS_READER_ROLE;
+// The team daily budget's transactions (team wave PR 6): a child module, so
+// they share this adapter's error mapping, its organization-scoped
+// transactions and its one fact writer.
+mod team_budget;
+
 /// The fold of one organization-day: `$1` organization, `$2` the day,
 /// `$3`/`$4` its `[start, end)` in microseconds since the epoch.
 pub const REFRESH_REQUEST_CLASS_DAILY: &str = concat!(
@@ -172,6 +181,11 @@ impl PgStore {
         Ok(applied)
     }
 
+    #[cfg(test)]
+    pub(super) fn test_client(&self) -> &tokio_postgres::Client {
+        &self.client
+    }
+
     /// Insert one fact in its own transaction.
     pub async fn insert_fact(&mut self, fact: &FactRow) -> Result<(), StoreError> {
         self.insert_facts(std::slice::from_ref(fact))
@@ -204,57 +218,7 @@ impl PgStore {
         )
         .await
         .map_err(map_err)?;
-        tx.execute(
-            "INSERT INTO hv_inference.fact_seq_cursors (organization_id, next_seq)
-             VALUES ($1::text::uuid, 1) ON CONFLICT (organization_id) DO NOTHING",
-            &[&first.organization_id],
-        )
-        .await
-        .map_err(map_err)?;
-        let next_seq: i64 = tx
-            .query_one(
-                "SELECT next_seq FROM hv_inference.fact_seq_cursors
-                  WHERE organization_id = $1::text::uuid
-                  FOR UPDATE",
-                &[&first.organization_id],
-            )
-            .await
-            .map_err(map_err)?
-            .get(0);
-        let count = i64::try_from(facts.len())
-            .map_err(|_| StoreError::InvalidInput("too many facts in one batch".to_owned()))?;
-        tx.execute(
-            "UPDATE hv_inference.fact_seq_cursors SET next_seq = $2
-              WHERE organization_id = $1::text::uuid",
-            &[&first.organization_id, &(next_seq + count)],
-        )
-        .await
-        .map_err(map_err)?;
-        for (offset, fact) in (0_i64..).zip(facts) {
-            let fact_seq = next_seq + offset;
-            let columns = fact.columns();
-            let mut names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
-            names.push("fact_seq");
-            let mut placeholders: Vec<String> = columns
-                .iter()
-                .enumerate()
-                .map(|(index, (_, value))| placeholder(index + 1, value))
-                .collect();
-            placeholders.push(format!("${}::bigint", columns.len() + 1));
-            let sql = format!(
-                "INSERT INTO hv_inference.usage_facts ({}) VALUES ({})",
-                names.join(", "),
-                placeholders.join(", ")
-            );
-            let owned: Vec<Box<dyn ToSql + Sync + Send + '_>> =
-                columns.iter().map(|(_, value)| boxed(*value)).collect();
-            let mut params: Vec<&(dyn ToSql + Sync)> = owned
-                .iter()
-                .map(|value| &**value as &(dyn ToSql + Sync))
-                .collect();
-            params.push(&fact_seq);
-            tx.execute(sql.as_str(), &params).await.map_err(map_err)?;
-        }
+        insert_facts_in(&tx, &first.organization_id, facts).await?;
         tx.commit().await.map_err(map_err)?;
         Ok(facts.len())
     }
@@ -483,6 +447,23 @@ impl PgStore {
         verdict: Option<&IntrospectionVerdictRow>,
         admission: Option<&AdmissionRow>,
     ) -> Result<(), StoreError> {
+        self.write_request(request, verdict, admission, false).await
+    }
+
+    /// Claim an existing listener admission without replacing its identity or verdict.
+    /// A missing or already claimed admission is refused. The live index and
+    /// terminal digest check apply in the same transaction as this transition.
+    pub async fn claim_admitted_request(&mut self, request: &RequestRow) -> Result<(), StoreError> {
+        self.write_request(request, None, None, true).await
+    }
+
+    async fn write_request(
+        &mut self,
+        request: &RequestRow,
+        verdict: Option<&IntrospectionVerdictRow>,
+        admission: Option<&AdmissionRow>,
+        claim_admitted: bool,
+    ) -> Result<(), StoreError> {
         request.validate()?;
         if let Some(verdict) = verdict {
             verdict.validate(request)?;
@@ -493,7 +474,47 @@ impl PgStore {
         let tx = self
             .scoped_transaction(request.organization_id.as_deref())
             .await?;
-        insert_row(&tx, "hv_inference.requests", &request.columns()).await?;
+        if claim_admitted {
+            if !request.is_live_claim() {
+                return Err(StoreError::Refused(Refusal::NotFound));
+            }
+            let changed = tx.execute(
+                "UPDATE hv_inference.requests SET outcome = NULL
+                 WHERE request_id = $1::text::uuid AND organization_id IS NOT DISTINCT FROM $2::text::uuid
+                   AND operation_id = $3::text::uuid AND payload_digest = $4
+                   AND principal_id = $5 AND outcome = 'admitted' AND route = 'served'",
+                &[&request.request_id, &request.organization_id, &request.operation_id,
+                  &request.payload_digest, &request.principal_id],
+            ).await.map_err(map_err)?;
+            if changed != 1 {
+                return Err(StoreError::Refused(Refusal::NotFound));
+            }
+        } else {
+            insert_row(&tx, "hv_inference.requests", &request.columns()).await?;
+        }
+        // The partial unique index arbitrates concurrent claims before the
+        // terminal digest check. A mismatch rolls this transaction back.
+        if request.is_live_claim() {
+            let conflict: bool = tx
+                .query_one(
+                    "SELECT EXISTS(SELECT 1 FROM hv_inference.requests
+                 WHERE organization_id IS NOT DISTINCT FROM $1::text::uuid
+                   AND operation_id = $2::text::uuid AND request_id <> $3::text::uuid
+                   AND route = 'served' AND outcome = 'terminal' AND payload_digest <> $4)",
+                    &[
+                        &request.organization_id,
+                        &request.operation_id,
+                        &request.request_id,
+                        &request.payload_digest,
+                    ],
+                )
+                .await
+                .map_err(map_err)?
+                .get(0);
+            if conflict {
+                return Err(StoreError::Refused(Refusal::OperationConflict));
+            }
+        }
         if let Some(verdict) = verdict {
             insert_row(
                 &tx,
@@ -509,6 +530,47 @@ impl PgStore {
         Ok(())
     }
 
+    /// Update only an existing request's route, refusal and capacity projection.
+    /// Identity, custody outcome and introspection evidence remain unchanged.
+    /// A missing request in this organization is refused as `NotFound`.
+    pub async fn update_request_projection(
+        &mut self,
+        request: &RequestRow,
+    ) -> Result<(), StoreError> {
+        request.validate()?;
+        let tx = self
+            .scoped_transaction(request.organization_id.as_deref())
+            .await?;
+        let changed = tx.execute(
+            "UPDATE hv_inference.requests SET route = $1, refusal = $2,
+             capacity_cause = $3, capacity_scope = $4
+             WHERE request_id = $5::text::uuid AND organization_id IS NOT DISTINCT FROM $6::text::uuid",
+            &[&request.route, &request.refusal, &request.capacity_cause,
+              &request.capacity_scope, &request.request_id, &request.organization_id],
+        ).await.map_err(map_err)?;
+        if changed != 1 {
+            return Err(StoreError::Refused(Refusal::NotFound));
+        }
+        tx.commit().await.map_err(map_err)
+    }
+
+    /// Release one request's custody after a known terminal outcome.
+    pub async fn finish_native_claim(
+        &mut self,
+        organization_id: Option<&str>,
+        request_id: &str,
+    ) -> Result<(), StoreError> {
+        let tx = self.scoped_transaction(organization_id).await?;
+        tx.execute(
+            "UPDATE hv_inference.requests SET outcome = 'terminal'
+             WHERE request_id = $1::text::uuid AND outcome IS NULL",
+            &[&request_id],
+        )
+        .await
+        .map_err(map_err)?;
+        tx.commit().await.map_err(map_err)
+    }
+
     /// One request's admission row, when the per-person cap decided it.
     pub async fn admission(
         &mut self,
@@ -521,7 +583,8 @@ impl PgStore {
             .query_opt(
                 "SELECT request_id::text, organization_id::text, principal_id,
                         in_flight_before, cap, cap_source, verdict, cause, scope, detail,
-                        retry_after_ms
+                        retry_after_ms, budget_domain, reserved_micros, burn_before_micros,
+                        operation_id::text, catalog_revision
                    FROM hv_inference.admissions
                   WHERE request_id = $1::text::uuid",
                 &[&request_id],
@@ -541,6 +604,11 @@ impl PgStore {
             scope: row.get(8),
             detail: row.get(9),
             retry_after_ms: row.get(10),
+            budget_domain: row.get(11),
+            reserved_micros: row.get(12),
+            burn_before_micros: row.get(13),
+            operation_id: row.get(14),
+            catalog_revision: row.get(15),
         }))
     }
 
@@ -561,7 +629,7 @@ impl PgStore {
                         ingress, route, refusal, principal_kind, principal_id,
                         organization_id::text, machine_id, session_method, key_thumbprint,
                         actor_kind, actor_id, role, lane, attribution, settings_revision,
-                        capacity_cause, capacity_scope
+                        capacity_cause, capacity_scope, payload_digest, request_class, catalog_revision, outcome
                    FROM hv_inference.requests
                   WHERE request_id = $1::text::uuid",
                 &[&request_id],
@@ -590,6 +658,10 @@ impl PgStore {
             settings_revision: row.get(17),
             capacity_cause: row.get(18),
             capacity_scope: row.get(19),
+            payload_digest: row.get(20),
+            request_class: row.get(21),
+            catalog_revision: row.get(22),
+            outcome: row.get(23),
         }))
     }
 
@@ -792,6 +864,71 @@ impl PgStore {
     }
 }
 
+/// Write `facts`, all of `organization_id`, inside the caller's transaction,
+/// which has set `app.current_org` to it: the organization's cursor row is
+/// taken `FOR UPDATE`, its `n` facts get `next_seq .. next_seq + n - 1`, and
+/// `next_seq + n` is written back in the same transaction (0004). The one
+/// fact writer of this adapter: [`PgStore::insert_facts`] and the team
+/// budget's settlement (team wave PR 6) both write through it.
+async fn insert_facts_in(
+    tx: &tokio_postgres::Transaction<'_>,
+    organization_id: &str,
+    facts: &[FactRow],
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO hv_inference.fact_seq_cursors (organization_id, next_seq)
+         VALUES ($1::text::uuid, 1) ON CONFLICT (organization_id) DO NOTHING",
+        &[&organization_id],
+    )
+    .await
+    .map_err(map_err)?;
+    let next_seq: i64 = tx
+        .query_one(
+            "SELECT next_seq FROM hv_inference.fact_seq_cursors
+              WHERE organization_id = $1::text::uuid
+              FOR UPDATE",
+            &[&organization_id],
+        )
+        .await
+        .map_err(map_err)?
+        .get(0);
+    let count = i64::try_from(facts.len())
+        .map_err(|_| StoreError::InvalidInput("too many facts in one batch".to_owned()))?;
+    tx.execute(
+        "UPDATE hv_inference.fact_seq_cursors SET next_seq = $2
+          WHERE organization_id = $1::text::uuid",
+        &[&organization_id, &(next_seq + count)],
+    )
+    .await
+    .map_err(map_err)?;
+    for (offset, fact) in (0_i64..).zip(facts) {
+        let fact_seq = next_seq + offset;
+        let columns = fact.columns();
+        let mut names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
+        names.push("fact_seq");
+        let mut placeholders: Vec<String> = columns
+            .iter()
+            .enumerate()
+            .map(|(index, (_, value))| placeholder(index + 1, value))
+            .collect();
+        placeholders.push(format!("${}::bigint", columns.len() + 1));
+        let sql = format!(
+            "INSERT INTO hv_inference.usage_facts ({}) VALUES ({})",
+            names.join(", "),
+            placeholders.join(", ")
+        );
+        let owned: Vec<Box<dyn ToSql + Sync + Send + '_>> =
+            columns.iter().map(|(_, value)| boxed(*value)).collect();
+        let mut params: Vec<&(dyn ToSql + Sync)> = owned
+            .iter()
+            .map(|value| &**value as &(dyn ToSql + Sync))
+            .collect();
+        params.push(&fact_seq);
+        tx.execute(sql.as_str(), &params).await.map_err(map_err)?;
+    }
+    Ok(())
+}
+
 async fn read_journal<C: tokio_postgres::GenericClient>(
     client: &C,
 ) -> Result<Vec<JournalRow>, StoreError> {
@@ -895,6 +1032,14 @@ fn map_err(error: tokio_postgres::Error) -> StoreError {
         if *code == SqlState::UNIQUE_VIOLATION {
             let table = db.table().unwrap_or_default();
             let constraint = db.constraint().unwrap_or_default();
+            if table == "requests"
+                && matches!(
+                    constraint,
+                    "requests_live_operation_key" | "requests_live_local_operation_key"
+                )
+            {
+                return StoreError::Refused(Refusal::OperationInCustody);
+            }
             return StoreError::Refused(match key_columns(table, constraint) {
                 Some(columns) => Refusal::Unique(columns),
                 None => Refusal::Other(format!("unique {constraint} on {table}")),

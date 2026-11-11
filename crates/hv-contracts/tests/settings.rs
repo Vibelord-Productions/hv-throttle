@@ -28,8 +28,8 @@ use serde_json::{Value, json};
 const LANES_FIXTURE: &str = include_str!("fixtures/lanes.settings.json");
 /// The Lanes settings registry manifest the projection is generated from.
 const LANES_MANIFEST: &str = include_str!("../../../docs/contracts/lanes2/manifests/settings.json");
-/// The number of Lanes keys in revision 1 of the registry.
-const LANES_KEYS: usize = 87;
+/// The number of Lanes keys in revision 2 of the registry.
+const LANES_KEYS: usize = 100;
 /// The presentation keys: the Lanes shared preference set.
 const PRESENTATION: &str = "lanes.presentation.";
 
@@ -124,6 +124,13 @@ fn settled_edit_merges() -> BTreeMap<&'static str, EditMerge> {
         ),
         ("lanes.presentation.fleet_fold", join(TieBreak::TrueWins)),
         ("lanes.presentation.resume", join(fields(&["at_ms"]))),
+        (
+            "lanes.presentation.layouts",
+            EditMerge::KeyedMax {
+                member_key: "name".into(),
+                field: "saved_revision".into(),
+            },
+        ),
         ("lanes.board.registered_sessions", EditMerge::SetAlgebra),
         ("lanes.device.upload_allow", EditMerge::SetAlgebra),
         ("lanes.host.docs.domains", EditMerge::SetAlgebra),
@@ -230,12 +237,15 @@ fn the_lanes_registry_covers_the_shared_set_field_for_field() {
             expected.push(format!("lanes.presentation.{field}"));
         }
     }
+    // P35-1 registers the value contract. The profile writer adds its home
+    // in P35-3; this exact extra key must not imply an implemented writer.
+    expected.push("lanes.presentation.layouts".into());
     expected.sort();
     let shared = presentation(&registry);
     let keys: Vec<String> = shared.iter().map(|d| d.key.to_string()).collect();
     assert_eq!(
         keys, expected,
-        "one key per shared field; appearance splits in three"
+        "one key per shared field, plus the P35-1 descriptor; appearance splits in three"
     );
     assert!(registry.iter().all(|d| d.owner == "lanes"));
     // Appearance, theme and board order widen to an organization default and
@@ -245,7 +255,9 @@ fn the_lanes_registry_covers_the_shared_set_field_for_field() {
         let widened = d.key.as_str().starts_with("lanes.presentation.appearance.")
             || ["lanes.presentation.theme", "lanes.presentation.board_order"]
                 .contains(&d.key.as_str());
-        let scopes: &[Scope] = if widened {
+        let scopes: &[Scope] = if d.key.as_str() == "lanes.presentation.layouts" {
+            &[Scope::Account, Scope::Workspace]
+        } else if widened {
             &[Scope::Organization, Scope::Account, Scope::Device]
         } else {
             &[Scope::Account]
@@ -282,7 +294,7 @@ fn the_lanes_registry_keeps_the_lanes_bounds_and_defaults() {
 
     let registry = lanes();
     let shared = presentation(&registry);
-    assert_eq!(shared.len(), 11, "the shared set's keys");
+    assert_eq!(shared.len(), 12, "the shared set's keys plus saved layouts");
     for descriptor in shared {
         match &descriptor.value_type {
             ValueType::IdSet {
@@ -301,7 +313,12 @@ fn the_lanes_registry_keeps_the_lanes_bounds_and_defaults() {
                 max_bytes,
                 ..
             } => {
-                assert_eq!(u64::from(*max_items), list_max, "{}", descriptor.key);
+                let expected_items = if descriptor.key.as_str() == "lanes.presentation.layouts" {
+                    24
+                } else {
+                    list_max
+                };
+                assert_eq!(u64::from(*max_items), expected_items, "{}", descriptor.key);
                 assert_eq!(u64::from(*max_bytes), frame_max, "{}", descriptor.key);
             }
             ValueType::Structured { max_bytes, .. } => {
@@ -853,7 +870,7 @@ fn the_lanes_registry_loads_whole() {
         .filter(|d| d.scopes.iter().any(|s| s.as_str() == "machine"))
         .map(|d| d.key.as_str())
         .collect();
-    assert_eq!(machine.len(), 41, "{machine:?}");
+    assert_eq!(machine.len(), 44, "{machine:?}");
     assert!(
         machine.iter().all(|k| k.starts_with("lanes.host.")),
         "only host keys are machine keys: {machine:?}"
@@ -1062,6 +1079,49 @@ fn an_integer_list_checks_each_element_and_its_length() {
 }
 
 #[test]
+fn a_thousandths_descriptor_round_trips_through_json() {
+    // RKT-OD-6 / PRD-RKT RKT-MP-3, WP-40: an integer with a unit.
+    let mut descriptor = base();
+    descriptor.unit = Unit::Thousandths;
+    let registry =
+        registry_of(vec![descriptor.clone()]).expect("a thousandths descriptor is valid");
+    let text = serde_json::to_string(&registry.to_document()).expect("serialize");
+    let again = Registry::from_json(&text).expect("reload thousandths");
+    assert_eq!(again, registry);
+    assert_eq!(again.get(descriptor.key.as_str()), Some(&descriptor));
+    assert_eq!(
+        descriptor.check_value(&json!(0.7)),
+        Err(ValueError::WrongType("an integer"))
+    );
+}
+
+#[test]
+fn a_thousandths_unit_keeps_its_wire_word() {
+    assert_eq!(
+        serde_json::to_string(&Unit::Thousandths).expect("serialize"),
+        r#""thousandths""#
+    );
+    assert_eq!(
+        serde_json::from_str::<Unit>(r#""thousandths""#).expect("decode"),
+        Unit::Thousandths
+    );
+}
+
+#[test]
+fn a_descriptor_with_an_unknown_unit_is_refused() {
+    let mut document = serde_json::to_value(base()).expect("serialize");
+    for unit in ["unknown_unit", "Thousandths", "thousandth", ""] {
+        document["unit"] = json!(unit);
+        let error = serde_json::from_value::<SettingDescriptor>(document.clone())
+            .expect_err("an unknown unit is refused");
+        assert!(
+            error.to_string().contains("unknown variant"),
+            "{unit:?}: {error}"
+        );
+    }
+}
+
+#[test]
 fn a_unit_fits_only_a_numeric_type() {
     for unit in [
         Unit::Days,
@@ -1070,6 +1130,7 @@ fn a_unit_fits_only_a_numeric_type() {
         Unit::Chars,
         Unit::Items,
         Unit::Operations,
+        Unit::Thousandths,
         Unit::Fraction,
         Unit::Usd,
     ] {
@@ -1082,9 +1143,11 @@ fn a_unit_fits_only_a_numeric_type() {
             .expect("serialize"),
         json!(["hertz", "chars", "usd", "operations"])
     );
-    let mut d = typed(json!({ "kind": "text", "max_chars": 8 }), json!("x"));
-    d.unit = Unit::Chars;
-    assert_eq!(refused(d), DescriptorError::UnitOnNonNumeric);
+    for unit in [Unit::Chars, Unit::Thousandths] {
+        let mut d = typed(json!({ "kind": "text", "max_chars": 8 }), json!("x"));
+        d.unit = unit;
+        assert_eq!(refused(d), DescriptorError::UnitOnNonNumeric);
+    }
     assert!(
         ValueType::Integer {
             min: 0,
