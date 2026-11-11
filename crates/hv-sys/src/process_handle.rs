@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 
 /// A pidfd. Signals and exit observations refer to this process incarnation,
 /// even if its numeric pid is later reused.
@@ -27,6 +27,11 @@ impl ProcessHandle {
     /// Transfer the owned pidfd to another hv-sys primitive in this crate.
     pub(crate) fn into_owned_fd(self) -> OwnedFd {
         self.fd
+    }
+
+    /// Borrow the pidfd for an identity-checked observation in this crate.
+    pub(crate) fn fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
     }
 
     /// Whether the kernel has witnessed this incarnation's exit.

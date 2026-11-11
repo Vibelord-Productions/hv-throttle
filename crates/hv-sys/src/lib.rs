@@ -36,6 +36,7 @@
 //! November 2026.
 //! [`peer_process`] (Throttle, team wave PR 7, BEY-7685: decision A48's
 //! binary identification) needs the same amendment to name it.
+//! On Linux, `sandbox` holds self-sandbox mechanism only.
 //!
 //! Under A25 as amended, [`command`] holds the one raw process constructor.
 //! It always removes reserved-provider environment names from a fixed table
@@ -69,5 +70,7 @@ pub mod poll_wake;
 pub mod process;
 #[cfg(target_os = "linux")]
 pub mod process_handle;
+#[cfg(target_os = "linux")]
+pub mod sandbox;
 #[cfg(unix)]
 pub mod tty;
