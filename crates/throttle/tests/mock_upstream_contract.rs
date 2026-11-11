@@ -59,7 +59,7 @@ async fn each_wire_returns_the_exact_fixture_bytes() {
             b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\",\"role\":\"assistant\"},\"finish_reason\":null,\"index\":0}],\"id\":\"chat_fixture\",\"object\":\"chat.completion.chunk\"}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\",\"index\":0}],\"id\":\"chat_fixture\",\"object\":\"chat.completion.chunk\"}\n\ndata: [DONE]\n\n",
         ),
     ];
-    for (script, path, expected) in cases {
+    for &(script, path, expected) in cases {
         let server = MockUpstream::start(script, vec![AccountLimit::new("fixture", 3, 60_000, 1_000)])
             .await
             .expect("loopback mock");
