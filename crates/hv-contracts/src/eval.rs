@@ -49,6 +49,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::conversation::index::AnsweredVia;
 use crate::ident::{BoundedVec, Digest, Id, LABEL_MAX_BYTES, LIST_MAX, Name, ShortText};
 use crate::identity::PrincipalRef;
 use crate::model::wire_enum;
@@ -312,12 +313,20 @@ impl fmt::Display for Outcome {
 /// receiver judged. A disposition is not a verdict: a pass alone accepts
 /// nothing, and a receiver may reject a candidate that passed.
 ///
+/// Where the receiver answered is the optional `answered_via` member
+/// ([`AnsweredVia`]; HV-12, CMP-FR-41): `phone` when the answer came from the
+/// phone, for example. An absent member means not recorded; a present `null`
+/// is refused, so the member has one encoding and a disposition stored
+/// before the member existed re-encodes byte for byte. It is part of the
+/// recorded disposition, not a disposition word ([`DispositionWord`]).
+///
 /// Reactor defines this type and records none. The service records it, for
 /// the named receiver only. The wire form is internally tagged, snake case,
 /// and refuses unknown members:
 /// `{"kind": "accepted", "receiver": {...}, "candidate": "<commit>"}` or
 /// `{"kind": "rejected", "receiver": {...}, "candidate": "<commit>",
-/// "reason": {"category": "needs_revision", "text": null}}`.
+/// "reason": {"category": "needs_revision", "text": null}}`, each with an
+/// optional `"answered_via": "phone"`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Disposition {
@@ -327,6 +336,13 @@ pub enum Disposition {
         receiver: PrincipalRef,
         /// The candidate digest decided on.
         candidate: GitObjectId,
+        /// Where the receiver answered; absent when not recorded.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::ident::present"
+        )]
+        answered_via: Option<AnsweredVia>,
     },
     /// The receiver rejected the candidate, for a reason.
     Rejected {
@@ -336,6 +352,13 @@ pub enum Disposition {
         candidate: GitObjectId,
         /// Why, and whether a revision is asked for.
         reason: RejectReason,
+        /// Where the receiver answered; absent when not recorded.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::ident::present"
+        )]
+        answered_via: Option<AnsweredVia>,
     },
 }
 
@@ -380,6 +403,14 @@ impl Disposition {
             Disposition::Accepted { candidate, .. } | Disposition::Rejected { candidate, .. } => {
                 candidate
             }
+        }
+    }
+
+    /// Where the receiver answered, when recorded (HV-12, CMP-FR-41).
+    pub fn answered_via(&self) -> Option<AnsweredVia> {
+        match self {
+            Disposition::Accepted { answered_via, .. }
+            | Disposition::Rejected { answered_via, .. } => *answered_via,
         }
     }
 
