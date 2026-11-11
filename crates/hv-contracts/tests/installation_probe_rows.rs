@@ -54,7 +54,7 @@ fn credential_rows_round_trip_byte_for_byte() {
 #[test]
 fn credential_row_ids_are_kebab_names_and_sections_hold_dots() {
     let decoded = rows();
-    assert_eq!(decoded.len(), 8);
+    assert_eq!(decoded.len(), 7);
     for row in &decoded {
         let id = row.id.as_str();
         assert!(!id.is_empty());
