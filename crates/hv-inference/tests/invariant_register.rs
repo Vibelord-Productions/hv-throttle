@@ -312,3 +312,6 @@ fn inventory_accepts_test_declarations_and_rejects_comments_literals_and_helpers
         ]),
     );
 }
+
+#[test]
+fn inv_19_unmapped_invariant_plant() {}
