@@ -6,6 +6,7 @@ use crate::graph::fact::{
     Sequence, Subject, fact_id,
 };
 use crate::graph::feed::{FactFeed, FeedError, SnapshotCursor, SnapshotPage};
+use crate::graph::spelling::CanonicalSubject;
 use crate::graph::vocab::{FactKind, GRAPH_VOCAB_REVISION, RecordFamily};
 use crate::ident::{BoundedVec, Id};
 use crate::identity::{PrincipalKind, PrincipalRef};
@@ -203,23 +204,32 @@ impl Harness for MemFactFeed {
     }
 
     fn fixture(&self, record: u32, sequence: Sequence) -> GraphFact {
-        let (kind, family, payload, ids) = match sequence {
-            Sequence::Revision(_) => (
-                FactKind::PrincipalUpdated,
-                RecordFamily::Principal,
-                FactPayload::None {},
-                FactIds {
-                    principal: Some(
-                        PrincipalRef::new(
-                            PrincipalKind::Person,
-                            &format!("person-{record}"),
-                            "conformance",
-                        )
-                        .expect("fixture principal"),
-                    ),
-                    ..FactIds::default()
-                },
-            ),
+        // A principal subject is keyed by its PrincipalRef: its id is the
+        // canonical spelling (C4), never a free-form record name.
+        let (kind, family, payload, ids, subject_id) = match sequence {
+            Sequence::Revision(_) => {
+                let principal = PrincipalRef::new(
+                    PrincipalKind::Person,
+                    &format!("person-{record}"),
+                    "conformance",
+                )
+                .expect("fixture principal");
+                let spelling = principal
+                    .canonical_subject()
+                    .expect("a short principal spelling")
+                    .as_str()
+                    .to_owned();
+                (
+                    FactKind::PrincipalUpdated,
+                    RecordFamily::Principal,
+                    FactPayload::None {},
+                    FactIds {
+                        principal: Some(principal),
+                        ..FactIds::default()
+                    },
+                    spelling,
+                )
+            }
             Sequence::Occurrence(occurrence) => (
                 FactKind::ResourceGenerationObserved,
                 RecordFamily::ResourceGeneration,
@@ -228,9 +238,10 @@ impl Harness for MemFactFeed {
                     desired: None,
                 }),
                 FactIds::default(),
+                format!("record-{record}"),
             ),
         };
-        let subject = Subject::new(family, &format!("record-{record}")).expect("fixture subject");
+        let subject = Subject::new(family, &subject_id).expect("fixture subject");
         GraphFact {
             vocab: GRAPH_VOCAB_REVISION,
             kind,
