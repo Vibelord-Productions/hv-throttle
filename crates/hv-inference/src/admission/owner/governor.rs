@@ -107,7 +107,7 @@ mod tests {
 
     #[test]
     fn recorded_sequence_matches_the_rate_governor_token_bucket() {
-        let sequence = [
+        let sequence: [(Tick, f64, f64); 7] = [
             (Tick(0), 3.0, 60.0),
             (Tick(0), 3.0, 60.0),
             (Tick(0), 3.0, 60.0),
