@@ -384,7 +384,7 @@ pub fn validate_loopback_url(value: &str) -> Result<SocketAddr, AddressError> {
     let ip = host
         .parse::<IpAddr>()
         .map_err(|_| AddressError::InvalidHost)?;
-    if !ip.is_loopback() {
+    if ip.is_loopback() {
         return Err(AddressError::NonLoopback);
     }
     let port = parsed
