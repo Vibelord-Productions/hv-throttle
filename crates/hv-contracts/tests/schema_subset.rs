@@ -803,9 +803,15 @@ fn device_grant_wire_enums_agree_with_serde_and_the_schema() {
 }
 
 fn schema_refuses_device_grant(schema: &Value, instance: &Value, case: &str) {
-    assert!(!valid(schema, instance), "device grant schema accepted {case}: {instance}");
+    assert!(
+        !valid(schema, instance),
+        "device grant schema accepted {case}: {instance}"
+    );
     let bytes = serde_json::to_vec(instance).expect("encode mutation");
-    assert!(hv_contracts::identity::device_grant::decode(&bytes).is_err(), "decoder accepted {case}");
+    assert!(
+        hv_contracts::identity::device_grant::decode(&bytes).is_err(),
+        "decoder accepted {case}"
+    );
 }
 
 #[test]
@@ -823,7 +829,11 @@ fn device_grant_schema_refuses_expressible_decoder_refusals() {
         (&withheld, "/withheld/0/grant", json!("device:future")),
         (&withheld, "/withheld/0/reason", json!("unknown")),
         (&granted, "/connection/deployment_id", json!("")),
-        (&granted, "/connection/organization_id", json!("x".repeat(37))),
+        (
+            &granted,
+            "/connection/organization_id",
+            json!("x".repeat(37)),
+        ),
         (&granted, "/connection/connection_id", json!(" ".repeat(36))),
         (&granted, "/revision", json!(0)),
         (&granted, "/revision", json!(-1)),
@@ -834,22 +844,50 @@ fn device_grant_schema_refuses_expressible_decoder_refusals() {
         (&granted, "/grants", Value::Null),
         (&granted, "/withheld", Value::Null),
         (&granted, "/connection", Value::Null),
-        (&granted, "/grants", json!(vec!["device:interactive"; DeviceGrantId::ALL.len() + 1])),
-        (&withheld, "/withheld", json!(vec![withheld["withheld"][0].clone(); DeviceGrantId::ALL.len() + 1])),
+        (
+            &granted,
+            "/grants",
+            json!(vec!["device:interactive"; DeviceGrantId::ALL.len() + 1]),
+        ),
+        (
+            &withheld,
+            "/withheld",
+            json!(vec![
+                withheld["withheld"][0].clone();
+                DeviceGrantId::ALL.len() + 1
+            ]),
+        ),
     ] {
         let mut mutated = base.clone();
         *mutated.pointer_mut(pointer).expect("mutation pointer") = replacement;
         schema_refuses_device_grant(&schema, &mutated, pointer);
     }
     for path in ["", "/connection", "/withheld/0"] {
-        let members: Vec<_> = withheld.pointer(path).unwrap().as_object().unwrap().keys().cloned().collect();
+        let members: Vec<_> = withheld
+            .pointer(path)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
         for member in members {
             let mut missing = withheld.clone();
-            missing.pointer_mut(path).unwrap().as_object_mut().unwrap().remove(&member);
+            missing
+                .pointer_mut(path)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(&member);
             schema_refuses_device_grant(&schema, &missing, &format!("{path}: missing {member}"));
         }
         let mut extra = withheld.clone();
-        extra.pointer_mut(path).unwrap().as_object_mut().unwrap().insert("extra".to_owned(), json!(true));
+        extra
+            .pointer_mut(path)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("extra".to_owned(), json!(true));
         schema_refuses_device_grant(&schema, &extra, &format!("{path}: unknown member"));
     }
     for instance in [Value::Null, json!([]), json!(true)] {
@@ -857,7 +895,10 @@ fn device_grant_schema_refuses_expressible_decoder_refusals() {
     }
     let mut maximum = granted;
     maximum["revision"] = json!(i64::MAX);
-    assert!(valid(&schema, &maximum), "maximum revision must validate exactly");
+    assert!(
+        valid(&schema, &maximum),
+        "maximum revision must validate exactly"
+    );
 }
 
 /// Lines of `source` that name a dynamic JSON value, outside comments.

@@ -5,8 +5,8 @@
 //! `throttle-platform` uses an async repository function with the same record,
 //! error, and decoder; it does not implement this synchronous trait.
 
-use crate::identity::device_grant::{DeviceConnectionRef, DeviceGrantRecord};
 pub use crate::identity::device_grant::DeviceGrantReadError;
+use crate::identity::device_grant::{DeviceConnectionRef, DeviceGrantRecord};
 
 /// Read both decision lists from one revision, preserving their stored order.
 /// The adapter checks its authenticated deployment and organization scope.

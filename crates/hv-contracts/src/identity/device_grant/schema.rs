@@ -14,15 +14,17 @@ use super::{
 };
 use crate::ident::{BoundedVec, Token};
 use crate::model::WireEnum;
-use crate::schema::{
-    WireDocument, WireSchema, enum_schema, object, required, required_schema,
-};
+use crate::schema::{WireDocument, WireSchema, enum_schema, object, required, required_schema};
 
 /// The export's file name.
 pub const FILE_NAME: &str = "device_grants.schema.json";
 
 fn bounded_enum<E: WireEnum>() -> Value {
-    let max = E::ALL.iter().map(|word| word.wire().len()).max().expect("nonempty wire enum");
+    let max = E::ALL
+        .iter()
+        .map(|word| word.wire().len())
+        .max()
+        .expect("nonempty wire enum");
     let mut schema = Token::<1>::schema();
     schema["maxLength"] = json!(max);
     schema["x-lanes-max-bytes"] = json!(max);
@@ -46,7 +48,8 @@ impl WireSchema for DeviceConnectionUuid {
     fn schema() -> Value {
         let mut schema = Token::<DEVICE_CONNECTION_UUID_BYTES>::schema();
         schema["minLength"] = json!(DEVICE_CONNECTION_UUID_BYTES);
-        schema["description"] = json!("Canonical lowercase UUID; the decoder checks hex groups and hyphen positions.");
+        schema["description"] =
+            json!("Canonical lowercase UUID; the decoder checks hex groups and hyphen positions.");
         schema
     }
 }
@@ -77,7 +80,10 @@ impl WireSchema for DeviceGrantRecord {
         object(vec![
             required_schema("schema", version),
             required::<DeviceConnectionRef>("connection"),
-            required_schema("revision", json!({"type": "integer", "minimum": 1, "maximum": i64::MAX})),
+            required_schema(
+                "revision",
+                json!({"type": "integer", "minimum": 1, "maximum": i64::MAX}),
+            ),
             required::<BoundedVec<DeviceGrantId, DEVICE_GRANT_LIST_MAX>>("grants"),
             required::<BoundedVec<WithheldDeviceGrant, DEVICE_GRANT_LIST_MAX>>("withheld"),
         ])

@@ -14,11 +14,11 @@ const SERVICE_CONTRACT: &str = include_str!("../../../docs/contracts/hypervibe-s
 
 fn contract_grant_ids(document: &str) -> Result<Vec<&str>, &'static str> {
     let mut lines = document.lines().map(str::trim);
-    lines.find(|line| line.starts_with("- **Device grants.**"))
+    lines
+        .find(|line| line.starts_with("- **Device grants.**"))
         .ok_or("Device grants label not found in the service contract")?;
     let header = lines.find(|line| !line.is_empty());
-    if header != Some("| Grant id | Allows | Granted by |")
-        || lines.next() != Some("|---|---|---|")
+    if header != Some("| Grant id | Allows | Granted by |") || lines.next() != Some("|---|---|---|")
     {
         return Err("Device grants table not found immediately after its label");
     }
@@ -28,7 +28,9 @@ fn contract_grant_ids(document: &str) -> Result<Vec<&str>, &'static str> {
         if cells.len() != 3 {
             return Err("Device grants table row must have three cells");
         }
-        let id = cells[0].strip_prefix('`').and_then(|cell| cell.strip_suffix('`'))
+        let id = cells[0]
+            .strip_prefix('`')
+            .and_then(|cell| cell.strip_suffix('`'))
             .filter(|id| !id.is_empty() && !id.contains('`'))
             .ok_or("Device grants table row must start with a backticked id")?;
         ids.push(id);
@@ -47,7 +49,10 @@ fn assert_contract_grants(document: &str) {
     let found = contract_grant_ids(document).expect("read the Device grants table");
     let mut expected: Vec<_> = DeviceGrantId::ALL.iter().map(|id| id.wire()).collect();
     expected.sort_unstable();
-    assert_eq!(found, expected, "Device grants table differs from DeviceGrantId::ALL");
+    assert_eq!(
+        found, expected,
+        "Device grants table differs from DeviceGrantId::ALL"
+    );
 }
 
 #[test]
@@ -58,18 +63,24 @@ fn contract_grant_table_equals_the_closed_grant_set() {
 #[test]
 #[should_panic(expected = "Device grants")]
 fn contract_grant_table_detector_refuses_a_missing_id() {
-    let missing = SERVICE_CONTRACT.lines()
+    let missing = SERVICE_CONTRACT
+        .lines()
         .filter(|line| !line.trim_start().starts_with("| `device:interactive` |"))
-        .collect::<Vec<_>>().join("\n");
+        .collect::<Vec<_>>()
+        .join("\n");
     assert_contract_grants(&missing);
 }
 
 #[test]
 fn contract_grant_table_parser_refuses_a_missing_label_or_table() {
-    assert_eq!(contract_grant_ids("| `device:interactive` | allowed | owner |"),
-        Err("Device grants label not found in the service contract"));
-    assert_eq!(contract_grant_ids("- **Device grants.**\n\n## Moved\n| Grant id | Allows | Granted by |"),
-        Err("Device grants table not found immediately after its label"));
+    assert_eq!(
+        contract_grant_ids("| `device:interactive` | allowed | owner |"),
+        Err("Device grants label not found in the service contract")
+    );
+    assert_eq!(
+        contract_grant_ids("- **Device grants.**\n\n## Moved\n| Grant id | Allows | Granted by |"),
+        Err("Device grants table not found immediately after its label")
+    );
     let different = SERVICE_CONTRACT.replace("| `device:interactive` |", "| `device:future` |");
     assert_eq!(contract_grant_ids(&different).unwrap(), ["device:future"]);
 }
@@ -77,7 +88,9 @@ fn contract_grant_table_parser_refuses_a_missing_label_or_table() {
 #[test]
 #[should_panic(expected = "Device grants table differs from DeviceGrantId::ALL")]
 fn contract_grant_table_detector_refuses_a_changed_id() {
-    assert_contract_grants(&SERVICE_CONTRACT.replace("| `device:interactive` |", "| `device:future` |"));
+    assert_contract_grants(
+        &SERVICE_CONTRACT.replace("| `device:interactive` |", "| `device:future` |"),
+    );
 }
 
 fn connection() -> DeviceConnectionRef {
@@ -107,7 +120,10 @@ fn round_trip(json: &str) -> DeviceGrantRecord {
 }
 
 fn refused(json: &str) {
-    assert_eq!(decode(json.as_bytes()), Err(DeviceGrantReadError::InvalidRecord));
+    assert_eq!(
+        decode(json.as_bytes()),
+        Err(DeviceGrantReadError::InvalidRecord)
+    );
     // Direct serde decoding must also enforce all semantic invariants.
     assert!(serde_json::from_str::<DeviceGrantRecord>(json).is_err());
 }
@@ -128,10 +144,13 @@ fn withheld_records_round_trip_for_every_reason() {
     for &reason in DeviceGrantWithheldReason::ALL {
         let record = round_trip(withheld_fixture(reason));
         assert!(record.grants().is_empty());
-        assert_eq!(record.withheld(), &[WithheldDeviceGrant {
-            grant: DeviceGrantId::Interactive,
-            reason,
-        }]);
+        assert_eq!(
+            record.withheld(),
+            &[WithheldDeviceGrant {
+                grant: DeviceGrantId::Interactive,
+                reason,
+            }]
+        );
         assert_eq!(
             record,
             DeviceGrantRecord::new(connection(), 1, vec![], record.withheld().to_vec()).unwrap()
@@ -144,7 +163,10 @@ fn empty_record_leaves_all_grants_undecided() {
     let record = round_trip(EMPTY);
     assert!(record.grants().is_empty());
     assert!(record.withheld().is_empty());
-    assert_eq!(record, DeviceGrantRecord::new(connection(), 1, vec![], vec![]).unwrap());
+    assert_eq!(
+        record,
+        DeviceGrantRecord::new(connection(), 1, vec![], vec![]).unwrap()
+    );
 }
 
 fn exact_words<E: WireEnum + Serialize + DeserializeOwned + std::fmt::Debug>(expected: &[&str]) {
@@ -167,7 +189,10 @@ fn closed_words_have_exact_wire_spellings() {
     exact_words::<DeviceGrantId>(&["device:interactive"]);
     exact_words::<DeviceGrantWithheldReason>(&["not_granted_at_pairing", "team_policy", "revoked"]);
     exact_words::<DeviceGrantReadError>(&[
-        "not_recorded", "migration_pending", "unavailable", "invalid_record",
+        "not_recorded",
+        "migration_pending",
+        "unavailable",
+        "invalid_record",
     ]);
     assert_eq!(DEVICE_GRANT_LIST_MAX, DeviceGrantId::ALL.len());
 }
@@ -175,28 +200,35 @@ fn closed_words_have_exact_wire_spellings() {
 #[test]
 fn unknown_grant_id_refuses_the_whole_record() {
     refused(&GRANTED.replace("device:interactive", "device:future"));
-    refused(&withheld_fixture(DeviceGrantWithheldReason::Revoked)
-        .replace("device:interactive", "device:future"));
+    refused(
+        &withheld_fixture(DeviceGrantWithheldReason::Revoked)
+            .replace("device:interactive", "device:future"),
+    );
     refused(&GRANTED.replace("device:interactive", "DEVICE:INTERACTIVE"));
 }
 
 #[test]
 fn unknown_withheld_reason_refuses_the_whole_record() {
-    refused(&withheld_fixture(DeviceGrantWithheldReason::Revoked)
-        .replace("revoked", "unknown"));
+    refused(&withheld_fixture(DeviceGrantWithheldReason::Revoked).replace("revoked", "unknown"));
 }
 
 #[test]
 fn duplicate_grants_and_withheld_entries_are_refused() {
     refused(&GRANTED.replace(
-        "[\"device:interactive\"]", "[\"device:interactive\",\"device:interactive\"]",
+        "[\"device:interactive\"]",
+        "[\"device:interactive\",\"device:interactive\"]",
     ));
     let entry = r#"{"grant":"device:interactive","reason":"revoked"}"#;
-    refused(&withheld_fixture(DeviceGrantWithheldReason::Revoked)
-        .replace(entry, &format!("{entry},{entry}")));
+    refused(
+        &withheld_fixture(DeviceGrantWithheldReason::Revoked)
+            .replace(entry, &format!("{entry},{entry}")),
+    );
     assert_eq!(
         DeviceGrantRecord::new(
-            connection(), 1, vec![DeviceGrantId::Interactive, DeviceGrantId::Interactive], vec![],
+            connection(),
+            1,
+            vec![DeviceGrantId::Interactive, DeviceGrantId::Interactive],
+            vec![],
         ),
         Err(DeviceGrantReadError::InvalidRecord)
     );
@@ -213,18 +245,25 @@ fn duplicate_grants_and_withheld_entries_are_refused() {
 #[test]
 fn list_bounds_follow_the_closed_grant_set() {
     let grants = vec![DeviceGrantId::Interactive; DeviceGrantId::ALL.len() + 1];
-    let withheld = vec![WithheldDeviceGrant {
-        grant: DeviceGrantId::Interactive,
-        reason: DeviceGrantWithheldReason::Revoked,
-    }; DeviceGrantId::ALL.len() + 1];
+    let withheld = vec![
+        WithheldDeviceGrant {
+            grant: DeviceGrantId::Interactive,
+            reason: DeviceGrantWithheldReason::Revoked,
+        };
+        DeviceGrantId::ALL.len() + 1
+    ];
     let over_grants = serde_json::to_string(&grants).unwrap();
     let over_withheld = serde_json::to_string(&withheld).unwrap();
     refused(&GRANTED.replace("[\"device:interactive\"]", &over_grants));
     refused(&EMPTY.replace("\"withheld\":[]", &format!("\"withheld\":{over_withheld}")));
-    assert_eq!(DeviceGrantRecord::new(connection(), 1, grants, vec![]),
-        Err(DeviceGrantReadError::InvalidRecord));
-    assert_eq!(DeviceGrantRecord::new(connection(), 1, vec![], withheld),
-        Err(DeviceGrantReadError::InvalidRecord));
+    assert_eq!(
+        DeviceGrantRecord::new(connection(), 1, grants, vec![]),
+        Err(DeviceGrantReadError::InvalidRecord)
+    );
+    assert_eq!(
+        DeviceGrantRecord::new(connection(), 1, vec![], withheld),
+        Err(DeviceGrantReadError::InvalidRecord)
+    );
 }
 
 #[test]
@@ -234,12 +273,15 @@ fn a_grant_in_both_lists_is_refused() {
         r#""withheld":[{"grant":"device:interactive","reason":"revoked"}]"#,
     ));
     assert_eq!(
-        DeviceGrantRecord::new(connection(), 1, vec![DeviceGrantId::Interactive], vec![
-            WithheldDeviceGrant {
+        DeviceGrantRecord::new(
+            connection(),
+            1,
+            vec![DeviceGrantId::Interactive],
+            vec![WithheldDeviceGrant {
                 grant: DeviceGrantId::Interactive,
                 reason: DeviceGrantWithheldReason::Revoked,
-            },
-        ]),
+            },]
+        ),
         Err(DeviceGrantReadError::InvalidRecord)
     );
 }
@@ -248,8 +290,10 @@ fn a_grant_in_both_lists_is_refused() {
 fn unknown_members_are_refused_at_every_object() {
     refused(&GRANTED.replacen('{', "{\"extra\":true,", 1));
     refused(&GRANTED.replace("\"connection\":{", "\"connection\":{\"extra\":true,"));
-    refused(&withheld_fixture(DeviceGrantWithheldReason::Revoked)
-        .replace("\"reason\":", "\"extra\":true,\"reason\":"));
+    refused(
+        &withheld_fixture(DeviceGrantWithheldReason::Revoked)
+            .replace("\"reason\":", "\"extra\":true,\"reason\":"),
+    );
     refused(&GRANTED.replace("\"revision\":1", "\"revision\":1,\"version\":1"));
 }
 
@@ -270,8 +314,10 @@ fn duplicate_json_members_are_refused_at_every_object() {
     let member = format!("\"connection\":{wire}");
     refused(&GRANTED.replace(&member, &format!("{member},{member}")));
     for member in [r#""grant":"device:interactive""#, r#""reason":"revoked""#] {
-        refused(&withheld_fixture(DeviceGrantWithheldReason::Revoked)
-            .replace(member, &format!("{member},{member}")));
+        refused(
+            &withheld_fixture(DeviceGrantWithheldReason::Revoked)
+                .replace(member, &format!("{member},{member}")),
+        );
     }
     // A map-based intermediate decoder would erase this escaped duplicate key.
     refused(&GRANTED.replace("\"revision\":1", r#""revision":1,"revis\u0069on":1"#));
@@ -281,18 +327,26 @@ fn duplicate_json_members_are_refused_at_every_object() {
 fn connection_uuids_require_canonical_lowercase_text() {
     for original in [DEPLOYMENT, ORGANIZATION, CONNECTION] {
         for bad in [
-            original.to_uppercase(), original[..35].to_owned(), format!("{original}0"),
-            original.replace('-', ""), original.replacen('-', "_", 1),
+            original.to_uppercase(),
+            original[..35].to_owned(),
+            format!("{original}0"),
+            original.replace('-', ""),
+            original.replacen('-', "_", 1),
             original.replacen('0', "g", 1),
         ] {
-            assert_eq!(DeviceConnectionUuid::new(&bad), Err(DeviceGrantReadError::InvalidRecord));
+            assert_eq!(
+                DeviceConnectionUuid::new(&bad),
+                Err(DeviceGrantReadError::InvalidRecord)
+            );
             refused(&GRANTED.replace(original, &bad));
         }
     }
     assert_eq!(connection().deployment_id.as_str(), DEPLOYMENT);
     assert_eq!(connection().organization_id.as_str(), ORGANIZATION);
     assert_eq!(connection().connection_id.as_str(), CONNECTION);
-    assert!(DeviceConnectionRef::new(&DEPLOYMENT.to_uppercase(), ORGANIZATION, CONNECTION).is_err());
+    assert!(
+        DeviceConnectionRef::new(&DEPLOYMENT.to_uppercase(), ORGANIZATION, CONNECTION).is_err()
+    );
     assert!(DeviceConnectionRef::new(DEPLOYMENT, "", CONNECTION).is_err());
     assert!(DeviceConnectionRef::new(DEPLOYMENT, ORGANIZATION, "").is_err());
 }
@@ -303,11 +357,16 @@ fn revision_requires_a_positive_signed_64_bit_value() {
         refused(&GRANTED.replace("\"revision\":1", &format!("\"revision\":{invalid}")));
     }
     for revision in [0, i64::MAX as u64 + 1, u64::MAX] {
-        assert_eq!(DeviceGrantRecord::new(connection(), revision, vec![], vec![]),
-            Err(DeviceGrantReadError::InvalidRecord));
+        assert_eq!(
+            DeviceGrantRecord::new(connection(), revision, vec![], vec![]),
+            Err(DeviceGrantReadError::InvalidRecord)
+        );
     }
     let maximum = GRANTED.replace("\"revision\":1", "\"revision\":9223372036854775807");
-    assert_eq!(decode(maximum.as_bytes()).unwrap().revision(), i64::MAX as u64);
+    assert_eq!(
+        decode(maximum.as_bytes()).unwrap().revision(),
+        i64::MAX as u64
+    );
     assert!(DeviceGrantRecord::new(connection(), i64::MAX as u64, vec![], vec![]).is_ok());
 }
 
@@ -338,23 +397,35 @@ fn byte_bound_accepts_exactly_4096_and_refuses_4097() {
     assert!(serde_json::from_slice::<DeviceGrantRecord>(&exact).is_ok());
     assert_eq!(decode(&exact), Err(DeviceGrantReadError::InvalidRecord));
     // Invalid JSON also refuses before parsing on the oversized path.
-    assert_eq!(decode(&vec![b'x'; DEVICE_GRANT_RECORD_MAX_BYTES + 1]),
-        Err(DeviceGrantReadError::InvalidRecord));
+    assert_eq!(
+        decode(&vec![b'x'; DEVICE_GRANT_RECORD_MAX_BYTES + 1]),
+        Err(DeviceGrantReadError::InvalidRecord)
+    );
 }
 
 #[test]
 fn maximum_decided_records_fit_the_aggregate_bound() {
     let granted = DeviceGrantRecord::new(
-        connection(), i64::MAX as u64, DeviceGrantId::ALL.to_vec(), vec![],
-    ).unwrap();
+        connection(),
+        i64::MAX as u64,
+        DeviceGrantId::ALL.to_vec(),
+        vec![],
+    )
+    .unwrap();
     let bytes = serde_json::to_vec(&granted).unwrap();
     assert!(bytes.len() <= DEVICE_GRANT_RECORD_MAX_BYTES);
     assert_eq!(decode(&bytes).unwrap(), granted);
     for &reason in DeviceGrantWithheldReason::ALL {
         let withheld = DeviceGrantRecord::new(
-            connection(), i64::MAX as u64, vec![],
-            DeviceGrantId::ALL.iter().map(|&grant| WithheldDeviceGrant { grant, reason }).collect(),
-        ).unwrap();
+            connection(),
+            i64::MAX as u64,
+            vec![],
+            DeviceGrantId::ALL
+                .iter()
+                .map(|&grant| WithheldDeviceGrant { grant, reason })
+                .collect(),
+        )
+        .unwrap();
         let bytes = serde_json::to_vec(&withheld).unwrap();
         assert!(bytes.len() <= DEVICE_GRANT_RECORD_MAX_BYTES);
         assert_eq!(decode(&bytes).unwrap(), withheld);
@@ -379,14 +450,21 @@ fn read_port_is_object_safe_and_preserves_typed_results() {
         calls: usize,
     }
     impl DeviceGrantReadPort for Reader {
-        fn read(&mut self, key: &DeviceConnectionRef) -> Result<DeviceGrantRecord, DeviceGrantReadError> {
+        fn read(
+            &mut self,
+            key: &DeviceConnectionRef,
+        ) -> Result<DeviceGrantRecord, DeviceGrantReadError> {
             assert_eq!(key, &self.expected);
             self.calls += 1;
             self.answer.clone()
         }
     }
     let record = decode(GRANTED.as_bytes()).unwrap();
-    let mut reader = Reader { expected: connection(), answer: Ok(record.clone()), calls: 0 };
+    let mut reader = Reader {
+        expected: connection(),
+        answer: Ok(record.clone()),
+        calls: 0,
+    };
     let port: &mut dyn DeviceGrantReadPort = &mut reader;
     assert_eq!(port.read(&connection()), Ok(record));
     for &error in DeviceGrantReadError::ALL {

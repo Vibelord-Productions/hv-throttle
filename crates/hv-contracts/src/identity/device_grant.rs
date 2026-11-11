@@ -61,7 +61,10 @@ impl std::error::Error for DeviceGrantReadError {}
 /// A canonical lowercase UUID used in a connection reference, exactly 36 bytes.
 /// It imposes no UUID version restriction and grants no authority.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "Token<DEVICE_CONNECTION_UUID_BYTES>", into = "Token<DEVICE_CONNECTION_UUID_BYTES>")]
+#[serde(
+    try_from = "Token<DEVICE_CONNECTION_UUID_BYTES>",
+    into = "Token<DEVICE_CONNECTION_UUID_BYTES>"
+)]
 pub struct DeviceConnectionUuid(Token<DEVICE_CONNECTION_UUID_BYTES>);
 
 impl DeviceConnectionUuid {
@@ -164,7 +167,8 @@ impl DeviceGrantRecord {
             return Err(DeviceGrantReadError::InvalidRecord);
         }
         let grants = BoundedVec::new(grants).map_err(|_| DeviceGrantReadError::InvalidRecord)?;
-        let withheld = BoundedVec::new(withheld).map_err(|_| DeviceGrantReadError::InvalidRecord)?;
+        let withheld =
+            BoundedVec::new(withheld).map_err(|_| DeviceGrantReadError::InvalidRecord)?;
         for (index, grant) in grants.iter().enumerate() {
             if grants[..index].contains(grant) {
                 return Err(DeviceGrantReadError::InvalidRecord);
@@ -172,7 +176,9 @@ impl DeviceGrantRecord {
         }
         for (index, entry) in withheld.iter().enumerate() {
             if grants.contains(&entry.grant)
-                || withheld[..index].iter().any(|prior| prior.grant == entry.grant)
+                || withheld[..index]
+                    .iter()
+                    .any(|prior| prior.grant == entry.grant)
             {
                 return Err(DeviceGrantReadError::InvalidRecord);
             }
