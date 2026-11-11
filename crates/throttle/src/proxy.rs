@@ -29562,7 +29562,9 @@ mod tests {
             drop(guard);
         });
         assert!(
-            done_rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok(),
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .is_ok(),
             "the request producer stalled on stderr"
         );
         drop(reader);
