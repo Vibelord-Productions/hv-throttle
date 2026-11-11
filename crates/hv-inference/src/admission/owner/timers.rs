@@ -80,9 +80,7 @@ impl PoolTimers {
     pub fn due(&self, now: Tick) -> Vec<PoolId> {
         self.wakes
             .iter()
-            .filter_map(|(pool, wake)| {
-                wake.is_some_and(|at| at <= now).then_some(*pool)
-            })
+            .filter_map(|(pool, wake)| wake.is_some_and(|at| at <= now).then_some(*pool))
             .collect()
     }
 
