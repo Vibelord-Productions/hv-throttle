@@ -3,6 +3,7 @@
 #![cfg(feature = "conv-rocket-app")]
 
 mod common;
+mod contract_values;
 
 use std::collections::BTreeSet;
 
@@ -480,6 +481,22 @@ fn is_snake_case(text: &str) -> bool {
 /// checked on its own and the list against itself.
 #[test]
 fn error_reasons_are_sorted_unique_names() {
+    let words = contract_values::list("rocket.app.error_reasons", "values");
+    assert_eq!(ERROR_REASONS, words);
+    assert_eq!(
+        <ErrorData as schema::WireSchema>::schema()["properties"]["reason"]["type"],
+        "string"
+    );
+    let reason_schema = &<ErrorData as schema::WireSchema>::schema()["properties"]["reason"];
+    assert_eq!(reason_schema["pattern"], "^[a-z][a-z0-9_]*$");
+    assert_eq!(
+        serde_json::to_vec(&reason_schema["x-hv-registered"]).unwrap(),
+        serde_json::to_vec(&ERROR_REASONS).unwrap()
+    );
+    assert!(reason_schema.get("enum").is_none());
+    for reason in ERROR_REASONS {
+        assert!(Name::new(reason).is_ok(), "{reason}");
+    }
     assert!(!ERROR_REASONS.is_empty(), "ERROR_REASONS is empty");
     assert!(
         ERROR_REASONS.windows(2).all(|pair| pair[0] < pair[1]),

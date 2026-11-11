@@ -39,10 +39,13 @@ pub const ROCKET_ERROR: i64 = -32000;
 /// `store_unavailable` refuses a mutating call while the journal cannot
 /// commit: new effects wait for the store, never run unjournaled (PRD
 /// section 5B.20; SPEC-TURN T3).
+/// `cursor_of_another_thread` refuses a cursor that names another thread's
+/// event. It is a routing error, never a replay horizon or a retry signal.
 pub const ERROR_REASONS: &[&str] = &[
     "agent_not_found",
     "body_too_large",
     "capability_missing",
+    "cursor_of_another_thread",
     "effort_unknown",
     "generation_stale",
     "input_draining",
