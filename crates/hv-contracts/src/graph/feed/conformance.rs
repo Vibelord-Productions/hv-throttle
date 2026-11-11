@@ -15,6 +15,12 @@
 //! those records and a tail read point; interleaved writes remain in the tail.
 //! Production adapters still need their own crash and installed-path tests.
 //!
+//! Every page of one snapshot reports the same read point (`resume_after`
+//! and store), taken when the snapshot starts, never the moving tail head.
+//! An exporter store (SPEC-GL's post-commit exporter) advances its source
+//! position past a source record that maps to no fact, so it never rereads
+//! it; that advance takes no feed position and is never a gap.
+//!
 //! ```
 //! use hv_contracts::graph::feed::conformance::{run, MemFactFeed};
 //! let report = run(|| Ok(MemFactFeed::default()));
@@ -58,7 +64,10 @@ pub trait Harness {
     /// Build a valid fact in this producer's vocabulary. Equal arguments give
     /// identical bodies. Different record numbers name different subjects.
     /// Revisions describe live mutable records; occurrences are retained
-    /// immutable observations. The suite uses record numbers 1 through 20.
+    /// immutable observations. The suite asks for both: `snapshot-then-tail`
+    /// needs `Sequence::Occurrence` fixtures, so build one of the producer's
+    /// own occurrence kinds for them. The suite uses record numbers 1
+    /// through 20.
     fn fixture(&self, record: u32, sequence: Sequence) -> GraphFact;
 
     /// Commit this fact's kind, subject, sequence and canonical body together
@@ -70,8 +79,10 @@ pub trait Harness {
     /// Authoritative records and immutable observations remain available.
     fn prune(&mut self, floor: &OutboxCursor) -> Result<(), StoreError>;
 
-    /// Restore the authoritative records into a new incarnation. Keep the
-    /// store id stable and never decrease its owner epoch.
+    /// Restore the authoritative records into a new incarnation of the same
+    /// store: the same store id and the same `creation`, a moved-on
+    /// incarnation, and an owner epoch that never decreases. Only a recreate
+    /// mints a new `creation`.
     fn restore(&mut self) -> Result<(), StoreError>;
 }
 
