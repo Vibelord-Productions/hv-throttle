@@ -297,10 +297,7 @@ fn event_marker(name: &[u8]) -> Option<StreamMarker> {
     }
 }
 
-fn first_u64(
-    object: &serde_json::Map<String, serde_json::Value>,
-    names: &[&str],
-) -> Option<u64> {
+fn first_u64(object: &serde_json::Map<String, serde_json::Value>, names: &[&str]) -> Option<u64> {
     names
         .iter()
         .find_map(|name| object.get(*name).and_then(serde_json::Value::as_u64))
@@ -323,7 +320,11 @@ fn prefilter(line: &[u8]) -> bool {
         b"\"error\"".as_slice(),
     ]
     .iter()
-    .any(|marker| payload.windows(marker.len()).any(|window| window == *marker))
+    .any(|marker| {
+        payload
+            .windows(marker.len())
+            .any(|window| window == *marker)
+    })
 }
 
 #[cfg(test)]
@@ -401,7 +402,10 @@ mod tests {
         let output = scanner.scan(b"data: {\"delta\":\"hello\"}\n");
         assert_eq!(output.bytes, b"data: {\"delta\":\"hello\"}\n");
         assert_eq!(scanner.parsed_lines(), 0);
-        assert_eq!(scanner.finish().terminal, Some(TerminalEvent::UnexpectedEnd));
+        assert_eq!(
+            scanner.finish().terminal,
+            Some(TerminalEvent::UnexpectedEnd)
+        );
         assert_eq!(scanner.facts().first_event, None);
         assert_eq!(scanner.facts().end_event, None);
         assert!(scanner.facts().committed);
