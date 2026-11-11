@@ -221,7 +221,7 @@ async fn run_legacy(stream_chunks: &[&[u8]], policy: SseTerminalPolicy) -> Legac
     }
 }
 
-fn reviewed_keys() -> BTreeSet<(&'static str, &'static str)> {
+fn reviewed_keys() -> BTreeSet<(String, String)> {
     let keys = REVIEWED_DIFFERENCES
         .iter()
         .map(|difference| (difference.corpus, difference.fact))
@@ -235,7 +235,9 @@ fn reviewed_keys() -> BTreeSet<(&'static str, &'static str)> {
     let mut sorted = keys.clone();
     sorted.sort_unstable();
     assert_eq!(keys, sorted, "reviewed differences must be sorted");
-    keys.into_iter().collect()
+    keys.into_iter()
+        .map(|(corpus, fact)| (corpus.to_owned(), fact.to_owned()))
+        .collect()
 }
 
 fn record_difference(
