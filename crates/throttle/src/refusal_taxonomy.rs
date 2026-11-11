@@ -741,22 +741,14 @@ mod tests {
             count: 1,
             status: SiteStatus::Typed,
         },
-        // Anthropic OAuth refresh refusal classification (BEY-7182): a
-        // token-endpoint 429 describes the endpoint's load, not the
-        // request, so it earns no scopeless retry; the comparison consumes
-        // an upstream status and emits nothing to clients.
+        // Anthropic OAuth token-endpoint classification, shared by the refresh
+        // ladder (BEY-7182: a 429 earns no scopeless retry) and the account
+        // connect exchange (BEY-7848: a 4xx other than 429 is
+        // `code_not_accepted`); `judged_by_the_endpoint` consumes an upstream
+        // status and emits nothing to clients.
         RegisteredSite {
             file: "crates/throttle-providers/src/oauth/anthropic.rs",
-            line: "self.status.is_client_error() && self.status != reqwest::StatusCode::TOO_MANY_REQUESTS",
-            count: 1,
-            status: SiteStatus::Typed,
-        },
-        // Anthropic code exchange classifies an upstream response as a
-        // typed ConnectRefusal. A provider 429 is unreachable here, never a
-        // rejected code or a locally emitted 429.
-        RegisteredSite {
-            file: "crates/throttle-providers/src/oauth/anthropic.rs",
-            line: "} else if status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS {",
+            line: "status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS",
             count: 1,
             status: SiteStatus::Typed,
         },

@@ -2239,9 +2239,10 @@ mod tests {
         // hv-control's team layer stores and its tests pin (HVS-FR-16;
         // published by #334, which PR 5's limiter and settings read consume),
         // PR 5's eleven remote keys, PR 7's three member keys,
-        // the machine operation bound, and PR 8's two team usage keys
-        // (`inference.usage.team_window_max`, `inference.usage.allocation_meter`),
-        // which this branch carries ahead of hypervibe-e2e. The pin is the
+        // the machine operation bound, the account-connect confirmation TTL
+        // (`inference.account.connect.confirmation_ttl_s`), and PR 8's two team
+        // usage keys (`inference.usage.team_window_max`,
+        // `inference.usage.allocation_meter`). The pin is the
         // sorted key set, never a hand-written count: an unlisted or a missing
         // key fails here, and a later key-adding PR edits this list.
         let expected_keys = [
