@@ -185,9 +185,8 @@ pub fn ancestry(root: &Path, cgroup: &Path, key: LimitKey) -> io::Result<Ancestr
     let mut binding = None;
     loop {
         let limit = read_limit(&root, &current, key)?;
-        if let Some(value) = limit
-            && tighter(value, effective)
-        {
+        // hv-sys is edition 2021, so no let chain here.
+        if let Some(value) = limit.filter(|value| tighter(*value, effective)) {
             effective = value;
             binding = Some(levels.len());
         }
