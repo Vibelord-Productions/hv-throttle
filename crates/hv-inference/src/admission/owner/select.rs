@@ -207,6 +207,28 @@ mod tests {
             .collect()
     }
 
+    fn view_with_cooldown(rows: &[(&str, &[&str], Option<Tick>)]) -> AccountsView {
+        AccountsView {
+            revision: 1,
+            accounts: rows
+                .iter()
+                .map(|(name, families, cooldown_until)| AccountView {
+                    account: account(name),
+                    credential: CredentialHandle(7),
+                    families: families
+                        .iter()
+                        .map(|name| family(name))
+                        .collect::<Vec<_>>()
+                        .into(),
+                    cooldown_until: *cooldown_until,
+                    family_cooldowns: Arc::from([]),
+                    quota_windows: Arc::from([]),
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        }
+    }
+
     fn eligibility() -> Eligibility {
         Eligibility {
             prefer: None,
@@ -317,5 +339,129 @@ mod tests {
             &mut counter,
         );
         assert_eq!(result.account, Some(account("acct-a")));
+    }
+
+    #[test]
+    fn overlapping_account_sets_choose_highest_scored_common_account() {
+        let rows = view(&[("acct-a", &["claude", "codex"]), ("acct-b", &["claude"])]);
+        let mut counter = SelectionCounter::new();
+        let result = select_account(
+            &rows,
+            &family("claude"),
+            &eligibility(),
+            Tick(1),
+            &candidates(&[("acct-a", 0.8, false), ("acct-b", 0.9, false)]),
+            &mut counter,
+        );
+        assert_eq!(result.account, Some(account("acct-b")));
+    }
+
+    #[test]
+    fn hard_binding_short_cooldown_yields_no_account_until_it_expires() {
+        let rows = view_with_cooldown(&[
+            ("acct-a", &["claude"], None),
+            ("acct-b", &["claude"], Some(Tick(11))),
+        ]);
+        let mut request = eligibility();
+        request.bound = Some(account("acct-b"));
+        let mut counter = SelectionCounter::new();
+        let result = select_account(
+            &rows,
+            &family("claude"),
+            &request,
+            Tick(10),
+            &candidates(&[("acct-a", 1.0, false), ("acct-b", 0.9, false)]),
+            &mut counter,
+        );
+        assert_eq!(result.account, None);
+    }
+
+    #[test]
+    fn hard_binding_long_cooldown_yields_bound_account_after_expiry() {
+        let rows = view_with_cooldown(&[
+            ("acct-a", &["claude"], None),
+            ("acct-b", &["claude"], Some(Tick(10))),
+        ]);
+        let mut request = eligibility();
+        request.bound = Some(account("acct-b"));
+        let mut counter = SelectionCounter::new();
+        let result = select_account(
+            &rows,
+            &family("claude"),
+            &request,
+            Tick(10),
+            &candidates(&[("acct-a", 1.0, false), ("acct-b", 0.9, false)]),
+            &mut counter,
+        );
+        assert_eq!(result.account, Some(account("acct-b")));
+    }
+
+    #[test]
+    fn spill_thresholds_preserve_the_feasible_candidate_at_the_boundary() {
+        let rows = view(&[("acct-a", &["claude"]), ("acct-b", &["claude"])]);
+        let mut counter = SelectionCounter::new();
+        let result = select_account(
+            &rows,
+            &family("claude"),
+            &eligibility(),
+            Tick(1),
+            &candidates(&[("acct-a", 1.0, true), ("acct-b", 0.999, false)]),
+            &mut counter,
+        );
+        assert_eq!(result.account, Some(account("acct-a")));
+    }
+
+    #[test]
+    fn return_of_a_lease_after_a_money_refusal_restores_the_next_grant() {
+        let rows = view(&[("acct-a", &["claude"]), ("acct-b", &["claude"])]);
+        let mut refused = eligibility();
+        refused.paid_allowed = false;
+        let mut counter = SelectionCounter::new();
+        let first = select_account(
+            &rows,
+            &family("claude"),
+            &refused,
+            Tick(1),
+            &candidates(&[("acct-a", 1.0, true), ("acct-b", 0.5, false)]),
+            &mut counter,
+        );
+        assert_eq!(first.account, Some(account("acct-b")));
+
+        let mut returned = refused;
+        returned.paid_allowed = true;
+        let second = select_account(
+            &rows,
+            &family("claude"),
+            &returned,
+            Tick(2),
+            &candidates(&[("acct-a", 1.0, true), ("acct-b", 0.5, false)]),
+            &mut counter,
+        );
+        assert_eq!(second.account, Some(account("acct-a")));
+    }
+
+    #[test]
+    fn waiter_only_account_a_can_serve_without_blocking_free_lane_account_b() {
+        let rows = view(&[("acct-a", &["claude"]), ("acct-b", &["codex"])]);
+        let mut counter = SelectionCounter::new();
+        let claude = select_account(
+            &rows,
+            &family("claude"),
+            &eligibility(),
+            Tick(1),
+            &candidates(&[("acct-a", 1.0, false), ("acct-b", 0.9, false)]),
+            &mut counter,
+        );
+        assert_eq!(claude.account, Some(account("acct-a")));
+
+        let codex = select_account(
+            &rows,
+            &family("codex"),
+            &eligibility(),
+            Tick(1),
+            &candidates(&[("acct-a", 1.0, false), ("acct-b", 0.9, false)]),
+            &mut counter,
+        );
+        assert_eq!(codex.account, Some(account("acct-b")));
     }
 }
