@@ -520,7 +520,10 @@ mod tests {
 
     #[test]
     fn owner_sources_keep_the_pure_boundary() {
-        let production = include_str!("core.rs").split("#[cfg(test)]").next().unwrap();
+        let production = include_str!("core.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
         for source in [production, include_str!("queue.rs")] {
             for forbidden in [
                 "async fn",
