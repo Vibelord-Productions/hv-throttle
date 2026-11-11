@@ -494,15 +494,17 @@ fn the_receipt_shows_where_the_receiver_answered() {
     use hv_contracts::eval::Disposition;
 
     let schema = schema::document();
-    for (name, records) in [("complete.json", complete_run()), ("rejected.json", rejected_run())] {
-        let unrecorded = serde_json::to_value(records.assemble().expect("assembles")).unwrap();
+    let fixtures: [(&str, fn() -> run_receipt_fixtures::Records); 2] =
+        [("complete.json", complete_run), ("rejected.json", rejected_run)];
+    for (name, fixture) in fixtures {
+        let unrecorded = serde_json::to_value(fixture().assemble().expect("assembles")).unwrap();
         assert_eq!(
             unrecorded["disposition"]["answered_via"],
             Value::Null,
             "{name}: not recorded is null on the receipt"
         );
 
-        let mut records = records;
+        let mut records = fixture();
         match records.run.disposition.as_mut().expect("a decided fixture") {
             Disposition::Accepted { answered_via, .. }
             | Disposition::Rejected { answered_via, .. } => *answered_via = Some(AnsweredVia::Phone),
