@@ -272,10 +272,13 @@ pub trait LeasePort {
     ) -> Result<LeaseRecord, LeaseRefusal>;
 
     /// List leases owned by `authority`, optionally narrowed to one scope.
+    /// Pass a returned page's `next` as `after` with the same authority and scope.
+    /// `None` starts at the first page. A continuation excludes its last record.
     fn list(
         &self,
         authority: &AuthorityRef,
         scope: Option<LeaseScope>,
         page: LeasePageBound,
+        after: Option<&Opaque>,
     ) -> Result<LeasePage, LeaseRefusal>;
 }
