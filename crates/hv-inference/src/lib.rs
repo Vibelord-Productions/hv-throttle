@@ -1,3 +1,5 @@
+#![deny(clippy::disallowed_methods)]
+#![forbid(unsafe_code)]
 //! Hypervibe inference domain (`hv-inference`).
 //!
 //! First extraction step of the throttle-edge port (port-architecture

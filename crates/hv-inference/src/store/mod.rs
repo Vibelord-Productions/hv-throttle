@@ -72,10 +72,6 @@
 //! [`registration`] names the two stores, `inference-sqlite` (Just me) and
 //! `inference-postgres` (team and hosted), rooted at `hv-inferenced`, with the
 //! step ids of `hypervibe.migration/1`.
-//! TODO(BEY-7531): the `hv-inferenced` composition root does not exist yet. It
-//! answers `hv-inferenced migration <compat|plan|backup|apply|status|probe>
-//! --json` over these adapters and adds the release set's `state_owners`
-//! entries (A38); this crate does not invent it.
 
 // The shared SQL fragments are macros so both adapters compose the same
 // text into `&'static str` constants; they are defined before the adapter
