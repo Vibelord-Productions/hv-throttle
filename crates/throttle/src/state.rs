@@ -1744,6 +1744,7 @@ fn apply_budget_settlement(
     // Each fact records the increment above the budget, not a crossing count.
     // Sum these amounts; a held increment remains explicitly conservative.
     let soft_budget_overshoot_micros = reservation.strict.as_ref().and_then(|limits| {
+        crate::paid_ceiling::usd_charge_to_micros(cost_usd).ok()?;
         let budget = crate::paid_ceiling::usd_cap_to_micros(limits.daily_budget_usd)
             .ok()?
             .micros;
@@ -12049,6 +12050,60 @@ mod tests {
                 let wire = serde_json::to_value(evidence(&id, &settled)).unwrap();
                 assert!(wire.get("soft_budget_overshoot_micros").is_none());
                 assert_eq!(wire["amount_micros"], output * 5);
+            }
+        }
+
+        #[test]
+        fn an_unpriceable_charge_omits_soft_budget_overshoot_while_a_priceable_charge_reports_it() {
+            for (output, overshoot, amount, committed_micros) in [
+                (u64::MAX, None, None, u64::MAX),
+                (100_000, Some(375_000), Some(500_000), 500_000),
+            ] {
+                let store = StateStore::new_empty();
+                let id = reserve(&store, 0.125, 0.5).unwrap();
+                let settled = store
+                    .complete_budget_reservation(&id, Some(actual(output)))
+                    .unwrap();
+                assert!(!settled.held);
+                assert!(!settled.conservative);
+                assert_eq!(settled.soft_budget_overshoot_micros, overshoot);
+                assert_eq!(committed(&store), committed_micros);
+                let fact = evidence(&id, &settled);
+                assert_eq!(fact.amount_micros, amount);
+                assert_eq!(fact.soft_budget_overshoot_micros, overshoot);
+                let wire = serde_json::to_value(fact).unwrap();
+                assert_eq!(wire["basis"], "observed");
+                let mut keys = wire
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>();
+                keys.sort_unstable();
+                let mut expected = vec![
+                    "account",
+                    "attempt",
+                    "basis",
+                    "budget_day",
+                    "currency",
+                    "edge_version",
+                    "fact_event_id",
+                    "pricing_version",
+                    "request_id",
+                    "reservation_id",
+                    "settled_ms",
+                    "site",
+                    "token_vector",
+                ];
+                if let Some(overshoot) = overshoot {
+                    assert_eq!(wire["soft_budget_overshoot_micros"], overshoot);
+                    expected.extend(["amount_micros", "soft_budget_overshoot_micros"]);
+                    expected.sort_unstable();
+                } else {
+                    assert!(wire.get("soft_budget_overshoot_micros").is_none());
+                    assert!(wire.get("amount_micros").is_none());
+                }
+                assert_eq!(keys, expected);
             }
         }
 
