@@ -82,6 +82,15 @@
       "owner": "rocket",
       "authority": "Rocket! PRD RKT-OD-38 and section 5.2, word proposed by Rocket! and recorded by integration (decisions RKT-R7): a model's tool call whose arguments pass ports::inference::TOOL_CALL_ARGUMENTS_MAX_BYTES (INFERENCE_EVENT_LINE_MAX_BYTES less 1,024) ends the stream before the call runs, and rocket exec reports tool_call_too_large at exit 1 on the execution axis.",
       "tracking": "BEY-7766 (consumer BEY-7751)"
+    },
+    {
+      "value": "hooks.classes",
+      "member": "values",
+      "after": "advisory",
+      "add": "compaction",
+      "owner": "rocket",
+      "authority": "X9 compaction hook class, accepted with plugins (plugins/compaction-hook-x9): a fail-open class whose hooks may Steer at pre-compaction only, with references and counts only and no veto; the port's HookEvent is the one enum and the manifest spelling is an alias table",
+      "tracking": "WP-145"
     }
   ],
   "rocket_app_words": [
