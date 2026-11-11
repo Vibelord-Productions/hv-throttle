@@ -1646,7 +1646,7 @@ pub struct CeilingBudgetReservation {
 }
 
 /// Why [`StateStore::reserve_budget_within_ceiling`] admitted nothing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum CeilingBudgetRefusal {
     /// The attempt has no strict hold (an unpriced model, or a zero hold):
     /// it must never draw, and neither the owner nor the ceiling was touched.
@@ -1665,6 +1665,33 @@ pub enum CeilingBudgetRefusal {
     /// The project ceiling refused; the owner's reservation was removed
     /// before any dispatch, so nothing was charged.
     Ceiling(crate::paid_ceiling::CeilingError),
+}
+
+// StrictAdmissionRefused includes this Debug text in client responses. Keep
+// diagnostic payloads in the typed error, but never expose their arbitrary text.
+impl std::fmt::Debug for CeilingBudgetRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::paid_ceiling::CeilingError;
+        match self {
+            Self::NoStrictHold => formatter.write_str("NoStrictHold"),
+            Self::ClockUnavailable => formatter.write_str("ClockUnavailable"),
+            Self::OverBudget => formatter.write_str("OverBudget"),
+            Self::HardCap => formatter.write_str("HardCap"),
+            Self::StoreUnavailable => formatter.write_str("StoreUnavailable"),
+            Self::Amount(error) => formatter.debug_tuple("Amount").field(error).finish(),
+            Self::Ceiling(error) => formatter.write_str(match error {
+                CeilingError::FailedClosed(_) => "Ceiling(FailedClosed)",
+                CeilingError::Store(_) => "Ceiling(Store)",
+                CeilingError::NoPolicy => "Ceiling(NoPolicy)",
+                CeilingError::Invalid(_) => "Ceiling(Invalid)",
+                CeilingError::Conflict(_) => "Ceiling(Conflict)",
+                CeilingError::Exclusive(_) => "Ceiling(Exclusive)",
+                CeilingError::Capacity(_) => "Ceiling(Capacity)",
+                CeilingError::EnvelopeExhausted { .. } => "Ceiling(EnvelopeExhausted)",
+                CeilingError::CeilingExhausted { .. } => "Ceiling(CeilingExhausted)",
+            }),
+        }
+    }
 }
 
 /// The owner settlement and the ceiling receipt of one
