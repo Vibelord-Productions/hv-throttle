@@ -23,10 +23,55 @@ fn a_receipt_without_typed_readiness_round_trips_byte_for_byte() {
     assert_eq!(receipt.schema, "hypervibe.activation-receipt/1");
     assert_eq!(receipt.role_steps.len(), 1);
     assert_eq!(receipt.role_steps[0].readiness_result, None);
+    assert_eq!(receipt.worker_host, None);
+    assert_eq!(receipt.machine_team, None);
     assert_eq!(
         serde_json::to_string(&receipt).unwrap(),
         RECEIPT_BEFORE_READINESS
     );
+}
+
+#[test]
+fn worker_host_and_machine_team_round_trip_on_a_receipt() {
+    let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    value["worker_host"] = serde_json::json!("worker-host-1");
+    value["machine_team"] = serde_json::json!({
+        "machine_team_id": "machine-team-1",
+        "revision": 7
+    });
+    let receipt: ActivationReceipt = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(
+        receipt.worker_host.as_ref().unwrap().as_str(),
+        "worker-host-1"
+    );
+    let membership = receipt.machine_team.as_ref().unwrap();
+    assert_eq!(membership.machine_team_id.as_str(), "machine-team-1");
+    assert_eq!(membership.revision, hv_contracts::ident::Revision(7));
+    assert_eq!(serde_json::to_value(&receipt).unwrap(), value);
+    assert_eq!(
+        serde_json::from_str::<ActivationReceipt>(&serde_json::to_string(&receipt).unwrap())
+            .unwrap(),
+        receipt
+    );
+}
+
+#[test]
+fn present_null_and_unknown_receipt_members_are_refused() {
+    for member in ["worker_host", "machine_team"] {
+        let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+        value[member] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<ActivationReceipt>(value).is_err());
+    }
+    let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    value["unknown_member"] = serde_json::json!("surprise");
+    assert!(serde_json::from_value::<ActivationReceipt>(value).is_err());
+}
+
+#[test]
+fn worker_host_id_is_bounded_in_a_receipt() {
+    let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    value["worker_host"] = serde_json::json!("h".repeat(hv_contracts::ident::ID_MAX_BYTES + 1));
+    assert!(serde_json::from_value::<ActivationReceipt>(value).is_err());
 }
 
 #[test]
