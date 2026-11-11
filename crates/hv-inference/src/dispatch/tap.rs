@@ -239,9 +239,10 @@ impl StreamScanner {
         let Some(usage) = usage.and_then(serde_json::Value::as_object) else {
             return;
         };
-        let input = first_u64(usage, &["input_tokens", "prompt_tokens"]);
+        let (input, cache_read_from_prompt) = prompt_usage_components(usage);
         let output = first_u64(usage, &["output_tokens", "completion_tokens"]);
-        let cache_read = first_u64(usage, &["cache_read_input_tokens", "cached_tokens"]);
+        let cache_read = first_u64(usage, &["cache_read_input_tokens"])
+            .or(cache_read_from_prompt);
         let cache_creation = first_u64(
             usage,
             &["cache_creation_input_tokens", "cache_creation_tokens"],
@@ -274,8 +275,8 @@ impl StreamScanner {
                         output
                             .map(|value| previous.1.saturating_add(value))
                             .unwrap_or(previous.1),
-                        cache_read.or(previous.2),
-                        cache_creation.or(previous.3),
+                        previous.2,
+                        previous.3,
                     ),
                     Some(StreamMarker::MessageStart) => (
                         input
@@ -316,8 +317,16 @@ impl StreamScanner {
     }
 
     fn record_terminal(&mut self, marker: StreamMarker, terminal: TerminalEvent) {
-        self.facts.end_event = Some(marker);
-        self.facts.terminal = Some(terminal);
+        let replace = match self.facts.terminal {
+            None => true,
+            Some(TerminalEvent::Complete) => matches!(terminal, TerminalEvent::UpstreamError),
+            Some(TerminalEvent::UpstreamError) => false,
+            Some(_) => false,
+        };
+        if replace {
+            self.facts.end_event = Some(marker);
+            self.facts.terminal = Some(terminal);
+        }
     }
 }
 
@@ -334,6 +343,40 @@ fn first_u64(object: &serde_json::Map<String, serde_json::Value>, names: &[&str]
     names
         .iter()
         .find_map(|name| object.get(*name).and_then(serde_json::Value::as_u64))
+}
+
+/// Splits provider prompt usage with the same conservative rules as the
+/// legacy quota scanner: Anthropic reports cache classes directly, while
+/// OpenAI reports a total plus an optional cached subset.
+fn prompt_usage_components(
+    usage: &serde_json::Map<String, serde_json::Value>,
+) -> (Option<u64>, Option<u64>) {
+    let input = first_u64(usage, &["input_tokens", "prompt_tokens"]);
+    let direct_cache = first_u64(usage, &["cache_read_input_tokens"]);
+    let cache_creation = first_u64(usage, &[
+        "cache_creation_input_tokens",
+        "cache_creation_tokens",
+    ]);
+    if direct_cache.is_some() || cache_creation.is_some() {
+        return (input, direct_cache);
+    }
+    let nested = if usage.contains_key("input_tokens") {
+        usage
+            .get("input_tokens_details")
+            .and_then(|details| details.as_object())
+            .and_then(|details| details.get("cached_tokens"))
+            .and_then(serde_json::Value::as_u64)
+    } else {
+        usage
+            .get("prompt_tokens_details")
+            .and_then(|details| details.as_object())
+            .and_then(|details| details.get("cached_tokens"))
+            .and_then(serde_json::Value::as_u64)
+    };
+    match (input, nested) {
+        (Some(total), Some(cached)) if cached <= total => (Some(total - cached), Some(cached)),
+        _ => (input, None),
+    }
 }
 
 /// Performs the allocation-free byte check that runs before JSON parsing.
