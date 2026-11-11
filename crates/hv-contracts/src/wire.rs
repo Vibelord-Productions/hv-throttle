@@ -29,8 +29,8 @@
 use std::fmt;
 use std::io;
 
-use serde::Serialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Serialize};
 
 /// The ceiling of every frame bound: 1 MiB before the LF.
 pub const FRAME_MAX_BYTES: usize = 1024 * 1024;
