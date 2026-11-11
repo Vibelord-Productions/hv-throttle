@@ -50,6 +50,10 @@
 //!   `hv_inference.request_journal` (DM-HVI-CLIENT-JOURNAL), one row per
 //!   forwarded `infer` frame ([`client`]). No money and no usage.
 //!
+//! - 0008: replace the provider CHECK with `catalog_revision`, a fixed-width
+//!   digest or the `pre-catalog` sentinel on pre-migration rows. The runtime
+//!   fact writer owns catalogue admission; this store checks the stored form.
+//!
 //! The logical schema both dialects must produce is pinned once, in
 //! [`catalogue`]; [`parity`](self) (the test module) migrates both stores,
 //! introspects each, and compares the column catalogue, the CHECK behaviour
@@ -184,6 +188,7 @@ macro_rules! request_class_read_columns {
     };
 }
 
+pub mod catalog_revision;
 pub mod catalogue;
 pub mod client;
 pub mod fact;
@@ -191,6 +196,7 @@ pub mod migrations;
 pub mod registration;
 pub mod request;
 pub mod rollup;
+pub mod usage_rows;
 pub mod vocab;
 
 #[cfg(any(test, feature = "sqlite"))]
@@ -202,6 +208,9 @@ pub mod postgres;
 #[cfg(test)]
 mod parity;
 
+#[cfg(test)]
+mod economics_gate;
+
 pub use migrations::{Dialect, WRITER_SCHEMA};
 
 use std::fmt;
@@ -210,6 +219,12 @@ use std::fmt;
 /// both dialects share.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Refusal {
+    /// The requested row or eligible admission does not exist.
+    NotFound,
+    /// Another live request holds this operation, regardless of its digest.
+    OperationInCustody,
+    /// A terminal request of this operation has another immutable digest.
+    OperationConflict,
     /// A CHECK refused the row; the constraint name.
     Check(String),
     /// A NOT NULL column was absent; the column.
@@ -236,7 +251,7 @@ pub enum MigrationRefusal {
         recorded: String,
         embedded: String,
     },
-    /// The journal is not contiguous from 1.
+    /// The journal is not a prefix of the registered migration pairs.
     Gap { found: Vec<u64> },
     /// The store holds tables of this namespace but no journal.
     Foreign { detail: String },

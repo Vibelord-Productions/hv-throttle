@@ -76,7 +76,8 @@ fn open_pidfd(pid: u32) -> io::Result<OwnedFd> {
     if fd == -1 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: the successful syscall returned a new descriptor.
+    // SAFETY: the successful syscall returned a new descriptor that nothing
+    // else owns.
     Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
