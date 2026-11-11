@@ -64,6 +64,7 @@ use crate::ident::{
     BoundError, BoundedVec, Digest, Id, LIST_MAX, Label, Name, Opaque, OperationId,
     PROMPT_OPTIONS_MAX, ShortText,
 };
+use crate::ports::store::{StoreCreation, StoreId};
 
 macro_rules! migration_contract_version {
     () => {
@@ -920,7 +921,12 @@ impl MigrationResult for BackupEvidence {
     }
 }
 
-/// The answer to `apply`.
+/// The answer to `apply`. `store` names the migration chain, such as
+/// `control-postgres`; `store_identity.store_id` names the configured instance.
+/// `store_identity` is always present, as an object or `null` (FC-T1).
+/// An object reports a successful apply that leaves an identity-bearing
+/// control chain at this build's head, including an already-applied step.
+/// Other owners and steps report `null`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StepResult {
@@ -929,6 +935,21 @@ pub struct StepResult {
     pub store: Id,
     pub step_id: Id,
     pub outcome: StepOutcome,
+    /// The identity at head, or `null` when this step does not report one.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub store_identity: Option<StoreIdentityResult>,
+}
+
+/// The store identity established or reused by a successful apply at head.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreIdentityResult {
+    /// The configured store instance id; `StepResult.store` names its chain.
+    pub store_id: StoreId,
+    /// The 128-bit identity, encoded as 32 lowercase hexadecimal characters.
+    pub creation: StoreCreation,
+    /// True only when this call inserted the identity row.
+    pub created: bool,
 }
 
 /// What one step did.
@@ -1033,6 +1054,17 @@ impl StepResult {
     }
 
     fn check_document(&self) -> Result<(), ContractError> {
+        if self.store_identity.is_some()
+            && !matches!(
+                self.outcome,
+                StepOutcome::Applied { .. } | StepOutcome::AlreadyApplied { .. }
+            )
+        {
+            return Err(invalid(
+                Self::NAME,
+                "only a successful apply may report a store identity",
+            ));
+        }
         if let StepOutcome::NeedsDecision { decision } = &self.outcome {
             if decision.options.len() < 2 {
                 return Err(invalid(
