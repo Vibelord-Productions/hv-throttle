@@ -62,13 +62,7 @@ impl FairQueue {
     ) -> Option<(Waiting, T)> {
         let (key, index, value) = self.keys.iter().enumerate().find_map(|(key, (_, q))| {
             q.iter().enumerate().find_map(|(index, waiting)| {
-                if option_env!("HV_TRR30_PLANT") == Some("skip")
-                    && waiting.request.fairness == FairnessKey(1)
-                {
-                    None
-                } else {
-                    eligible(&waiting.request).map(|value| (key, index, value))
-                }
+                eligible(&waiting.request).map(|value| (key, index, value))
             })
         })?;
         let (fairness, mut tickets) = self.keys.remove(key).expect("selected key exists");

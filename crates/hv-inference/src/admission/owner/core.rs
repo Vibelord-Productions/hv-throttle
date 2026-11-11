@@ -319,10 +319,7 @@ impl AdmissionCore {
     /// Outcomes never authorize refunds; money settlement remains outside this core.
     #[must_use]
     pub fn release(&mut self, now: Tick, lease: LeaseId, _outcome: LeaseOutcome) -> Step {
-        let removed = self.leases.remove(&lease);
-        if option_env!("HV_TRR30_PLANT") == Some("double") && removed.is_none() {
-            let _ = self.leases.pop_first();
-        }
+        self.leases.remove(&lease);
         self.tick(now)
     }
 
@@ -374,9 +371,6 @@ impl AdmissionCore {
                     waits: WaitTrace::default(),
                 },
             });
-        }
-        if option_env!("HV_TRR30_PLANT") == Some("lost") {
-            let _ = grants.pop();
         }
         Step {
             grants,
