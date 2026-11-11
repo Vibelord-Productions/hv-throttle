@@ -208,7 +208,7 @@ fn test_names(source: &str) -> BTreeSet<String> {
 }
 
 fn named_ids(name: &str) -> BTreeSet<String> {
-    let parts: Vec<_> = name.split('_').collect();
+    let parts: Vec<_> = name.rsplit("::").next().unwrap().split('_').collect();
     parts
         .windows(2)
         .filter(|pair| pair[0].eq_ignore_ascii_case("inv") && pair[1].bytes().all(|b| b.is_ascii_digit()))
