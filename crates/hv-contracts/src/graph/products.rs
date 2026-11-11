@@ -36,7 +36,8 @@
 //! A total keeps the settled sum and the estimated sum apart and counts the
 //! unknown lines; a sum is `null`, never zero, when no line adds to it, and
 //! a total is complete only when no line is unknown. A conservative or held
-//! amount is never added to the settled sum.
+//! amount is never added to the settled sum. A line carries no token
+//! counts, so a total's `tokens` is `null` whenever a line adds to it.
 //!
 //! **The acceptance cohort.** ExplainCost also states the denominator of a
 //! cost per accepted result beside its numerator (SPEC-GL GL-11): one
@@ -59,6 +60,7 @@ use crate::ident::{Digest, Id, OperationId, Revision};
 use crate::model::wire_enum;
 use crate::ports::checkout::GitObjectId;
 use crate::ports::identity::NativeSessionId;
+use crate::ports::inference::Usage;
 use crate::ports::work::RunAttemptId;
 use crate::run_receipt::{AttemptState, CostTotals, JobPurpose, JobState, LineCost, ReceiptError};
 
@@ -465,11 +467,16 @@ impl ExplainCostTotals {
         receiver: ReceiverCoverage,
         members: &[CohortMemberRow],
     ) -> Result<ExplainCostTotals, ReceiptError> {
+        let unknown = Usage::default();
         Ok(ExplainCostTotals {
-            cash: CostTotals::of_costs(lines.iter().map(|line| &line.cash))?,
-            allocation: CostTotals::of_costs(lines.iter().map(|line| &line.allocation))?,
+            cash: CostTotals::of_costs(lines.iter().map(|line| (&line.cash, Some(&unknown))))?,
+            allocation: CostTotals::of_costs(
+                lines.iter().map(|line| (&line.allocation, Some(&unknown))),
+            )?,
             pending_liability: CostTotals::of_costs(
-                lines.iter().map(|line| &line.pending_liability),
+                lines
+                    .iter()
+                    .map(|line| (&line.pending_liability, Some(&unknown))),
             )?,
             acceptance: AcceptanceCohort::of(receiver, members)?,
         })
