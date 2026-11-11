@@ -1,9 +1,21 @@
 //! Kernel-bound process handles for exit observation and signals on Linux.
+//! Handles signal one incarnation with SIGKILL/SIGTERM, wait for exit until caller
+//! deadlines, and read starttime; callers choose grace and escalation.
 //! No numeric pid sampled from a file is used as a signal target.
 
 use std::fs;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::time::Instant;
+
+/// The result of waiting for a process incarnation to exit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitWait {
+    /// The kernel saw the exit. The process may still be an unreaped zombie.
+    Exited,
+    /// The deadline passed without an observed exit.
+    DeadlinePassed,
+}
 
 /// A pidfd. Signals and exit observations refer to this process incarnation,
 /// even if its numeric pid is later reused.
@@ -22,6 +34,59 @@ impl ProcessHandle {
         Ok(Self {
             fd: open_pidfd(pid)?,
         })
+    }
+
+    /// Bind a recorded `(pid, starttime)` birth to a handle without a race.
+    /// A pid alone is never identity. Gone or different incarnations return `None`.
+    pub fn open_birth(pid: u32, start_ticks: u64) -> io::Result<Option<Self>> {
+        let handle = match Self::open(pid) {
+            Ok(handle) => handle,
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        match handle.start_ticks() {
+            Ok(ticks) if ticks == start_ticks => Ok(Some(handle)),
+            Ok(_) => Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Read this incarnation's start time in clock ticks since boot (stat field 22).
+    /// Recheck the pidfd after reading stat so a reused pid cannot lend its metadata.
+    pub fn start_ticks(&self) -> io::Result<u64> {
+        let pid = self.fdinfo_pid()?;
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
+        let ticks = parse_start_ticks(&stat).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "unreadable /proc/<pid>/stat")
+        })?;
+        if self.fdinfo_pid()? != pid {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the pidfd's pid changed while reading its start time",
+            ));
+        }
+        Ok(ticks)
+    }
+
+    fn fdinfo_pid(&self) -> io::Result<u32> {
+        let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", self.fd.as_raw_fd()))?;
+        match crate::peer_process::parse_fdinfo_pid(&info) {
+            Some(0) => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the pidfd's process lives in another pid namespace (Pid: 0)",
+            )),
+            Some(-1) => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the pidfd's process was reaped (Pid: -1)",
+            )),
+            Some(pid) if pid > 0 => u32::try_from(pid)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "pid out of range")),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the descriptor has no valid pidfd Pid field",
+            )),
+        }
     }
 
     /// Transfer the owned pidfd to another hv-sys primitive in this crate.
@@ -44,15 +109,60 @@ impl ProcessHandle {
         Ok(descriptor.revents & (libc::POLLIN | libc::POLLHUP) != 0)
     }
 
+    /// Wait for this incarnation's exit until the caller's deadline.
+    /// POLLIN means the kernel saw the exit, including a zombie, not that anyone reaped it.
+    /// Even a past deadline checks for exit once. This never signals the process.
+    pub fn wait_exit(&self, deadline: Instant) -> io::Result<ExitWait> {
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let millis = remaining.as_nanos().div_ceil(1_000_000);
+            let timeout = millis.min(i32::MAX as u128) as i32;
+            let mut descriptor = libc::pollfd {
+                fd: self.fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: poll borrows one initialized, writable descriptor for this
+            // call; the owned pidfd stays open and the timeout is nonnegative.
+            let result = unsafe { libc::poll(&mut descriptor, 1, timeout) };
+            if result == -1 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            if descriptor.revents & (libc::POLLIN | libc::POLLHUP) != 0 {
+                return Ok(ExitWait::Exited);
+            }
+            if descriptor.revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
+                return Err(io::Error::other("poll reported an invalid or failed pidfd"));
+            }
+            if result == 0 && Instant::now() >= deadline {
+                return Ok(ExitWait::DeadlinePassed);
+            }
+        }
+    }
+
     /// Send SIGKILL to this incarnation. ESRCH is an already-ended process.
     pub fn kill(&self) -> io::Result<()> {
+        self.signal(libc::SIGKILL)
+    }
+
+    /// Send SIGTERM to this incarnation. ESRCH is an already-ended process.
+    /// The caller decides grace periods and escalation.
+    pub fn terminate(&self) -> io::Result<()> {
+        self.signal(libc::SIGTERM)
+    }
+
+    fn signal(&self, signal: libc::c_int) -> io::Result<()> {
         // SAFETY: pidfd_send_signal acts on the held kernel handle and the
         // null siginfo pointer selects the ordinary signal form.
         let result = unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
                 self.fd.as_raw_fd(),
-                libc::SIGKILL,
+                signal,
                 std::ptr::null::<libc::siginfo_t>(),
                 0,
             )
@@ -65,6 +175,13 @@ impl ProcessHandle {
         }
         Ok(())
     }
+}
+
+/// Parse stat field 22 after the command name's last closing parenthesis.
+pub(crate) fn parse_start_ticks(stat: &str) -> Option<u64> {
+    let (_, rest) = stat.rsplit_once(')')?;
+    // The remaining fields start at state (3); starttime is field 22.
+    rest.split_whitespace().nth(19)?.parse().ok()
 }
 
 /// The one raw `pidfd_open(2)` implementation in hv-sys. A numeric pid is
@@ -127,21 +244,196 @@ pub fn session_members(session: u32) -> io::Result<Vec<ProcessHandle>> {
 mod tests {
     use super::*;
     use crate::process::ChildCommandExt;
+    use std::os::unix::process::ExitStatusExt;
     use std::time::{Duration, Instant};
+
+    struct ChildGuard(std::process::Child);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn terminate_signals_only_the_pinned_incarnation() {
+        let mut owned = ChildGuard(
+            std::process::Command::new("sleep")
+                .arg("300")
+                .spawn()
+                .expect("owned"),
+        );
+        let mut control = ChildGuard(
+            std::process::Command::new("sleep")
+                .arg("300")
+                .spawn()
+                .expect("control"),
+        );
+        let handle = ProcessHandle::open(owned.0.id()).expect("pin owned");
+        handle.terminate().expect("send SIGTERM");
+        assert_eq!(
+            handle
+                .wait_exit(Instant::now() + Duration::from_secs(30))
+                .expect("observe exit"),
+            ExitWait::Exited
+        );
+        assert_eq!(
+            owned.0.wait().expect("reap owned").signal(),
+            Some(libc::SIGTERM)
+        );
+        handle.terminate().expect("SIGTERM after reap succeeds");
+        assert!(control.0.try_wait().expect("control wait").is_none());
+    }
+
+    #[test]
+    fn wait_exit_respects_deadlines_and_observes_zombies() {
+        let mut child = ChildGuard(
+            std::process::Command::new("sleep")
+                .arg("300")
+                .spawn()
+                .expect("child"),
+        );
+        let handle = ProcessHandle::open(child.0.id()).expect("pin child");
+        let started = Instant::now();
+        let interval = Duration::from_millis(50);
+        assert_eq!(
+            handle.wait_exit(started + interval).expect("deadline wait"),
+            ExitWait::DeadlinePassed
+        );
+        assert!(started.elapsed() >= interval);
+        let past = started - Duration::from_millis(1);
+        assert_eq!(
+            handle.wait_exit(past).expect("past live wait"),
+            ExitWait::DeadlinePassed
+        );
+        handle.kill().expect("kill child");
+        assert_eq!(
+            handle
+                .wait_exit(Instant::now() + Duration::from_secs(30))
+                .expect("observe exit"),
+            ExitWait::Exited
+        );
+        assert_eq!(
+            handle.wait_exit(past).expect("past zombie wait"),
+            ExitWait::Exited
+        );
+        child.0.wait().expect("reap child");
+    }
+
+    #[test]
+    fn ignored_sigterm_is_not_escalated() {
+        let mut child = ChildGuard(
+            std::process::Command::new("sh")
+                .args(["-c", "trap \"\" TERM; while :; do sleep 1; done"])
+                .spawn()
+                .expect("shell"),
+        );
+        let handle = ProcessHandle::open(child.0.id()).expect("pin shell");
+        // Wait for the shell to install its trap before sending SIGTERM.
+        let ready_deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let status =
+                fs::read_to_string(format!("/proc/{}/status", child.0.id())).expect("shell status");
+            let ignored = status
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("SigIgn:")
+                        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+                })
+                .expect("ignored signal mask");
+            if ignored & (1_u64 << (libc::SIGTERM - 1)) != 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < ready_deadline,
+                "shell did not ignore SIGTERM"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        handle.terminate().expect("send ignored SIGTERM");
+        assert_eq!(
+            handle
+                .wait_exit(Instant::now() + Duration::from_millis(300))
+                .expect("deadline wait"),
+            ExitWait::DeadlinePassed
+        );
+        assert!(child.0.try_wait().expect("shell wait").is_none());
+        handle.kill().expect("caller sends SIGKILL");
+        assert_eq!(
+            handle
+                .wait_exit(Instant::now() + Duration::from_secs(30))
+                .expect("observe exit"),
+            ExitWait::Exited
+        );
+        assert_eq!(
+            child.0.wait().expect("reap shell").signal(),
+            Some(libc::SIGKILL)
+        );
+    }
+
+    #[test]
+    fn start_ticks_and_open_birth_bind_the_recorded_incarnation() {
+        let mut child = ChildGuard(
+            std::process::Command::new("sleep")
+                .arg("300")
+                .spawn()
+                .expect("child"),
+        );
+        let pid = child.0.id();
+        let handle = ProcessHandle::open(pid).expect("pin child");
+        let ticks = handle.start_ticks().expect("start ticks");
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).expect("child stat");
+        assert_eq!(Some(ticks), parse_start_ticks(&stat));
+        assert!(ProcessHandle::open_birth(pid, ticks)
+            .expect("matching birth")
+            .is_some());
+        assert!(ProcessHandle::open_birth(pid, ticks + 1)
+            .expect("different birth")
+            .is_none());
+        handle.kill().expect("kill child");
+        assert_eq!(
+            handle
+                .wait_exit(Instant::now() + Duration::from_secs(30))
+                .expect("observe exit"),
+            ExitWait::Exited
+        );
+        child.0.wait().expect("reap child");
+        let error = handle.start_ticks().expect_err("reaped start ticks");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(error.to_string().contains("reaped"));
+        assert!(ProcessHandle::open_birth(pid, ticks)
+            .expect("reaped birth")
+            .is_none());
+    }
+
+    #[test]
+    fn start_ticks_parser_handles_command_parentheses_and_truncation() {
+        let stat =
+            "4242 (a name ) (with spaces) S 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 \
+                    1 0 987654 1000 10 18446744073709551615";
+        assert_eq!(parse_start_ticks(stat), Some(987_654));
+        assert_eq!(parse_start_ticks("4242 (a name ) (with spaces) S 1"), None);
+        assert_eq!(parse_start_ticks("no parenthesis"), None);
+    }
 
     #[test]
     fn session_members_are_pinned_and_signals_leave_other_sessions_alone() {
-        let mut owned = std::process::Command::new("sleep")
-            .arg("300")
-            .create_new_session()
-            .spawn()
-            .expect("owned");
-        let mut control = std::process::Command::new("sleep")
-            .arg("300")
-            .create_new_session()
-            .spawn()
-            .expect("control");
-        let handles = session_members(owned.id()).expect("pin session members");
+        let mut owned = ChildGuard(
+            std::process::Command::new("sleep")
+                .arg("300")
+                .create_new_session()
+                .spawn()
+                .expect("owned"),
+        );
+        let mut control = ChildGuard(
+            std::process::Command::new("sleep")
+                .arg("300")
+                .create_new_session()
+                .spawn()
+                .expect("control"),
+        );
+        let handles = session_members(owned.0.id()).expect("pin session members");
         assert_eq!(handles.len(), 1);
         assert!(!handles[0].has_exited().expect("live"));
         handles[0].kill().expect("signal through pidfd");
@@ -150,14 +442,14 @@ mod tests {
             assert!(Instant::now() < deadline, "the pinned process did not exit");
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(control.try_wait().expect("control wait").is_none());
-        assert!(!owned.wait().expect("reap owned").success());
+        assert!(control.0.try_wait().expect("control wait").is_none());
+        assert!(!owned.0.wait().expect("reap owned").success());
         handles[0]
             .kill()
             .expect("a reaped handle cannot target another process");
         assert!(handles[0].has_exited().expect("still exited"));
-        control.kill().expect("stop control");
-        control.wait().expect("reap control");
+        control.0.kill().expect("stop control");
+        control.0.wait().expect("reap control");
         assert!(session_members(0).is_err());
         assert!(session_members(1).is_err());
     }
