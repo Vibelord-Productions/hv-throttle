@@ -118,6 +118,14 @@ fn refusals_have_the_exec_reason_spellings() {
     assert_eq!(taken, "session_name_taken");
     let disabled = serde_json::to_value(IdentityError::RegistryDisabled).unwrap();
     assert_eq!(disabled, "registry_disabled");
+    let invalid = serde_json::to_value(IdentityError::Invalid {
+        reason: "the session cursor is invalid".to_owned(),
+    })
+    .unwrap();
+    assert_eq!(
+        invalid,
+        serde_json::json!({ "invalid": { "reason": "the session cursor is invalid" } })
+    );
     let exit_reasons = contract_values::list("exec.exit_reasons", "values");
     assert!(exit_reasons.contains(&"session_name_taken".to_owned()));
 }
