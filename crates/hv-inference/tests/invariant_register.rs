@@ -70,13 +70,22 @@ const REGISTER: &[(&str, &[&str])] = &[
 // Explicit source inputs keep the inventory reproducible under Cargo and Bazel.
 // New coverage adds its source here and its qualified test name above together.
 const SOURCES: &[(&str, &str)] = &[
-    ("host", include_str!("../../throttle/src/state_engine/host.rs")),
-    ("native_inference", include_str!("../../throttle/src/native_inference.rs")),
+    (
+        "host",
+        include_str!("../../throttle/src/state_engine/host.rs"),
+    ),
+    (
+        "native_inference",
+        include_str!("../../throttle/src/native_inference.rs"),
+    ),
     ("pressure", include_str!("../../throttle/src/pressure.rs")),
     ("proxy", include_str!("../../throttle/src/proxy.rs")),
     ("quota", include_str!("../../throttle/src/quota.rs")),
     ("register", include_str!("invariant_register.rs")),
-    ("remote", include_str!("../../throttle/src/native_inference/remote.rs")),
+    (
+        "remote",
+        include_str!("../../throttle/src/native_inference/remote.rs"),
+    ),
 ];
 
 fn architecture_ids(source: &str) -> BTreeSet<String> {
@@ -211,15 +220,14 @@ fn named_ids(name: &str) -> BTreeSet<String> {
     let parts: Vec<_> = name.rsplit("::").next().unwrap().split('_').collect();
     parts
         .windows(2)
-        .filter(|pair| pair[0].eq_ignore_ascii_case("inv") && pair[1].bytes().all(|b| b.is_ascii_digit()))
+        .filter(|pair| {
+            pair[0].eq_ignore_ascii_case("inv") && pair[1].bytes().all(|b| b.is_ascii_digit())
+        })
         .map(|pair| format!("INV-{}", pair[1]))
         .collect()
 }
 
-fn coverage_errors(
-    register: &[(&str, &[&str])],
-    tests: &BTreeSet<String>,
-) -> BTreeSet<String> {
+fn coverage_errors(register: &[(&str, &[&str])], tests: &BTreeSet<String>) -> BTreeSet<String> {
     let keys: BTreeSet<_> = register.iter().map(|(id, _)| (*id).to_owned()).collect();
     let mut errors = BTreeSet::new();
     for (id, bindings) in register {
@@ -235,7 +243,9 @@ fn coverage_errors(
     }
     for name in tests {
         for id in named_ids(name).difference(&keys) {
-            errors.insert(format!("{id}: test names an unregistered invariant: {name}"));
+            errors.insert(format!(
+                "{id}: test names an unregistered invariant: {name}"
+            ));
         }
     }
     errors
