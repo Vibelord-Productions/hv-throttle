@@ -13,6 +13,17 @@
 //! pid because `std::process::Command` fixes the child's environment before
 //! fork, so the spawner cannot write the child's own pid; `getppid()` gives the
 //! same refusal to a grandchild that inherited the environment.
+//!
+//! The take also requires `FD_CLOEXEC` to be clear on fd 3. The descriptor
+//! [`pass_bundle_socket`] places there always has it clear, while sockets made
+//! by std, common socket crates and [`seqpacket_pair`] have it set. That closes
+//! one concrete path: a grandchild orphaned and reparented to the spawner (a
+//! subreaper) passes the parent check, its inherited fd 3 was closed at exec,
+//! and the first socket safe code opens lands on fd 3. The remaining residual is
+//! a safe crate that creates a socket without `FD_CLOEXEC`, combined with that
+//! reparenting. No crate in the workspace sets `PR_SET_CHILD_SUBREAPER` today;
+//! a spawner that becomes a subreaper must revisit this, or move to exact
+//! `getpid()` matching through a custom exec path.
 
 use std::io;
 use std::mem::size_of;
@@ -283,6 +294,11 @@ pub fn recv_packet(sock: BorrowedFd<'_>, tag: &mut [u8]) -> io::Result<Packet> {
 }
 
 /// Spawner side: pass the socket to the child as fd 3 and set the marker.
+///
+/// The `Command` owns the socket until it is dropped, so the descriptor stays
+/// open until spawn. One spawn per call: a second `spawn()` of the same
+/// `Command` would hand the same socket to a second child under the same
+/// marker. Call this again with a fresh socket for each child.
 pub fn pass_bundle_socket(
     command: &mut std::process::Command,
     socket: OwnedFd,
@@ -366,6 +382,14 @@ pub fn take_inherited_bundle_socket() -> io::Result<OwnedFd> {
             ),
             _ => error,
         });
+    }
+    // pass_bundle_socket's dup2 always leaves fd 3 without FD_CLOEXEC; a
+    // descriptor with it set was not passed at exec (see the module docs).
+    if flags & libc::FD_CLOEXEC != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "fd 3 has FD_CLOEXEC set, so it was not passed at exec",
+        ));
     }
     let option = |name: libc::c_int| -> io::Result<libc::c_int> {
         let mut value = 0;
@@ -766,6 +790,40 @@ mod tests {
         let output = finish_child(&mut child);
         assert!(output.status.success(), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stdout).contains("InvalidInput"));
+    }
+
+    #[test]
+    fn a_child_refuses_fd_3_with_cloexec_set() {
+        let (_parent_socket, child_socket) = seqpacket_pair().unwrap();
+        let mut command = child_command("fd_pass::tests::cloexec_child", "cloexec");
+        pass_bundle_socket(&mut command, child_socket);
+        let mut child = ChildGuard(Some(command.spawn().expect("spawn fd pass child")));
+
+        let output = finish_child(&mut child);
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("InvalidInput"));
+    }
+
+    #[test]
+    fn cloexec_child() {
+        if std::env::var(CHILD_ROLE).ok().as_deref() != Some("cloexec") {
+            return;
+        }
+        // Stand in for a socket some safe crate opened on a free fd 3: those
+        // carry FD_CLOEXEC, which the passed descriptor never does.
+        // SAFETY: fd 3 is the inherited socket; F_GETFD and F_SETFD change only
+        // its descriptor flags.
+        unsafe {
+            let flags = libc::fcntl(BUNDLE_FD, libc::F_GETFD);
+            assert_ne!(flags, -1);
+            assert_ne!(
+                libc::fcntl(BUNDLE_FD, libc::F_SETFD, flags | libc::FD_CLOEXEC),
+                -1
+            );
+        }
+        let error = take_inherited_bundle_socket().expect_err("a CLOEXEC fd 3 must be refused");
+        println!("{:?}", error.kind());
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
