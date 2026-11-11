@@ -351,12 +351,13 @@ async fn start_daemon_with_store(
     durable: bool,
 ) -> Daemon {
     let upstream = Upstream {
-        durable_state: durable.then(|| {
+        durable_state: if durable {
             std::env::var_os("HV_CP17_ROOT")
                 .map(PathBuf::from)
                 .map(|root| root.join("state.json"))
-                .unwrap_or_else(|| PathBuf::from("state.json"))
-        }),
+        } else {
+            None
+        },
         ..Upstream::default()
     };
     let url = start_upstream(upstream.clone()).await;
