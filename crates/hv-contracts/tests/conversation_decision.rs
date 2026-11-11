@@ -37,8 +37,8 @@ use hv_contracts::conversation::envelope::{
     Routing, RoutingContext, RoutingInvalid, is_role_address,
 };
 use hv_contracts::conversation::index::{
-    self, AnsweredVia, CloseCause, DecisionKind, INDEX_NOTE_MAX_BYTES, INDEX_OPTION_LABEL_MAX_BYTES,
-    INDEX_ROW_INVALID, INDEX_ROW_MAX_BYTES, INDEX_ROW_TOO_LARGE,
+    self, AnsweredVia, CloseCause, DecisionKind, INDEX_NOTE_MAX_BYTES,
+    INDEX_OPTION_LABEL_MAX_BYTES, INDEX_ROW_INVALID, INDEX_ROW_MAX_BYTES, INDEX_ROW_TOO_LARGE,
     INDEX_TITLE_MAX_BYTES, INDEX_UNAVAILABLE, IndexKey, IndexOption, IndexRow, IndexRowError,
     IndexRowInvalid, Note, OptionLabel, OptionRole, Phase, Publisher, REVISION_CONFLICT, Republish,
     Title, clip, judge_republish,
@@ -1624,13 +1624,20 @@ fn the_row_keeps_its_limits() {
         assert!(decode(&value).is_ok(), "{member} at its limit");
         value[member] = json!("t".repeat(limit + 1));
         let refused = decode(&value).expect_err(member);
-        assert_eq!(refused.refusal(), INDEX_ROW_TOO_LARGE, "{member}: {refused}");
+        assert_eq!(
+            refused.refusal(),
+            INDEX_ROW_TOO_LARGE,
+            "{member}: {refused}"
+        );
     }
     let mut value = base.clone();
     value["options"][0]["label"] = json!("l".repeat(INDEX_OPTION_LABEL_MAX_BYTES));
     assert!(decode(&value).is_ok());
     value["options"][0]["label"] = json!("l".repeat(INDEX_OPTION_LABEL_MAX_BYTES + 1));
-    assert_eq!(decode(&value).expect_err("label").refusal(), INDEX_ROW_TOO_LARGE);
+    assert_eq!(
+        decode(&value).expect_err("label").refusal(),
+        INDEX_ROW_TOO_LARGE
+    );
     let mut value = base.clone();
     let option = json!({"option_id": "o", "label": "O", "role": null});
     value["options"] = Value::Array(vec![option.clone(); PROMPT_OPTIONS_MAX]);
@@ -1647,7 +1654,11 @@ fn the_row_keeps_its_limits() {
             Ok(_) => assert!(accepted, "question_count {count}"),
             Err(refused) => {
                 assert!(!accepted, "question_count {count}");
-                assert_eq!(refused.refusal(), INDEX_ROW_INVALID, "question_count {count}");
+                assert_eq!(
+                    refused.refusal(),
+                    INDEX_ROW_INVALID,
+                    "question_count {count}"
+                );
             }
         }
     }
