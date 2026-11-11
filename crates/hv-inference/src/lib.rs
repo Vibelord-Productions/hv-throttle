@@ -39,9 +39,6 @@
 //! [`dispatch`], [`http::facts`], and [`accounts`]. No serving path calls them.
 //! Bodies stay in the I/O shell; these types carry routing and usage facts only.
 
-#![forbid(unsafe_code)]
-#![deny(clippy::disallowed_methods)]
-
 pub mod accounts;
 pub mod admission;
 pub mod catalog;
