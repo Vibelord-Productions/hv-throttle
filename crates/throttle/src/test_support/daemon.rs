@@ -30,8 +30,7 @@ use crate::state::StateStore;
 use crate::usage_fact::{UsageFact, UsageFactSink};
 
 const DEFAULT_UPSTREAM: &str = "http://127.0.0.1:9";
-const STORED_THINKING_BLOCK: &[u8] =
-    include_bytes!("fixtures/stored_thinking_block.json");
+const STORED_THINKING_BLOCK: &[u8] = include_bytes!("fixtures/stored_thinking_block.json");
 
 /// The bytes and custody key for the canonical thinking-block cassette.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -360,7 +359,10 @@ pub async fn seed_thinking_block(
 struct LocalPerson;
 
 impl NativeAdmission for LocalPerson {
-    fn admit(&self, _peer: std::os::fd::RawFd) -> Result<crate::native_inference::NativePrincipal, String> {
+    fn admit(
+        &self,
+        _peer: std::os::fd::RawFd,
+    ) -> Result<crate::native_inference::NativePrincipal, String> {
         Ok(crate::native_inference::NativePrincipal::local_person(1000))
     }
 }
@@ -474,8 +476,8 @@ fn dechunk(mut body: &[u8]) -> Vec<u8> {
             return out;
         };
         let size_text = String::from_utf8_lossy(&body[..end]);
-        let size = usize::from_str_radix(size_text.trim().split(';').next().unwrap(), 16)
-            .unwrap_or(0);
+        let size =
+            usize::from_str_radix(size_text.trim().split(';').next().unwrap(), 16).unwrap_or(0);
         body = &body[end + 2..];
         if size == 0 {
             return out;

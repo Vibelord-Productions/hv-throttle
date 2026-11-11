@@ -572,7 +572,9 @@ fn reasoning(block_ref: &str) -> Part {
         },
         scope: None,
         block_ref: Id::new(block_ref).unwrap(),
-        bytes: throttle::test_support::daemon::stored_thinking_block_fixture().bytes.len() as u64,
+        bytes: throttle::test_support::daemon::stored_thinking_block_fixture()
+            .bytes
+            .len() as u64,
         artefact: None,
     }
 }
@@ -683,7 +685,12 @@ async fn a_thinking_block_round_trips_by_reference_byte_identical() {
     let block_ref = block_ref_of(&events).unwrap();
     match &events[opaque_at] {
         InferenceEvent::OpaqueReasoning { bytes, .. } => {
-            assert_eq!(*bytes, throttle::test_support::daemon::stored_thinking_block_fixture().bytes.len() as u64);
+            assert_eq!(
+                *bytes,
+                throttle::test_support::daemon::stored_thinking_block_fixture()
+                    .bytes
+                    .len() as u64
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -743,7 +750,9 @@ async fn a_thinking_block_round_trips_by_reference_byte_identical() {
     );
     let second = completed(&decode_events(&reply));
     let forwarded = daemon.upstream.get(1).body;
-    let needle = throttle::test_support::daemon::stored_thinking_block_fixture().bytes.as_slice();
+    let needle = throttle::test_support::daemon::stored_thinking_block_fixture()
+        .bytes
+        .as_slice();
     assert!(
         forwarded
             .windows(needle.len())
