@@ -593,14 +593,17 @@ fn the_export_and_the_decoder_keep_an_unknown_cause() {
 
 /// The additive words of GraphLake's round 4 (`conservative`, `held`,
 /// `pending_settlement`) change no existing receipt: every golden is byte
-/// for byte what it was.
+/// for byte what it was. The disposition's `answered_via` (HV-12,
+/// CMP-FR-41) adds exactly `"answered_via": null` to each decided golden
+/// (complete and rejected), re-pinned with it; the undecided goldens keep
+/// their bytes.
 #[test]
 fn every_golden_receipt_is_byte_unchanged() {
     use sha2::{Digest as _, Sha256};
     for (name, digest) in [
         (
             "complete.json",
-            "4738717f4973d21e4818d0e5b846ccbe65c813015199b1ab7aed2bfbbc50c543",
+            "d2345e1c47e255ac36aed0da5191d9943c8cbedbfe60327b9ae622ed7403a7a2",
         ),
         (
             "incomplete.json",
@@ -612,7 +615,7 @@ fn every_golden_receipt_is_byte_unchanged() {
         ),
         (
             "rejected.json",
-            "88e70e6f5e3600f1743a7d246b48ef0fca384b934cb4f0fddeb88e7f53893d0f",
+            "2381295e515e869645dbe0a8af672f5494e7fe7ec3a4dc660d161fd074fc35ed",
         ),
     ] {
         let bytes = fs::read(golden_dir().join(name)).expect("a golden receipt");
