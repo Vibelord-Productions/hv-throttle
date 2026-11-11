@@ -89,6 +89,7 @@ exports_files(
         "src/ident.rs",
         "src/identity.rs",
         "src/identity/introspection.rs",
+        "src/installation/enrollment.rs",
         "src/installation/home.rs",
         "src/installation/migration.rs",
         "src/installation/mod.rs",
