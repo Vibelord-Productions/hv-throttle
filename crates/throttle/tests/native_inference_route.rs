@@ -368,7 +368,7 @@ async fn start_daemon_with_store(
             .with_store(durable),
     )
     .await;
-    let mut upstream = upstream;
+    let upstream = upstream;
     if durable && upstream.durable_state.lock().unwrap().is_none() {
         *upstream.durable_state.lock().unwrap() = Some(handle.hyper_home().join("state.json"));
     }
