@@ -220,6 +220,25 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "cursor_refusal",
+    package = "crates/hv-contracts",
+    crate_name = "cursor_refusal",
+    crate_root = "cursor_refusal.rs",
+    srcs = [
+        "common/mod.rs",
+        "cursor_refusal.rs",
+    ],
+    compile_data = ["//crates/hv-engine:src/engine.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "decision_type_identity",
     package = "crates/hv-contracts",
     crate_name = "decision_type_identity",
@@ -636,6 +655,7 @@ hv_integration_test(
         "//crates/hv-engine:src/projection.rs",
         "//crates/hv-engine:src/queue.rs",
         "//crates/hv-engine:src/ready.rs",
+        "//crates/hv-engine:src/reconcile.rs",
         "//crates/hv-engine:src/session.rs",
         "//crates/hv-engine:src/session_registry.rs",
         "//crates/hv-engine:src/store.rs",
@@ -1068,6 +1088,7 @@ hv_integration_test(
     crate_root = "round_trip.rs",
     srcs = [
         "common/mod.rs",
+        "contract_values/mod.rs",
         "round_trip.rs",
     ],
     features = ["conv-rocket-app"],
@@ -1075,6 +1096,9 @@ hv_integration_test(
     data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
+        "contract_values/amendments.json",
+        "fixtures/rocket-contract-values.json",
+        "fixtures/settings-registry.contract.json",
     ],
     size = "medium",
 )
