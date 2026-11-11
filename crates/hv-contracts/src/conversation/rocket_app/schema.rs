@@ -228,6 +228,7 @@ wire_enum_schemas!(
     CancelReason,
     CloseMode,
     BackgroundOwnerState,
+    super::method::ThreadAttention,
     DecisionKind,
     OptionRole,
     ResultDecision,
@@ -1661,6 +1662,7 @@ impl WireSchema for ThreadSummary {
             required::<u64>("item_count"),
             required::<u64>("last_activity_unix_ms"),
             required::<u32>("open_requests"),
+            required::<super::method::ThreadAttention>("attention"),
             required_nullable::<BackgroundOwnerState>("owner_state"),
         ])
     }
