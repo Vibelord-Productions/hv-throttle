@@ -42,6 +42,7 @@ exports_files(
         "src/ports/capability.rs",
         "src/ports/checkout.rs",
         "src/ports/context.rs",
+        "src/ports/device_grant.rs",
         "src/ports/execution.rs",
         "src/ports/hooks.rs",
         "src/ports/identity.rs",

@@ -303,6 +303,44 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "device_grants",
+    package = "crates/hv-contracts",
+    crate_name = "device_grants",
+    crate_root = "device_grants.rs",
+    srcs = ["device_grants.rs"],
+    compile_data = [
+        "//:docs/contracts/hypervibe-service/README.md",
+        "fixtures/identity/device_grant/empty.json",
+        "fixtures/identity/device_grant/granted.json",
+        "fixtures/identity/device_grant/withheld.not_granted_at_pairing.json",
+        "fixtures/identity/device_grant/withheld.revoked.json",
+        "fixtures/identity/device_grant/withheld.team_policy.json",
+    ],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "device_grants_export",
+    package = "crates/hv-contracts",
+    crate_name = "device_grants_export",
+    crate_root = "device_grants_export.rs",
+    srcs = ["device_grants_export.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "effect",
     package = "crates/hv-contracts",
     crate_name = "effect",
@@ -1085,6 +1123,13 @@ hv_integration_test(
     srcs = [
         "common/mod.rs",
         "schema_subset.rs",
+    ],
+    compile_data = [
+        "fixtures/identity/device_grant/empty.json",
+        "fixtures/identity/device_grant/granted.json",
+        "fixtures/identity/device_grant/withheld.not_granted_at_pairing.json",
+        "fixtures/identity/device_grant/withheld.revoked.json",
+        "fixtures/identity/device_grant/withheld.team_policy.json",
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
