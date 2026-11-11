@@ -67,51 +67,142 @@ const PENDING_FIRST_FILE_PINS: &[(&str, &str)] = &[
 
 const REGISTER: &[(&str, &[Holder])] = &[
     ("INV-01", &[Holder::Pending(&["HV-TRR-63"])]),
-    ("INV-02", &[Holder::Named(&[
-        NamedTest { crate_name: "throttle", test: "paid_tap_usage_preserves_unknown_holds_and_accepts_observed_zero_in_both_branches", reason: "Unknown usage retains the reserved paid hold, while observed zero remains a definitive settlement." },
-    ])]),
-    ("INV-03", &[Holder::Named(&[
-        NamedTest { crate_name: "throttle", test: "handoff_is_round_robin_across_traces", reason: "Round-robin handoff and bank ordering prevent newcomers from overtaking eligible waiters." },
-        NamedTest { crate_name: "throttle", test: "paid_lane_waiters_are_served_in_bank_order_and_never_overtaken", reason: "Round-robin handoff and bank ordering prevent newcomers from overtaking eligible waiters." },
-    ])]),
-    ("INV-04", &[Holder::Named(&[
-        NamedTest { crate_name: "throttle", test: "seat_choice_never_moves_the_caller_meter_and_fleet_keeps_account_facts", reason: "The serving seat's quota never reaches the caller as its meter: seat choice leaves the caller budget unchanged and every unified seat header is dropped." },
-        NamedTest { crate_name: "throttle", test: "client_facing_meter_omits_every_unified_seat_header_and_keeps_the_rest", reason: "The serving seat's quota never reaches the caller as its meter: seat choice leaves the caller budget unchanged and every unified seat header is dropped." },
-    ])]),
-    ("INV-05", &[Holder::Named(&[
-        NamedTest { crate_name: "throttle", test: "gateway_hints_and_metadata_user_id_are_never_routing_inputs", reason: "Hint headers and metadata user IDs never determine routing." },
-    ])]),
-    ("INV-06", &[Holder::Named(&[
-        NamedTest { crate_name: "throttle", test: "a_priority_waiter_is_never_queued_behind_a_capped_lane_bus_burst", reason: "A capped lane-bus burst cannot place a priority engine waiter behind it." },
-    ])]),
-    ("INV-07", &[Holder::Named(&[
-        NamedTest { crate_name: "throttle", test: "pre_content_replay_is_capped_and_inside_the_attempt_ceiling", reason: "Replay stops at committed content and remains within the attempt ceiling." },
-    ])]),
-    ("INV-08", &[Holder::Named(&[
-        NamedTest { crate_name: "throttle", test: "native_inference_refusal_rows_are_one_status_per_code", reason: "Each native refusal code has exactly one HTTP status." },
-    ])]),
-    ("INV-09", &[Holder::Receipt("WP-5; HV-TRR-17; OD-6; BEY-7938")]),
-    ("INV-10", &[Holder::Named(&[
-        NamedTest { crate_name: "throttle", test: "the_record_carries_the_stamp_and_never_a_credential", reason: "The durable remote record carries an identity stamp and no credential." },
-    ])]),
+    (
+        "INV-02",
+        &[Holder::Named(&[NamedTest {
+            crate_name: "throttle",
+            test: "paid_tap_usage_preserves_unknown_holds_and_accepts_observed_zero_in_both_branches",
+            reason: "Unknown usage retains the reserved paid hold, while observed zero remains a definitive settlement.",
+        }])],
+    ),
+    (
+        "INV-03",
+        &[Holder::Named(&[
+            NamedTest {
+                crate_name: "throttle",
+                test: "handoff_is_round_robin_across_traces",
+                reason: "Round-robin handoff and bank ordering prevent newcomers from overtaking eligible waiters.",
+            },
+            NamedTest {
+                crate_name: "throttle",
+                test: "paid_lane_waiters_are_served_in_bank_order_and_never_overtaken",
+                reason: "Round-robin handoff and bank ordering prevent newcomers from overtaking eligible waiters.",
+            },
+        ])],
+    ),
+    (
+        "INV-04",
+        &[Holder::Named(&[
+            NamedTest {
+                crate_name: "throttle",
+                test: "seat_choice_never_moves_the_caller_meter_and_fleet_keeps_account_facts",
+                reason: "The serving seat's quota never reaches the caller as its meter: seat choice leaves the caller budget unchanged and every unified seat header is dropped.",
+            },
+            NamedTest {
+                crate_name: "throttle",
+                test: "client_facing_meter_omits_every_unified_seat_header_and_keeps_the_rest",
+                reason: "The serving seat's quota never reaches the caller as its meter: seat choice leaves the caller budget unchanged and every unified seat header is dropped.",
+            },
+        ])],
+    ),
+    (
+        "INV-05",
+        &[Holder::Named(&[NamedTest {
+            crate_name: "throttle",
+            test: "gateway_hints_and_metadata_user_id_are_never_routing_inputs",
+            reason: "Hint headers and metadata user IDs never determine routing.",
+        }])],
+    ),
+    (
+        "INV-06",
+        &[Holder::Named(&[NamedTest {
+            crate_name: "throttle",
+            test: "a_priority_waiter_is_never_queued_behind_a_capped_lane_bus_burst",
+            reason: "A capped lane-bus burst cannot place a priority engine waiter behind it.",
+        }])],
+    ),
+    (
+        "INV-07",
+        &[Holder::Named(&[NamedTest {
+            crate_name: "throttle",
+            test: "pre_content_replay_is_capped_and_inside_the_attempt_ceiling",
+            reason: "Replay stops at committed content and remains within the attempt ceiling.",
+        }])],
+    ),
+    (
+        "INV-08",
+        &[Holder::Named(&[NamedTest {
+            crate_name: "throttle",
+            test: "native_inference_refusal_rows_are_one_status_per_code",
+            reason: "Each native refusal code has exactly one HTTP status.",
+        }])],
+    ),
+    (
+        "INV-09",
+        &[Holder::Receipt("WP-5; HV-TRR-17; OD-6; BEY-7938")],
+    ),
+    (
+        "INV-10",
+        &[Holder::Named(&[NamedTest {
+            crate_name: "throttle",
+            test: "the_record_carries_the_stamp_and_never_a_credential",
+            reason: "The durable remote record carries an identity stamp and no credential.",
+        }])],
+    ),
     ("INV-11", &[Holder::Pending(&["HV-TRR-66"])]),
-    ("INV-12", &[Holder::Named(&[
-        NamedTest { crate_name: "throttle", test: "a_process_lost_between_commit_and_dispatch_leaves_the_row_and_no_model_call_local", reason: "A committed claim survives process loss and recovery without another model dispatch." },
-        NamedTest { crate_name: "throttle", test: "a_process_lost_between_commit_and_dispatch_leaves_the_row_and_no_model_call_remote", reason: "A committed claim survives process loss and recovery without another model dispatch." },
-        NamedTest { crate_name: "throttle", test: "a_fresh_process_answers_a_committed_operation_from_the_durable_record_without_dispatch", reason: "A committed claim survives process loss and recovery without another model dispatch." },
-    ])]),
-    ("INV-13", &[Holder::Named(&[
-        NamedTest { crate_name: "throttle", test: "bey_7767_cancelled_recovery_handoff_returns_both_permits", reason: "Cancellation returns both permits and the configured overflow limit bounds live streams." },
-        NamedTest { crate_name: "throttle", test: "configured_overflow_streams_bound_the_paid_lane", reason: "Cancellation returns both permits and the configured overflow limit bounds live streams." },
-    ])]),
-    ("INV-14", &[Holder::Named(&[
-        NamedTest { crate_name: "throttle", test: "bey_7767_adaptive_recovery_fills_waiters_in_round_robin_order", reason: "Recovery fills available capacity in round-robin order." },
-    ])]),
+    (
+        "INV-12",
+        &[Holder::Named(&[
+            NamedTest {
+                crate_name: "throttle",
+                test: "a_process_lost_between_commit_and_dispatch_leaves_the_row_and_no_model_call_local",
+                reason: "A committed claim survives process loss and recovery without another model dispatch.",
+            },
+            NamedTest {
+                crate_name: "throttle",
+                test: "a_process_lost_between_commit_and_dispatch_leaves_the_row_and_no_model_call_remote",
+                reason: "A committed claim survives process loss and recovery without another model dispatch.",
+            },
+            NamedTest {
+                crate_name: "throttle",
+                test: "a_fresh_process_answers_a_committed_operation_from_the_durable_record_without_dispatch",
+                reason: "A committed claim survives process loss and recovery without another model dispatch.",
+            },
+        ])],
+    ),
+    (
+        "INV-13",
+        &[Holder::Named(&[
+            NamedTest {
+                crate_name: "throttle",
+                test: "bey_7767_cancelled_recovery_handoff_returns_both_permits",
+                reason: "Cancellation returns both permits and the configured overflow limit bounds live streams.",
+            },
+            NamedTest {
+                crate_name: "throttle",
+                test: "configured_overflow_streams_bound_the_paid_lane",
+                reason: "Cancellation returns both permits and the configured overflow limit bounds live streams.",
+            },
+        ])],
+    ),
+    (
+        "INV-14",
+        &[Holder::Named(&[NamedTest {
+            crate_name: "throttle",
+            test: "bey_7767_adaptive_recovery_fills_waiters_in_round_robin_order",
+            reason: "Recovery fills available capacity in round-robin order.",
+        }])],
+    ),
     ("INV-15", &[Holder::Pending(&["HV-TRR-50"])]),
     ("INV-16", &[Holder::Test]),
-    ("INV-17", &[Holder::Named(&[
-        NamedTest { crate_name: "throttle", test: "responses_sse_usage_and_rate_limits_are_tapped_without_changing_bytes", reason: "The SSE tap extracts observations without changing response bytes." },
-    ])]),
+    (
+        "INV-17",
+        &[Holder::Named(&[NamedTest {
+            crate_name: "throttle",
+            test: "responses_sse_usage_and_rate_limits_are_tapped_without_changing_bytes",
+            reason: "The SSE tap extracts observations without changing response bytes.",
+        }])],
+    ),
     ("INV-18", &[Holder::Test]),
 ];
 
@@ -457,9 +548,11 @@ fn architecture_and_register_pin_the_sorted_invariant_keys() {
         ]
     );
     assert!(PENDING_CEILING.windows(2).all(|pair| pair[0] < pair[1]));
-    assert!(PENDING_FIRST_FILE_PINS
-        .windows(2)
-        .all(|pair| pair[0].0 < pair[1].0));
+    assert!(
+        PENDING_FIRST_FILE_PINS
+            .windows(2)
+            .all(|pair| pair[0].0 < pair[1].0)
+    );
     assert!(PENDING_FIRST_FILE_PINS.iter().all(|(_, pin)| {
         *pin == "absent"
             || (pin.len() == 64
@@ -556,18 +649,22 @@ fn holders_reject_duplicates_missing_reasons_and_landed_pending_packages() {
         ])
     );
     let pending: &[(&str, &[Holder])] = &[("INV-01", &[Holder::Pending(&["HV-TRR-63"])])];
-    assert!(coverage_errors(
-        pending,
-        &BTreeSet::new(),
-        &BTreeMap::from([("HV-TRR-63".to_owned(), false)])
-    )
-    .is_empty());
-    assert!(coverage_errors(
-        pending,
-        &BTreeSet::from(["fixture::inv_01_real_test".to_owned()]),
-        &landed
-    )
-    .is_empty());
+    assert!(
+        coverage_errors(
+            pending,
+            &BTreeSet::new(),
+            &BTreeMap::from([("HV-TRR-63".to_owned(), false)])
+        )
+        .is_empty()
+    );
+    assert!(
+        coverage_errors(
+            pending,
+            &BTreeSet::from(["fixture::inv_01_real_test".to_owned()]),
+            &landed
+        )
+        .is_empty()
+    );
 }
 
 #[test]
@@ -769,12 +866,16 @@ fn inv_18_no_test_or_acceptance_item_waits_for_wall_clock_time() {
         [],
         "the pinned allow set can only shrink"
     );
-    assert!(ALLOWED_WAIT_HELPERS
-        .windows(2)
-        .all(|pair| (pair[0].0, pair[0].1) < (pair[1].0, pair[1].1)));
-    assert!(ALLOWED_WAIT_HELPERS
-        .iter()
-        .all(|(_, _, reason)| !reason.trim().is_empty() && reason.lines().count() == 1));
+    assert!(
+        ALLOWED_WAIT_HELPERS
+            .windows(2)
+            .all(|pair| (pair[0].0, pair[0].1) < (pair[1].0, pair[1].1))
+    );
+    assert!(
+        ALLOWED_WAIT_HELPERS
+            .iter()
+            .all(|(_, _, reason)| !reason.trim().is_empty() && reason.lines().count() == 1)
+    );
     let root = root();
     let paths = rust_sources(&root.join("crates/hv-inference/src"))
         .into_iter()
@@ -819,21 +920,25 @@ fn static_detectors_reject_store_calls_and_real_time_waits() {
         store_hits("use crate::store::Refusal as Other;", &store_types),
         BTreeSet::from(["Refusal".to_owned(), "store".to_owned()])
     );
-    assert!(store_hits(
-        "pub enum Refusal { Full } fn pure() -> Refusal { Refusal::Full }",
-        &store_types
-    )
-    .is_empty());
+    assert!(
+        store_hits(
+            "pub enum Refusal { Full } fn pure() -> Refusal { Refusal::Full }",
+            &store_types
+        )
+        .is_empty()
+    );
     let declarations = BTreeMap::from([(
         "crate::pure".to_owned(),
         BTreeSet::from(["Refusal".to_owned()]),
     )]);
-    assert!(store_hits_with_imports(
-        "use crate::pure::Refusal; fn pure() -> Refusal {}",
-        &store_types,
-        &declarations
-    )
-    .is_empty());
+    assert!(
+        store_hits_with_imports(
+            "use crate::pure::Refusal; fn pure() -> Refusal {}",
+            &store_types,
+            &declarations
+        )
+        .is_empty()
+    );
     assert!(
         !store_hits_with_imports("use crate::store::Refusal;", &store_types, &declarations)
             .is_empty()
