@@ -105,18 +105,21 @@ fn family(name: &str) -> ModelFamily {
 
 fn account_view(mode: SnapshotMode) -> AccountsView {
     let cooldown_a = matches!(mode, SnapshotMode::CooldownA).then_some(Tick(u64::MAX));
-    [("a", cooldown_a), ("b", None), ("c", None)]
-        .into_iter()
-        .map(|(name, cooldown_until)| AccountView {
-            account: account_ref(name),
-            credential: CredentialHandle(7),
-            families: Arc::from([family("claude")]),
-            cooldown_until,
-            family_cooldowns: Arc::from([]),
-            quota_windows: Arc::from([]),
-        })
-        .collect::<Vec<_>>()
-        .into()
+    AccountsView {
+        revision: 1,
+        accounts: [("a", cooldown_a), ("b", None), ("c", None)]
+            .into_iter()
+            .map(|(name, cooldown_until)| AccountView {
+                account: account_ref(name),
+                credential: CredentialHandle(7),
+                families: Arc::from([family("claude")]),
+                cooldown_until,
+                family_cooldowns: Arc::from([]),
+                quota_windows: Arc::from([]),
+            })
+            .collect::<Vec<_>>()
+            .into(),
+    }
 }
 
 fn fixtures() -> [SnapshotFixture; 13] {
