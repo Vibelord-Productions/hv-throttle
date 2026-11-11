@@ -6,6 +6,12 @@
 //! shrink, as may its first-file pins. A package lands when its first listed file
 //! changes from the pinned HV-TRR-03 bytes (or appears when pinned absent);
 //! then a test naming the invariant is mandatory.
+//! Any edit to a pinned first file, including an unrelated edit, changes its bytes
+//! from the HV-TRR-03 pin and turns the register red early.
+//! The only two ways out are a test naming the invariant when the package has
+//! landed or a stated re-pin of that file's new bytes in this register, recorded
+//! in the PR that makes the edit; the pins only shrink in number and never move
+//! silently.
 //! `Receipt` is restricted to process invariants: INV-09 uses the WP-5 measured
 //! comparison, HV-TRR-17 (OD-6), BEY-7938. This is a receipt obligation, not a pass.
 //! Missing or duplicate holders, unexplained mappings, and uncovered landed
