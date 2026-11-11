@@ -801,6 +801,21 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "ports_lease",
+    package = "crates/hv-contracts",
+    crate_name = "ports_lease",
+    crate_root = "ports_lease.rs",
+    srcs = ["ports_lease.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "ports_messaging",
     package = "crates/hv-contracts",
     crate_name = "ports_messaging",
@@ -838,6 +853,21 @@ hv_integration_test(
         "contract_values/amendments.json",
         "fixtures/rocket-contract-values.json",
         "fixtures/settings-registry.contract.json",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "ports_secrets",
+    package = "crates/hv-contracts",
+    crate_name = "ports_secrets",
+    crate_root = "ports_secrets.rs",
+    srcs = ["ports_secrets.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
     ],
     size = "medium",
 )

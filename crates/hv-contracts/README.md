@@ -162,6 +162,25 @@ An agent definition names actions, never MCP servers: its MCP subset is the
 `docs/architecture/rocket-interfaces.md` indexes every Rocket! interface, its
 owner and its state.
 
+`ports::secrets` is Throttle's envelope vault for credential values
+(`SecretVaultPort`: seal, open for a scope, rotate the KEK, wipe). It names
+the closed kinds and providers of migration 0034, the custody-version-1
+row-identity binding with a pure `SecretBinding::aad`, the open scopes a
+kind may leave custody for, and `KekSource`, which takes a KEK's name and
+refuses its bytes. `tests/ports_secrets.rs` pins the binding byte for byte
+and reads 0034's CHECKs; `throttle-platform`'s `custody::EnvelopeVault`
+implements the port and is proven against the imported envelope there.
+
+`ports::lease` is Throttle's metadata-only credential lease owner port. It
+refuses requests above an eight-hour ceiling. Each implementation declares
+`LeaseLimits` with `default <= max <= ceiling`; an undeclared default is
+fifteen minutes. Requests above the implementation's maximum are refused. Google declares a 600-second default and maximum, retaining its
+established horizon. The port carries no value: a
+`LeaseRecord`'s `material` is a zero-sized `Redacted` marker with no serde
+implementation. Its timestamps are caller-supplied Unix milliseconds, so the pure
+contract reads no clock. `LeaseScope` and `LeaseState` are closed enums, and
+`LeasePort::list` takes the shared bounded page limit.
+
 ## Package identities and the run pin
 
 `package::RunPin` is the one identity of what a run pins (AR-3): one

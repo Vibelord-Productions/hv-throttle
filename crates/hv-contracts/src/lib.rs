@@ -72,10 +72,11 @@
 //!   section 4): work, inference and the model catalog, policy,
 //!   capabilities, hooks, the generic inbox, session identity, the context
 //!   store, settings reads and writes, instruction documents, the checkout
-//!   owner and the control store; the inference port carries message parts with
-//!   inline attachments, opaque reasoning by reference, request controls
-//!   with their receipt and typed inference refusals, and its one catalogue
-//!   read port serves the catalogue document;
+//!   owner, the control store and Throttle's envelope vault for credential
+//!   values; the inference port carries message parts with inline attachments,
+//!   opaque reasoning by reference, request controls with their receipt and
+//!   typed inference refusals, and its one catalogue read port serves the
+//!   catalogue document;
 //! * [`build`], the finite build job contracts (HV-REACTOR-03, BEY-7489):
 //!   validated ids, the full BuildCTL job state union, the custody identity,
 //!   the store/epoch/sequence cursor with the event page, the cancel and
