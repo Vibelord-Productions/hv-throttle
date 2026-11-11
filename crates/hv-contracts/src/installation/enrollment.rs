@@ -472,7 +472,8 @@ pub struct WorkerHostFacts {
 /// The server fixes the WorkerHost-to-executor binding here, never the node.
 /// The server persists the result with the operation so retries recover these same facts.
 /// The installer uses the existing [`super::NodeBootstrap`] for generated node bindings.
-/// This result does not add receipt fields or reinterpret `node_id`.
+/// Its public WorkerHost id and machine-team membership can appear in an
+/// activation receipt. They do not reinterpret `node_id`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnrollmentRedemption {

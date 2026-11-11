@@ -1109,6 +1109,22 @@ pub struct ActivationReceipt {
     /// Absent for an unenrolled installation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_id: Option<String>,
+    /// The WorkerHost id. Absent for non-node installs.
+    /// Absent on receipts written before this field. A present null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub worker_host: Option<crate::ident::Id>,
+    /// Machine-team membership evidence. Absent for non-node installs.
+    /// Absent on receipts written before this field. A present null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub machine_team: Option<enrollment::MachineTeamMembership>,
     pub installation_id: String,
     pub installation_scope: InstallationScope,
     pub desired_generation: String,
