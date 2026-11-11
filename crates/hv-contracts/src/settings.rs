@@ -726,12 +726,16 @@ pub enum Kind {
     /// A value that overrides by layer, under the descriptor's [`Merge`].
     #[default]
     Preference,
-    /// An upper bound: the smallest value of any layer decides.
+    /// An upper bound: the broadest layer that sets it establishes the bound;
+    /// narrower layers may only tighten it. The default is the fallback when
+    /// no layer sets a value.
     Ceiling,
     /// A choice bound: the narrowest value by the descriptor's `order`
     /// decides.
     Restriction,
-    /// A lower bound: the largest value of any layer decides.
+    /// A lower bound: the broadest layer that sets it establishes the bound;
+    /// narrower layers may only tighten it. The default is the fallback when
+    /// no layer sets a value.
     Floor,
 }
 
@@ -866,6 +870,8 @@ pub enum Unit {
     Columns,
     /// Percent, 0 to 100 unless the range says otherwise.
     Percent,
+    /// parts per thousand; 1000 is one whole
+    Thousandths,
     /// A fraction of a whole, 0 to 1 unless the range says otherwise.
     Fraction,
     /// Model tokens.

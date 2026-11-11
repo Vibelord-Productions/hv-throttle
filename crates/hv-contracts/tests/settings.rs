@@ -1062,6 +1062,49 @@ fn an_integer_list_checks_each_element_and_its_length() {
 }
 
 #[test]
+fn a_thousandths_descriptor_round_trips_through_json() {
+    // RKT-OD-6 / PRD-RKT RKT-MP-3, WP-40: an integer with a unit.
+    let mut descriptor = base();
+    descriptor.unit = Unit::Thousandths;
+    let registry =
+        registry_of(vec![descriptor.clone()]).expect("a thousandths descriptor is valid");
+    let text = serde_json::to_string(&registry.to_document()).expect("serialize");
+    let again = Registry::from_json(&text).expect("reload thousandths");
+    assert_eq!(again, registry);
+    assert_eq!(again.get(descriptor.key.as_str()), Some(&descriptor));
+    assert_eq!(
+        descriptor.check_value(&json!(0.7)),
+        Err(ValueError::WrongType("an integer"))
+    );
+}
+
+#[test]
+fn a_thousandths_unit_keeps_its_wire_word() {
+    assert_eq!(
+        serde_json::to_string(&Unit::Thousandths).expect("serialize"),
+        r#""thousandths""#
+    );
+    assert_eq!(
+        serde_json::from_str::<Unit>(r#""thousandths""#).expect("decode"),
+        Unit::Thousandths
+    );
+}
+
+#[test]
+fn a_descriptor_with_an_unknown_unit_is_refused() {
+    let mut document = serde_json::to_value(base()).expect("serialize");
+    for unit in ["unknown_unit", "Thousandths", "thousandth", ""] {
+        document["unit"] = json!(unit);
+        let error = serde_json::from_value::<SettingDescriptor>(document.clone())
+            .expect_err("an unknown unit is refused");
+        assert!(
+            error.to_string().contains("unknown variant"),
+            "{unit:?}: {error}"
+        );
+    }
+}
+
+#[test]
 fn a_unit_fits_only_a_numeric_type() {
     for unit in [
         Unit::Days,
@@ -1071,6 +1114,7 @@ fn a_unit_fits_only_a_numeric_type() {
         Unit::Items,
         Unit::Operations,
         Unit::Events,
+        Unit::Thousandths,
         Unit::Fraction,
         Unit::Usd,
     ] {
@@ -1083,9 +1127,11 @@ fn a_unit_fits_only_a_numeric_type() {
             .expect("serialize"),
         json!(["hertz", "chars", "usd", "operations", "events"])
     );
-    let mut d = typed(json!({ "kind": "text", "max_chars": 8 }), json!("x"));
-    d.unit = Unit::Chars;
-    assert_eq!(refused(d), DescriptorError::UnitOnNonNumeric);
+    for unit in [Unit::Chars, Unit::Thousandths] {
+        let mut d = typed(json!({ "kind": "text", "max_chars": 8 }), json!("x"));
+        d.unit = unit;
+        assert_eq!(refused(d), DescriptorError::UnitOnNonNumeric);
+    }
     assert!(
         ValueType::Integer {
             min: 0,

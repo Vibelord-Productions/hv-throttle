@@ -592,6 +592,62 @@ pub struct ErrorBody {
     pub code: Name,
     /// What happened, for a person.
     pub message: ShortText,
+    /// For an effect whose result is unknown (`effect_unknown`), who can
+    /// settle it, what stays retained until then, and the recovery the
+    /// engine supports (HV-RB-02/03); `None` for every other error.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub unresolved: Option<UnresolvedState>,
+}
+
+wire_enum! {
+    /// The recovery the engine supports after a turn or an effect did not
+    /// settle cleanly. A client offers exactly this action, by its word,
+    /// and never invents another.
+    pub enum RecoveryAction {
+        /// Ask the effect's owner by the original operation id before
+        /// anything else; a resubmit follows only the owner's answer, never
+        /// a guess (architecture lock L13).
+        Reconcile = "reconcile",
+        /// Reattach to the retained live session and continue.
+        Attach = "attach",
+        /// Resume the thread from its journal in a new turn.
+        Resume = "resume",
+        /// Fork the thread at its last committed boundary.
+        Fork = "fork",
+        /// No supported recovery: a person decides.
+        Stop = "stop",
+    }
+}
+
+/// One obligation retained while an effect's result is unknown: the
+/// logical operation that may or may not have run, and what it was. It
+/// stays until its owner settles it; it is never dropped or retried blind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetainedObligation {
+    /// The original logical operation, the key any lookup uses.
+    pub operation_id: OperationId,
+    /// The work attempt, when the effect ran as work (decision A21).
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub attempt: Option<Id>,
+    /// The effect's one-line form, for a person.
+    pub summary: Label,
+}
+
+/// An unresolved effect as a person sees it (HV-RB-02/03): the owner that
+/// can settle it, the obligations retained until it does, and the one
+/// recovery action the engine supports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnresolvedState {
+    /// The owner that can settle the effect by lookup, as a word: `work`
+    /// for an attempt Work holds, `capability` for a capability owner's
+    /// invocation.
+    pub owner: Name,
+    /// What stays retained until the owner settles it.
+    pub obligations: BoundedVec<RetainedObligation, LIST_MAX>,
+    /// The recovery the engine supports.
+    pub recovery: RecoveryAction,
 }
 
 /// Observed usage of one item (PRD section 5B.6, RKT-CE-7). Unknown counts

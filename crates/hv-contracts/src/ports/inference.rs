@@ -1357,9 +1357,9 @@ pub struct RequestControls {
 }
 
 wire_enum! {
-    /// A reasoning effort. The concrete levels are Throttle's effort ladder;
-    /// `hyperthink` asks for the family's maximum, the level an
-    /// [`EffortLevel`] marks `family_max`.
+    /// A reasoning effort. The concrete levels are Throttle's effort ladder.
+    /// A forwarded `hyperthink` is sent as the level [`ModelControls`]
+    /// marks `family_max` at the request's `catalog_revision`.
     pub enum Effort {
         /// Low.
         Low = "low",
@@ -2554,13 +2554,40 @@ wire_enum! {
     }
 }
 
-/// A started model call. The engine pulls one event per step.
-pub trait InferenceStream {
-    /// The next event, or `None` when the stream ended. A stream that ends
-    /// without [`InferenceEvent::Completed`] was cut (PRD section 5B.17).
-    fn next_event(&mut self) -> Option<InferenceEvent>;
+/// The result of pulling a started model call. This is not a wire type.
+///
+/// `Event` carries the `InferenceEvent` by value on purpose: a step is transient,
+/// consumed by the engine's pull loop the moment it is returned and never stored,
+/// and the former `Option<InferenceEvent>` moved the same bytes. Boxing would only
+/// add an allocation per event and box patterns to every consumer.
+#[must_use]
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StreamStep {
+    /// One complete decoded event.
+    Event(InferenceEvent),
+    /// Connected, but no complete frame is decoded yet. This carries no content.
+    /// It changes no stream or turn state, is never journaled, and never appears
+    /// in a conformance fixture. It is never an attempt or usage fact.
+    Pending,
+    /// The stream ended. Every later pull also returns `Ended`.
+    Ended,
+}
 
-    /// Close the call upstream. The engine pulls no event after this.
+/// A started model call. The engine pulls events until the host must wait.
+pub trait InferenceStream {
+    /// Pull an event, yield to the host, or report the fused end of the stream.
+    /// A stream holding a complete decoded event returns it, never `Pending`.
+    /// A stream that ends without [`InferenceEvent::Completed`] was cut
+    /// (PRD section 5B.17). `Ended` replaces the former `None` result.
+    ///
+    /// The transport controls the first-event and idle deadlines. `Pending`
+    /// never resets or extends either deadline. Expiry returns
+    /// `StreamStep::Event(InferenceEvent::Interrupted)`, independent of poll count.
+    /// After `cancel()`, the next call returns `Ended`, never `Pending`.
+    fn next_event(&mut self) -> StreamStep;
+
+    /// Close the call upstream. The engine never calls `next_event` after this.
     fn cancel(&mut self);
 }
 
@@ -2877,7 +2904,8 @@ pub struct ModelControls {
     /// The reasoning forms the model produces.
     pub reasoning_forms: BoundedVec<ReasoningForm, CATALOG_LEVELS_MAX>,
     /// The effort levels the model takes, lowest first. `hyperthink` is not
-    /// listed: it asks for the level marked `family_max`.
+    /// listed. A forwarded `hyperthink` is sent as the level marked
+    /// `family_max` at the request's `catalog_revision`.
     pub effort_levels: BoundedVec<EffortLevel, CATALOG_LEVELS_MAX>,
     /// The ranges of the numeric controls.
     pub ranges: ControlRanges,

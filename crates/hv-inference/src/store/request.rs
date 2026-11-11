@@ -57,6 +57,15 @@ pub const ADMISSION_VERDICTS: [&str; 4] = [
 /// One request record. `None` is "not known for this request": SQL NULL.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RequestRow {
+    /// `admitted` is listener evidence, `terminal` releases custody, and
+    /// NULL retains a running or unknown effect when a digest is present.
+    pub outcome: Option<String>,
+    /// The immutable native frame digest; absent on legacy or undecoded rows.
+    pub payload_digest: Option<String>,
+    /// The admitted request class.
+    pub request_class: Option<String>,
+    /// The admitted catalogue revision, when present.
+    pub catalog_revision: Option<String>,
     /// Throttle's request id (a canonical uuid), the `InferenceOutcome`
     /// `request_id` a served call echoes.
     pub request_id: String,
@@ -131,7 +140,16 @@ impl RequestRow {
             ("settings_revision", Value::Int64(self.settings_revision)),
             ("capacity_cause", text(&self.capacity_cause)),
             ("capacity_scope", text(&self.capacity_scope)),
+            ("payload_digest", text(&self.payload_digest)),
+            ("request_class", text(&self.request_class)),
+            ("catalog_revision", text(&self.catalog_revision)),
+            ("outcome", text(&self.outcome)),
         ]
+    }
+
+    /// Whether this row claims an operation until a known terminal outcome.
+    pub fn is_live_claim(&self) -> bool {
+        self.route == "served" && self.outcome.is_none() && self.payload_digest.is_some()
     }
 
     /// Refuse, before any statement, a uuid column that is not a canonical
@@ -219,6 +237,16 @@ pub struct AdmissionRow {
     pub detail: Option<String>,
     /// When to retry, milliseconds, only when known.
     pub retry_after_ms: Option<i64>,
+    /// The budget domain as a JSON object with pool, kind and UTC day (0006).
+    pub budget_domain: Option<String>,
+    /// The conservative reservation requested by this decision (0006).
+    pub reserved_micros: Option<i64>,
+    /// The domain's burn before this decision (0006).
+    pub burn_before_micros: Option<i64>,
+    /// The stable operation identity stamped by DR-20 (0006).
+    pub operation_id: Option<String>,
+    /// The admitted catalogue revision, when the decision has one (0006).
+    pub catalog_revision: Option<String>,
 }
 
 impl AdmissionRow {
@@ -245,6 +273,11 @@ impl AdmissionRow {
             ("scope", text(&self.scope)),
             ("detail", text(&self.detail)),
             ("retry_after_ms", Value::Int64(self.retry_after_ms)),
+            ("budget_domain", text(&self.budget_domain)),
+            ("reserved_micros", Value::Int64(self.reserved_micros)),
+            ("burn_before_micros", Value::Int64(self.burn_before_micros)),
+            ("operation_id", Value::Uuid(self.operation_id.as_deref())),
+            ("catalog_revision", text(&self.catalog_revision)),
         ]
     }
 

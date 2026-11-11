@@ -1983,6 +1983,14 @@ struct RawInference {
     /// listener. Strict.
     #[serde(default)]
     remote: Option<RawInferenceRemote>,
+    /// `[inference.identity]` (team wave PR 7).
+    #[serde(default)]
+    identity: Option<RawInferenceIdentity>,
+    /// `[inference.client]` (team wave PR 7).
+    #[serde(default)]
+    client: Option<RawInferenceClient>,
+    #[serde(default)]
+    usage: Option<RawInferenceUsage>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1998,12 +2006,22 @@ struct RawInferenceStream {
     events_max: Option<usize>,
 }
 
+/// Raw team usage read bounds; unknown settings are refused.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceUsage {
+    team_window_max: Option<u64>,
+    allocation_meter: Option<String>,
+}
+
 /// Raw `[inference.remote]` table (team wave PR 5). Every key is refused
 /// unless named here; each is `inference.remote.<key>` in the descriptor
 /// document.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawInferenceRemote {
+    #[serde(default)]
+    server: Option<String>,
     #[serde(default)]
     enabled: Option<bool>,
     #[serde(default)]
@@ -2026,6 +2044,22 @@ struct RawInferenceRemote {
     replay_keys_max: Option<u64>,
     #[serde(default)]
     replay_jtis_per_key_max: Option<u64>,
+}
+
+/// Raw `[inference.identity]`: the signer's session lease. Strict.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceIdentity {
+    #[serde(default)]
+    session_lease: Option<u64>,
+}
+
+/// Raw `[inference.client]`: the client journal's retention. Strict.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceClient {
+    #[serde(default)]
+    journal_retention: Option<u64>,
 }
 
 /// Whether `url` is a public origin the remote listener can bind its DPoP
@@ -2129,6 +2163,27 @@ fn resolve_inference_remote(raw: Option<&RawInferenceRemote>) -> Result<RemoteIn
     })
 }
 
+fn resolve_inference_usage(
+    raw: Option<&RawInferenceUsage>,
+) -> Result<hv_inference::usage::UsageLimits> {
+    let mut limits = hv_inference::usage::UsageLimits::default();
+    if let Some(raw) = raw {
+        if let Some(value) = raw.team_window_max {
+            if !(3600..=31622400).contains(&value) {
+                bail!("inference.usage.team_window_max = {value} is outside [3600, 31622400]");
+            }
+            limits.window_max_seconds = value;
+        }
+        if let Some(meter) = &raw.allocation_meter {
+            if !hv_inference::usage::ALLOCATION_METERS.contains(&meter.as_str()) {
+                bail!("inference.usage.allocation_meter must be five_hour or seven_day");
+            }
+            limits.allocation_meter = meter.clone();
+        }
+    }
+    Ok(limits)
+}
+
 /// Resolve `[inference]` against the descriptor document's ranges
 /// (`docs/contracts/throttle/settings-registry.json`): absence means every
 /// default; a value outside its range is refused, never clamped.
@@ -2157,6 +2212,15 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
             bail!(
                 "inference.socket_path = {} must be an absolute path",
                 path.display()
+            );
+        }
+    }
+    let remote_server = raw.remote.as_ref().and_then(|remote| remote.server.clone());
+    if let Some(server) = remote_server.as_deref() {
+        if server.is_empty() || server.chars().count() > InferenceConfig::REMOTE_SERVER_MAX_CHARS {
+            bail!(
+                "inference.remote.server must hold 1 to {} characters",
+                InferenceConfig::REMOTE_SERVER_MAX_CHARS
             );
         }
     }
@@ -2217,7 +2281,25 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
                 events_max,
             }
         },
+        remote_server,
+        session_lease_secs: ranged(
+            "identity.session_lease",
+            raw.identity
+                .as_ref()
+                .and_then(|identity| identity.session_lease),
+            defaults.session_lease_secs,
+            InferenceConfig::SESSION_LEASE_SECS_RANGE,
+        )?,
+        client_journal_retention_secs: ranged(
+            "client.journal_retention",
+            raw.client
+                .as_ref()
+                .and_then(|client| client.journal_retention),
+            defaults.client_journal_retention_secs,
+            InferenceConfig::JOURNAL_RETENTION_SECS_RANGE,
+        )?,
         remote: resolve_inference_remote(raw.remote.as_ref())?,
+        usage: resolve_inference_usage(raw.usage.as_ref())?,
     })
 }
 
@@ -3420,16 +3502,11 @@ pub struct ApiOverflowConfig {
     /// dispatch. `daily_budget_usd` and `emergency_ceiling_usd` are the two
     /// keys that actually gate admission today.
     pub normal_target_usd: f64,
-    /// Phase-8 A10/D2: the emergency paid ceiling (USD per pool per budget
-    /// day). `None` = no explicit decision = no additional bound beyond
-    /// `daily_budget_usd`.
-    ///
-    /// **Legacy-actuating since DEF-136.** When set, the effective daily cap is
-    /// `min(daily_budget_usd, emergency_ceiling_usd)`, so the key can only ever
-    /// LOWER authorized spend. `Some(0.0)` is the explicit "paid dispatch
-    /// disabled" decision and refuses the lane outright — the D2 safety net.
-    /// Before this it was validated at load and read by nothing, so an operator
-    /// who set `0` still paid.
+    /// Hard paid ceiling (USD per pool per budget day), checked against settled
+    /// strict liability plus all in-flight strict holds. The daily budget uses
+    /// realistic holds and stays soft. `None` (the default) adds no hard bound;
+    /// a project ceiling can still apply. `Some(0.0)` disables paid dispatch.
+    /// Settlement alerts use the lower configured daily budget or ceiling.
     pub emergency_ceiling_usd: Option<f64>,
     /// Model families that may NEVER spill to the metered lane, matched as a
     /// case-insensitive substring of the routed model (e.g. `fable`).
@@ -4848,9 +4925,26 @@ pub struct InferenceConfig {
     pub operations: InferenceOperationsConfig,
     /// `[inference.stream]`: aggregate native stream retention settings.
     pub stream: InferenceStreamConfig,
+    /// `inference.remote.server` (no default; team wave PR 7): the team
+    /// origin `https://<host>` a `remote-client` hv-inferenced forwards
+    /// `hv.inference/1` to and signs for. `hyper setup --join` writes it from
+    /// the invite; unset means the machine is not a team member. The
+    /// composition root refuses a value that is not an `https` origin or
+    /// names a loopback host, at start.
+    pub remote_server: Option<String>,
+    /// `inference.identity.session_lease = 300` (seconds, 30 to 3600): how
+    /// long a session lease the signer hands out may be presented, bounded
+    /// again by the session's own expiry.
+    pub session_lease_secs: u64,
+    /// `inference.client.journal_retention = 604800` (seconds, 168 h; 24 h to
+    /// 720 h): how long a `remote-client` machine keeps its signer audit
+    /// (DM-HVI-SIGN) and client journal (DM-HVI-CLIENT-JOURNAL) rows.
+    pub client_journal_retention_secs: u64,
     /// `[inference.remote]` (team wave PR 5): the team server's remote
     /// listener, off by default.
     pub remote: RemoteInferenceConfig,
+    /// `[inference.usage]`: the window bound and allocation meter (PR 8).
+    pub usage: hv_inference::usage::UsageLimits,
 }
 
 /// Resolved machine settings for the native operation index.
@@ -4982,6 +5076,12 @@ impl InferenceConfig {
     pub const MAX_COUNT_RANGE: (u64, u64) = (1, 10_000_000);
     /// The most uids `inference.allowed_peer_uids` may name.
     pub const ALLOWED_PEER_UIDS_MAX: usize = 64;
+    /// `inference.identity.session_lease`'s range, seconds (30 s to 1 h).
+    pub const SESSION_LEASE_SECS_RANGE: (u64, u64) = (30, 3_600);
+    /// `inference.client.journal_retention`'s range, seconds (24 h to 720 h).
+    pub const JOURNAL_RETENTION_SECS_RANGE: (u64, u64) = (86_400, 2_592_000);
+    /// The most characters `inference.remote.server` may hold.
+    pub const REMOTE_SERVER_MAX_CHARS: usize = 2_048;
 
     /// The custody bounds these settings give.
     pub fn custody_limits(&self) -> crate::reasoning_custody::CustodyLimits {
@@ -5004,7 +5104,11 @@ impl Default for InferenceConfig {
             reasoning_blocks_max_count: 100_000,
             operations: InferenceOperationsConfig::default(),
             stream: InferenceStreamConfig::default(),
+            remote_server: None,
+            session_lease_secs: 300,
+            client_journal_retention_secs: 604_800,
             remote: RemoteInferenceConfig::default(),
+            usage: hv_inference::usage::UsageLimits::default(),
         }
     }
 }
@@ -9420,6 +9524,27 @@ mod tests {
             .expect("the existing root compatibility contract remains permissive");
     }
 
+    #[test]
+    fn team_usage_bounds_parse_and_refuse_unknown_settings_without_clamping() {
+        let raw: RawInferenceUsage =
+            toml::from_str("team_window_max = 3600\nallocation_meter = 'five_hour'\n").unwrap();
+        let limits = resolve_inference_usage(Some(&raw)).unwrap();
+        assert_eq!(limits.window_max_seconds, 3600);
+        assert_eq!(limits.allocation_meter, "five_hour");
+        for declaration in [
+            "team_window_max = 3599",
+            "team_window_max = 31622401",
+            "allocation_meter = 'tokens'",
+        ] {
+            let raw: RawInferenceUsage = toml::from_str(declaration).unwrap();
+            assert!(
+                resolve_inference_usage(Some(&raw)).is_err(),
+                "{declaration}"
+            );
+        }
+        assert!(toml::from_str::<RawInferenceUsage>("team_windows_max = 3600").is_err());
+    }
+
     /// BEY-7522 wave 1 PR 3: the root `[inference]` table. Absent means every
     /// descriptor default; each key parses; a value outside its range and an
     /// unknown key are refused naming the key, never clamped.
@@ -9450,6 +9575,22 @@ mod tests {
         assert_eq!(limits.retention_ms, 3_600_000);
         assert_eq!(limits.max_bytes, 1_048_576);
         assert_eq!(limits.max_count, 7);
+        // Team wave PR 7: unset means not a team member, and the signer's
+        // lease and the client journal take their descriptor defaults.
+        assert_eq!(inference.remote_server, None);
+        assert_eq!(inference.session_lease_secs, 300);
+        assert_eq!(inference.client_journal_retention_secs, 604_800);
+        let member = "[inference.remote]\nserver = \"https://team.example.test\"\n\
+                      [inference.identity]\nsession_lease = 30\n\
+                      [inference.client]\njournal_retention = 86400\n";
+        let joined =
+            load_config_text(&path, &format!("{base}{member}")).expect("the subtables resolve");
+        assert_eq!(
+            joined.inference().remote_server.as_deref(),
+            Some("https://team.example.test")
+        );
+        assert_eq!(joined.inference().session_lease_secs, 30);
+        assert_eq!(joined.inference().client_journal_retention_secs, 86_400);
         // Team wave PR 5: `[inference.remote]` is off by default and parses.
         assert_eq!(inference.remote, RemoteInferenceConfig::default());
         assert!(!inference.remote.enabled);
@@ -9495,6 +9636,20 @@ mod tests {
                 "socket_path",
             ),
             ("[inference]\nnative_routes = true\n", "native_routes"),
+            (
+                "[inference.identity]\nsession_lease = 29\n",
+                "identity.session_lease",
+            ),
+            (
+                "[inference.identity]\nsession_lease = 3601\n",
+                "identity.session_lease",
+            ),
+            (
+                "[inference.client]\njournal_retention = 86399\n",
+                "client.journal_retention",
+            ),
+            ("[inference.remote]\nserver = \"\"\n", "remote.server"),
+            ("[inference.remote]\nhost = \"x\"\n", "host"),
             (
                 "[inference.remote]\nintrospection_timeout = 999\n",
                 "introspection_timeout",

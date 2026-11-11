@@ -1,0 +1,11 @@
+-- hv-inference store, SQLite edition, migration 0010_economics_read_views.
+-- Paired with postgres/0010_economics_read_views.sql, which carries the
+-- provenance (team wave PR 8) and the meaning.
+--
+-- Nothing to create. The economics ledger (entitlements, service periods,
+-- fee components, calibration results) lives only in the PostgreSQL database
+-- of a team or hosted server; an owner SQLite store has no ledger to read, no
+-- roles and no row-level security. The pair keeps both editions at the same
+-- writer schema, and a Just me read reports the allocated-fee basis as unknown
+-- because no fee is entered there. The file holds no statement, so applying it
+-- changes nothing but the journal.
