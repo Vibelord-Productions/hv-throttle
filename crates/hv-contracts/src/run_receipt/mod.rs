@@ -749,6 +749,16 @@ wire_enum! {
         /// The job's measured resource use at the economics owner's machine
         /// rate. Job lines.
         ResourceRate = "resource_rate",
+        /// Throttle's conservative upper estimate, made before the observed
+        /// figure is known. Inference lines. Never shown or summed as
+        /// settled.
+        Conservative = "conservative",
+        /// The amount a live money hold reserves: a pending liability, not
+        /// a cost. It is only for the graph's reservation lines (a
+        /// `money.hold.placed` fact's reservation, ExplainCost's pending
+        /// liability). A run receipt refuses it on every line, with
+        /// [`ReceiptError::ReservationCost`].
+        Held = "held",
     }
 }
 
@@ -772,6 +782,10 @@ wire_enum! {
         NotRated = "not_rated",
         /// The job has not ended, and nothing priced it yet. Job lines.
         Pending = "pending",
+        /// The owner states that the amount has not settled yet: a delivery
+        /// attempt or a usage fact before its settlement. It carries no
+        /// amount. Inference lines.
+        PendingSettlement = "pending_settlement",
     }
 }
 
@@ -845,6 +859,15 @@ impl CostTotals {
     /// to no sum. A sum that leaves the microdollar range is
     /// [`ReceiptError::Overflow`], never saturated.
     pub fn of<'a>(lines: impl IntoIterator<Item = &'a CostLine>) -> Result<Self, ReceiptError> {
+        Self::of_costs(lines.into_iter().map(CostLine::cost))
+    }
+
+    /// The totals of bare line costs, by the same rule as
+    /// [`CostTotals::of`]: an unknown cost adds to the unknown count and to
+    /// no sum, and an estimate never adds to the settled sum.
+    pub fn of_costs<'a>(
+        costs: impl IntoIterator<Item = &'a LineCost>,
+    ) -> Result<Self, ReceiptError> {
         let mut totals = CostTotals {
             settled_micros: None,
             settled_lines: 0,
@@ -853,8 +876,8 @@ impl CostTotals {
             unknown_lines: 0,
             complete: true,
         };
-        for line in lines {
-            match *line.cost() {
+        for cost in costs {
+            match *cost {
                 LineCost::Settled { micros } => {
                     totals.settled_micros = Some(add(totals.settled_micros, micros)?);
                     totals.settled_lines = count(totals.settled_lines)?;
@@ -1007,6 +1030,15 @@ pub enum ReceiptError {
     /// A total leaves the microdollar range.
     #[error("run receipt: a cost total exceeds the microdollar range")]
     Overflow,
+    /// A line's cost is a hold's reservation ([`EstimateBasis::Held`]),
+    /// which no receipt line carries.
+    #[error(
+        "run receipt: a line's cost is estimated on the {basis} basis, a hold's reservation, which no receipt line carries"
+    )]
+    ReservationCost {
+        /// The basis refused.
+        basis: EstimateBasis,
+    },
     /// A decoded document breaks a rule of the receipt.
     #[error("run receipt: {detail}")]
     Invalid {
@@ -1369,9 +1401,21 @@ fn check_lines<'a>(
 
 /// Whether a line's basis or reason belongs to its kind.
 fn check_kind(cost: &LineCost, inference: bool) -> Result<(), ReceiptError> {
+    if let LineCost::Estimated {
+        basis: basis @ EstimateBasis::Held,
+        ..
+    } = cost
+    {
+        return Err(ReceiptError::ReservationCost { basis: *basis });
+    }
     let fits = match cost {
         LineCost::Settled { .. } => true,
-        LineCost::Estimated { basis, .. } => inference == matches!(basis, EstimateBasis::ListPrice),
+        LineCost::Estimated { basis, .. } => match basis {
+            EstimateBasis::ListPrice | EstimateBasis::Conservative => inference,
+            EstimateBasis::ResourceRate => !inference,
+            // Refused above, with its typed error.
+            EstimateBasis::Held => false,
+        },
         LineCost::Unknown { reason } => {
             inference
                 == matches!(
@@ -1379,6 +1423,7 @@ fn check_kind(cost: &LineCost, inference: bool) -> Result<(), ReceiptError> {
                     UnknownReason::NoUsageFact
                         | UnknownReason::PendingFact
                         | UnknownReason::NotPriced
+                        | UnknownReason::PendingSettlement
                 )
         }
     };

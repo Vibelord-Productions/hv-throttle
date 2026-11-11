@@ -37,6 +37,7 @@ exports_files(
         "conformance/rocket.app/transcript/events.jsonl",
         "conformance/rocket.app/transcript/expect.json",
         "src/contribution.rs",
+        "src/env_scrub.rs",
         "src/money.rs",
         "src/ports/capability.rs",
         "src/ports/checkout.rs",

@@ -1,0 +1,1 @@
+{"state":"held","demand":{"kind":"build","jobs":1,"resources":[{"unit":"memory_gib","amount":16},{"unit":"cpus","amount":4}]}}
