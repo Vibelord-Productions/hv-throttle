@@ -12,7 +12,7 @@ pub(crate) const MIN_LIMIT: f64 = 1.0;
 /// Additive increase per success after slow start.
 pub(crate) const AI_STEP: f64 = 0.5;
 /// Multiplicative decrease after a burst rate-limit response.
-pub(crate) const MD_FACTOR: f64 = 0.6;
+pub(crate) const MD_FACTOR: f64 = 0.7;
 /// Slow-start increase per success before the first burst rate-limit response.
 pub(crate) const SLOW_START_STEP: f64 = 1.0;
 pub(crate) const RATE_ALPHA: f64 = 0.3;
