@@ -3,6 +3,7 @@
 #![cfg(feature = "conv-rocket-app")]
 
 mod common;
+mod contract_values;
 
 use std::collections::BTreeSet;
 
@@ -466,8 +467,12 @@ fn decision_fields_are_checked_against_the_options_on_decode() {
 
 #[test]
 fn error_reasons_are_sorted_unique_names() {
-    // e2e's 28, plus one each from train GG and #563 (recounted at composition).
-    assert_eq!(ERROR_REASONS.len(), 30);
+    let words = contract_values::list("rocket.app.error_reasons", "values");
+    assert_eq!(ERROR_REASONS, words);
+    assert_eq!(
+        <ErrorData as schema::WireSchema>::schema()["properties"]["reason"]["enum"],
+        serde_json::json!(words)
+    );
     for reason in ERROR_REASONS {
         assert!(Name::new(reason).is_ok(), "{reason}");
     }

@@ -1599,8 +1599,10 @@ impl WireSchema for RpcError {
 
 impl WireSchema for ErrorData {
     fn schema() -> Value {
+        let mut reason = Name::schema();
+        reason["enum"] = json!(super::rpc::ERROR_REASONS);
         object(vec![
-            required::<Name>("reason"),
+            required_schema("reason", reason),
             required_nullable::<Generation>("generation"),
             required_nullable::<Revision>("revision"),
             required_nullable::<OperationId>("operation_id"),
