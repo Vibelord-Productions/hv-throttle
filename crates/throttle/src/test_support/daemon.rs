@@ -288,16 +288,12 @@ pub async fn start_daemon(spec: DaemonSpec) -> DaemonHandle {
             .map(NativeOperations::new)
             .unwrap_or_default(),
     );
-    let (app, _) = crate::proxy::create_proxy_app_with_telemetry_and_tokens(
+    let app = crate::edge_runtime::test_support_app(
         configured,
         state.clone(),
-        None,
-        None,
-        None,
         &runtime,
         &tokens,
         Some(shared),
-        None,
     )
     .unwrap();
     let custody = Arc::new(
