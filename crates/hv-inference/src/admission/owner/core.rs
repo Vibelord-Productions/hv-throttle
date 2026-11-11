@@ -383,6 +383,9 @@ impl AdmissionCore {
     }
 
     fn next_wake(&self, now: Tick) -> Option<Tick> {
+        if self.queue.len() == 0 {
+            return None;
+        }
         self.queue
             .iter()
             .flat_map(|w| [w.request.deadline, w.request.eligibility.prefer_until])
@@ -433,12 +436,15 @@ fn select(view: &AccountsView, now: Tick, request: &AcquireRequest) -> Option<Ac
             }
         }
     }
-    view.accounts.iter().find(eligible).map(|a| a.account.clone())
+    view.accounts
+        .iter()
+        .find(eligible)
+        .map(|a| a.account.clone())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, HashMap, VecDeque};
 
     use super::*;
     use crate::accounts::view::CredentialHandle;
@@ -513,6 +519,26 @@ mod tests {
     }
 
     #[test]
+    fn owner_sources_keep_the_pure_boundary() {
+        let production = include_str!("core.rs").split("#[cfg(test)]").next().unwrap();
+        for source in [production, include_str!("queue.rs")] {
+            for forbidden in [
+                "async fn",
+                ".await",
+                "SystemTime",
+                "Instant::",
+                "std::fs",
+                "std::io",
+                "std::net",
+                "tokio::",
+                "reqwest::",
+            ] {
+                assert!(!source.contains(forbidden), "effect in owner: {forbidden}");
+            }
+        }
+    }
+
+    #[test]
     fn skipped_waiter_is_detected() {
         let mut owner = core(1, 8);
         let held = granted(owner.acquire(Tick(0), request(0)));
@@ -521,7 +547,11 @@ mod tests {
         let step = owner.release(Tick(0), held, LeaseOutcome::Success);
         assert_eq!(grant_tickets(&step), vec![first]);
         assert_eq!(
-            owner.queue.iter().map(|w| w.ticket).collect::<BTreeSet<_>>(),
+            owner
+                .queue
+                .iter()
+                .map(|w| w.ticket)
+                .collect::<BTreeSet<_>>(),
             BTreeSet::from([second])
         );
     }
@@ -531,9 +561,18 @@ mod tests {
         let mut owner = core(2, 8);
         let first = granted(owner.acquire(Tick(0), request(0)));
         let second = granted(owner.acquire(Tick(0), request(1)));
-        assert!(owner.release(Tick(0), first, LeaseOutcome::Unknown).grants.is_empty());
-        assert!(owner.release(Tick(0), first, LeaseOutcome::Success).grants.is_empty());
-        assert_eq!(owner.leases.keys().copied().collect::<BTreeSet<_>>(), BTreeSet::from([second]));
+        assert!(owner
+            .release(Tick(0), first, LeaseOutcome::Unknown)
+            .grants
+            .is_empty());
+        assert!(owner
+            .release(Tick(0), first, LeaseOutcome::Success)
+            .grants
+            .is_empty());
+        assert_eq!(
+            owner.leases.keys().copied().collect::<BTreeSet<_>>(),
+            BTreeSet::from([second])
+        );
     }
 
     #[test]
@@ -545,7 +584,10 @@ mod tests {
         assert!(accepted);
         assert_eq!(grant_tickets(&step), vec![first, second]);
         assert_eq!(
-            step.grants.iter().map(|g| g.lease.id).collect::<BTreeSet<_>>(),
+            step.grants
+                .iter()
+                .map(|g| g.lease.id)
+                .collect::<BTreeSet<_>>(),
             owner.leases.keys().copied().collect()
         );
     }
@@ -603,7 +645,10 @@ mod tests {
         let expired = parked(owner.acquire(Tick(0), expired));
         let result = owner.acquire(Tick(5), request(3));
         assert_eq!(grant_tickets(&result.step), vec![old]);
-        assert_eq!(result.step.expired, vec![(expired, refusal(RefusalReason::Deadline))]);
+        assert_eq!(
+            result.step.expired,
+            vec![(expired, refusal(RefusalReason::Deadline))]
+        );
         assert!(matches!(result.decision, Decision::Granted(_)));
         assert_eq!(result.step.next_wake, None);
     }
@@ -614,11 +659,17 @@ mod tests {
         let held = granted(owner.acquire(Tick(0), request(0)));
         let cancelled = parked(owner.acquire(Tick(0), request(1)));
         let next = parked(owner.acquire(Tick(0), request(2)));
-        assert_eq!(grant_tickets(&owner.release(Tick(0), held, LeaseOutcome::Success)), vec![cancelled]);
+        assert_eq!(
+            grant_tickets(&owner.release(Tick(0), held, LeaseOutcome::Success)),
+            vec![cancelled]
+        );
         let step = owner.cancel(Tick(0), cancelled);
         assert_eq!(grant_tickets(&step), vec![next]);
         assert!(owner.cancel(Tick(0), cancelled).grants.is_empty());
-        assert_eq!(owner.leases.keys().copied().collect::<BTreeSet<_>>(), BTreeSet::from([step.grants[0].lease.id]));
+        assert_eq!(
+            owner.leases.keys().copied().collect::<BTreeSet<_>>(),
+            BTreeSet::from([step.grants[0].lease.id])
+        );
     }
 
     #[test]
@@ -628,15 +679,127 @@ mod tests {
         let held = granted(owner.acquire(Tick(0), request(0)));
         let waiting = parked(owner.acquire(Tick(0), request(1)));
         let result = owner.acquire(Tick(0), request(2));
-        assert_eq!(result.decision, Decision::Refused(refusal(RefusalReason::Capacity {
-            cause: CapacityCause::Concurrency,
-            scope: CapacityScope::Person,
-            retry_after_ms: None,
-        })));
+        assert_eq!(
+            result.decision,
+            Decision::Refused(refusal(RefusalReason::Capacity {
+                cause: CapacityCause::Concurrency,
+                scope: CapacityScope::Person,
+                retry_after_ms: None,
+            }))
+        );
         assert!(!owner.set_pool(Tick(0), PoolRow::new(0, 1).unwrap()).0);
-        assert_eq!(owner.leases.keys().copied().collect::<BTreeSet<_>>(), BTreeSet::from([held]));
-        assert_eq!(owner.queue.iter().map(|w| w.ticket).collect::<BTreeSet<_>>(), BTreeSet::from([waiting]));
-        assert_eq!(grant_tickets(&owner.release(Tick(0), held, LeaseOutcome::Success)), vec![waiting]);
+        assert_eq!(
+            owner.leases.keys().copied().collect::<BTreeSet<_>>(),
+            BTreeSet::from([held])
+        );
+        assert_eq!(
+            owner
+                .queue
+                .iter()
+                .map(|w| w.ticket)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([waiting])
+        );
+        assert_eq!(
+            grant_tickets(&owner.release(Tick(0), held, LeaseOutcome::Success)),
+            vec![waiting]
+        );
+    }
+
+    // Legacy ClassBank from hypervibe PR 391, commit 4ff939b4687f84c37ad904adb52ebd0caf426b5b.
+    // Retain the donor's MIT license (repository LICENSE). Only the channel
+    // type changes to the standard library for this synchronous replay;
+    // enqueue and handoff_with retain the donor algorithm. The unused remove
+    // method is omitted. Receivers stay alive until the trace consumes them.
+    struct Waiter<T = ()> {
+        id: u64,
+        tx: std::sync::mpsc::Sender<T>,
+    }
+
+    /// The pool's single per-trace round-robin parking bank.
+    struct ClassBank<T = ()> {
+        /// Round-robin order of trace keys that currently have waiters.
+        rr: VecDeque<String>,
+        waiters: HashMap<String, VecDeque<Waiter<T>>>,
+    }
+
+    impl<T> Default for ClassBank<T> {
+        fn default() -> Self {
+            Self {
+                rr: VecDeque::new(),
+                waiters: HashMap::new(),
+            }
+        }
+    }
+
+    impl<T> ClassBank<T> {
+        fn enqueue(&mut self, trace: &str, waiter: Waiter<T>) {
+            let queue = self.waiters.entry(trace.to_owned()).or_default();
+            if queue.is_empty() && !self.rr.iter().any(|t| t == trace) {
+                self.rr.push_back(trace.to_owned());
+            }
+            queue.push_back(waiter);
+        }
+
+        /// Hand the freed slot (carrying `payload`) to the next live waiter,
+        /// round-robin across traces. Returns how many waiters were dequeued
+        /// (dead ones included) and the payload back when no live waiter took
+        /// it.
+        fn handoff_with(&mut self, payload: T) -> (usize, Option<T>) {
+            let mut payload = Some(payload);
+            let mut dequeued = 0;
+            while let Some(trace) = self.rr.pop_front() {
+                let Some(queue) = self.waiters.get_mut(&trace) else {
+                    continue;
+                };
+                // Skip dead waiters (timed out) within this trace without
+                // counting them as service.
+                let mut handed = false;
+                while let Some(waiter) = queue.pop_front() {
+                    dequeued += 1;
+                    let _ticket = waiter.id;
+                    match waiter
+                        .tx
+                        .send(payload.take().expect("payload carried until handed"))
+                    {
+                        Ok(()) => {
+                            handed = true;
+                            break;
+                        }
+                        Err(returned) => payload = Some(returned),
+                    }
+                }
+                let empty = queue.is_empty();
+                if empty {
+                    self.waiters.remove(&trace);
+                } else {
+                    // Served (or drained dead waiters); rotate to the back.
+                    self.rr.push_back(trace);
+                }
+                if handed {
+                    return (dequeued, None);
+                }
+            }
+            (dequeued, payload)
+        }
+    }
+
+    fn compare_legacy(
+        step: &Step,
+        bank: &mut ClassBank,
+        receivers: &mut BTreeMap<Ticket, std::sync::mpsc::Receiver<()>>,
+    ) {
+        let mut order = Vec::new();
+        for _grant in &step.grants {
+            assert!(bank.handoff_with(()).1.is_none());
+            let ticket = receivers
+                .iter()
+                .find_map(|(ticket, rx)| rx.try_recv().ok().map(|()| *ticket))
+                .unwrap();
+            receivers.remove(&ticket);
+            order.push(ticket);
+        }
+        assert_eq!(grant_tickets(step), order);
     }
 
     // Independent legacy bank replay: the trace below follows ClassBank at
@@ -647,31 +810,49 @@ mod tests {
     fn repaired_legacy_pool_bank_trace_and_attribution_parity() {
         for classes in [
             [RequestClass::Main, RequestClass::Main, RequestClass::Main],
-            [RequestClass::Title, RequestClass::Subagent, RequestClass::Compaction],
+            [
+                RequestClass::Title,
+                RequestClass::Subagent,
+                RequestClass::Compaction,
+            ],
         ] {
             // The ingress hint has no field in AcquireRequest. Different
             // headers therefore produce the same typed admission events.
-            for _hint in ["", "priority=urgent", "priority=background"] {
+            {
+                let mut bank = ClassBank::default();
+                let mut receivers = BTreeMap::new();
                 let mut owner = core(0, 16);
                 let mut tickets = Vec::new();
                 for (i, key) in [10, 10, 20, 30, 20, 10].into_iter().enumerate() {
                     let mut req = request(key);
                     req.class = classes[i % classes.len()];
-                    tickets.push(parked(owner.acquire(Tick(0), req)));
+                    let ticket = parked(owner.acquire(Tick(0), req));
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    bank.enqueue(&key.to_string(), Waiter { id: ticket.0, tx });
+                    receivers.insert(ticket, rx);
+                    tickets.push(ticket);
                 }
                 let (_, step) = owner.set_pool(Tick(0), PoolRow::new(2, 16).unwrap());
                 assert_eq!(grant_tickets(&step), vec![tickets[0], tickets[2]]);
+                compare_legacy(&step, &mut bank, &mut receivers);
                 // PR 391: recovery fills free slots without a running releaser.
                 let step = owner.cancel(Tick(0), tickets[0]);
                 assert_eq!(grant_tickets(&step), vec![tickets[3]]);
+                compare_legacy(&step, &mut bank, &mut receivers);
                 let newcomer = parked(owner.acquire(Tick(0), request(40)));
+                let (tx, rx) = std::sync::mpsc::channel();
+                bank.enqueue("40", Waiter { id: newcomer.0, tx });
+                receivers.insert(newcomer, rx);
                 let step = owner.release(Tick(0), LeaseId(tickets[2].0), LeaseOutcome::Success);
                 assert_eq!(grant_tickets(&step), vec![tickets[1]]);
+                compare_legacy(&step, &mut bank, &mut receivers);
                 let (_, step) = owner.set_pool(Tick(0), PoolRow::new(6, 16).unwrap());
                 assert_eq!(grant_tickets(&step), vec![tickets[4], newcomer, tickets[5]]);
-                assert_eq!(owner.leases.values().copied().collect::<BTreeSet<_>>(), BTreeSet::from([
-                    tickets[1], tickets[3], tickets[4], tickets[5], newcomer,
-                ]));
+                compare_legacy(&step, &mut bank, &mut receivers);
+                assert_eq!(
+                    owner.leases.values().copied().collect::<BTreeSet<_>>(),
+                    BTreeSet::from([tickets[1], tickets[3], tickets[4], tickets[5], newcomer,])
+                );
             }
         }
     }
@@ -712,24 +893,39 @@ mod tests {
 
         fn remove(&mut self, ticket: Ticket) {
             if let Some(r) = self.waiting.remove(&ticket) {
-                if !self.waiting.values().any(|other| other.fairness == r.fairness) {
+                if !self
+                    .waiting
+                    .values()
+                    .any(|other| other.fairness == r.fairness)
+                {
                     self.ranks.remove(&r.fairness);
                 }
             }
         }
 
         fn drain(&mut self, now: Tick) -> (Vec<(Ticket, AccountRef)>, BTreeSet<Ticket>) {
-            let expired: BTreeSet<_> = self.waiting.iter()
-                .filter(|(_, r)| r.deadline <= now).map(|(t, _)| *t).collect();
+            let expired: BTreeSet<_> = self
+                .waiting
+                .iter()
+                .filter(|(_, r)| r.deadline <= now)
+                .map(|(t, _)| *t)
+                .collect();
             for ticket in &expired {
                 self.remove(*ticket);
             }
             let mut grants = Vec::new();
             while self.live.len() < self.limit {
-                let selected = self.waiting.iter().filter_map(|(ticket, r)| {
-                    self.choose(now, r).map(|a| ((self.ranks[&r.fairness], *ticket), a, r.fairness))
-                }).min_by_key(|(rank, _, _)| *rank);
-                let Some(((_, ticket), account, key)) = selected else { break };
+                let selected = self
+                    .waiting
+                    .iter()
+                    .filter_map(|(ticket, r)| {
+                        self.choose(now, r)
+                            .map(|a| ((self.ranks[&r.fairness], *ticket), a, r.fairness))
+                    })
+                    .min_by_key(|(rank, _, _)| *rank);
+                let Some(((_, ticket), account, key)) = selected else {
+                    break;
+                };
                 self.remove(ticket);
                 if self.ranks.contains_key(&key) {
                     self.last_rank += 1;
@@ -743,8 +939,20 @@ mod tests {
     }
 
     fn compare_step(step: &Step, expected: (Vec<(Ticket, AccountRef)>, BTreeSet<Ticket>)) {
-        assert_eq!(step.grants.iter().map(|g| (g.ticket, g.lease.account.clone())).collect::<Vec<_>>(), expected.0);
-        assert_eq!(step.expired.iter().map(|(t, _)| *t).collect::<BTreeSet<_>>(), expected.1);
+        assert_eq!(
+            step.grants
+                .iter()
+                .map(|g| (g.ticket, g.lease.account.clone()))
+                .collect::<Vec<_>>(),
+            expected.0
+        );
+        assert_eq!(
+            step.expired
+                .iter()
+                .map(|(t, _)| *t)
+                .collect::<BTreeSet<_>>(),
+            expected.1
+        );
         for (ticket, refusal) in &step.expired {
             assert_eq!(refusal.reason, RefusalReason::Deadline, "{ticket:?}");
         }
@@ -762,8 +970,14 @@ mod tests {
             };
             let mut owner = core(3, 9);
             let mut reference = Reference {
-                waiting: BTreeMap::new(), ranks: BTreeMap::new(), last_rank: 0,
-                live: BTreeSet::new(), sequence: 0, limit: 3, bound: 12, blocked: false,
+                waiting: BTreeMap::new(),
+                ranks: BTreeMap::new(),
+                last_rank: 0,
+                live: BTreeSet::new(),
+                sequence: 0,
+                limit: 3,
+                bound: 12,
+                blocked: false,
             };
             let mut now = Tick(0);
             for event in 0..100_000 {
@@ -773,7 +987,11 @@ mod tests {
                     0..=3 => {
                         let mut req = request(next() % 8);
                         req.deadline = Tick(now.0 + next() % 24);
-                        req.class = if next() % 2 == 0 { RequestClass::Title } else { RequestClass::Main };
+                        req.class = if next() % 2 == 0 {
+                            RequestClass::Title
+                        } else {
+                            RequestClass::Main
+                        };
                         match next() % 5 {
                             0 => req.eligibility.bound = Some(account("a")),
                             1 => req.eligibility.exclude = vec![account("a")],
@@ -786,7 +1004,9 @@ mod tests {
                         }
                         let mut expected = reference.drain(now);
                         let answer = owner.acquire(now, req.clone());
-                        if req.deadline <= now || reference.live.len() + reference.waiting.len() >= reference.bound {
+                        if req.deadline <= now
+                            || reference.live.len() + reference.waiting.len() >= reference.bound
+                        {
                             assert!(matches!(answer.decision, Decision::Refused(_)));
                         } else {
                             reference.sequence += 1;
@@ -801,7 +1021,10 @@ mod tests {
                                 let (_, account) = after.0.remove(i);
                                 match answer.decision {
                                     Decision::Granted(lease) => {
-                                        assert_eq!((lease.id, lease.account), (LeaseId(ticket.0), account));
+                                        assert_eq!(
+                                            (lease.id, lease.account),
+                                            (LeaseId(ticket.0), account)
+                                        );
                                     }
                                     other => panic!("lost immediate grant: {other:?}"),
                                 }
@@ -814,23 +1037,40 @@ mod tests {
                         compare_step(&answer.step, expected);
                     }
                     4 => {
-                        let id = reference.live.iter().nth((next() % 4) as usize).copied().unwrap_or(LeaseId(next() % (reference.sequence + 1)));
+                        let id = reference
+                            .live
+                            .iter()
+                            .nth((next() % 4) as usize)
+                            .copied()
+                            .unwrap_or(LeaseId(next() % (reference.sequence + 1)));
                         reference.live.remove(&id);
-                        compare_step(&owner.release(now, id, LeaseOutcome::Unknown), reference.drain(now));
+                        compare_step(
+                            &owner.release(now, id, LeaseOutcome::Unknown),
+                            reference.drain(now),
+                        );
                     }
                     5 => {
-                        let ticket = reference.waiting.keys().nth((next() % 4) as usize).copied().unwrap_or(Ticket(next() % (reference.sequence + 1)));
+                        let ticket = reference
+                            .waiting
+                            .keys()
+                            .nth((next() % 4) as usize)
+                            .copied()
+                            .unwrap_or(Ticket(next() % (reference.sequence + 1)));
                         reference.remove(ticket);
                         reference.live.remove(&LeaseId(ticket.0));
                         compare_step(&owner.cancel(now, ticket), reference.drain(now));
                     }
                     6 => {
                         reference.blocked = !reference.blocked;
-                        compare_step(&owner.set_view(now, view(reference.blocked)), reference.drain(now));
+                        compare_step(
+                            &owner.set_view(now, view(reference.blocked)),
+                            reference.drain(now),
+                        );
                     }
                     7 => {
                         let limit = (next() % 6) as usize;
-                        let expected = reference.live.len() <= limit && reference.live.len() + reference.waiting.len() <= limit + 9;
+                        let expected = reference.live.len() <= limit
+                            && reference.live.len() + reference.waiting.len() <= limit + 9;
                         if expected {
                             reference.limit = limit;
                             reference.bound = limit + 9;
@@ -841,13 +1081,40 @@ mod tests {
                     }
                     _ => compare_step(&owner.tick(now), reference.drain(now)),
                 }
-                assert_eq!(owner.leases.keys().copied().collect::<BTreeSet<_>>(), reference.live, "seed {seed}, event {event}");
-                assert_eq!(owner.queue.iter().map(|w| w.ticket).collect::<BTreeSet<_>>(), reference.waiting.keys().copied().collect());
-                assert_eq!(owner.queue.iter().map(|w| w.request.fairness).collect::<BTreeSet<_>>(), reference.ranks.keys().copied().collect());
-                assert!(owner.leases.len() <= reference.limit, "INV-13 seed {seed}, event {event}");
+                assert_eq!(
+                    owner.leases.keys().copied().collect::<BTreeSet<_>>(),
+                    reference.live,
+                    "seed {seed}, event {event}"
+                );
+                assert_eq!(
+                    owner
+                        .queue
+                        .iter()
+                        .map(|w| w.ticket)
+                        .collect::<BTreeSet<_>>(),
+                    reference.waiting.keys().copied().collect()
+                );
+                assert_eq!(
+                    owner
+                        .queue
+                        .iter()
+                        .map(|w| w.request.fairness)
+                        .collect::<BTreeSet<_>>(),
+                    reference.ranks.keys().copied().collect()
+                );
+                assert!(
+                    owner.leases.len() <= reference.limit,
+                    "INV-13 seed {seed}, event {event}"
+                );
                 assert!(owner.leases.len() + owner.queue.len() <= reference.bound);
                 if reference.live.len() < reference.limit {
-                    assert!(reference.waiting.values().all(|r| reference.choose(now, r).is_none()), "INV-14 seed {seed}, event {event}");
+                    assert!(
+                        reference
+                            .waiting
+                            .values()
+                            .all(|r| reference.choose(now, r).is_none()),
+                        "INV-14 seed {seed}, event {event}"
+                    );
                 }
             }
         }
