@@ -2,10 +2,39 @@
 //!
 //! `SOCK_SEQPACKET` preserves message boundaries, so one tag pairs with one fd.
 //! Tags are opaque bytes; callers check bundle seals and verify digests.
+//!
+//! A spawner calls [`pass_bundle_socket`] to pass the bundle socket as fd 3 and
+//! to mark the child's environment with the spawner pid. The child calls
+//! [`take_inherited_bundle_socket`] once at startup. The marker proves that fd 3
+//! was passed at exec by its parent. While fd 3 stays open, no safe constructor
+//! can create a second owner of it; closing it needs an owner, which only this
+//! function creates, once per process. The residual assumption is that the
+//! marker is set only by [`pass_bundle_socket`]. The marker stores the parent
+//! pid because `std::process::Command` fixes the child's environment before
+//! fork, so the spawner cannot write the child's own pid; `getppid()` gives the
+//! same refusal to a grandchild that inherited the environment.
+//!
+//! The take also requires `FD_CLOEXEC` to be clear on fd 3. The descriptor
+//! [`pass_bundle_socket`] places there always has it clear, while sockets made
+//! by std, common socket crates and [`seqpacket_pair`] have it set. That closes
+//! one concrete path: a grandchild orphaned and reparented to the spawner (a
+//! subreaper) passes the parent check, its inherited fd 3 was closed at exec,
+//! and the first socket safe code opens lands on fd 3. The remaining residual is
+//! a safe crate that creates a socket without `FD_CLOEXEC`, combined with that
+//! reparenting. No crate in the workspace sets `PR_SET_CHILD_SUBREAPER` today;
+//! a spawner that becomes a subreaper must revisit this, or move to exact
+//! `getpid()` matching through a custom exec path.
 
 use std::io;
 use std::mem::size_of;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The descriptor number a spawner passes the bundle socket on.
+pub const BUNDLE_FD: RawFd = 3;
+
+/// Set by the spawner to its own pid (the child's parent pid) when it passes fd 3.
+pub const BUNDLE_FD_PARENT_ENV: &str = "HV_BUNDLE_FD_PARENT";
 
 // SAFETY: CMSG_SPACE computes a size from a small constant; it dereferences nothing.
 const CONTROL_LEN: usize = unsafe { libc::CMSG_SPACE(size_of::<libc::c_int>() as _) as usize };
@@ -264,6 +293,151 @@ pub fn recv_packet(sock: BorrowedFd<'_>, tag: &mut [u8]) -> io::Result<Packet> {
     }
 }
 
+/// Spawner side: pass the socket to the child as fd 3 and set the marker.
+///
+/// The `Command` owns the socket until it is dropped, so the descriptor stays
+/// open until spawn. One spawn per call: a second `spawn()` of the same
+/// `Command` would hand the same socket to a second child under the same
+/// marker. Call this again with a fresh socket for each child.
+pub fn pass_bundle_socket(
+    command: &mut std::process::Command,
+    socket: OwnedFd,
+) -> &mut std::process::Command {
+    use std::os::unix::process::CommandExt as _;
+
+    command.env(BUNDLE_FD_PARENT_ENV, std::process::id().to_string());
+    // SAFETY: the callback runs in the forked child before exec and calls only
+    // dup2 or fcntl with integer arguments on the owned descriptor. Those
+    // operations are async-signal-safe, and the closure performs no allocation,
+    // locking, or other Rust runtime work.
+    unsafe {
+        command.pre_exec(move || {
+            let raw = socket.as_raw_fd();
+            if raw == BUNDLE_FD {
+                // SAFETY: F_GETFD reads the flags of the owned descriptor.
+                let flags = libc::fcntl(raw, libc::F_GETFD);
+                if flags == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                // SAFETY: F_SETFD changes only the descriptor flags.
+                if libc::fcntl(raw, libc::F_SETFD, flags & !libc::FD_CLOEXEC) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+            } else if libc::dup2(raw, BUNDLE_FD) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command
+}
+
+/// Set after the marker has passed its parent check. It remains set after any
+/// later refusal, so a failed attempt cannot be retried with a changed fd.
+static BUNDLE_TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// Child side: take the inherited bundle socket, at most once per process.
+///
+/// The marker check runs before the once guard, so a marker for another process
+/// does not consume the one allowed attempt. Once the guard is set, it stays
+/// set even if a later descriptor or socket check fails. The function checks
+/// fd 3, requires an AF_UNIX SOCK_SEQPACKET socket, sets FD_CLOEXEC, and
+/// returns the sole owner of that inherited descriptor.
+pub fn take_inherited_bundle_socket() -> io::Result<OwnedFd> {
+    let marker = std::env::var_os(BUNDLE_FD_PARENT_ENV)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no bundle socket was passed"))?;
+    let parent = marker
+        .to_str()
+        .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|value| value.parse::<u32>().ok())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the bundle socket parent marker is not a decimal u32",
+            )
+        })?;
+    // SAFETY: getppid takes no pointers and reads only this process's parent id.
+    let actual_parent = unsafe { libc::getppid() };
+    if u32::try_from(actual_parent).ok() != Some(parent) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the bundle socket was passed to another process",
+        ));
+    }
+    if BUNDLE_TAKEN.swap(true, Ordering::SeqCst) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the bundle socket was already taken",
+        ));
+    }
+
+    // SAFETY: F_GETFD reads fd 3's flags and takes no pointer.
+    let flags = unsafe { libc::fcntl(BUNDLE_FD, libc::F_GETFD) };
+    if flags == -1 {
+        let error = io::Error::last_os_error();
+        return Err(match error.raw_os_error() {
+            Some(libc::EBADF) => io::Error::new(
+                io::ErrorKind::NotFound,
+                "the bundle socket descriptor is not open",
+            ),
+            _ => error,
+        });
+    }
+    // pass_bundle_socket's dup2 always leaves fd 3 without FD_CLOEXEC; a
+    // descriptor with it set was not passed at exec (see the module docs).
+    if flags & libc::FD_CLOEXEC != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "fd 3 has FD_CLOEXEC set, so it was not passed at exec",
+        ));
+    }
+    let option = |name: libc::c_int| -> io::Result<libc::c_int> {
+        let mut value = 0;
+        let mut len = size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: value and len are live writable storage for one c_int;
+        // getsockopt writes at most len bytes and updates len.
+        let rc = unsafe {
+            libc::getsockopt(
+                BUNDLE_FD,
+                libc::SOL_SOCKET,
+                name,
+                std::ptr::addr_of_mut!(value).cast(),
+                &mut len,
+            )
+        };
+        if rc == -1 {
+            let error = io::Error::last_os_error();
+            return Err(match error.raw_os_error() {
+                Some(libc::ENOTSOCK) => io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the bundle descriptor is not a socket",
+                ),
+                _ => error,
+            });
+        }
+        Ok(value)
+    };
+    if option(libc::SO_DOMAIN)? != libc::AF_UNIX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the bundle socket is not AF_UNIX",
+        ));
+    }
+    if option(libc::SO_TYPE)? != libc::SOCK_SEQPACKET {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the bundle socket is not SOCK_SEQPACKET",
+        ));
+    }
+    // SAFETY: F_SETFD changes only fd 3's descriptor flags.
+    if unsafe { libc::fcntl(BUNDLE_FD, libc::F_SETFD, flags | libc::FD_CLOEXEC) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fd 3 is open and passed by the parent checked above. The once
+    // guard prevents this process from creating a second owner through this API.
+    Ok(unsafe { OwnedFd::from_raw_fd(BUNDLE_FD) })
+}
+
 fn invalid_data(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
@@ -285,8 +459,68 @@ fn cvt_retry(mut call: impl FnMut() -> libc::ssize_t) -> io::Result<usize> {
 mod tests {
     use super::*;
     use crate::memfd;
+    use crate::process::ChildCommandExt;
+    use std::io::Read;
     use std::os::fd::AsFd;
     use std::os::unix::fs::MetadataExt;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const CHILD_ROLE: &str = "HV_SYS_FD_PASS_CHILD_ROLE";
+    const CHILD_TIMEOUT: Duration = Duration::from_secs(60);
+
+    struct ChildGuard(Option<Child>);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    fn child_command(test: &str, role: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().expect("current test binary"));
+        command
+            .args(["--exact", test, "--nocapture", "--test-threads=1"])
+            .env(CHILD_ROLE, role)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .create_new_session()
+            .die_with_parent();
+        command
+    }
+
+    fn finish_child(child: &mut ChildGuard) -> std::process::Output {
+        let deadline = Instant::now() + CHILD_TIMEOUT;
+        loop {
+            if child
+                .0
+                .as_mut()
+                .expect("child is still owned")
+                .try_wait()
+                .expect("wait for child")
+                .is_some()
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "fd pass child did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let child = child.0.as_mut().expect("child is still owned");
+        let mut stdout = child.stdout.take().expect("child stdout pipe");
+        let mut stdout_bytes = Vec::new();
+        stdout
+            .read_to_end(&mut stdout_bytes)
+            .expect("collect child output");
+        let status = child.wait().expect("reap child");
+        std::process::Output {
+            status,
+            stdout: stdout_bytes,
+            stderr: Vec::new(),
+        }
+    }
 
     #[test]
     fn a_sealed_bundle_and_tag_arrive_together() {
@@ -501,5 +735,157 @@ mod tests {
                 .kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn a_child_takes_the_bundle_socket_and_receives_packets() {
+        let (parent_socket, child_socket) = seqpacket_pair().unwrap();
+        let mut command = child_command("fd_pass::tests::happy_path_child", "happy");
+        pass_bundle_socket(&mut command, child_socket);
+        let mut child = ChildGuard(Some(command.spawn().expect("spawn fd pass child")));
+
+        let bundle = memfd::sealed("fd-pass-child", b"bundle bytes").unwrap();
+        send_fd(parent_socket.as_fd(), bundle.as_fd(), b"offer").unwrap();
+        send_data(parent_socket.as_fd(), b"release").unwrap();
+
+        let output = finish_child(&mut child);
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    #[test]
+    fn a_child_without_the_marker_reports_not_found() {
+        let (_parent_socket, child_socket) = seqpacket_pair().unwrap();
+        let mut command = child_command("fd_pass::tests::no_marker_child", "no-marker");
+        pass_bundle_socket(&mut command, child_socket);
+        command.env_remove(BUNDLE_FD_PARENT_ENV);
+        let mut child = ChildGuard(Some(command.spawn().expect("spawn fd pass child")));
+
+        let output = finish_child(&mut child);
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("NotFound"));
+    }
+
+    #[test]
+    fn a_child_with_another_parent_marker_reports_permission_denied() {
+        let (_parent_socket, child_socket) = seqpacket_pair().unwrap();
+        let mut command = child_command("fd_pass::tests::wrong_marker_child", "wrong-marker");
+        pass_bundle_socket(&mut command, child_socket);
+        command.env(BUNDLE_FD_PARENT_ENV, "1");
+        let mut child = ChildGuard(Some(command.spawn().expect("spawn fd pass child")));
+
+        let output = finish_child(&mut child);
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.matches("PermissionDenied").count() >= 2, "{stdout}");
+    }
+
+    #[test]
+    fn a_child_rejects_a_non_seqpacket_socket() {
+        let (_parent_socket, child_socket) = std::os::unix::net::UnixStream::pair().unwrap();
+        let child_socket = OwnedFd::from(child_socket);
+        let mut command = child_command("fd_pass::tests::not_seqpacket_child", "not-seqpacket");
+        pass_bundle_socket(&mut command, child_socket);
+        let mut child = ChildGuard(Some(command.spawn().expect("spawn fd pass child")));
+
+        let output = finish_child(&mut child);
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("InvalidInput"));
+    }
+
+    #[test]
+    fn a_child_refuses_fd_3_with_cloexec_set() {
+        let (_parent_socket, child_socket) = seqpacket_pair().unwrap();
+        let mut command = child_command("fd_pass::tests::cloexec_child", "cloexec");
+        pass_bundle_socket(&mut command, child_socket);
+        let mut child = ChildGuard(Some(command.spawn().expect("spawn fd pass child")));
+
+        let output = finish_child(&mut child);
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("InvalidInput"));
+    }
+
+    #[test]
+    fn cloexec_child() {
+        if std::env::var(CHILD_ROLE).ok().as_deref() != Some("cloexec") {
+            return;
+        }
+        // Stand in for a socket some safe crate opened on a free fd 3: those
+        // carry FD_CLOEXEC, which the passed descriptor never does.
+        // SAFETY: fd 3 is the inherited socket; F_GETFD and F_SETFD change only
+        // its descriptor flags.
+        unsafe {
+            let flags = libc::fcntl(BUNDLE_FD, libc::F_GETFD);
+            assert_ne!(flags, -1);
+            assert_ne!(
+                libc::fcntl(BUNDLE_FD, libc::F_SETFD, flags | libc::FD_CLOEXEC),
+                -1
+            );
+        }
+        let error = take_inherited_bundle_socket().expect_err("a CLOEXEC fd 3 must be refused");
+        println!("{:?}", error.kind());
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn happy_path_child() {
+        if std::env::var(CHILD_ROLE).ok().as_deref() != Some("happy") {
+            return;
+        }
+        let socket = take_inherited_bundle_socket().expect("take inherited bundle socket");
+        // SAFETY: fd 3 is live; F_GETFD reads its flags.
+        let flags = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_GETFD) };
+        assert_ne!(flags, -1);
+        assert_ne!(flags & libc::FD_CLOEXEC, 0);
+
+        let mut tag = [0; 64];
+        match recv_packet(socket.as_fd(), &mut tag).expect("receive offer") {
+            Packet::Fd { fd, tag_len } => {
+                assert_eq!(&tag[..tag_len], b"offer");
+                assert!(memfd::seals(fd.as_fd())
+                    .expect("read bundle seals")
+                    .sealed());
+            }
+            other => panic!("expected the offer fd, got {other:?}"),
+        }
+        match recv_packet(socket.as_fd(), &mut tag).expect("receive release") {
+            Packet::Data { len } => assert_eq!(&tag[..len], b"release"),
+            other => panic!("expected the release packet, got {other:?}"),
+        }
+        assert_eq!(
+            take_inherited_bundle_socket().unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn no_marker_child() {
+        if std::env::var(CHILD_ROLE).ok().as_deref() != Some("no-marker") {
+            return;
+        }
+        let error = take_inherited_bundle_socket().expect_err("marker must be required");
+        println!("{:?}", error.kind());
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn wrong_marker_child() {
+        if std::env::var(CHILD_ROLE).ok().as_deref() != Some("wrong-marker") {
+            return;
+        }
+        for _ in 0..2 {
+            let error = take_inherited_bundle_socket().expect_err("wrong marker must refuse");
+            println!("{:?}", error.kind());
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[test]
+    fn not_seqpacket_child() {
+        if std::env::var(CHILD_ROLE).ok().as_deref() != Some("not-seqpacket") {
+            return;
+        }
+        let error = take_inherited_bundle_socket().expect_err("stream must be refused");
+        println!("{:?}", error.kind());
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 }
