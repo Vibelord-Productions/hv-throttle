@@ -24,9 +24,11 @@ use crate::state::{RoutingSnapshot, StateStore};
 /// returned result contains only an opaque [`AccountRef`](hv_contracts::account_identity::AccountRef)
 /// and the pass sequence; it holds no credential, prompt, or response body.
 /// The caller supplies `now` because the owner has no clock.
+/// HV-TRR-37 wires this adapter to the `owner` key when the grant path is
+/// composed.
 #[allow(dead_code)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn select_for_grant(
+pub fn select_for_grant(
     accounts: &[AccountConfig],
     state: &StateStore,
     snapshot: &RoutingSnapshot,

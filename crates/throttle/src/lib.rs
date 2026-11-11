@@ -6,6 +6,9 @@
 pub mod account_identity;
 pub mod account_refusals;
 mod admission_owner;
+#[cfg(feature = "test-support")]
+pub mod admission_selector;
+#[cfg(not(feature = "test-support"))]
 mod admission_selector;
 mod anthropic_refusal;
 mod anthropic_replay;
