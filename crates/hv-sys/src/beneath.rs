@@ -703,7 +703,8 @@ mod tests {
             ),
             (
                 ReopenError::Io(io::Error::from_raw_os_error(libc::EIO)),
-                io::ErrorKind::Other,
+                // std decodes EIO to an unnameable kind; compare with its own.
+                io::Error::from_raw_os_error(libc::EIO).kind(),
                 io::Error::from_raw_os_error(libc::EIO).to_string(),
                 Some(libc::EIO),
             ),
