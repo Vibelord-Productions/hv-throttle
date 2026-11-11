@@ -166,7 +166,7 @@ struct Captured {
 struct Upstream {
     captured: Arc<Mutex<Vec<Captured>>>,
     served: Arc<AtomicUsize>,
-    durable_state: Option<PathBuf>,
+    durable_state: Arc<Mutex<Option<PathBuf>>>,
     rows_at_dispatch: Arc<Mutex<Vec<Vec<throttle::state::RequestLog>>>>,
 }
 
@@ -184,11 +184,11 @@ impl Upstream {
         if let Ok(root) = std::env::var("HV_CP17_ROOT") {
             cp17_probe::observe_dispatch(Path::new(&root));
         }
-        if let Some(path) = &self.durable_state {
+        if let Some(path) = self.durable_state.lock().unwrap().clone() {
             self.rows_at_dispatch
                 .lock()
                 .unwrap()
-                .push(committed_request_rows(path));
+                .push(committed_request_rows(&path));
         }
         let beta = request
             .headers()
@@ -351,13 +351,13 @@ async fn start_daemon_with_store(
     durable: bool,
 ) -> Daemon {
     let upstream = Upstream {
-        durable_state: if durable {
+        durable_state: Arc::new(Mutex::new(if durable {
             std::env::var_os("HV_CP17_ROOT")
                 .map(PathBuf::from)
                 .map(|root| root.join("state.json"))
         } else {
             None
-        },
+        })),
         ..Upstream::default()
     };
     let url = start_upstream(upstream.clone()).await;
@@ -369,8 +369,8 @@ async fn start_daemon_with_store(
     )
     .await;
     let mut upstream = upstream;
-    if durable && upstream.durable_state.is_none() {
-        upstream.durable_state = Some(handle.hyper_home().join("state.json"));
+    if durable && upstream.durable_state.lock().unwrap().is_none() {
+        *upstream.durable_state.lock().unwrap() = Some(handle.hyper_home().join("state.json"));
     }
     daemon_from_handle(handle, upstream)
 }
