@@ -3,15 +3,17 @@
 //! `Named(crate, test, reason)` requires that exact test in the workspace crate's
 //! src/ or tests/ and a one-line explanation of the invariant it proves.
 //! `Pending` names a sorted, pinned set of invariant/package pairs that may only
-//! shrink. A package's first listed source file counts as landed when it contains
-//! more than a module doc; then a test naming the invariant is mandatory.
+//! shrink, as may its first-file pins. A package lands when its first listed file
+//! changes from the pinned HV-TRR-03 bytes (or appears when pinned absent);
+//! then a test naming the invariant is mandatory.
 //! `Receipt` is restricted to process invariants: INV-09 uses the WP-5 measured
 //! comparison, HV-TRR-17 (OD-6), BEY-7938. This is a receipt obligation, not a pass.
 //! Missing or duplicate holders, unexplained mappings, and uncovered landed
 //! packages fail. Named mappings require the owning lane's acknowledgement in PR review.
 //! Source declarations prove names; managed behavioral suites prove execution.
-//! Source: HV-TRR-87 (BEY-7959), coordinator round-2 ruling.
+//! Source: HV-TRR-87 (BEY-7959), lane owner round-3 dispositions.
 
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -37,7 +39,19 @@ enum Holder {
 
 // This ceiling is independent of REGISTER. Removing a pending holder cannot
 // admit a new pair. A replacement must satisfy its Test or Named obligation.
-const PENDING_CEILING: &[(&str, &str)] = &[("INV-01", "HV-TRR-63"), ("INV-15", "HV-TRR-50")];
+const PENDING_CEILING: &[(&str, &str)] = &[
+    ("INV-01", "HV-TRR-63"),
+    ("INV-11", "HV-TRR-66"),
+    ("INV-15", "HV-TRR-50"),
+];
+
+// HV-TRR-03 declared later packages' public types in these files. Keep their
+// exact byte digests until the pending pairs retire; never refresh these pins.
+const PENDING_FIRST_FILE_PINS: &[(&str, &str)] = &[
+    ("crates/hv-inference/src/accounts/view.rs", "a5e3b34873767e1ef2671b71a10f6e97d07ff8b59db10f9bdbff6049bd779c29"),
+    ("crates/hv-inference/src/http/facts.rs", "4a1811eed5db9b88c010fff9e27dfe1032f36873561fc016d23bd4137b7f6ac6"),
+    ("crates/throttle/src/state_engine/ingest_queue.rs", "absent"),
+];
 
 const REGISTER: &[(&str, &[Holder])] = &[
     ("INV-01", &[Holder::Pending(&["HV-TRR-63"])]),
@@ -48,9 +62,10 @@ const REGISTER: &[(&str, &[Holder])] = &[
         NamedTest { crate_name: "throttle", test: "handoff_is_round_robin_across_traces", reason: "Round-robin handoff and bank ordering prevent newcomers from overtaking eligible waiters." },
         NamedTest { crate_name: "throttle", test: "paid_lane_waiters_are_served_in_bank_order_and_never_overtaken", reason: "Round-robin handoff and bank ordering prevent newcomers from overtaking eligible waiters." },
     ])]),
-    // No package text or covers entry assigns the seat-quota display rule.
-    // Remain red until the coordinator supplies its real holder.
-    ("INV-04", &[]),
+    ("INV-04", &[Holder::Named(&[
+        NamedTest { crate_name: "throttle", test: "seat_choice_never_moves_the_caller_meter_and_fleet_keeps_account_facts", reason: "The serving seat's quota never reaches the caller as its meter: seat choice leaves the caller budget unchanged and every unified seat header is dropped." },
+        NamedTest { crate_name: "throttle", test: "client_facing_meter_omits_every_unified_seat_header_and_keeps_the_rest", reason: "The serving seat's quota never reaches the caller as its meter: seat choice leaves the caller budget unchanged and every unified seat header is dropped." },
+    ])]),
     ("INV-05", &[Holder::Named(&[
         NamedTest { crate_name: "throttle", test: "gateway_hints_and_metadata_user_id_are_never_routing_inputs", reason: "Hint headers and metadata user IDs never determine routing." },
     ])]),
@@ -67,9 +82,7 @@ const REGISTER: &[(&str, &[Holder])] = &[
     ("INV-10", &[Holder::Named(&[
         NamedTest { crate_name: "throttle", test: "the_record_carries_the_stamp_and_never_a_credential", reason: "The durable remote record carries an identity stamp and no credential." },
     ])]),
-    // No one-writer exclusion test exists in src/store at this revision.
-    // Cursor sequencing alone does not prove exclusion of a second writer.
-    ("INV-11", &[Holder::Named(&[])]),
+    ("INV-11", &[Holder::Pending(&["HV-TRR-66"])]),
     ("INV-12", &[Holder::Named(&[
         NamedTest { crate_name: "throttle", test: "a_process_lost_between_commit_and_dispatch_leaves_the_row_and_no_model_call_local", reason: "A committed claim survives process loss and recovery without another model dispatch." },
         NamedTest { crate_name: "throttle", test: "a_process_lost_between_commit_and_dispatch_leaves_the_row_and_no_model_call_remote", reason: "A committed claim survives process loss and recovery without another model dispatch." },
@@ -303,16 +316,28 @@ fn landed_packages() -> BTreeMap<String, bool> {
         .as_array()
         .expect("packages")
         .iter()
+        .filter(|package| {
+            PENDING_CEILING
+                .iter()
+                .any(|(_, id)| Some(*id) == package["id"].as_str())
+        })
         .map(|package| {
             let id = package["id"].as_str().expect("package id").to_owned();
-            let landed = package["files"]
+            let file = package["files"]
                 .as_array()
                 .expect("package files")
                 .first()
-                .is_some_and(|file| {
-                    let path = root().join(file.as_str().expect("source path"));
-                    path.exists() && !tokens(&source(&path)).is_empty()
-                });
+                .and_then(|file| file.as_str())
+                .expect("pending package first source");
+            let pin = PENDING_FIRST_FILE_PINS
+                .iter()
+                .find_map(|(path, pin)| (*path == file).then_some(*pin))
+                .expect("pending package first source must have an HV-TRR-03 pin");
+            let landed = match std::fs::read(root().join(file)) {
+                Ok(bytes) => pin == "absent" || format!("{:x}", Sha256::digest(&bytes)) != pin,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => panic!("{file}: {error}"),
+            };
             (id, landed)
         })
         .collect()
@@ -375,7 +400,7 @@ fn coverage_errors(
                             Some(true)
                                 if !tests.iter().any(|name| named_ids(name).contains(*id)) =>
                             {
-                                errors.insert(format!("{id}: {package} first source is non-stub without a test naming the invariant"));
+                                errors.insert(format!("{id}: {package} first source changed since HV-TRR-03 without a test naming the invariant"));
                             }
                             _ => {}
                         }
@@ -413,9 +438,19 @@ fn architecture_and_register_pin_the_sorted_invariant_keys() {
     );
     assert_eq!(
         PENDING_CEILING,
-        [("INV-01", "HV-TRR-63"), ("INV-15", "HV-TRR-50")]
+        [("INV-01", "HV-TRR-63"), ("INV-11", "HV-TRR-66"), ("INV-15", "HV-TRR-50")]
     );
     assert!(PENDING_CEILING.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(PENDING_FIRST_FILE_PINS.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    assert!(PENDING_FIRST_FILE_PINS.iter().all(|(_, pin)| {
+        *pin == "absent" || (pin.len() == 64 && pin.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()))
+    }));
+    let plan: serde_json::Value = serde_json::from_str(PACKAGES).unwrap();
+    let first_files: BTreeSet<_> = plan["packages"].as_array().unwrap().iter()
+        .filter(|package| PENDING_CEILING.iter().any(|(_, id)| Some(*id) == package["id"].as_str()))
+        .map(|package| package["files"][0].as_str().unwrap())
+        .collect();
+    assert_eq!(first_files, PENDING_FIRST_FILE_PINS.iter().map(|(path, _)| *path).collect());
 }
 
 #[test]
@@ -475,7 +510,7 @@ fn holders_reject_duplicates_missing_reasons_and_landed_pending_packages() {
     assert_eq!(
         coverage_errors(register, &tests, &landed),
         BTreeSet::from([
-            "INV-01: HV-TRR-63 first source is non-stub without a test naming the invariant"
+            "INV-01: HV-TRR-63 first source changed since HV-TRR-03 without a test naming the invariant"
                 .to_owned(),
             "INV-02: expected exactly one holder, got 0".to_owned(),
             "INV-03: expected exactly one holder, got 2".to_owned(),
@@ -498,6 +533,18 @@ fn holders_reject_duplicates_missing_reasons_and_landed_pending_packages() {
         &landed
     )
     .is_empty());
+}
+
+#[test]
+fn landed_accounts_view_without_an_invariant_named_test_fails() {
+    let register: &[(&str, &[Holder])] = &[("INV-01", &[Holder::Pending(&["HV-TRR-63"])])];
+    let landed = BTreeMap::from([("HV-TRR-63".to_owned(), true)]);
+    assert_eq!(
+        coverage_errors(register, &BTreeSet::new(), &landed),
+        BTreeSet::from([
+            "INV-01: HV-TRR-63 first source changed since HV-TRR-03 without a test naming the invariant".to_owned(),
+        ])
+    );
 }
 
 #[test]
