@@ -25,7 +25,14 @@
 //! * [`read`], the [`read::DerivedReadRequest`] and
 //!   [`read::DerivedReadResult`] envelope with its bounds;
 //! * [`products`], the parameters and rows of `graph.explain_work`,
-//!   `graph.explain_cost` and `graph.context_refs`.
+//!   `graph.explain_cost` and `graph.context_refs`;
+//! * [`store`], the backend-neutral `GraphStore` protocol of the workspace
+//!   context observatory: the [`store::GraphStore`] and
+//!   [`store::GraphStoreTx`] traits, their batch, read and token types, the
+//!   in-memory [`store::mem::MemGraphStore`] and, with the cargo feature
+//!   `conformance`, the 15-case conformance suite. It moved here from
+//!   `throttle-observatory` in C2 (BEY-7715), and `throttle-observatory`
+//!   re-exports it.
 //!
 //! `fact_id` does not include the store, its incarnation or the cursor: the
 //! subject's authority namespace already scopes the owner-issued id, and a
@@ -43,4 +50,5 @@ pub mod feed;
 pub mod products;
 pub mod read;
 pub mod seal;
+pub mod store;
 pub mod vocab;

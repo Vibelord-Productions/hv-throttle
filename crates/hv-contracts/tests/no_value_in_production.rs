@@ -64,6 +64,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "HV-REACTOR-03, Reactor's: the BuildCTL worker receipt keeps a foreign writer's additive keys unchanged in `JobReceipt::extra`",
     ),
     (
+        "crates/hv-contracts/src/graph/store/payload.rs",
+        "C2, BEY-7715 (ruling Q11): `GraphPayload` is the one private holder of a graph node's or edge's JSON record, so no public field names the value",
+    ),
+    (
         "crates/hv-engine/src/config.rs",
         "SPEC-TOOLS section 10.2: the one typed read of a resolved setting",
     ),

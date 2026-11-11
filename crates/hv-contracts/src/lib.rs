@@ -92,7 +92,10 @@
 //!   vocabulary and its kind table, the `GraphFact` envelope every owner
 //!   outbox carries, the `FactFeed` port, the `ProjectionSeal`, and the
 //!   derived-read envelope with the v1 products `graph.explain_work`,
-//!   `graph.explain_cost` and `graph.context_refs`;
+//!   `graph.explain_cost` and `graph.context_refs`, and the observatory's
+//!   backend-neutral `GraphStore` protocol in [`graph::store`] (C2,
+//!   BEY-7715), whose 15-case conformance suite the cargo feature
+//!   `conformance` compiles;
 //! * [`env_scrub`], the fixed contract default `tools.env.scrub_keys`:
 //!   the variable names (provider and Throttle credentials, socket paths,
 //!   device-pairing material, grant tokens and other secrets) no process an
