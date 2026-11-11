@@ -156,7 +156,10 @@ impl Script {
 
     /// The synthetic thinking corpus for the one-machine custody proof.
     pub const fn anthropic_thinking() -> Self {
-        Self { thinking: true, ..Self::anthropic_messages() }
+        Self {
+            thinking: true,
+            ..Self::anthropic_messages()
+        }
     }
 
     /// Creates a generated OpenAI Responses SSE script; no complete donor stream exists.
@@ -426,11 +429,18 @@ impl MockUpstream {
 
     /// Capture at most four synthetic request bodies, never request headers.
     /// This opt-in is for fixture-only custody proofs, not live traffic.
-    pub async fn start_capturing(script: Script, limits: Vec<AccountLimit>) -> Result<Self, AddressError> {
+    pub async fn start_capturing(
+        script: Script,
+        limits: Vec<AccountLimit>,
+    ) -> Result<Self, AddressError> {
         Self::start_inner(script, limits, true).await
     }
 
-    async fn start_inner(script: Script, limits: Vec<AccountLimit>, capture: bool) -> Result<Self, AddressError> {
+    async fn start_inner(
+        script: Script,
+        limits: Vec<AccountLimit>,
+        capture: bool,
+    ) -> Result<Self, AddressError> {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|_| AddressError::InvalidHost)?;
@@ -464,7 +474,12 @@ impl MockUpstream {
 
     /// Copies the bounded synthetic corpus observed at the mock.
     pub fn captured_bodies(&self) -> Vec<Vec<u8>> {
-        self.state.captured.lock().expect("capture lock").clone().unwrap_or_default()
+        self.state
+            .captured
+            .lock()
+            .expect("capture lock")
+            .clone()
+            .unwrap_or_default()
     }
 
     /// Returns the loopback address on which this server listens.
@@ -518,7 +533,8 @@ async fn handle(State(state): State<Arc<ServerState>>, request: Request) -> Resp
         .headers()
         .get("x-mock-account")
         .and_then(|value| value.to_str().ok())
-        .unwrap_or("default").to_owned();
+        .unwrap_or("default")
+        .to_owned();
     let tick = Tick::from_millis(state.started.elapsed().as_millis() as u64);
     let (decision, limit) = {
         let mut admission = state.admission.lock().expect("admission lock");
@@ -553,10 +569,12 @@ async fn handle(State(state): State<Arc<ServerState>>, request: Request) -> Resp
         _ => None,
     };
     let body = error_kind.map_or_else(
-        || if state.script.thinking {
-            include_bytes!("../../golden/synthetic_one_machine_thinking.sse").to_vec()
-        } else {
-            fixture(state.script.wire(), state.script.mode())
+        || {
+            if state.script.thinking {
+                include_bytes!("../../golden/synthetic_one_machine_thinking.sse").to_vec()
+            } else {
+                fixture(state.script.wire(), state.script.mode())
+            }
         },
         error_fixture,
     );
