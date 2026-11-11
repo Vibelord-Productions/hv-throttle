@@ -310,17 +310,24 @@ pub async fn start_daemon(spec: DaemonSpec) -> DaemonHandle {
     let inferenced_socket = run.join("hv-inferenced.sock");
     let listener = tokio::net::UnixListener::bind(&inferenced_socket).unwrap();
     let shutdown = CancellationToken::new();
-    let task = tokio::spawn(crate::native_inference::socket::serve(
-        listener,
-        app.clone(),
-        Arc::new(LocalPerson),
-        Arc::new(NativeServices {
-            custody: Some(custody.clone()),
-            team_budget: None,
-            operations: operations.clone(),
-        }),
-        shutdown.clone(),
-    ));
+    let serve_app = app.clone();
+    let serve_custody = custody.clone();
+    let serve_operations = operations.clone();
+    let serve_shutdown = shutdown.clone();
+    let task = tokio::spawn(async move {
+        let _ = crate::native_inference::socket::serve(
+            listener,
+            serve_app,
+            Arc::new(LocalPerson),
+            Arc::new(NativeServices {
+                custody: Some(serve_custody),
+                team_budget: None,
+                operations: serve_operations,
+            }),
+            serve_shutdown,
+        )
+        .await;
+    });
     let document = catalog(&inferenced_socket).await;
     let control_socket = run.join("hv-control.sock");
     let data_socket = run.join("hv-data.sock");
