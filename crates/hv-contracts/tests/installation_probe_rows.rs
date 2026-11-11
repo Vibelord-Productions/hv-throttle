@@ -3,7 +3,7 @@
 //! The rows are owner fixtures. Reactor will compose them into `hyper doctor`
 //! after each owner has a qualified probe producer.
 
-use hv_contracts::installation::{DoctorState, ProbeRow};
+use hv_contracts::installation::{migration::ProbeRow, DoctorState};
 
 const FIXTURE: &str = include_str!("fixtures/installation/probe/credential-census.json");
 
