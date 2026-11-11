@@ -1,0 +1,9 @@
+{
+  "operation_id": "01890a5d-ac96-7000-8000-0000000000a1",
+  "outcome": "applied",
+  "authority": "service",
+  "replayed_answer": {
+    "revision": 3
+  },
+  "receipt_window_ends_unix_ms": 123
+}

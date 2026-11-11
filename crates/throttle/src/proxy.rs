@@ -26,7 +26,7 @@ use crate::plan_health::PlanHealth;
 use crate::pricing::TokenSpendFromUsage;
 use crate::provider::{KimiDeviceIdentity, Provider};
 use crate::quota;
-use crate::refusal_taxonomy::{local_429_reason_snapshot, record_local_429_reason, Local429Reason};
+use crate::refusal_taxonomy::{local_429_reason_snapshot, Local429Reason};
 use crate::router;
 use crate::state::{
     BillingStatus, BudgetActualUsage, BudgetSettlement, PricingDecision, RateLimitInfo, StateStore,
@@ -1320,9 +1320,8 @@ fn emit_settlement(
     ));
 }
 
-/// The two USD figures paid settlement reports against: the cap actually
-/// enforced (`daily_budget_usd` lowered by any `emergency_ceiling_usd`) and the
-/// advisory `normal_target_usd`. A struct so the two can never be swapped.
+/// Alert thresholds: the lower configured daily budget or emergency ceiling,
+/// plus the advisory target. Admission checks the two liabilities separately.
 #[derive(Clone, Copy, Debug)]
 struct OverflowBudgetView {
     enforced_usd: f64,
@@ -1332,7 +1331,11 @@ struct OverflowBudgetView {
 impl From<&crate::config::ApiOverflowConfig> for OverflowBudgetView {
     fn from(config: &crate::config::ApiOverflowConfig) -> Self {
         Self {
-            enforced_usd: config.effective_daily_budget_usd(),
+            enforced_usd: config
+                .emergency_ceiling_usd
+                .map_or(config.daily_budget_usd, |cap| {
+                    cap.min(config.daily_budget_usd)
+                }),
             soft_target_usd: config.normal_target_usd,
         }
     }
@@ -7865,7 +7868,8 @@ async fn acquire_pool_permit(
         .acquire_admitted_until(&parking.ticket, trace, parking.deadline)
         .await
         .map_err(|_| {
-            record_local_429_reason(&s.pool_name, Local429Reason::QueueOverload);
+            s.state
+                .record_local_429_reason(&s.pool_name, Local429Reason::QueueOverload);
             s.state.record_throughput_client_error(&s.pool_name);
             ProxyError::AllAccountsUnavailable(Some(3))
         })
@@ -7893,7 +7897,7 @@ fn honest_429(
     if raise_pressure {
         s.pool_controller.record_pool_exhausted();
     }
-    record_local_429_reason(&s.pool_name, reason);
+    s.state.record_local_429_reason(&s.pool_name, reason);
     s.state.record_throughput_client_error(&s.pool_name);
     ProxyError::AllAccountsUnavailable(Some(retry_after))
 }
@@ -7917,7 +7921,7 @@ fn codex_honest_429(
     if raise_pressure {
         s.pool_controller.record_pool_exhausted();
     }
-    record_local_429_reason(&s.pool_name, reason);
+    s.state.record_local_429_reason(&s.pool_name, reason);
     s.state.record_throughput_client_error(&s.pool_name);
     let now = now_ms();
     let pool_reset_secs = codex_pool_usage_limit_reset(s, now);
@@ -7959,7 +7963,7 @@ fn codex_pool_usage_limit_reset(s: &AppState, now: u64) -> Option<u64> {
 /// terminal counted, but a model-lane-dry pool is not capacity pressure, so
 /// the paid-spill controller is not trained on it.
 fn codex_model_refused(s: &AppState, reason: Local429Reason) -> ProxyError {
-    record_local_429_reason(&s.pool_name, reason);
+    s.state.record_local_429_reason(&s.pool_name, reason);
     s.state.record_throughput_client_error(&s.pool_name);
     ProxyError::CodexUnavailable(crate::refusal_taxonomy::CodexLocalRefusal::model_not_found(
         reason,
@@ -8042,7 +8046,8 @@ fn honest_access_blocked(s: &AppState) -> ProxyError {
 /// `None` makes `IntoResponse` omit the header so the client's own retry
 /// budget governs. Wire bytes are unchanged from the pre-taxonomy mint.
 fn honest_429_fast_fail(s: &AppState) -> ProxyError {
-    record_local_429_reason(&s.pool_name, Local429Reason::ClassifierFastFail);
+    s.state
+        .record_local_429_reason(&s.pool_name, Local429Reason::ClassifierFastFail);
     s.state.record_throughput_client_error(&s.pool_name);
     ProxyError::AllAccountsUnavailable(None)
 }
@@ -8160,9 +8165,14 @@ enum OverflowBudget {
     /// has no price for it: an unknown TTL value on any model, or `1h` on a
     /// row without a one-hour column (BEY-7208).
     UnpricedCacheTtl,
+    /// A capped request has liability outside the inline token bound.
+    UnsupportedStrictInput(String),
+    StrictAdmissionRefused(crate::state::CeilingBudgetRefusal),
     /// Today's per-account budget is already committed; carries the estimate that
     /// would have been reserved, for the caller's rejection log.
-    OverBudget { estimated_usd: f64 },
+    OverBudget {
+        estimated_usd: f64,
+    },
 }
 
 fn request_has_cache_ttl_matching(
@@ -8352,36 +8362,53 @@ fn codex_paid_tier_decision(is_post: bool, body: &[u8], model: &str) -> CodexPai
     }
 }
 
-fn reserve_overflow_budget(
-    s: &AppState,
-    account_name: &str,
-    model: &str,
-    fast: bool,
-    body: &[u8],
-    ov: &crate::config::ApiOverflowConfig,
-) -> OverflowBudget {
-    reserve_overflow_budget_for_attempt(s, account_name, model, fast, body, ov, None)
+fn overflow_output_maximum(s: &AppState, model: &str) -> Option<u64> {
+    s.runtime
+        .model_catalog
+        .cached_snapshot(&s.config)
+        .ok()
+        .and_then(|catalog| {
+            catalog
+                .snapshot()
+                .models
+                .iter()
+                .filter(|row| row.pool == s.pool_name && row.request_model == model)
+                .map(|row| row.limits.output)
+                .max()
+                .filter(|maximum| *maximum > 0)
+        })
+        .or_else(|| crate::pricing::bundled_overflow_output_maximum(model))
 }
 
-/// [`reserve_overflow_budget`] for one dispatched attempt of the Anthropic
-/// serve loop (BEY-7179, WP-1 step 5): the hold is persisted with the
-/// attempt's settlement identity (`request_id`, attempt ordinal) before
-/// dispatch, so a restart that books it can still name the attempt. Every
-/// attempt — a replay included — reserves its own hold from what is left of
-/// the enforced budget; a refusal here means that attempt is never sent.
+/// Reserve both liabilities from the exact body before either serve loop dispatches.
+#[allow(clippy::too_many_arguments)]
 fn reserve_overflow_budget_for_attempt(
     s: &AppState,
     account_name: &str,
     model: &str,
     fast: bool,
     body: &[u8],
+    headers: &HeaderMap,
     ov: &crate::config::ApiOverflowConfig,
     attempt: Option<crate::state::ReservationAttempt>,
+    requested_output: Option<u64>,
+    binding: Option<&crate::execution_grant::LanesDispatchBinding>,
 ) -> OverflowBudget {
     // An unpriced model keeps its own refusal (and its per-model counter)
     // whatever TTL it carries.
     if crate::pricing::strict_api_price_rates_at(model, fast).is_none() {
         return OverflowBudget::Unpriced;
+    }
+    if overflow_hard_cap_applies(s, ov, binding) {
+        let provider = if crate::pricing::is_openai_price_row(model) {
+            crate::reserved_capacity::ReservedProvider::OpenAi
+        } else {
+            crate::reserved_capacity::ReservedProvider::Anthropic
+        };
+        let parsed = serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
+        if let Err(error) = validate_strict_input_controls(provider, &parsed, headers) {
+            return OverflowBudget::UnsupportedStrictInput(error.message);
+        }
     }
     let Some(cache_ttl) = overflow_cache_ttl(model, fast, body) else {
         return OverflowBudget::UnpricedCacheTtl;
@@ -8390,21 +8417,49 @@ fn reserve_overflow_budget_for_attempt(
     else {
         return OverflowBudget::Unpriced;
     };
-    let daily_budget_usd = ov.effective_daily_budget_usd();
-    let reserved = match attempt {
-        Some(attempt) => s.state.reserve_budget_for_attempt(
-            account_name,
-            estimated_usd,
-            daily_budget_usd,
-            attempt,
-        ),
-        None => s
-            .state
-            .reserve_budget(account_name, estimated_usd, daily_budget_usd),
+    let max_output_tokens = match requested_output {
+        Some(tokens) => tokens.min(ov.max_output_tokens),
+        None => {
+            let Some(maximum) = overflow_output_maximum(s, model) else {
+                return OverflowBudget::Unpriced;
+            };
+            // A catalogue refresh between the clamp and admission cannot lower
+            // the hold below the output cap already written into the exact body.
+            let forwarded = serde_json::from_slice::<serde_json::Value>(body)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("max_output_tokens")
+                        .or_else(|| value.get("max_tokens"))
+                        .and_then(|v| v.as_u64())
+                })
+                .unwrap_or(ov.max_output_tokens);
+            maximum.max(forwarded)
+        }
     };
-    match reserved {
-        Some(id) => OverflowBudget::Reserved { id, cache_ttl },
-        None => OverflowBudget::OverBudget { estimated_usd },
+    let strict = crate::paid_ceiling::StrictHoldInputs {
+        model,
+        fast,
+        body_bytes: u64::try_from(body.len()).unwrap_or(u64::MAX),
+        max_output_tokens,
+    };
+    let project = binding.map(crate::paid_ceiling::ProjectRef::of_binding);
+    match s.state.reserve_budget_within_ceiling(
+        account_name,
+        estimated_usd,
+        strict,
+        ov.daily_budget_usd,
+        crate::state::OverflowBudgetLimits {
+            emergency_ceiling_usd: ov.emergency_ceiling_usd,
+            project: project.as_ref(),
+            attempt,
+        },
+    ) {
+        Ok(id) => OverflowBudget::Reserved { id, cache_ttl },
+        Err(crate::state::CeilingBudgetRefusal::OverBudget) => {
+            OverflowBudget::OverBudget { estimated_usd }
+        }
+        Err(error) => OverflowBudget::StrictAdmissionRefused(error),
     }
 }
 
@@ -8954,7 +9009,7 @@ fn validate_reserved_beta_controls(
         let value = header.to_str().map_err(|_| {
             crate::reserved_capacity::ReservedError::new(
                 crate::reserved_capacity::ErrorCode::InvalidRequest,
-                "reserved capacity v1 requires an ASCII provider beta header",
+                "strict paid admission requires an ASCII provider beta header",
             )
         })?;
         for beta in value
@@ -8971,12 +9026,71 @@ fn validate_reserved_beta_controls(
             if !allowed.contains(&beta) {
                 return Err(crate::reserved_capacity::ReservedError::new(
                     crate::reserved_capacity::ErrorCode::InvalidRequest,
-                    "reserved capacity v1 does not support unmodeled provider beta controls",
+                    "strict paid admission does not support unmodeled provider beta controls",
                 ));
             }
         }
     }
     Ok(())
+}
+
+/// Shared by Reserved and capped overflow: the body must bound all prompt liability.
+fn validate_strict_input_controls(
+    provider: crate::reserved_capacity::ReservedProvider,
+    parsed: &serde_json::Value,
+    headers: &HeaderMap,
+) -> Result<(), crate::reserved_capacity::ReservedError> {
+    let object = parsed.as_object().ok_or_else(|| {
+        crate::reserved_capacity::ReservedError::new(
+            crate::reserved_capacity::ErrorCode::InvalidRequest,
+            "strict paid admission requires a JSON object",
+        )
+    })?;
+    validate_reserved_beta_controls(provider, headers)?;
+    if reserved_request_has_hosted_tool(provider, object) {
+        return Err(crate::reserved_capacity::ReservedError::new(
+            crate::reserved_capacity::ErrorCode::InvalidRequest,
+            "strict paid admission does not support provider-hosted tool pricing",
+        ));
+    }
+    let has_provider_state = match provider {
+        crate::reserved_capacity::ReservedProvider::OpenAi => [
+            "previous_response_id",
+            "conversation",
+            "prompt",
+            "container",
+            "context_management",
+        ]
+        .iter()
+        .any(|field| object.contains_key(*field)),
+        crate::reserved_capacity::ReservedProvider::Anthropic => {
+            object.contains_key("mcp_servers") || object.contains_key("container")
+        }
+    };
+    if has_provider_state || reserved_request_has_provider_reference(provider, parsed) {
+        return Err(crate::reserved_capacity::ReservedError::new(
+            crate::reserved_capacity::ErrorCode::InvalidRequest,
+            "strict paid admission requires fully inline provider input",
+        ));
+    }
+    Ok(())
+}
+
+fn overflow_hard_cap_applies(
+    s: &AppState,
+    ov: &crate::config::ApiOverflowConfig,
+    binding: Option<&crate::execution_grant::LanesDispatchBinding>,
+) -> bool {
+    if ov.emergency_ceiling_usd.is_some() {
+        return true;
+    }
+    match (binding, s.state.paid_ceiling()) {
+        (Some(binding), Some(ceiling)) => !matches!(
+            ceiling.policy_for(&crate::paid_ceiling::ProjectRef::of_binding(binding)),
+            Ok(None)
+        ),
+        _ => false,
+    }
 }
 
 /// Reject request controls whose provider price cannot be represented by the
@@ -9001,7 +9115,7 @@ fn validate_reserved_pricing_controls(
             "reserved provider request must be a JSON object",
         )
     })?;
-    validate_reserved_beta_controls(provider, headers)?;
+    validate_strict_input_controls(provider, parsed, headers)?;
     if object.contains_key("speed") {
         return Err(crate::reserved_capacity::ReservedError::new(
             crate::reserved_capacity::ErrorCode::InvalidRequest,
@@ -9060,32 +9174,6 @@ fn validate_reserved_pricing_controls(
                 "reserved capacity v1 does not support server-hosted OpenAI execution controls",
             ));
         }
-    }
-    if reserved_request_has_hosted_tool(provider, object) {
-        return Err(crate::reserved_capacity::ReservedError::new(
-            crate::reserved_capacity::ErrorCode::InvalidRequest,
-            "reserved capacity v1 does not support provider-hosted tool pricing",
-        ));
-    }
-    let has_provider_state = match provider {
-        crate::reserved_capacity::ReservedProvider::OpenAi => [
-            "previous_response_id",
-            "conversation",
-            "prompt",
-            "container",
-            "context_management",
-        ]
-        .iter()
-        .any(|field| object.contains_key(*field)),
-        crate::reserved_capacity::ReservedProvider::Anthropic => {
-            object.contains_key("mcp_servers") || object.contains_key("container")
-        }
-    };
-    if has_provider_state || reserved_request_has_provider_reference(provider, parsed) {
-        return Err(crate::reserved_capacity::ReservedError::new(
-            crate::reserved_capacity::ErrorCode::InvalidRequest,
-            "reserved capacity v1 requires fully inline provider input",
-        ));
     }
     if provider == crate::reserved_capacity::ReservedProvider::Anthropic
         && reserved_request_has_unpriced_cache_ttl(parsed)
@@ -11011,7 +11099,7 @@ fn authorize_lanes_binding(
 /// binding and an uncapped `paid_permitted` root pass to the existing owners'
 /// own admission; paid execution under a project ceiling, or naming a spend
 /// authority this edge cannot enforce exactly, is refused — hard-cap
-/// execution is UNAVAILABLE until the per-attempt strict draw is composed.
+/// execution requires a composed authority and the per-attempt strict draw.
 fn lanes_aggregate_ceiling_admission(
     s: &AppState,
     binding: &crate::execution_grant::LanesDispatchBinding,
@@ -11041,7 +11129,8 @@ fn lanes_aggregate_ceiling_admission_under(
             crate::execution_grant::DispatchRefusal::BudgetExhausted
                 | crate::execution_grant::DispatchRefusal::CapacityWait
         ) {
-            record_local_429_reason(&s.pool_name, Local429Reason::LanesBindingWait);
+            s.state
+                .record_local_429_reason(&s.pool_name, Local429Reason::LanesBindingWait);
         }
         warn!(
             code = refusal.code.code(),
@@ -11367,7 +11456,8 @@ fn render_lanes_refusal(
     refusal: &crate::execution_grant::DispatchRefusalDoc,
 ) -> Response {
     if refusal.code == crate::execution_grant::DispatchRefusal::CapacityWait {
-        record_local_429_reason(&s.pool_name, Local429Reason::LanesBindingWait);
+        s.state
+            .record_local_429_reason(&s.pool_name, Local429Reason::LanesBindingWait);
     }
     render_dispatch_refusal(refusal)
 }
@@ -12581,6 +12671,16 @@ impl Dialect for CodexDialect {
                 // hold, the settlement and the request's usage records. A
                 // subscription attempt keeps `false`: its tier is not billed
                 // per token.
+                if account.provider == Provider::OpenAIApi
+                    && overflow_hard_cap_applies(&s, &s.config.api_overflow, lanes.as_deref())
+                    && method == "POST"
+                {
+                    let mut value =
+                        serde_json::from_slice(&body).map_err(|_| ProxyError::BodyRead)?;
+                    crate::paid_ceiling::pin_default_service_tier(&mut value);
+                    body =
+                        Bytes::from(serde_json::to_vec(&value).map_err(|_| ProxyError::BodyRead)?);
+                }
                 let paid_fast = if account.provider == Provider::OpenAIApi {
                     match codex_paid_tier_decision(method == "POST", &body, &model) {
                         CodexPaidTierDecision::Standard => false,
@@ -12678,13 +12778,22 @@ impl Dialect for CodexDialect {
                 let mut paid_cache_ttl = crate::pricing::RequestedCacheTtl::FiveMinute;
                 if account.provider == Provider::OpenAIApi {
                     let cap = s.config.api_overflow.max_output_tokens;
+                    let requested_output = serde_json::from_slice::<serde_json::Value>(&body)
+                        .ok()
+                        .and_then(|value| value.get("max_output_tokens").and_then(|v| v.as_u64()));
                     if method == "POST" {
                         let mut value: serde_json::Value =
                             serde_json::from_slice(&body).map_err(|_| ProxyError::BodyRead)?;
                         let requested = value
                             .get("max_output_tokens")
                             .and_then(|v| v.as_u64())
-                            .unwrap_or(cap);
+                            .unwrap_or_else(|| {
+                                overflow_output_maximum(
+                                    &s,
+                                    value.get("model").and_then(|v| v.as_str()).unwrap_or(""),
+                                )
+                                .unwrap_or(cap)
+                            });
                         value["max_output_tokens"] = serde_json::Value::from(requested.min(cap));
                         model = value
                             .get("model")
@@ -12697,13 +12806,20 @@ impl Dialect for CodexDialect {
                     }
                     // BEY-7223: the hold prices the tier decided before the
                     // paid slot (`paid_fast`), which this final body carries.
-                    match reserve_overflow_budget(
+                    match reserve_overflow_budget_for_attempt(
                         &s,
                         &account_name,
                         &model,
                         paid_fast,
                         &body,
+                        &headers,
                         &s.config.api_overflow,
+                        Some(crate::state::ReservationAttempt::new(
+                            &request_id,
+                            upstream_attempts,
+                        )),
+                        requested_output,
+                        lanes.as_deref(),
                     ) {
                         OverflowBudget::Reserved { id, cache_ttl } => {
                             reservation = Some(id);
@@ -12732,6 +12848,17 @@ impl Dialect for CodexDialect {
                                 None,
                                 60,
                             ));
+                        }
+                        OverflowBudget::StrictAdmissionRefused(error) => {
+                            warn!(account = %account_name, ?error, "strict overflow admission refused");
+                            return Ok(crate::paid_ceiling::OverflowRefusal::AdmissionRefused
+                                .response(&format!(
+                                    "strict overflow admission refused: {error:?}"
+                                )));
+                        }
+                        OverflowBudget::UnsupportedStrictInput(detail) => {
+                            return Ok(crate::paid_ceiling::OverflowRefusal::UnsupportedInput
+                                .response(&detail));
                         }
                         OverflowBudget::OverBudget { estimated_usd } => {
                             warn!(account = %account_name, estimated_usd, "Codex API overflow daily budget reservation rejected");
@@ -13821,7 +13948,8 @@ impl Dialect for AnthropicDialect {
             if !allowed {
                 // DEF-585: typed client-policy provenance; the wire stays the
                 // untouched `RateLimited` render (429 + fixed Retry-After 60).
-                record_local_429_reason(&s.pool_name, Local429Reason::ClientRateLimit);
+                s.state
+                    .record_local_429_reason(&s.pool_name, Local429Reason::ClientRateLimit);
                 return Err(ProxyError::RateLimited);
             }
         }
@@ -15321,6 +15449,14 @@ impl Dialect for AnthropicDialect {
                 // The cache-write TTL the paid hold priced (BEY-7208).
                 let mut paid_cache_ttl = crate::pricing::RequestedCacheTtl::FiveMinute;
                 if is_overflow {
+                    let requested_output = serde_json::from_slice::<serde_json::Value>(&fwd_body)
+                        .ok()
+                        .and_then(|value| {
+                            value
+                                .get("max_output_tokens")
+                                .or_else(|| value.get("max_tokens"))
+                                .and_then(|v| v.as_u64())
+                        });
                     if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&fwd_body) {
                         let output_field = if value.get("max_output_tokens").is_some() {
                             "max_output_tokens"
@@ -15330,7 +15466,10 @@ impl Dialect for AnthropicDialect {
                         let requested = value
                             .get(output_field)
                             .and_then(|v| v.as_u64())
-                            .unwrap_or(ov.max_output_tokens);
+                            .unwrap_or_else(|| {
+                                overflow_output_maximum(&s, &log_model)
+                                    .unwrap_or(ov.max_output_tokens)
+                            });
                         value[output_field] =
                             serde_json::Value::from(requested.min(ov.max_output_tokens));
                         fwd_body = Bytes::from(
@@ -15343,11 +15482,14 @@ impl Dialect for AnthropicDialect {
                         &log_model,
                         speed_fast,
                         &fwd_body,
+                        &headers,
                         ov,
                         Some(crate::state::ReservationAttempt::new(
                             &request_id,
                             upstream_attempts,
                         )),
+                        requested_output,
+                        lanes.as_deref(),
                     ) {
                         OverflowBudget::Reserved { id, cache_ttl } => {
                             paid_cache_ttl = cache_ttl;
@@ -15380,6 +15522,17 @@ impl Dialect for AnthropicDialect {
                             warn!(model = %log_model, "rejecting Claude API overflow for unpriced prompt-cache TTL");
                             tried.insert(account_name);
                             continue;
+                        }
+                        OverflowBudget::StrictAdmissionRefused(error) => {
+                            warn!(account = %account_name, ?error, "strict overflow admission refused");
+                            return Ok(crate::paid_ceiling::OverflowRefusal::AdmissionRefused
+                                .response(&format!(
+                                    "strict overflow admission refused: {error:?}"
+                                )));
+                        }
+                        OverflowBudget::UnsupportedStrictInput(detail) => {
+                            return Ok(crate::paid_ceiling::OverflowRefusal::UnsupportedInput
+                                .response(&detail));
                         }
                         OverflowBudget::OverBudget { estimated_usd } => {
                             warn!(account = %account_name, estimated_usd, "Claude API overflow daily budget reservation rejected");
@@ -16878,13 +17031,8 @@ async fn complete_request(
         s.usage_sink.as_ref(),
         meta,
         reservation,
-        // The ENFORCED overflow daily budget (0.0 = lane disabled/unbudgeted) —
-        // the denominator for the 50/80/100% alerts — plus the advisory soft
-        // target so a crossing is visible before the hard cap binds.
-        OverflowBudgetView {
-            enforced_usd: s.config.api_overflow.effective_daily_budget_usd(),
-            soft_target_usd: s.config.api_overflow.normal_target_usd,
-        },
+        // Alert against the lower configured threshold; admission remains separate.
+        (&s.config.api_overflow).into(),
         deferred_success,
         CompletionGuard {
             _pool: pool_permit
@@ -21477,12 +21625,9 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // requests racing get one dispatch. The claim ends with the call: settled
     // with the stream's outcome, released when the serve loop answers without
     // a stream, and its effect unknown when the caller hangs up first.
-    let claim = match operations.claim(
-        operation.clone(),
-        &identity.payload_digest,
-        context.request_id(),
-        || native::durable_match(&s.state, &operation),
-    ) {
+    let claim = match native::claim_before_dispatch(&s.state, &operations, &request, &identity, now)
+        .await
+    {
         Ok(claim) => claim,
         Err(decision) => {
             return native::operation_response(&s.state, &request, &identity, decision, now);
@@ -21518,13 +21663,14 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         if let Some(hold) = team_hold {
             hold.settle(true).await;
         }
-        claim.release();
         if status == StatusCode::TOO_MANY_REQUESTS {
+            claim.release_refused();
             return native::capacity_response(
                 response.headers(),
                 "the pool has no capacity for this call now",
             );
         }
+        claim.release();
         return native::failed_response(status, &request, &context);
     }
     let streamed = native::stream_response(
@@ -23838,6 +23984,191 @@ fn rewrite_json_model(body: &Bytes, target_model: &str) -> Result<Bytes, ProxyEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cp16_strict_admission_refused_debug_redacts_every_payload() {
+        use crate::paid_ceiling::{CeilingError, MicrosConversionError, SpendOwner};
+        use crate::state::CeilingBudgetRefusal;
+
+        const ACCOUNT: &str = "BEY7918-private-account";
+        const POOL: &str = "BEY7918-private-pool";
+        const CREDENTIAL: &str = "BEY7918-synthetic-credential";
+        const PAYLOAD: &str =
+            "BEY7918-private-account BEY7918-private-pool BEY7918-synthetic-credential";
+        let assert_redacted = |text: &str| {
+            for private in [ACCOUNT, POOL, CREDENTIAL] {
+                assert!(!text.contains(private), "strict refusal leaked {private}");
+            }
+        };
+        let assert_refusal = |refusal, expected| {
+            let budget = OverflowBudget::StrictAdmissionRefused(refusal);
+            let OverflowBudget::StrictAdmissionRefused(error) = budget else {
+                panic!("the fixture must exercise strict admission refusal");
+            };
+            // Both serve loops render this payload with Debug in the response.
+            let text = format!("{error:?}");
+            assert_redacted(&text);
+            assert_eq!(text, expected);
+        };
+        for (refusal, expected) in [
+            (CeilingBudgetRefusal::NoStrictHold, "NoStrictHold"),
+            (CeilingBudgetRefusal::ClockUnavailable, "ClockUnavailable"),
+            (CeilingBudgetRefusal::OverBudget, "OverBudget"),
+            (CeilingBudgetRefusal::HardCap, "HardCap"),
+            (CeilingBudgetRefusal::StoreUnavailable, "StoreUnavailable"),
+        ] {
+            assert_refusal(refusal, expected);
+        }
+        // Conversion errors and SpendOwner are closed enums with no text fields.
+        for (error, expected) in [
+            (MicrosConversionError::NotFinite, "Amount(NotFinite)"),
+            (MicrosConversionError::Negative, "Amount(Negative)"),
+            (MicrosConversionError::OutOfRange, "Amount(OutOfRange)"),
+        ] {
+            assert_refusal(CeilingBudgetRefusal::Amount(error), expected);
+        }
+        for (error, expected) in [
+            (
+                CeilingError::FailedClosed(PAYLOAD.into()),
+                "Ceiling(FailedClosed)",
+            ),
+            (CeilingError::Store(PAYLOAD.into()), "Ceiling(Store)"),
+            (CeilingError::Invalid(PAYLOAD), "Ceiling(Invalid)"),
+            (CeilingError::Conflict(PAYLOAD), "Ceiling(Conflict)"),
+            (CeilingError::Exclusive(PAYLOAD), "Ceiling(Exclusive)"),
+            (CeilingError::Capacity(PAYLOAD), "Ceiling(Capacity)"),
+        ] {
+            // Sabotage twin: the former derived Debug exposes each payload.
+            // Each sentinel independently makes the same detector fail.
+            for private in [ACCOUNT, POOL, CREDENTIAL] {
+                let sabotaged = format!("{error:?}").replace(PAYLOAD, private);
+                assert!(std::panic::catch_unwind(|| assert_redacted(&sabotaged)).is_err());
+            }
+            let refusal = CeilingBudgetRefusal::Ceiling(error.clone());
+            assert_refusal(refusal.clone(), expected);
+            assert_eq!(refusal, CeilingBudgetRefusal::Ceiling(error));
+        }
+        assert_refusal(
+            CeilingBudgetRefusal::Ceiling(CeilingError::NoPolicy),
+            "Ceiling(NoPolicy)",
+        );
+        for owner in SpendOwner::ALL {
+            assert_refusal(
+                CeilingBudgetRefusal::Ceiling(CeilingError::EnvelopeExhausted {
+                    owner,
+                    committed_micros: 1,
+                    envelope_micros: 2,
+                    requested_micros: 3,
+                }),
+                "Ceiling(EnvelopeExhausted)",
+            );
+        }
+        assert_refusal(
+            CeilingBudgetRefusal::Ceiling(CeilingError::CeilingExhausted {
+                committed_micros: 1,
+                ceiling_micros: 2,
+                requested_micros: 3,
+            }),
+            "Ceiling(CeilingExhausted)",
+        );
+    }
+
+    #[tokio::test]
+    async fn cp16_capped_paid_bodies_preserve_anthropic_auto_and_pin_openai() {
+        use axum::{routing::post, Router};
+
+        for openai in [false, true] {
+            let captured = Arc::new(ParkingMutex::new(Vec::<Bytes>::new()));
+            let received = Arc::clone(&captured);
+            let upstream = Router::new().route(
+                if openai {
+                    "/v1/responses"
+                } else {
+                    "/v1/messages"
+                },
+                post(move |headers: HeaderMap, body: Bytes| {
+                    let received = Arc::clone(&received);
+                    async move {
+                        let paid = openai
+                            || headers
+                                .get("authorization")
+                                .and_then(|h| h.to_str().ok())
+                                .and_then(|h| h.strip_prefix("Bearer "))
+                                == Some(SEC06_PAID_KEY);
+                        if paid {
+                            received.lock().push(body);
+                        }
+                        Response::builder()
+                            .status(if paid { 400 } else { 429 })
+                            .header("content-type", "application/json")
+                            .header("retry-after", "120")
+                            .header("anthropic-ratelimit-unified-5h-utilization", "1.0")
+                            .header("anthropic-ratelimit-unified-5h-status", "exhausted")
+                            .header(
+                                "anthropic-ratelimit-unified-5h-reset",
+                                (now_ms() / 1_000 + 900).to_string(),
+                            )
+                            .body(axum::body::Body::from(
+                                r#"{"type":"error","error":{"type":"fixture_refusal"}}"#,
+                            ))
+                            .unwrap()
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server =
+                tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+            let mut config = if openai {
+                codex_paid_config(&url)
+            } else {
+                paid_refusal_config(&url)
+            };
+            config.api_overflow.emergency_ceiling_usd = Some(100.0);
+            config.pools.codex.overflow.emergency_ceiling_usd = Some(100.0);
+            let recorder = Arc::new(SettlementRecorder::default());
+            let state = compose_with_sink(config, StateStore::new_empty(), &recorder);
+            let original = if openai {
+                json!({"model": "gpt-5.4", "input": "hello", "max_output_tokens": 16,
+                    "service_tier": "auto"})
+            } else {
+                json!({"model": "claude-sonnet-4-6", "max_tokens": 16,
+                    "messages": [{"role": "user", "content": "hello"}], "service_tier": "auto"})
+            };
+            let request = Request::builder()
+                .method("POST")
+                .uri(if openai {
+                    "/backend-api/codex/responses"
+                } else {
+                    "/v1/messages"
+                })
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::to_vec(&original).unwrap(),
+                ))
+                .unwrap();
+            if openai {
+                let _ = run_pipeline(state, request, CodexDialect).await;
+            } else {
+                let _ = run_pipeline(state, request, AnthropicDialect::CLAUDE).await;
+            }
+            server.abort();
+            let received = captured.lock();
+            assert_eq!(received.len(), 1, "one paid dispatch; openai={openai}");
+            let forwarded: serde_json::Value = serde_json::from_slice(&received[0]).unwrap();
+            let assert_forwarded = |body: &serde_json::Value| {
+                if openai {
+                    assert_eq!(body["service_tier"], "default");
+                } else {
+                    assert_eq!(body, &original, "the Anthropic body remains unchanged");
+                }
+            };
+            assert_forwarded(&forwarded);
+            let mut sabotaged = forwarded.clone();
+            sabotaged["service_tier"] = json!(if openai { "auto" } else { "default" });
+            assert!(std::panic::catch_unwind(|| assert_forwarded(&sabotaged)).is_err());
+        }
+    }
 
     fn parking_test_state() -> AppState {
         let (_, mut state) = status_cache_app();
@@ -28105,6 +28436,7 @@ mod tests {
             day: "2026-09-19".into(),
             cost_usd: 0.00347,
             account_day_spend_usd: 0.00347,
+            soft_budget_overshoot_micros: None,
             input_tokens: 100,
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
@@ -28489,6 +28821,7 @@ mod tests {
             day: "2026-11-04".into(),
             cost_usd: 0.000_042,
             account_day_spend_usd: 0.000_042,
+            soft_budget_overshoot_micros: None,
             input_tokens: 3,
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
@@ -39958,20 +40291,20 @@ event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":
             let slot = Local429Reason::LanesBindingWait.index();
             let before = local_429_reason_snapshot(&state.pool_name)[slot];
 
-            // This build cannot enforce the cap exactly: 503, not a local 429.
-            let unavailable = lanes_aggregate_ceiling_admission(&state, &paid_binding(None))
-                .expect_err("hard cap unavailable");
+            // An unavailable composition remains a 503, not a local 429.
+            let unavailable = lanes_aggregate_ceiling_admission_under(
+                &state,
+                &paid_binding(None),
+                HardCapEnforcement::Unavailable(crate::paid_ceiling::HARD_CAP_UNAVAILABLE),
+            )
+            .expect_err("hard cap unavailable");
             assert_eq!(unavailable.code.code(), "authority_unavailable");
             assert_eq!(local_429_reason_snapshot(&state.pool_name)[slot], before);
 
             // Under exact enforcement the committed envelope holds the run:
             // a 429 recorded exactly once.
-            let held = lanes_aggregate_ceiling_admission_under(
-                &state,
-                &paid_binding(None),
-                HardCapEnforcement::Exact,
-            )
-            .expect_err("held");
+            let held =
+                lanes_aggregate_ceiling_admission(&state, &paid_binding(None)).expect_err("held");
             assert_eq!(held.code.code(), "budget_exhausted");
             assert_eq!(
                 local_429_reason_snapshot(&state.pool_name)[slot],

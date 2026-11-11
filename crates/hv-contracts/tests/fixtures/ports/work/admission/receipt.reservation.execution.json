@@ -1,0 +1,1 @@
+{"commission":"commission-1","plan_revision":1,"role":"producer","owner":"reactor","operation_id":"0193f1c2-7a4e-7d10-9b2c-3f5e6a7b8c9e","reservation":"alloc-9","owner_generation":3,"asked":{"execution":[{"unit":"memory_gib","amount":8}]},"granted":{"execution":[{"unit":"memory_gib","amount":16}]},"expires_at_unix_ms":1700000000000,"state":"released"}

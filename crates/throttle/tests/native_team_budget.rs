@@ -262,7 +262,7 @@ async fn start_daemon(team: bool, gate: Option<Arc<RecordingGate>>) -> Daemon {
     let runtime = Arc::new(throttle::proxy::Runtime::new());
     let (app, _) = throttle::proxy::create_proxy_app_with_telemetry_and_tokens(
         config(url),
-        StateStore::new_empty(),
+        StateStore::load(&scratch.path().join("state.json")),
         None,
         None,
         None,
