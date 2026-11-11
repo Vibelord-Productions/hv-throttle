@@ -508,28 +508,29 @@ fn the_export_and_the_decoder_keep_an_unknown_cause() {
     }
 }
 
-/// The additive words of GraphLake's round 4 (`conservative`, `held`,
-/// `pending_settlement`) change no existing receipt: every golden is byte
-/// for byte what it was.
+/// Every golden receipt is pinned byte for byte, so a change that moves a
+/// golden says so here. The additive words of GraphLake's round 4
+/// (`conservative`, `held`, `pending_settlement`) moved none; `totals.tokens`
+/// (J9, CMP-FR-40) re-pinned all four.
 #[test]
 fn every_golden_receipt_is_byte_unchanged() {
     use sha2::{Digest as _, Sha256};
     for (name, digest) in [
         (
             "complete.json",
-            "4738717f4973d21e4818d0e5b846ccbe65c813015199b1ab7aed2bfbbc50c543",
+            "ccb7dc42b9a0c3193086737fe115c483218d6e369fe58f83a306252eb8e6fffc",
         ),
         (
             "incomplete.json",
-            "2af9274616068c9fe08da41cdbee36d340ae796dfbb4942785fd91d048ff1542",
+            "16e58d3559e332c5c2afcae0d266110196c2ed7427300d8737ec817d01695f4a",
         ),
         (
             "reconciling.json",
-            "fe79ad669b29d0b72f600222277d6e2e66a27ae6763cb495eef4bfbdbe1ac0d9",
+            "edccb9d47cb5d5ff2a8758fefc603f98d9e18cfd254cd8f882b5e58f2575d052",
         ),
         (
             "rejected.json",
-            "88e70e6f5e3600f1743a7d246b48ef0fca384b934cb4f0fddeb88e7f53893d0f",
+            "f37ca76acb92c646f674b16413be53643bea74c72d61e3924f87908563e79b91",
         ),
     ] {
         let bytes = fs::read(golden_dir().join(name)).expect("a golden receipt");

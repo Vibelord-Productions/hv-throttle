@@ -522,7 +522,10 @@ fn the_token_total_is_always_on_the_wire() {
 
     // Absent, renamed or not a count: refused before any check.
     assert!(is_undecodable(forged(|v| {
-        v["totals"].as_object_mut().expect("totals").remove("tokens");
+        v["totals"]
+            .as_object_mut()
+            .expect("totals")
+            .remove("tokens");
     })));
     assert!(is_undecodable(forged(|v| {
         v["attempts"][0]["totals"]
@@ -533,7 +536,9 @@ fn the_token_total_is_always_on_the_wire() {
     assert!(is_undecodable(forged(|v| {
         v["totals"]["token_total"] = json!(0);
     })));
-    assert!(is_undecodable(forged(|v| v["totals"]["tokens"] = json!(-1))));
+    assert!(is_undecodable(
+        forged(|v| v["totals"]["tokens"] = json!(-1))
+    ));
     // A count the lines do not give: refused by the check.
     assert!(is_invalid(forged(|v| v["totals"]["tokens"] = json!(0))));
     assert!(is_invalid(forged(|v| {

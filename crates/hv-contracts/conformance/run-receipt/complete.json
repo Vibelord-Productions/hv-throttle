@@ -128,7 +128,8 @@
         "estimated_micros": 55650,
         "estimated_lines": 3,
         "unknown_lines": 0,
-        "complete": true
+        "complete": true,
+        "tokens": 103280
       }
     }
   ],
@@ -139,6 +140,7 @@
     "estimated_micros": 55650,
     "estimated_lines": 3,
     "unknown_lines": 0,
-    "complete": true
+    "complete": true,
+    "tokens": 103280
   }
 }
