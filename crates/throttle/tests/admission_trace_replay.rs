@@ -229,9 +229,8 @@ async fn recorded_legacy_grants_replay_in_round_robin_order() {
     // This ordered sequence is the fairness contract, not an extensible count.
     assert_eq!(order, vec![grant(10), grant(20), grant(40), grant(30)]);
     let json = serde_json::to_string(&trace).unwrap();
-    let mut trace: AdmissionTrace = serde_json::from_str(&json).unwrap();
-    // NEGATIVE-LEG: throwaway plant; reverse two recorded grants.
-    change_grant_order(&mut trace);
+    let trace: AdmissionTrace = serde_json::from_str(&json).unwrap();
+    // NEGATIVE-LEG: change_grant_order before replay must break this assertion.
     assert_eq!(replay(&trace, &mut Legacy::new()), Ok(()));
 }
 
