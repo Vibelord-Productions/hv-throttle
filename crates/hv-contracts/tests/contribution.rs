@@ -543,8 +543,14 @@ fn every_manifest_hook_word_decodes_to_one_port_event() {
         ("post_tool", PortEvent::Event(PortHookEvent::PostToolUse)),
         ("turn", PortEvent::Event(PortHookEvent::Stop)),
         ("session", PortEvent::Unmapped),
-        ("pre_compaction", PortEvent::Event(PortHookEvent::PreCompaction)),
-        ("post_compaction", PortEvent::Event(PortHookEvent::PostCompaction)),
+        (
+            "pre_compaction",
+            PortEvent::Event(PortHookEvent::PreCompaction),
+        ),
+        (
+            "post_compaction",
+            PortEvent::Event(PortHookEvent::PostCompaction),
+        ),
         ("notification", PortEvent::Unmapped),
     ]
     .map(|(word, port)| (word.to_owned(), port));
