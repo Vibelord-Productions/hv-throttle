@@ -18,6 +18,8 @@
 //! the window size and a wake the `SIGWINCH` handler makes readable ([`tty`]).
 //! On Unix, [`nofile`] reads the descriptor limits and sets a child's soft
 //! limit before exec. The caller chooses the target.
+//! On Linux, [`cgroup`] reads cgroup v2 limits from a process's ancestry.
+//! The caller re-reads that ancestry after a limit change (INC-14).
 //! The poll and wake primitives are what the pausable terminal reader's input
 //! is built on (HVQ-145); hv-terminal's `PausableInput` and `InputWake` traits
 //! are implemented over them in hv-terminal's `input::sys`, behind its `sys`
@@ -51,6 +53,8 @@
 //! until step 2 at the HVQ-67 donor re-pin, when they become wrappers too.
 //! The `Clock` trait and `SystemClock` remain in `throttle-base`.
 
+#[cfg(target_os = "linux")]
+pub mod cgroup;
 pub mod clock;
 pub mod command;
 #[cfg(unix)]

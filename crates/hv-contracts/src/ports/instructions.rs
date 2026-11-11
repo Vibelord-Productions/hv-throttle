@@ -47,8 +47,8 @@ pub enum InstructionKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstructionWrite {
-    /// The save's operation id. A retry with the same id and content
-    /// answers the first result.
+    /// The save's operation id. A retry with the same id, path, base revision,
+    /// and content answers the first result.
     pub operation_id: OperationId,
     /// The document.
     pub path: String,
