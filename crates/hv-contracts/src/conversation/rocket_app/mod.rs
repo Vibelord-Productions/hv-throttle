@@ -6,12 +6,17 @@
 //! (`initialize`, `thread/{start,resume,read}`, `item/page`,
 //! `turn/{start,steer,interrupt}`, `request/answer`, `events/subscribe`) are
 //! the base set. The thread methods (`thread/{fork,list,archive,page_from,
-//! update}`), `turn/queue`, input ownership (`input/{acquire,release,
-//! transfer,status}`), `connection/close`, `review/start`, delegated agents
+//! update}`), `turn/queue`, `input/status`, `connection/close`,
+//! `review/start`, delegated agents
 //! (`agent/*`), workflow runs (`workflow/*`), the model catalog
 //! (`model/*`), run usage (`usage/read`) and the extension views
 //! (`skills/list`, `mcp/status`, `hooks/list`) are added by name, each
-//! needing a capability a client negotiates at `initialize`. The engine
+//! needing a capability a client negotiates at `initialize`. Input
+//! ownership is not a method: it lives on the bridge's `input_owner`, and a
+//! take from another principal becomes a desk-side decision item that the
+//! holder answers (architecture lock, Rocket! Q3). The `input/acquire`,
+//! `input/release` and `input/transfer` methods are retired, and a frame
+//! naming one is refused as an unknown method. The engine
 //! sends six server requests (`approval/command`, `approval/fileChange`,
 //! `approval/permissions`, `input/request`, `mcp/elicitation`, and
 //! `work/result`, the [`result`] card) and streams the item log as `event`
@@ -34,7 +39,9 @@
 //! [`schema`] exports the message schemas inside the lanes2 schema subset
 //! (bounded strings with `x-lanes-max-bytes` and `x-lanes-alphabet`, no
 //! maps), and [`registration`] builds the `lanes.conversation-protocols/1`
-//! row with the export's digest (HC-3 item 3). [`exec`] is the `rocket
+//! row with the export's digest (HC-3 item 3). [`replay`] carries the
+//! replay dispositions a client renders as a quiet note (architecture lock
+//! L11, hyper-swift Q10). [`exec`] is the `rocket
 //! exec` JSONL contract (PRD RKT-RT-8), and [`conformance`] the conformance
 //! kit's expectation document (section 5B.22 rule 6).
 
@@ -51,6 +58,7 @@ pub mod method;
 pub mod outcome;
 pub mod presentation;
 pub mod registration;
+pub mod replay;
 pub mod request;
 pub mod result;
 pub mod rpc;
@@ -73,6 +81,7 @@ pub use item::*;
 pub use method::*;
 pub use outcome::*;
 pub use presentation::*;
+pub use replay::*;
 pub use request::*;
 pub use result::*;
 pub use rpc::*;

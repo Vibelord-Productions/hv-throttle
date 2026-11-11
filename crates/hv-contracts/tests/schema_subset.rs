@@ -682,6 +682,7 @@ fn expectation_sample() -> Expectation {
     let item = common::items_every_kind().remove(7);
     Expectation {
         stream: common::name("sample"),
+        client_render_cases: BoundedVec::empty(),
         claims: BoundedVec::new(vec![ConformanceLeg::C3]).expect("claims"),
         items: BoundedVec::new(vec![ItemExpectation {
             item: item.id.clone(),

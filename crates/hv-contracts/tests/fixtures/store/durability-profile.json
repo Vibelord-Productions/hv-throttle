@@ -1,0 +1,13 @@
+{
+  "store": "control-sqlite",
+  "synchronous": "full",
+  "backup": {"method": {"kind": "sqlite-backup-api"}},
+  "covers": {
+    "covers": {"process_loss": true, "power_loss": true, "storage_loss": false},
+    "process_loss": {"qualified": {"test": "store_crash::kill_nine_keeps_every_witnessed_commit"}},
+    "power_loss": "unqualified",
+    "storage_loss": "unqualified"
+  },
+  "effects": [{"class": "control.work.attempts", "commit_before_effect": "committed"}],
+  "settings": [{"setting": "journal_mode", "required": "wal"}]
+}

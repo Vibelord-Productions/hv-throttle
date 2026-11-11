@@ -36,6 +36,11 @@ pub const ROCKET_ERROR: i64 = -32000;
 /// (BEY-7551; hypervibe #135, "Retry means the same request").
 /// `not_receiver` refuses an answer to a Result card from anyone but its
 /// receiver, before it reaches Work (RK2; Work's own word for the rule).
+/// `queue_full` refuses a `turn/queue` when the thread already holds the
+/// most follow-ups the setting `engine.queue_max_per_thread` allows.
+/// `store_unavailable` refuses a mutating call while the journal cannot
+/// commit: new effects wait for the store, never run unjournaled (PRD
+/// section 5B.20; SPEC-TURN T3).
 pub const ERROR_REASONS: &[&str] = &[
     "agent_not_found",
     "body_too_large",
@@ -55,11 +60,13 @@ pub const ERROR_REASONS: &[&str] = &[
     "page_out_of_range",
     "page_part_missing",
     "policy_refused",
+    "queue_full",
     "read_only",
     "request_closed",
     "revision_conflict",
     "run_not_found",
     "session_name_taken",
+    "store_unavailable",
     "thread_archived",
     "thread_not_found",
     "turn_active",

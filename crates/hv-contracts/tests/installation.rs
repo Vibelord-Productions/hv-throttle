@@ -4,13 +4,87 @@
 use hv_contracts::identity::SigningPurpose;
 use hv_contracts::installation::{
     ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, ContractError, DoctorReport,
-    DoctorState, Document, InstallationPolicy, LocalInstallation, NodeBootstrap, Publication,
-    ReleaseSet, ReleaseSigning, SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED,
+    DoctorState, Document, InstallationPolicy, KeyPurpose, LocalInstallation, NodeBootstrap,
+    Publication, ReadinessResult, ReleaseSet, ReleaseSigning, SetupOutcome, SetupResult,
+    TrustPolicy, UNRESOLVED, UNSIGNED,
 };
 use serde::de::DeserializeOwned;
 
 fn example(name: &str) -> String {
     example_file(&format!("{name}.toml.example"))
+}
+
+const RECEIPT_BEFORE_READINESS: &str =
+    include_str!("fixtures/installation/activation-receipt-before-readiness.json");
+
+#[test]
+fn a_receipt_without_typed_readiness_round_trips_byte_for_byte() {
+    let receipt: ActivationReceipt = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    assert_eq!(receipt.schema, "hypervibe.activation-receipt/1");
+    assert_eq!(receipt.role_steps.len(), 1);
+    assert_eq!(receipt.role_steps[0].readiness_result, None);
+    assert_eq!(
+        serde_json::to_string(&receipt).unwrap(),
+        RECEIPT_BEFORE_READINESS
+    );
+}
+
+#[test]
+fn typed_readiness_round_trips_with_each_wire_word() {
+    for (word, result) in [
+        ("ready", ReadinessResult::Ready),
+        ("failed", ReadinessResult::Failed),
+        ("not_probed", ReadinessResult::NotProbed),
+    ] {
+        let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+        value["role_steps"][0]["readiness_result"] = word.into();
+        let receipt: ActivationReceipt = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(receipt.role_steps[0].readiness_result, Some(result));
+        assert_eq!(serde_json::to_value(&receipt).unwrap(), value);
+        let encoded = serde_json::to_string(&receipt).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ActivationReceipt>(&encoded).unwrap(),
+            receipt
+        );
+    }
+}
+
+#[test]
+fn present_null_and_unknown_readiness_are_refused() {
+    for invalid in [serde_json::Value::Null, serde_json::json!("unknown")] {
+        let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+        value["role_steps"][0]["readiness_result"] = invalid;
+        assert!(serde_json::from_value::<ActivationReceipt>(value).is_err());
+    }
+}
+
+#[test]
+fn failed_roles_reads_only_failed_steps_in_step_order() {
+    let mut receipt: ActivationReceipt = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    let template = receipt.role_steps[0].clone();
+    receipt.role_steps = [
+        ("ready-role", Some(ReadinessResult::Ready)),
+        ("second-role", Some(ReadinessResult::Failed)),
+        ("unprobed-role", Some(ReadinessResult::NotProbed)),
+        ("legacy-role", None),
+        ("first-role", Some(ReadinessResult::Failed)),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(
+        |(index, (role, readiness_result))| hv_contracts::installation::RoleStep {
+            role: role.into(),
+            step_operation_id: format!("step:{index}"),
+            readiness_result,
+            ..template.clone()
+        },
+    )
+    .collect();
+    receipt.check().unwrap();
+    assert_eq!(
+        receipt.failed_roles().collect::<Vec<_>>(),
+        ["second-role", "first-role"]
+    );
 }
 
 fn example_file(file: &str) -> String {
@@ -338,6 +412,29 @@ fn an_unsigned_release_set_pins_sha256_digests_and_full_commits() {
         .expect("a SHA-256 repository's commit id");
 }
 
+/// The installed path declares state with the closed artifact vocabulary.
+#[test]
+fn artifacts_keep_the_installed_path_state_declaration() {
+    use hv_contracts::installation::ArtifactState;
+    let (_, mut set) = internal_release_set();
+    assert!(set.artifacts.iter().all(|a| a.state.is_none()));
+    assert!(
+        !serde_json::to_value(&set).expect("encode")["artifacts"][0]
+            .as_object()
+            .expect("artifact")
+            .contains_key("state")
+    );
+    for state in [ArtifactState::Stateful, ArtifactState::Stateless] {
+        set.artifacts[0].state = Some(state);
+        let value = serde_json::to_value(&set).expect("encode");
+        let decoded: ReleaseSet = serde_json::from_value(value).expect("decode");
+        assert_eq!(decoded.artifacts[0].state, Some(state));
+        decoded
+            .check_unsigned()
+            .expect("the structure still installs");
+    }
+}
+
 #[test]
 fn the_installation_policy_keeps_the_safety_model() {
     let policy = example("installation-policy");
@@ -419,6 +516,32 @@ fn a_bootstrap_selects_one_of_its_own_contexts() {
 }
 
 #[test]
+fn absent_required_evidence_never_supports_a_usable_claim() {
+    let resolved = resolve_all(&example("activation-receipt"));
+    let mut receipt: ActivationReceipt = parse(&resolved);
+    receipt.state = "usable".into();
+    receipt.usable_claim().expect("complete evidence");
+    let original = serde_json::to_value(&receipt).unwrap();
+    for path in [
+        "/selected_closure_digest",
+        "/resolved_bindings_digest",
+        "/preflight/publisher_verification",
+        "/preflight/active_peer_compatibility",
+        "/preflight/dependency_readiness",
+        "/preflight/checkpoint",
+        "/preflight/checkpoint_watermark",
+    ] {
+        let mut value = original.clone();
+        *value.pointer_mut(path).unwrap() = hv_contracts::installation::NONE.into();
+        let receipt: ActivationReceipt = serde_json::from_value(value).unwrap();
+        receipt.check_resolved().expect("absence is a fact");
+        assert!(
+            matches!(receipt.usable_claim(), Err(ContractError::Unresolved { paths, .. }) if paths == [path])
+        );
+    }
+}
+
+#[test]
 fn a_receipt_supports_a_usable_claim_only_when_resolved_and_usable() {
     let receipt = example("activation-receipt");
     let open: ActivationReceipt = parse(&receipt);
@@ -493,7 +616,11 @@ key_id = "release-2026-11"
 algorithm = "ed25519"
 public_key = "BBBB"
 certified_by = "root-2026"
-not_after = "2027-02-01T00:00:00Z"
+purpose = "release"
+not_after = "1803000000"
+[publishers.certificate]
+payload = '{"algorithm":"ed25519","certified_by":"root-2026","key_id":"release-2026-11","not_after":"1803000000","public_key":"BBBB","purpose":"release","schema":"hypervibe.key-certificate/1"}'
+signature = "structural fixture"
 
 [revocation]
 list_ref = "https://get.hypervibe.example/revocations.json"
@@ -692,4 +819,225 @@ fn not_ready_is_a_kebab_case_word_on_the_wire() {
     )
     .expect("decode");
     assert_eq!(refused.exit_code(), 7);
+}
+
+#[test]
+fn publisher_certificates_are_required_only_for_one_level_of_certified_keys() {
+    let policy: TrustPolicy = parse(TRUST);
+    let mut missing = policy.clone();
+    missing.publishers[1].certificate = None;
+    let encoded = serde_json::to_value(&missing).unwrap();
+    assert!(encoded["publishers"][1].get("certificate").is_none());
+    let decoded: TrustPolicy = serde_json::from_value(encoded).unwrap();
+    assert!(invalid(decoded.check_structure()).contains("has no certificate"));
+
+    let mut root = policy.clone();
+    root.publishers[0].certificate = policy.publishers[1].certificate.clone();
+    assert!(invalid(root.check_structure()).contains("root key must carry no certificate"));
+
+    let mut deeper = policy.clone();
+    let mut child = deeper.publishers[1].clone();
+    child.key_id = "third-level".into();
+    child.certified_by = Some(deeper.publishers[1].key_id.clone());
+    child.certificate.as_mut().unwrap().payload = child.certificate_payload().unwrap();
+    deeper.publishers.push(child);
+    assert!(invalid(deeper.check_structure()).contains("one level"));
+
+    let mut roots_only = policy.clone();
+    roots_only.publishers.pop();
+    roots_only.check_resolved().unwrap();
+    let json = serde_json::to_value(&roots_only).unwrap();
+    assert!(json["publishers"][0].get("certificate").is_none());
+    assert_eq!(
+        serde_json::from_value::<TrustPolicy>(json).unwrap(),
+        roots_only
+    );
+}
+
+#[test]
+fn certificate_payloads_match_every_key_field_and_have_one_encoding() {
+    let policy: TrustPolicy = parse(TRUST);
+    let original = policy.publishers[1].certificate.as_ref().unwrap();
+    assert_eq!(
+        policy.publishers[1].certificate_payload().as_deref(),
+        Some(original.payload.as_str())
+    );
+    for field in [
+        "schema",
+        "key_id",
+        "algorithm",
+        "public_key",
+        "not_after",
+        "certified_by",
+        "purpose",
+    ] {
+        let mut changed = policy.clone();
+        let mut payload: serde_json::Value = serde_json::from_str(&original.payload).unwrap();
+        payload[field] = "another value".into();
+        changed.publishers[1].certificate.as_mut().unwrap().payload =
+            serde_json::to_string(&payload).unwrap();
+        assert!(
+            invalid(changed.check_structure()).contains("canonical JSON"),
+            "{field}"
+        );
+    }
+    for payload in [
+        format!("{}\n", original.payload),
+        "{}".into(),
+        "not JSON".into(),
+        original.payload.replace("{", "{\"extra\":true,"),
+    ] {
+        let mut changed = policy.clone();
+        changed.publishers[1].certificate.as_mut().unwrap().payload = payload;
+        assert!(invalid(changed.check_structure()).contains("canonical JSON"));
+    }
+    let mut unlimited = policy.clone();
+    unlimited.publishers[1].not_after = None;
+    unlimited.publishers[1]
+        .certificate
+        .as_mut()
+        .unwrap()
+        .payload = unlimited.publishers[1].certificate_payload().unwrap();
+    unlimited.check_structure().unwrap();
+    let payload = &unlimited.publishers[1]
+        .certificate
+        .as_ref()
+        .unwrap()
+        .payload;
+    assert!(!payload.contains("not_after"));
+    assert_eq!(
+        serde_json::from_str::<TrustPolicy>(&serde_json::to_string(&unlimited).unwrap()).unwrap(),
+        unlimited
+    );
+}
+
+#[test]
+fn certified_keys_require_a_purpose_and_roots_forbid_one() {
+    let mut missing: TrustPolicy = parse(TRUST);
+    missing.publishers[1].purpose = None;
+    let encoded = serde_json::to_value(&missing).unwrap();
+    assert!(encoded["publishers"][1].get("purpose").is_none());
+    let decoded: TrustPolicy = serde_json::from_value(encoded).unwrap();
+    assert!(invalid(decoded.check_structure()).contains("certified key must carry a purpose"));
+
+    let mut root: TrustPolicy = parse(TRUST);
+    assert!(
+        serde_json::to_value(&root).unwrap()["publishers"][0]
+            .get("purpose")
+            .is_none()
+    );
+    root.publishers[0].purpose = Some(KeyPurpose::Release);
+    assert!(invalid(root.check_structure()).contains("root key must carry no purpose"));
+}
+
+#[test]
+fn certificate_payload_binds_the_key_purpose() {
+    for purpose in [KeyPurpose::Release, KeyPurpose::Revocation] {
+        let encoded = serde_json::to_value(purpose).unwrap();
+        assert_eq!(encoded.as_str(), Some(purpose.wire()));
+        assert_eq!(
+            serde_json::from_value::<KeyPurpose>(encoded).unwrap(),
+            purpose
+        );
+    }
+    let mut policy: TrustPolicy = parse(TRUST);
+    let release = policy.publishers[1].certificate_payload().unwrap();
+    assert!(release.contains(r#""purpose":"release""#));
+    policy.publishers[1].purpose = Some(KeyPurpose::Revocation);
+    let revocation = policy.publishers[1].certificate_payload().unwrap();
+    assert!(revocation.contains(r#""purpose":"revocation""#));
+    assert_ne!(release, revocation);
+    assert!(invalid(policy.check_structure()).contains("canonical JSON"));
+    policy.publishers[1].certificate.as_mut().unwrap().payload = revocation;
+    policy.check_structure().unwrap();
+}
+
+#[test]
+fn not_after_is_unix_seconds_as_one_to_twelve_ascii_digits() {
+    let policy: TrustPolicy = parse(TRUST);
+    // The trust documents' one exception to RFC 3339: `^[0-9]{1,12}$`.
+    for good in ["0", "1803000000", "999999999999"] {
+        let mut changed = policy.clone();
+        changed.publishers[1].not_after = Some(good.into());
+        changed.publishers[1].certificate.as_mut().unwrap().payload =
+            changed.publishers[1].certificate_payload().unwrap();
+        changed.check_structure().unwrap();
+    }
+    for bad in [
+        "",
+        "1000000000000",
+        "-1",
+        "+1",
+        "1e9",
+        "1803000000 ",
+        "2027-01-01T00:00:00Z",
+        "\u{0661}",
+    ] {
+        for key in [0, 1] {
+            let mut changed = policy.clone();
+            changed.publishers[key].not_after = Some(bad.into());
+            if changed.publishers[key].certified_by.is_some() {
+                changed.publishers[key]
+                    .certificate
+                    .as_mut()
+                    .unwrap()
+                    .payload = changed.publishers[key].certificate_payload().unwrap();
+            }
+            assert!(
+                invalid(changed.check_structure()).contains("1 to 12 ASCII digits"),
+                "{bad:?} on key {key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn certificate_values_are_printable_ascii_so_every_producer_signs_the_same_bytes() {
+    let policy: TrustPolicy = parse(TRUST);
+    // A non-ASCII value would be rendered differently by Node's
+    // JSON.stringify and serde_json only through escaping choices; refusing
+    // it keeps one byte form. Each payload member is checked.
+    for (member, value) in [
+        ("key_id", "release-2026-11-\u{e9}"),
+        ("algorithm", "ed25519\u{2028}"),
+        ("public_key", "BBBB\u{7f}"),
+        ("key_id", "tab\there"),
+    ] {
+        let mut changed = policy.clone();
+        let key = &mut changed.publishers[1];
+        match member {
+            "key_id" => key.key_id = value.into(),
+            "algorithm" => key.algorithm = value.into(),
+            _ => key.public_key = value.into(),
+        }
+        key.certificate.as_mut().unwrap().payload = key.certificate_payload().unwrap();
+        assert!(
+            invalid(changed.check_structure()).contains("printable ASCII"),
+            "{member}: {value:?}"
+        );
+    }
+    // The fixture's certified key is printable ASCII and passes.
+    policy.check_structure().unwrap();
+}
+
+#[test]
+fn certificate_fields_refuse_unknown_members_and_enforce_byte_bounds() {
+    use hv_contracts::installation::{KEY_CERTIFICATE_MAX_BYTES, KeyCertificate};
+    for field in ["payload", "signature"] {
+        let mut value = serde_json::json!({"payload": "{}", "signature": "signature"});
+        value[field] = "x".repeat(KEY_CERTIFICATE_MAX_BYTES).into();
+        serde_json::from_value::<KeyCertificate>(value.clone()).unwrap();
+        value[field] = "x".repeat(KEY_CERTIFICATE_MAX_BYTES + 1).into();
+        assert!(serde_json::from_value::<KeyCertificate>(value).is_err());
+    }
+    assert!(
+        serde_json::from_value::<KeyCertificate>(serde_json::json!({
+            "payload": "{}", "signature": "signature", "extra": true,
+        }))
+        .is_err()
+    );
+    let mut policy: TrustPolicy = parse(TRUST);
+    policy.publishers[1].certificate.as_mut().unwrap().signature =
+        "x".repeat(KEY_CERTIFICATE_MAX_BYTES + 1);
+    assert!(invalid(policy.check_structure()).contains("byte limit"));
 }

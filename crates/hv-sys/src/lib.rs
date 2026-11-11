@@ -11,9 +11,13 @@
 //! one input descriptor or a wake descriptor another thread makes readable (an
 //! eventfd on Linux and Android, a pipe pair elsewhere) with the input's reads
 //! ([`poll_wake`]); on unix, the bind and peer-credential read of a local
-//! stream socket ([`local_socket`]), which decides no admission; and the
+//! stream socket ([`local_socket`]), which decides no admission; on unix,
+//! the opened executable of such a socket's peer ([`peer_process`]), which
+//! decides none either; and the
 //! terminal line-discipline calls a view's claim needs: the modes, a raw copy,
 //! the window size and a wake the `SIGWINCH` handler makes readable ([`tty`]).
+//! On Unix, [`nofile`] reads the descriptor limits and sets a child's soft
+//! limit before exec. The caller chooses the target.
 //! The poll and wake primitives are what the pausable terminal reader's input
 //! is built on (HVQ-145); hv-terminal's `PausableInput` and `InputWake` traits
 //! are implemented over them in hv-terminal's `input::sys`, behind its `sys`
@@ -30,6 +34,8 @@
 //! [`process::terminate_group`], the `SIGTERM` counterpart of the
 //! process-group kill, sits under A25 by integration's approval of 8
 //! November 2026.
+//! [`peer_process`] (Throttle, team wave PR 7, BEY-7685: decision A48's
+//! binary identification) needs the same amendment to name it.
 //!
 //! Under A25 as amended, [`command`] holds the one raw process constructor.
 //! It always removes reserved-provider environment names from a fixed table
@@ -49,6 +55,10 @@ pub mod clock;
 pub mod command;
 #[cfg(unix)]
 pub mod local_socket;
+#[cfg(unix)]
+pub mod nofile;
+#[cfg(unix)]
+pub mod peer_process;
 #[cfg(unix)]
 pub mod poll_wake;
 pub mod process;
