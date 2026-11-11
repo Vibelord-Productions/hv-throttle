@@ -4,8 +4,8 @@
 mod mock_upstream;
 
 use mock_upstream::{
-    validate_loopback_url, AccountLimit, Admission, AdmissionDecision, Script, ScriptStatus, Tick,
-    Timing, Wire, MockUpstream,
+    validate_loopback_url, AccountLimit, Admission, AdmissionDecision, MockUpstream, Script,
+    ScriptStatus, Tick, Timing, Wire,
 };
 use reqwest::Client;
 
@@ -29,14 +29,28 @@ fn owner_uses_the_supplied_tick_and_sorted_account_keys() {
     )
     .expect("unique account labels");
     assert_eq!(owner.account_ids(), ["alpha", "beta"]);
-    assert_eq!(owner.admit("alpha", Tick::from_millis(1)), AdmissionDecision::Allowed { remaining: 0 });
-    assert_eq!(owner.admit("alpha", Tick::from_millis(2)), AdmissionDecision::Limited { retry_after_ms: 700 });
-    assert_eq!(owner.admit("alpha", Tick::from_millis(11)), AdmissionDecision::Allowed { remaining: 0 });
+    assert_eq!(
+        owner.admit("alpha", Tick::from_millis(1)),
+        AdmissionDecision::Allowed { remaining: 0 }
+    );
+    assert_eq!(
+        owner.admit("alpha", Tick::from_millis(2)),
+        AdmissionDecision::Limited {
+            retry_after_ms: 700
+        }
+    );
+    assert_eq!(
+        owner.admit("alpha", Tick::from_millis(11)),
+        AdmissionDecision::Allowed { remaining: 0 }
+    );
 }
 
 #[test]
 fn upstream_address_rejects_a_planted_non_loopback_host() {
-    assert_eq!(validate_loopback_url("http://203.0.113.7:8080"), Err(mock_upstream::AddressError::NonLoopback));
+    assert_eq!(
+        validate_loopback_url("http://203.0.113.7:8080"),
+        Err(mock_upstream::AddressError::NonLoopback)
+    );
     assert!(validate_loopback_url("http://127.0.0.1:8080").is_ok());
 }
 
@@ -60,9 +74,10 @@ async fn each_wire_returns_the_exact_fixture_bytes() {
         ),
     ];
     for &(script, path, expected) in cases {
-        let server = MockUpstream::start(script, vec![AccountLimit::new("fixture", 3, 60_000, 1_000)])
-            .await
-            .expect("loopback mock");
+        let server =
+            MockUpstream::start(script, vec![AccountLimit::new("fixture", 3, 60_000, 1_000)])
+                .await
+                .expect("loopback mock");
         assert!(server.addr().ip().is_loopback());
         let response = Client::new()
             .post(format!("{}{}", server.url(), path))
@@ -82,7 +97,11 @@ async fn each_wire_returns_the_exact_fixture_bytes() {
 async fn limits_retry_errors_and_timing_controls_are_scripted() {
     let script = Script::openai_chat()
         .with_status(ScriptStatus::TooManyRequests)
-        .with_timing(Timing::immediate().with_first_byte_delay_ms(1).with_cut_after_chunks(1));
+        .with_timing(
+            Timing::immediate()
+                .with_first_byte_delay_ms(1)
+                .with_cut_after_chunks(1),
+        );
     let server = MockUpstream::start(script, vec![AccountLimit::new("fixture", 1, 60_000, 1_250)])
         .await
         .expect("loopback mock");
@@ -102,12 +121,18 @@ async fn limits_retry_errors_and_timing_controls_are_scripted() {
 
 #[tokio::test]
 async fn overloaded_scripts_return_529_and_retry_time() {
-    let script = Script::anthropic_messages().with_status(ScriptStatus::Overloaded).json();
+    let script = Script::anthropic_messages()
+        .with_status(ScriptStatus::Overloaded)
+        .json();
     let server = MockUpstream::start(script, vec![AccountLimit::new("fixture", 2, 60_000, 2_000)])
         .await
         .expect("loopback mock");
     let response = Client::new()
-        .post(format!("{}{}", server.url(), Wire::AnthropicMessages.path()))
+        .post(format!(
+            "{}{}",
+            server.url(),
+            Wire::AnthropicMessages.path()
+        ))
         .header("x-mock-account", "fixture")
         .send()
         .await

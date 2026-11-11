@@ -381,7 +381,9 @@ impl std::error::Error for AddressError {}
 pub fn validate_loopback_url(value: &str) -> Result<SocketAddr, AddressError> {
     let parsed = url::Url::parse(value).map_err(|_| AddressError::InvalidHost)?;
     let host = parsed.host_str().ok_or(AddressError::InvalidHost)?;
-    let ip = host.parse::<IpAddr>().map_err(|_| AddressError::InvalidHost)?;
+    let ip = host
+        .parse::<IpAddr>()
+        .map_err(|_| AddressError::InvalidHost)?;
     if !ip.is_loopback() {
         return Err(AddressError::NonLoopback);
     }
@@ -499,7 +501,9 @@ async fn handle(State(state): State<Arc<ServerState>>, request: Request) -> Resp
         (decision, limit)
     };
     let (status, remaining, retry_after_ms) = match decision {
-        AdmissionDecision::Allowed { remaining } => (state.script.status.status_code(), remaining, None),
+        AdmissionDecision::Allowed { remaining } => {
+            (state.script.status.status_code(), remaining, None)
+        }
         AdmissionDecision::Limited { retry_after_ms } => {
             (StatusCode::TOO_MANY_REQUESTS, 0, Some(retry_after_ms))
         }
@@ -513,9 +517,8 @@ async fn handle(State(state): State<Arc<ServerState>>, request: Request) -> Resp
         || fixture(state.script.wire(), state.script.mode()),
         error_fixture,
     );
-    let retry_after_ms = retry_after_ms.or_else(|| {
-        error_kind.map(|_| limit.as_ref().map_or(1_000, AccountLimit::retry_after_ms))
-    });
+    let retry_after_ms = retry_after_ms
+        .or_else(|| error_kind.map(|_| limit.as_ref().map_or(1_000, AccountLimit::retry_after_ms)));
     let mut response = response(
         status,
         state.script.mode(),
@@ -526,8 +529,13 @@ async fn handle(State(state): State<Arc<ServerState>>, request: Request) -> Resp
     );
     response.headers_mut().insert(
         "x-ratelimit-limit",
-        HeaderValue::from_str(&limit.as_ref().map_or(0, AccountLimit::max_requests).to_string())
-            .expect("limit header"),
+        HeaderValue::from_str(
+            &limit
+                .as_ref()
+                .map_or(0, AccountLimit::max_requests)
+                .to_string(),
+        )
+        .expect("limit header"),
     );
     response.headers_mut().insert(
         "x-ratelimit-remaining",
@@ -566,7 +574,10 @@ fn response(
 }
 
 fn retry_after_seconds(value_ms: u64) -> String {
-    value_ms.saturating_add(999).saturating_div(1_000).to_string()
+    value_ms
+        .saturating_add(999)
+        .saturating_div(1_000)
+        .to_string()
 }
 
 fn split_frames(body: Vec<u8>) -> Vec<Bytes> {
@@ -610,8 +621,12 @@ fn response_stream(
 
 fn error_fixture(kind: &str) -> Vec<u8> {
     match kind {
-        "rate_limit" => br#"{"error":{"message":"fixture rate limit","type":"rate_limit_error"}}"#.to_vec(),
-        "overloaded" => br#"{"error":{"message":"fixture overloaded","type":"overloaded_error"}}"#.to_vec(),
+        "rate_limit" => {
+            br#"{"error":{"message":"fixture rate limit","type":"rate_limit_error"}}"#.to_vec()
+        }
+        "overloaded" => {
+            br#"{"error":{"message":"fixture overloaded","type":"overloaded_error"}}"#.to_vec()
+        }
         _ => br#"{"error":{"message":"fixture route missing","type":"not_found"}}"#.to_vec(),
     }
 }
