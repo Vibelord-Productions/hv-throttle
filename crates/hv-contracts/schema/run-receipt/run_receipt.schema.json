@@ -648,6 +648,17 @@
                   }
                 ]
               },
+              "tokens": {
+                "oneOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "unknown_lines": {
                 "maximum": 4294967295,
                 "minimum": 0,
@@ -660,7 +671,8 @@
               "estimated_micros",
               "estimated_lines",
               "unknown_lines",
-              "complete"
+              "complete",
+              "tokens"
             ],
             "type": "object"
           }
@@ -1537,6 +1549,17 @@
             }
           ]
         },
+        "tokens": {
+          "oneOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "unknown_lines": {
           "maximum": 4294967295,
           "minimum": 0,
@@ -1549,7 +1572,8 @@
         "estimated_micros",
         "estimated_lines",
         "unknown_lines",
-        "complete"
+        "complete",
+        "tokens"
       ],
       "type": "object"
     },
