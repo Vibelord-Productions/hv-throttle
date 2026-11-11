@@ -466,12 +466,20 @@ fn the_validator_refuses_what_the_decoder_refuses() {
                 .expect("object")
                 .remove("answered_via");
         }),
-        ("rejected.json", "answered_via outside the vocabulary", |v| {
-            v["disposition"]["answered_via"] = json!("mobile");
-        }),
-        ("rejected.json", "an unknown member beside answered_via", |v| {
-            v["disposition"]["answered_on"] = json!("phone");
-        }),
+        (
+            "rejected.json",
+            "answered_via outside the vocabulary",
+            |v| {
+                v["disposition"]["answered_via"] = json!("mobile");
+            },
+        ),
+        (
+            "rejected.json",
+            "an unknown member beside answered_via",
+            |v| {
+                v["disposition"]["answered_on"] = json!("phone");
+            },
+        ),
     ];
     for (golden, case, edit) in edits {
         let (receipt, _) = goldens.get(golden).expect("the golden");
@@ -494,8 +502,10 @@ fn the_receipt_shows_where_the_receiver_answered() {
     use hv_contracts::eval::Disposition;
 
     let schema = schema::document();
-    let fixtures: [(&str, fn() -> run_receipt_fixtures::Records); 2] =
-        [("complete.json", complete_run), ("rejected.json", rejected_run)];
+    let fixtures: [(&str, fn() -> run_receipt_fixtures::Records); 2] = [
+        ("complete.json", complete_run),
+        ("rejected.json", rejected_run),
+    ];
     for (name, fixture) in fixtures {
         let unrecorded = serde_json::to_value(fixture().assemble().expect("assembles")).unwrap();
         assert_eq!(
@@ -507,17 +517,28 @@ fn the_receipt_shows_where_the_receiver_answered() {
         let mut records = fixture();
         match records.run.disposition.as_mut().expect("a decided fixture") {
             Disposition::Accepted { answered_via, .. }
-            | Disposition::Rejected { answered_via, .. } => *answered_via = Some(AnsweredVia::Phone),
+            | Disposition::Rejected { answered_via, .. } => {
+                *answered_via = Some(AnsweredVia::Phone)
+            }
         }
         let receipt = records.assemble().expect("assembles");
         let value = serde_json::to_value(&receipt).expect("serialize");
-        assert_eq!(value["disposition"]["answered_via"], json!("phone"), "{name}");
-        assert!(valid(&schema, &value), "{name}: the export accepts a phone answer");
+        assert_eq!(
+            value["disposition"]["answered_via"],
+            json!("phone"),
+            "{name}"
+        );
+        assert!(
+            valid(&schema, &value),
+            "{name}: the export accepts a phone answer"
+        );
         let bytes = serde_json::to_vec(&value).expect("bytes");
         let back = decode(&bytes).expect("the decoder accepts a phone answer");
         assert_eq!(back, receipt, "{name}: the receipt round-trips");
         assert_eq!(
-            back.disposition.as_ref().and_then(Disposition::answered_via),
+            back.disposition
+                .as_ref()
+                .and_then(Disposition::answered_via),
             Some(AnsweredVia::Phone)
         );
 
@@ -526,7 +547,10 @@ fn the_receipt_shows_where_the_receiver_answered() {
         assert!(valid(&schema, &null_kept), "{name}: null validates");
         let decoded = decode(&serde_json::to_vec(&null_kept).unwrap()).expect("null decodes");
         assert_eq!(
-            decoded.disposition.as_ref().and_then(Disposition::answered_via),
+            decoded
+                .disposition
+                .as_ref()
+                .and_then(Disposition::answered_via),
             None
         );
     }

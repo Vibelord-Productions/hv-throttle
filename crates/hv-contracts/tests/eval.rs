@@ -10,8 +10,8 @@ use hv_contracts::eval::{
     same_principal,
 };
 use hv_contracts::ident::{BoundedVec, Digest, Id, Name, ShortText, TEXT_MAX_BYTES};
-use hv_contracts::model::WireEnum;
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
+use hv_contracts::model::WireEnum;
 use hv_contracts::ports::checkout::GitObjectId;
 use serde_json::{Value, json};
 
@@ -459,7 +459,11 @@ const STORED_REJECTED: &str = r#"{"kind":"rejected","receiver":{"kind":"person",
 fn a_disposition_stored_without_answered_via_reads_none_and_re_encodes_byte_for_byte() {
     for stored in [STORED_ACCEPTED, STORED_REJECTED] {
         let disposition: Disposition = serde_json::from_str(stored).expect("an old row decodes");
-        assert_eq!(disposition.answered_via(), None, "absent reads not recorded");
+        assert_eq!(
+            disposition.answered_via(),
+            None,
+            "absent reads not recorded"
+        );
         assert_eq!(
             serde_json::to_string(&disposition).expect("encode"),
             stored,
