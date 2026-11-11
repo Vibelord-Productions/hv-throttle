@@ -162,9 +162,9 @@ fn tap_terminal_facts(facts: &StreamFacts) -> TapTerminalFacts {
         }
         Some(StreamMarker::ResponseIncomplete) => TerminalKind::Incomplete,
         Some(StreamMarker::ResponseFailed | StreamMarker::Error) => TerminalKind::Failed,
-        Some(StreamMarker::Done)
-        | Some(StreamMarker::MessageStart | StreamMarker::MessageDelta)
-        | None => TerminalKind::Absent,
+        Some(StreamMarker::MessageStart | StreamMarker::MessageDelta) | None => {
+            TerminalKind::Absent
+        }
     };
     TapTerminalFacts {
         terminal_seen: matches!(facts.terminal, Some(TerminalEvent::Complete)),
