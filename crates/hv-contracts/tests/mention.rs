@@ -244,8 +244,10 @@ fn routes_use_only_nonempty_model_or_role_ids() {
 fn the_registration_applies_to_both_copies_and_retires_when_the_registry_catches_up() {
     let overlay = contract_values::overlay();
     let rows = contract_values::parse_registrations(&overlay).unwrap();
-    assert_eq!(rows.len(), 1);
-    let mention = &rows[0];
+    let mention = rows
+        .iter()
+        .find(|row| row.value == "mention")
+        .expect("the overlay registers mention");
     assert_eq!(mention.value, "mention");
     assert_eq!(mention.owner, "rocket");
     assert_eq!(mention.authority, "PRD-RKT RKT-UX-26; decision A36");
@@ -271,7 +273,7 @@ fn the_registration_applies_to_both_copies_and_retires_when_the_registry_catches
             values["mention"],
             serde_json::to_value(&mention.members).unwrap()
         );
-        let error = contract_values::try_register_with(&mut values, &rows)
+        let error = contract_values::try_register_with(&mut values, std::slice::from_ref(mention))
             .expect_err("retire a stale registration");
         assert!(
             error.contains("mention already exists: retire the registration"),
