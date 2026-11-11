@@ -350,17 +350,24 @@ pub struct StoreHead {
     pub commit: Revision,
 }
 
+/// The exact byte length of a store creation in hexadecimal.
+pub const STORE_CREATION_HEX_BYTES: usize = 32;
+
 /// The 32 lowercase hexadecimal characters that identify one store creation.
 /// Adapters mint 128 random bits once; this pure type only validates spelling.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
-pub struct StoreCreation(Token<32>);
+pub struct StoreCreation(Token<STORE_CREATION_HEX_BYTES>);
 
 impl StoreCreation {
     /// Refuse any spelling other than exactly 32 lowercase hexadecimal characters.
     pub fn new(value: &str) -> Result<Self, BoundError> {
         let token = Token::new(value)?;
-        if value.len() != 32 || !value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        if value.len() != STORE_CREATION_HEX_BYTES
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
             return Err(BoundError::Alphabet {
                 alphabet: "32 lowercase hexadecimal characters",
                 byte_or_char: "a noncanonical store creation".to_owned(),
@@ -377,7 +384,7 @@ impl StoreCreation {
 
 impl<'de> Deserialize<'de> for StoreCreation {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let token = Token::<32>::deserialize(deserializer)?;
+        let token = Token::<STORE_CREATION_HEX_BYTES>::deserialize(deserializer)?;
         Self::new(token.as_str()).map_err(de::Error::custom)
     }
 }

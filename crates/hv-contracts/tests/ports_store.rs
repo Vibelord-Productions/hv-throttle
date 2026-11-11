@@ -43,7 +43,12 @@ fn store_creation_accepts_only_32_lowercase_hex_characters() {
     use hv_contracts::ports::store::StoreCreation;
     let valid = "0123456789abcdef0123456789abcdef";
     assert_eq!(StoreCreation::new(valid).unwrap().as_str(), valid);
-    for invalid in ["a".repeat(31), "a".repeat(33), "A".repeat(32), "g".repeat(32)] {
+    for invalid in [
+        "a".repeat(31),
+        "a".repeat(33),
+        "A".repeat(32),
+        "g".repeat(32),
+    ] {
         assert!(StoreCreation::new(&invalid).is_err());
         assert!(serde_json::from_value::<StoreCreation>(serde_json::json!(invalid)).is_err());
     }
