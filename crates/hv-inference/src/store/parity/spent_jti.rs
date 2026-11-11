@@ -42,9 +42,7 @@ pub(super) fn sqlite(store: &mut SqliteStore) -> Result<(), StoreError> {
 }
 
 fn expected() -> Vec<(String, String, i64)> {
-    vec![
-        ("key-c".into(), "sweep".into(), 1_601),
-    ]
+    vec![("key-c".into(), "sweep".into(), 1_601)]
 }
 
 #[cfg(feature = "pg-tests")]
@@ -90,15 +88,23 @@ fn spent_jti_commit_fault_is_deferred_and_rolls_back_the_insert() {
     assert!(connection.execute_batch("COMMIT").is_err());
     connection.execute_batch("ROLLBACK").unwrap();
     assert!(store.spend_jti("key", "proof", 1000, 1000, 300).is_err());
-    assert_eq!(spent_rows(&store), Vec::new(), "failed commit rolls back the durable spend");
+    assert_eq!(
+        spent_rows(&store),
+        Vec::new(),
+        "failed commit rolls back the durable spend"
+    );
 }
 
 #[test]
 fn spent_jti_zero_window_and_saturating_cutoff_keep_the_boundary_row() {
     let mut store = SqliteStore::open_in_memory().unwrap();
     store.migrate().unwrap();
-    assert!(store.spend_jti("key", "minimum", i64::MIN, i64::MIN, 300).unwrap());
-    assert!(!store.spend_jti("key", "minimum", i64::MIN, i64::MIN, 300).unwrap());
+    assert!(store
+        .spend_jti("key", "minimum", i64::MIN, i64::MIN, 300)
+        .unwrap());
+    assert!(!store
+        .spend_jti("key", "minimum", i64::MIN, i64::MIN, 300)
+        .unwrap());
     assert!(store.spend_jti("key", "now", 1000, 1000, 0).unwrap());
     assert!(!store.spend_jti("key", "now", 1000, 1000, 0).unwrap());
     assert!(store.spend_jti("key", "now", 1001, 1001, 0).unwrap());
@@ -121,21 +127,45 @@ fn spent_jti_migration_0012_upgrades_0011_and_preserves_rows_on_repeat() {
     assert_eq!(store.migrate_to(12).unwrap(), vec![12]);
     assert!(store.spend_jti("key", "proof", 1000, 1000, 300).unwrap());
     assert_eq!(store.migrate_to(12).unwrap(), Vec::<u64>::new());
-    assert_eq!(spent_rows(&store), vec![("key".to_owned(), "proof".to_owned(), 1000)]);
-    let columns = store.test_connection().prepare(
-        "SELECT name, type, pk FROM pragma_table_info('hv_inference_spent_jti') ORDER BY name"
-    ).unwrap().query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)))
-        .unwrap().collect::<Result<Vec<_>, _>>().unwrap();
-    assert_eq!(columns, vec![
-        ("iat".to_owned(), "INTEGER".to_owned(), 0),
-        ("jti".to_owned(), "TEXT".to_owned(), 2),
-        ("key_thumbprint".to_owned(), "TEXT".to_owned(), 1),
-    ]);
+    assert_eq!(
+        spent_rows(&store),
+        vec![("key".to_owned(), "proof".to_owned(), 1000)]
+    );
+    let columns = store
+        .test_connection()
+        .prepare(
+            "SELECT name, type, pk FROM pragma_table_info('hv_inference_spent_jti') ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        columns,
+        vec![
+            ("iat".to_owned(), "INTEGER".to_owned(), 0),
+            ("jti".to_owned(), "TEXT".to_owned(), 2),
+            ("key_thumbprint".to_owned(), "TEXT".to_owned(), 1),
+        ]
+    );
     let indexes = store.test_connection().prepare(
         "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'hv_inference_spent_jti' ORDER BY name"
     ).unwrap().query_map([], |row| row.get::<_, String>(0))
         .unwrap().collect::<Result<Vec<_>, _>>().unwrap();
-    assert_eq!(indexes, ["spent_jti_iat_ix", "sqlite_autoindex_hv_inference_spent_jti_1"]);
+    assert_eq!(
+        indexes,
+        [
+            "spent_jti_iat_ix",
+            "sqlite_autoindex_hv_inference_spent_jti_1"
+        ]
+    );
 }
 
 #[cfg(feature = "test-support")]
@@ -146,5 +176,8 @@ fn spent_jti_failed_commit_rolls_back_the_expiry_sweep_as_well_as_the_insert() {
     assert!(store.spend_jti("key", "old", 1000, 1000, 300).unwrap());
     store.fail_spent_jti_commit_for_test().unwrap();
     assert!(store.spend_jti("key", "new", 1301, 1301, 300).is_err());
-    assert_eq!(spent_rows(&store), vec![("key".to_owned(), "old".to_owned(), 1000)]);
+    assert_eq!(
+        spent_rows(&store),
+        vec![("key".to_owned(), "old".to_owned(), 1000)]
+    );
 }
