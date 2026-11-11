@@ -29552,23 +29552,32 @@ mod tests {
         let (writer, reader) = UnixStream::pair().unwrap();
         let (mut mirror, guard, dropped_lines) = crate::logging::non_blocking_stderr(writer);
         let (done_tx, done_rx) = mpsc::channel();
-        let producer = std::thread::spawn(move || {
-            let request_line = vec![b'x'; 64 * 1024];
-            for _ in 0..1_000 {
-                mirror.write_all(&request_line).unwrap();
-            }
-            done_tx.send(()).unwrap();
-            drop(mirror);
-            drop(guard);
-        });
-        assert!(
-            done_rx
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .is_ok(),
-            "the request producer stalled on stderr"
-        );
+        let mut producers = Vec::new();
+        for _ in 0..8 {
+            let mut producer_mirror = mirror.clone();
+            let producer_done = done_tx.clone();
+            producers.push(std::thread::spawn(move || {
+                let request_line = vec![b'x'; 4 * 1024];
+                for _ in 0..1_000 {
+                    producer_mirror.write_all(&request_line).unwrap();
+                }
+                producer_done.send(()).unwrap();
+            }));
+        }
+        drop(mirror);
+        for _ in 0..8 {
+            assert!(
+                done_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .is_ok(),
+                "the request producer stalled on stderr"
+            );
+        }
         drop(reader);
-        producer.join().unwrap();
+        for producer in producers {
+            producer.join().unwrap();
+        }
+        drop(guard);
         let dropped = dropped_lines.dropped_lines();
         assert!(dropped > 0, "the pipe test must force at least one drop");
         crate::logging::install_test_counter(dropped_lines);
