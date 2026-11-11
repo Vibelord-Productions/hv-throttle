@@ -718,14 +718,17 @@ mod tests {
             parsed.service_tier,
             ServiceTierDecision::Forward(Name::new("priority").unwrap())
         );
-        assert!(parsed.fingerprint.is_some());
+        assert_eq!(
+            parsed.fingerprint.as_ref().map(|value| value.0.as_str()),
+            Some("8eb8070903d1fb42a90f47166e5a2a463df2ae012d9539b7b2afd2b92943c750")
+        );
         assert!(parsed.affinity.prompt_cache.is_some());
         assert!(parsed.classifier.has_tools);
     }
 
     #[test]
     fn registered_edits_preserve_a_parseable_body() {
-        let body = br#"{"model":"old","max_tokens":12,"speed":"fast","messages":[]}"#;
+        let body = br#"{"model":"old","max_tokens":12,"max_output_tokens":7,"speed":"fast","messages":[]}"#;
         let parsed = facts(body);
         let mut output = Vec::new();
         parsed
@@ -738,6 +741,16 @@ mod tests {
         let value: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(value["model"], "new");
         parsed
+            .edit(body, FactEdit::MaxTokens(24), &mut output)
+            .unwrap();
+        let value: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(value["max_tokens"], 24);
+        parsed
+            .edit(body, FactEdit::MaxOutputTokens(15), &mut output)
+            .unwrap();
+        let value: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(value["max_output_tokens"], 15);
+        parsed
             .edit(body, FactEdit::RemoveSpeed, &mut output)
             .unwrap();
         let value: Value = serde_json::from_slice(&output).unwrap();
@@ -747,7 +760,7 @@ mod tests {
             .keys()
             .cloned()
             .collect::<Vec<_>>();
-        assert_eq!(keys, vec!["max_tokens", "messages", "model"]);
+        assert_eq!(keys, vec!["max_output_tokens", "max_tokens", "messages", "model"]);
     }
 
     #[test]
