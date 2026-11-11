@@ -711,7 +711,7 @@ mod tests {
 
     // Legacy ClassBank from hypervibe PR 391, commit 4ff939b4687f84c37ad904adb52ebd0caf426b5b.
     // Retain the donor's MIT license (repository LICENSE). Only the channel
-    // type changes to the standard library for this synchronous replay;
+    // type and send-error wrapper change for this synchronous replay;
     // enqueue and handoff_with retain the donor algorithm. The unused remove
     // method is omitted. Receivers stay alive until the trace consumes them.
     struct Waiter<T = ()> {
@@ -769,7 +769,7 @@ mod tests {
                             handed = true;
                             break;
                         }
-                        Err(returned) => payload = Some(returned),
+                        Err(returned) => payload = Some(returned.0),
                     }
                 }
                 let empty = queue.is_empty();
