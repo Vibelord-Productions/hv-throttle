@@ -135,7 +135,11 @@ async fn successful_stream_observes_cut_and_stall() {
         .await
         .expect("loopback mock");
         let request = Client::new()
-            .post(format!("{}{}", server.url(), Wire::AnthropicMessages.path()))
+            .post(format!(
+                "{}{}",
+                server.url(),
+                Wire::AnthropicMessages.path()
+            ))
             .header("x-mock-account", "fixture");
         let started = Instant::now();
         let response = request.send().await.expect("successful stream");
