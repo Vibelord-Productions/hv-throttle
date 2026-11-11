@@ -1,0 +1,214 @@
+{
+  "$id": "operation_status.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "authority": {
+          "enum": [
+            "service",
+            "host"
+          ],
+          "type": "string"
+        },
+        "operation_id": {
+          "maxLength": 36,
+          "minLength": 36,
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 36
+        },
+        "outcome": {
+          "const": "applied"
+        },
+        "receipt_window_ends_unix_ms": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "replayed_answer": {
+          "type": [
+            "object",
+            "array",
+            "string",
+            "number",
+            "boolean"
+          ]
+        }
+      },
+      "required": [
+        "operation_id",
+        "outcome",
+        "authority"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "authority": {
+          "enum": [
+            "service",
+            "host"
+          ],
+          "type": "string"
+        },
+        "code": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 64
+        },
+        "operation_id": {
+          "maxLength": 36,
+          "minLength": 36,
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 36
+        },
+        "outcome": {
+          "const": "refused"
+        },
+        "receipt_window_ends_unix_ms": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "operation_id",
+        "outcome",
+        "authority",
+        "code"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "authority": {
+          "enum": [
+            "service",
+            "host"
+          ],
+          "type": "string"
+        },
+        "operation_id": {
+          "maxLength": 36,
+          "minLength": 36,
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 36
+        },
+        "outcome": {
+          "const": "not_applied"
+        },
+        "receipt_window_ends_unix_ms": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "operation_id",
+        "outcome",
+        "authority"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "authority": {
+          "enum": [
+            "service",
+            "host"
+          ],
+          "type": "string"
+        },
+        "operation_id": {
+          "maxLength": 36,
+          "minLength": 36,
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 36
+        },
+        "outcome": {
+          "const": "unknown"
+        },
+        "receipt_window_ends_unix_ms": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "operation_id",
+        "outcome",
+        "authority"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "authority": {
+      "enum": [
+        "service",
+        "host"
+      ],
+      "type": "string"
+    },
+    "code": {
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 64
+    },
+    "operation_id": {
+      "maxLength": 36,
+      "minLength": 36,
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 36
+    },
+    "outcome": {
+      "enum": [
+        "applied",
+        "refused",
+        "not_applied",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "receipt_window_ends_unix_ms": {
+      "maximum": 18446744073709551615,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "replayed_answer": {
+      "type": [
+        "object",
+        "array",
+        "string",
+        "number",
+        "boolean"
+      ]
+    }
+  },
+  "required": [
+    "operation_id",
+    "outcome",
+    "authority"
+  ],
+  "title": "Control operation status",
+  "type": "object"
+}

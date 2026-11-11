@@ -507,3 +507,73 @@ fn the_export_and_the_decoder_keep_an_unknown_cause() {
         assert!(decode(&bytes).is_err(), "the decoder accepts {cause}");
     }
 }
+
+/// The additive words of GraphLake's round 4 (`conservative`, `held`,
+/// `pending_settlement`) change no existing receipt: every golden is byte
+/// for byte what it was.
+#[test]
+fn every_golden_receipt_is_byte_unchanged() {
+    use sha2::{Digest as _, Sha256};
+    for (name, digest) in [
+        (
+            "complete.json",
+            "4738717f4973d21e4818d0e5b846ccbe65c813015199b1ab7aed2bfbbc50c543",
+        ),
+        (
+            "incomplete.json",
+            "2af9274616068c9fe08da41cdbee36d340ae796dfbb4942785fd91d048ff1542",
+        ),
+        (
+            "reconciling.json",
+            "fe79ad669b29d0b72f600222277d6e2e66a27ae6763cb495eef4bfbdbe1ac0d9",
+        ),
+        (
+            "rejected.json",
+            "88e70e6f5e3600f1743a7d246b48ef0fca384b934cb4f0fddeb88e7f53893d0f",
+        ),
+    ] {
+        let bytes = fs::read(golden_dir().join(name)).expect("a golden receipt");
+        assert_eq!(hex::encode(Sha256::digest(&bytes)), digest, "{name}");
+    }
+}
+
+/// A hold's reservation is never a receipt line's cost: `held` is refused on
+/// an inference line and on a job line with its typed error, while
+/// `conservative` is an inference estimate only.
+#[test]
+fn a_held_cost_is_refused_on_every_receipt_line() {
+    use hv_contracts::run_receipt::{EstimateBasis, ReceiptError};
+    let text = fs::read_to_string(golden_dir().join("complete.json")).expect("a golden");
+    assert!(decode(text.as_bytes()).is_ok());
+    let with = |from: &str, to: &str| {
+        let changed = text.replacen(
+            &format!("\"basis\": \"{from}\""),
+            &format!("\"basis\": \"{to}\""),
+            1,
+        );
+        assert_ne!(changed, text, "{from} is in the golden");
+        decode(changed.as_bytes())
+    };
+    for from in ["list_price", "resource_rate"] {
+        let refused = with(from, "held");
+        assert_eq!(
+            refused,
+            Err(ReceiptError::ReservationCost {
+                basis: EstimateBasis::Held
+            }),
+            "held on the {from} line"
+        );
+        assert!(refused.unwrap_err().to_string().contains("held"));
+    }
+    assert!(
+        with("list_price", "conservative").is_ok(),
+        "an inference estimate"
+    );
+    assert!(
+        matches!(
+            with("resource_rate", "conservative"),
+            Err(ReceiptError::Invalid { .. })
+        ),
+        "not a job estimate"
+    );
+}

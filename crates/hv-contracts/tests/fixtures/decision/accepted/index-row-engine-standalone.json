@@ -1,0 +1,39 @@
+{
+  "key": {
+    "kind": "engine",
+    "session": "sess-02",
+    "request": "req-9"
+  },
+  "revision": 2,
+  "lane": null,
+  "lane_label": null,
+  "host_id": null,
+  "kind": "question",
+  "title": "Which database should the tests use?",
+  "question_count": 2,
+  "options": [
+    {
+      "option_id": "postgres",
+      "label": "PostgreSQL",
+      "role": null
+    },
+    {
+      "option_id": "sqlite",
+      "label": "SQLite",
+      "role": null
+    }
+  ],
+  "recommended": "postgres",
+  "blocks": null,
+  "undoable": null,
+  "effect": null,
+  "expires_at_unix_ms": 1762703600000,
+  "phase": "closed",
+  "close_cause": "expired",
+  "answered_via": null,
+  "option_id": null,
+  "superseded_by": null,
+  "opened_at_unix_ms": 1762699000000,
+  "revision_at_unix_ms": 1762699500000,
+  "observed_at_unix_ms": 1762700000000
+}
