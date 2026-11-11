@@ -396,8 +396,12 @@ impl AdmissionCore {
         request: Option<AcquireRequest>,
         cancel: Option<Ticket>,
         release: Option<LeaseId>,
+        view: Option<Arc<AccountsView>>,
         mut reserve: impl FnMut(Ticket, &AcquireRequest) -> Option<(AccountRef, bool)>,
     ) -> (Option<Decision>, Step) {
+        if let Some(view) = view {
+            self.view = view;
+        }
         if let Some(ticket) = cancel {
             self.queue.remove(ticket);
             self.leases.remove(&LeaseId(ticket.0));
@@ -405,9 +409,12 @@ impl AdmissionCore {
         if let Some(lease) = release {
             self.leases.remove(&lease);
         }
-        let expired: Vec<_> = self.queue.iter()
+        let expired: Vec<_> = self
+            .queue
+            .iter()
             .filter(|waiting| waiting.request.deadline <= now)
-            .map(|waiting| waiting.ticket).collect();
+            .map(|waiting| waiting.ticket)
+            .collect();
         for ticket in &expired {
             self.queue.remove(*ticket);
         }
@@ -442,30 +449,46 @@ impl AdmissionCore {
                 reserve(waiting.ticket, &waiting.request)
                     .map(|value| (&waiting.request as *const AcquireRequest, value))
             });
-            let Some((selected, (account, paid))) = selected else { break };
+            let Some((selected, (account, paid))) = selected else {
+                break;
+            };
             // Pointer equality identifies the exact turn, including identical
             // request metadata from different principals. No pointer is dereferenced.
-            let Some((waiting, ())) = self.queue.take(|request| {
-                std::ptr::eq(request, selected).then_some(())
-            }) else { break };
+            let Some((waiting, ())) = self
+                .queue
+                .take(|request| std::ptr::eq(request, selected).then_some(()))
+            else {
+                break;
+            };
             let id = LeaseId(waiting.ticket.0);
             self.leases.insert(id, waiting.ticket);
             let lease = Lease {
-                id, account, family: waiting.request.family, paid,
+                id,
+                account,
+                family: waiting.request.family,
+                paid,
                 waits: WaitTrace::default(),
             };
             if decision == Some(Decision::Parked(waiting.ticket)) {
                 decision = Some(Decision::Granted(lease));
             } else {
-                grants.push(Grant { ticket: waiting.ticket, lease });
+                grants.push(Grant {
+                    ticket: waiting.ticket,
+                    lease,
+                });
             }
         }
-        (decision, Step {
-            grants,
-            expired: expired.into_iter()
-                .map(|ticket| (ticket, refusal(RefusalReason::Deadline))).collect(),
-            next_wake: self.next_wake(now),
-        })
+        (
+            decision,
+            Step {
+                grants,
+                expired: expired
+                    .into_iter()
+                    .map(|ticket| (ticket, refusal(RefusalReason::Deadline)))
+                    .collect(),
+                next_wake: self.next_wake(now),
+            },
+        )
     }
 
     fn next_wake(&self, now: Tick) -> Option<Tick> {
@@ -798,20 +821,30 @@ mod tests {
     #[test]
     fn complete_feasible_inv13_reserves_only_the_selected_fair_turn() {
         let mut owner = core(2, 4);
-        let (first, _) = owner.complete_feasible(Tick(0), Some(request(1)), None, None, |_, _| None);
-        let Some(Decision::Parked(first)) = first else { panic!("parked") };
-        let (second, step) = owner.complete_feasible(Tick(0), Some(request(2)), None, None, |_, r| {
-            (r.fairness == FairnessKey(2)).then(|| (account("b"), true))
-        });
+        let (first, _) =
+            owner.complete_feasible(Tick(0), Some(request(1)), None, None, None, |_, _| None);
+        let Some(Decision::Parked(first)) = first else {
+            panic!("parked")
+        };
+        let (second, step) =
+            owner.complete_feasible(Tick(0), Some(request(2)), None, None, None, |_, r| {
+                (r.fairness == FairnessKey(2)).then(|| (account("b"), true))
+            });
         assert!(step.grants.is_empty());
-        let Some(Decision::Granted(second)) = second else { panic!("complete grant") };
+        let Some(Decision::Granted(second)) = second else {
+            panic!("complete grant")
+        };
         assert!(second.paid);
-        let (_, step) = owner.complete_feasible(Tick(0), None, None, Some(second.id), |ticket, _| {
-            assert_eq!(ticket, first);
-            Some((account("a"), false))
-        });
+        let (_, step) =
+            owner.complete_feasible(Tick(0), None, None, Some(second.id), None, |ticket, _| {
+                assert_eq!(ticket, first);
+                Some((account("a"), false))
+            });
         assert_eq!(grant_tickets(&step), vec![first]);
-        assert_eq!(owner.leases.keys().copied().collect::<BTreeSet<_>>(), BTreeSet::from([LeaseId(first.0)]));
+        assert_eq!(
+            owner.leases.keys().copied().collect::<BTreeSet<_>>(),
+            BTreeSet::from([LeaseId(first.0)])
+        );
     }
 
     // Legacy ClassBank from hypervibe PR 391, commit 4ff939b4687f84c37ad904adb52ebd0caf426b5b.

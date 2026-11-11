@@ -120,9 +120,22 @@ pub(crate) fn router_order(
     let mut counter = SelectionCounter::new();
     let mut order = Vec::new();
     while let Some(account) = crate::admission_selector::select_for_grant(
-        accounts, state, snapshot, view, family, &eligibility, now, fingerprint,
-        expiry_soon_secs, strategy, burst_rpm_limit, reserved, &mut counter,
-    ).account {
+        accounts,
+        state,
+        snapshot,
+        view,
+        family,
+        &eligibility,
+        now,
+        fingerprint,
+        expiry_soon_secs,
+        strategy,
+        burst_rpm_limit,
+        reserved,
+        &mut counter,
+    )
+    .account
+    {
         eligibility.exclude.push(account.clone());
         order.push(ScoredCandidate {
             account,
@@ -136,20 +149,34 @@ pub(crate) fn router_order(
 /// An audit observation carries only the fields that can differ from a legacy grant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Observation {
-    Granted { account: AccountRef, family: ModelFamily, paid: bool },
+    Granted {
+        account: AccountRef,
+        family: ModelFamily,
+        paid: bool,
+    },
     Waiting,
     Refused(RefusalReason),
 }
 
 impl Observation {
     fn grant(lease: &Lease) -> Self {
-        Self::Granted { account: lease.account.clone(), family: lease.family.clone(), paid: lease.paid }
+        Self::Granted {
+            account: lease.account.clone(),
+            family: lease.family.clone(),
+            paid: lease.paid,
+        }
     }
 }
 
 /// Every differing field is counted once for each paired audit event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Difference { Decision, Account, Family, Paid, Refusal }
+pub(crate) enum Difference {
+    Decision,
+    Account,
+    Family,
+    Paid,
+    Refusal,
+}
 
 #[derive(Default)]
 struct Audit {
@@ -161,18 +188,40 @@ struct Audit {
 impl Audit {
     fn compare(&mut self, counters: &mut BTreeMap<Difference, u64>) {
         while let (Some(owner), Some(legacy)) = (
-            self.owner.get(self.compared), self.legacy.get(self.compared),
+            self.owner.get(self.compared),
+            self.legacy.get(self.compared),
         ) {
-            let mut record = |kind| *counters.entry(kind).or_default() += 1;
+            let mut record = |kind| {
+                let value = counters.entry(kind).or_default();
+                *value = value.saturating_add(1);
+            };
             match (owner, legacy) {
-                (Observation::Granted { account: a, family: f, paid: p },
-                 Observation::Granted { account: b, family: g, paid: q }) => {
-                    if a != b { record(Difference::Account); }
-                    if f != g { record(Difference::Family); }
-                    if p != q { record(Difference::Paid); }
+                (
+                    Observation::Granted {
+                        account: a,
+                        family: f,
+                        paid: p,
+                    },
+                    Observation::Granted {
+                        account: b,
+                        family: g,
+                        paid: q,
+                    },
+                ) => {
+                    if a != b {
+                        record(Difference::Account);
+                    }
+                    if f != g {
+                        record(Difference::Family);
+                    }
+                    if p != q {
+                        record(Difference::Paid);
+                    }
                 }
                 (Observation::Refused(a), Observation::Refused(b)) => {
-                    if a != b { record(Difference::Refusal); }
+                    if a != b {
+                        record(Difference::Refusal);
+                    }
                 }
                 (a, b) if a != b => record(Difference::Decision),
                 _ => {}
@@ -214,17 +263,23 @@ impl State {
     fn retire(&mut self, key: Key) {
         if let Some(reservation) = self.live.remove(&key) {
             self.rows.authority.release_person(&reservation.person);
-            if let Some(lane) = self.rows.lanes.get_mut(&reservation.lane) { lane.row.release(); }
-            if let Some(lease) = reservation.paid { self.rows.paid.release(lease); }
+            if let Some(lane) = self.rows.lanes.get_mut(&reservation.lane) {
+                lane.row.release();
+            }
+            if let Some(lease) = reservation.paid {
+                self.rows.paid.release(lease);
+            }
         }
         self.contexts.remove(&key);
     }
 
     fn release(&mut self, key: Key, now: Tick) {
         #[cfg(test)]
-        { *self.releases.entry(key).or_default() += 1; }
+        {
+            *self.releases.entry(key).or_default() += 1;
+        }
         self.retire(key);
-        self.transition(key.0, now, None, None, Some(LeaseId(key.1.0)));
+        self.transition(key.0, now, None, None, Some(LeaseId(key.1 .0)));
         self.drain(now);
     }
 
@@ -239,28 +294,46 @@ impl State {
     fn drain(&mut self, now: Tick) {
         // A shared person release or team refresh can unblock another pool.
         let pools: Vec<_> = self.pools.keys().copied().collect();
-        for pool in pools { self.transition(pool, now, None, None, None); }
+        for pool in pools {
+            self.transition(pool, now, None, None, None);
+        }
     }
 
     fn transition(
-        &mut self, pool: PoolId, now: Tick, new: Option<(AcquireRequest, Authority)>,
-        cancel: Option<Ticket>, release: Option<LeaseId>,
+        &mut self,
+        pool: PoolId,
+        now: Tick,
+        new: Option<(AcquireRequest, Authority)>,
+        cancel: Option<Ticket>,
+        release: Option<LeaseId>,
     ) -> Option<Decision> {
         let pool_state = self.pools.get_mut(&pool)?;
         let mut row_wake = None;
         let mut earliest = |wake: Tick| {
-            if wake > now { row_wake = Some(row_wake.map_or(wake, |prior: Tick| prior.min(wake))); }
+            if wake > now {
+                row_wake = Some(row_wake.map_or(wake, |prior: Tick| prior.min(wake)));
+            }
         };
         let (request, authority) = match new {
             Some((request, authority)) => (Some(request), Some(authority)),
             None => (None, None),
         };
         let (decision, step) = pool_state.pool.core.complete_feasible(
-            now, request, cancel, release, |ticket, request| {
+            now,
+            request,
+            cancel,
+            release,
+            Some(pool_state.pool.view.clone()),
+            |ticket, request| {
                 let key = (pool, ticket);
                 let context = self.contexts.get(&key).or(authority.as_ref())?;
                 if self.rows.authority.check_team(&context.team).is_err()
-                    || !self.rows.authority.person(&context.person).is_some_and(|row| row.admits()) {
+                    || !self
+                        .rows
+                        .authority
+                        .person(&context.person)
+                        .is_some_and(|row| row.admits())
+                {
                     return None;
                 }
                 // Probe rate capacity on a small row copy. Failure consumes no token.
@@ -277,33 +350,62 @@ impl State {
                         eligibility.exclude.push(candidate.account.clone());
                         continue;
                     };
-                    let burst = self.rows.burst.check(now, &candidate.account, &request.family);
-                    if let BurstDecision::Delayed { retry_at, .. } = burst { earliest(retry_at); }
+                    let burst = self
+                        .rows
+                        .burst
+                        .check(now, &candidate.account, &request.family);
+                    if let BurstDecision::Delayed { retry_at, .. } = burst {
+                        earliest(retry_at);
+                    }
                     let free = lane.row.has_free_slot(lane.max_limit, lane.max_rpm);
                     let snapshot = lane.row.current_snapshot();
                     if snapshot.rpm_tokens < 1.0 {
-                        let delay = ((1.0 - snapshot.rpm_tokens) * 60_000.0 / snapshot.rpm).ceil() as u64;
+                        let delay =
+                            ((1.0 - snapshot.rpm_tokens) * 60_000.0 / snapshot.rpm).ceil() as u64;
                         earliest(Tick(now.0.saturating_add(delay.max(1))));
                     }
-                    if !free || !matches!(burst, BurstDecision::Allowed)
-                        || (lane.paid && (!eligibility.paid_allowed || active >= configured.min(adaptive))) {
+                    if !free
+                        || !matches!(burst, BurstDecision::Allowed)
+                        || (lane.paid
+                            && (!eligibility.paid_allowed || active >= configured.min(adaptive)))
+                    {
                         eligibility.exclude.push(candidate.account.clone());
                     }
                 }
-                let account = select_account(&pool_state.pool.view, &request.family, &eligibility,
-                    now, &pool_state.pool.candidates, &mut self.selection).account?;
+                let account = select_account(
+                    &pool_state.pool.view,
+                    &request.family,
+                    &eligibility,
+                    now,
+                    &pool_state.pool.candidates,
+                    &mut self.selection,
+                )
+                .account?;
                 let lane_key = (account.clone(), request.family.clone());
                 let lane = self.rows.lanes.get_mut(&lane_key)?;
                 // All fallible predicates have completed under this same lock.
                 let prior_lane = lane.row.clone();
-                if !lane.row.try_acquire(lane.max_limit, lane.max_rpm) { return None; }
-                if self.rows.authority.reserve_person(&context.person, None).is_err() {
+                if !lane.row.try_acquire(lane.max_limit, lane.max_rpm) {
+                    return None;
+                }
+                if self
+                    .rows
+                    .authority
+                    .reserve_person(&context.person, None)
+                    .is_err()
+                {
                     lane.row = prior_lane;
                     return None;
                 }
                 let paid = if lane.paid {
                     // The bank never parks here: FairQueue owns every waiting turn.
-                    let grant = self.rows.paid.enqueue(self.selection.passes()).grants.into_iter().next();
+                    let grant = self
+                        .rows
+                        .paid
+                        .enqueue(self.selection.passes())
+                        .grants
+                        .into_iter()
+                        .next();
                     match grant {
                         Some(grant) => Some(grant.lease),
                         None => {
@@ -313,10 +415,19 @@ impl State {
                             return None;
                         }
                     }
-                } else { None };
+                } else {
+                    None
+                };
                 self.rows.governor = governor;
                 self.rows.burst.record_start(now, &account, &request.family);
-                self.live.insert(key, Reservation { person: context.person.clone(), lane: lane_key, paid });
+                self.live.insert(
+                    key,
+                    Reservation {
+                        person: context.person.clone(),
+                        lane: lane_key,
+                        paid,
+                    },
+                );
                 Some((account, lane.paid))
             },
         );
@@ -328,7 +439,11 @@ impl State {
             if let Some(audit) = self.audits.get_mut(&key) {
                 audit.owner.push(Observation::grant(&grant.lease));
                 audit.compare(&mut self.differences);
-            } else if self.waiters.remove(&key).is_none_or(|tx| tx.send(Ok(grant.lease)).is_err()) {
+            } else if self
+                .waiters
+                .remove(&key)
+                .is_none_or(|tx| tx.send(Ok(grant.lease)).is_err())
+            {
                 failed.push(key);
             }
         }
@@ -336,9 +451,13 @@ impl State {
             let key = (pool, ticket);
             self.contexts.remove(&key);
             if let Some(audit) = self.audits.get_mut(&key) {
-                audit.owner.push(Observation::Refused(refusal.reason.clone()));
+                audit
+                    .owner
+                    .push(Observation::Refused(refusal.reason.clone()));
                 audit.compare(&mut self.differences);
-            } else if let Some(tx) = self.waiters.remove(&key) { let _ = tx.send(Err(refusal)); }
+            } else if let Some(tx) = self.waiters.remove(&key) {
+                let _ = tx.send(Err(refusal));
+            }
         }
         // Raw leases have no destructor. Failed sends can be reconciled under
         // this lock without dropping a guard that would acquire it recursively.
@@ -359,15 +478,21 @@ struct Shared {
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poison| poison.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    fn now(&self) -> Tick { Tick(self.epoch.elapsed().as_millis().min(u64::MAX as u128) as u64) }
+    fn now(&self) -> Tick {
+        Tick(self.epoch.elapsed().as_millis().min(u64::MAX as u128) as u64)
+    }
 }
 
 /// One host owns all pools and their shared person, team, and physical-account rows.
 #[derive(Clone)]
-pub(crate) struct AdmissionOwner { shared: Arc<Shared> }
+pub(crate) struct AdmissionOwner {
+    shared: Arc<Shared>,
+}
 
 /// Only owner mode returns a future capable of producing a live lease.
 pub(crate) enum Admission {
@@ -379,18 +504,33 @@ pub(crate) enum Admission {
 impl AdmissionOwner {
     /// Move empty capacity rows into one authority; call from the host Tokio runtime.
     /// Audit must receive its own rows, never the legacy authority's reservations.
-    pub(crate) fn new(mode: Mode, release_at: ReleaseAt, pools: BTreeMap<PoolId, Pool>, rows: Rows) -> Self {
+    pub(crate) fn new(
+        mode: Mode,
+        release_at: ReleaseAt,
+        pools: BTreeMap<PoolId, Pool>,
+        rows: Rows,
+    ) -> Self {
         let mut receivers = Vec::new();
-        let pools = pools.into_iter().map(|(id, pool)| {
-            let (timer, rx) = watch::channel(None);
-            receivers.push((id, rx));
-            (id, PoolState { pool, timer })
-        }).collect();
+        let pools = pools
+            .into_iter()
+            .map(|(id, pool)| {
+                let (timer, rx) = watch::channel(None);
+                receivers.push((id, rx));
+                (id, PoolState { pool, timer })
+            })
+            .collect();
         let shared = Arc::new(Shared {
-            mode, release_at, epoch: Instant::now(),
+            mode,
+            release_at,
+            epoch: Instant::now(),
             state: Mutex::new(State {
-                pools, rows, contexts: BTreeMap::new(), live: BTreeMap::new(),
-                waiters: BTreeMap::new(), audits: BTreeMap::new(), differences: BTreeMap::new(),
+                pools,
+                rows,
+                contexts: BTreeMap::new(),
+                live: BTreeMap::new(),
+                waiters: BTreeMap::new(),
+                audits: BTreeMap::new(),
+                differences: BTreeMap::new(),
                 selection: SelectionCounter::new(),
                 #[cfg(test)]
                 releases: BTreeMap::new(),
@@ -402,7 +542,8 @@ impl AdmissionOwner {
                 let epoch = shared.epoch;
                 tokio::spawn(async move {
                     loop {
-                        let wake = (*rx.borrow_and_update()).and_then(|Tick(ms)| epoch.checked_add(Duration::from_millis(ms)));
+                        let wake = (*rx.borrow_and_update())
+                            .and_then(|Tick(ms)| epoch.checked_add(Duration::from_millis(ms)));
                         match wake {
                             Some(deadline) => tokio::select! {
                                 changed = rx.changed() => { if changed.is_err() { break; } }
@@ -412,7 +553,11 @@ impl AdmissionOwner {
                                     owner.lock().transition(pool, now, None, None, None);
                                 }
                             },
-                            None => if rx.changed().await.is_err() { break; },
+                            None => {
+                                if rx.changed().await.is_err() {
+                                    break;
+                                }
+                            }
                         }
                     }
                 });
@@ -423,44 +568,76 @@ impl AdmissionOwner {
 
     /// Enqueue synchronously so dropping even an unpolled future cancels its ticket.
     /// The optional legacy observation is compared only in audit mode.
-    pub(crate) fn acquire(&self, pool: PoolId, request: AcquireRequest, authority: Authority,
-        legacy: Option<Observation>) -> Admission {
-        if self.shared.mode == Mode::Legacy { return Admission::Legacy; }
+    pub(crate) fn acquire(
+        &self,
+        pool: PoolId,
+        request: AcquireRequest,
+        authority: Authority,
+        legacy: Option<Observation>,
+    ) -> Admission {
+        if self.shared.mode == Mode::Legacy {
+            return Admission::Legacy;
+        }
         let now = self.shared.now();
         let mut state = self.shared.lock();
-        let decision = state.transition(pool, now, Some((request, authority.clone())), None, None)
+        let decision = state
+            .transition(pool, now, Some((request, authority.clone())), None, None)
             .unwrap_or_else(|| Decision::Refused(cancelled()));
         let ticket = match &decision {
             Decision::Granted(lease) => Some(Ticket(lease.id.0)),
             Decision::Parked(ticket) => Some(*ticket),
             Decision::Refused(_) => None,
         };
-        if let Some(ticket) = ticket { state.contexts.insert((pool, ticket), authority); }
+        if let Some(ticket) = ticket {
+            state.contexts.insert((pool, ticket), authority);
+        }
         if self.shared.mode == Mode::Audit {
             let observed = match decision {
                 Decision::Granted(ref lease) => Observation::grant(lease),
                 Decision::Parked(_) => Observation::Waiting,
                 Decision::Refused(ref refusal) => Observation::Refused(refusal.reason.clone()),
             };
-            let mut audit = Audit { owner: vec![observed], legacy: legacy.into_iter().collect(), compared: 0 };
+            let mut audit = Audit {
+                owner: vec![observed],
+                legacy: legacy.into_iter().collect(),
+                compared: 0,
+            };
             audit.compare(&mut state.differences);
-            if let Some(ticket) = ticket { state.audits.insert((pool, ticket), audit); }
+            if let Some(ticket) = ticket {
+                state.audits.insert((pool, ticket), audit);
+            }
             return Admission::Audit(ticket);
         }
         let (tx, rx) = oneshot::channel();
         match decision {
-            Decision::Parked(ticket) => { state.waiters.insert((pool, ticket), tx); }
-            Decision::Granted(lease) => { let _ = tx.send(Ok(lease)); }
-            Decision::Refused(refusal) => { let _ = tx.send(Err(refusal)); }
+            Decision::Parked(ticket) => {
+                state.waiters.insert((pool, ticket), tx);
+            }
+            Decision::Granted(lease) => {
+                let _ = tx.send(Ok(lease));
+            }
+            Decision::Refused(refusal) => {
+                let _ = tx.send(Err(refusal));
+            }
         }
-        Admission::Owner(Waiting { shared: self.shared.clone(), key: ticket.map(|ticket| (pool, ticket)), rx })
+        Admission::Owner(Waiting {
+            shared: self.shared.clone(),
+            key: ticket.map(|ticket| (pool, ticket)),
+            rx,
+        })
     }
 
     /// Record the next legacy audit event without exporting a shadow lease.
     pub(crate) fn observe_legacy(&self, pool: PoolId, ticket: Ticket, observed: Observation) {
-        if self.shared.mode != Mode::Audit { return; }
+        if self.shared.mode != Mode::Audit {
+            return;
+        }
         let mut state = self.shared.lock();
-        let State { audits, differences, .. } = &mut *state;
+        let State {
+            audits,
+            differences,
+            ..
+        } = &mut *state;
         if let Some(audit) = audits.get_mut(&(pool, ticket)) {
             audit.legacy.push(observed);
             audit.compare(differences);
@@ -483,12 +660,41 @@ impl AdmissionOwner {
         state.drain(now);
     }
 
+    /// Refresh a person cap without replacing its live reservations, then drain all pools.
+    pub(crate) fn refresh_person(&self, person: &PersonKey, cap: u32, revision: u64) {
+        let now = self.shared.now();
+        let mut state = self.shared.lock();
+        state.rows.authority.refresh_person_cap(person, cap, revision);
+        state.drain(now);
+    }
+
+    /// Publish metadata-only routing facts and reevaluate existing turns without requeueing.
+    pub(crate) fn refresh_routing(
+        &self,
+        pool: PoolId,
+        view: Arc<AccountsView>,
+        candidates: Vec<ScoredCandidate>,
+    ) {
+        let now = self.shared.now();
+        let mut state = self.shared.lock();
+        if let Some(pool) = state.pools.get_mut(&pool) {
+            pool.pool.view = view;
+            pool.pool.candidates = candidates;
+        }
+        state.drain(now);
+    }
+
     /// Report sorted divergence keys and event totals without request content.
-    pub(crate) fn differences(&self) -> BTreeMap<Difference, u64> { self.shared.lock().differences.clone() }
+    pub(crate) fn differences(&self) -> BTreeMap<Difference, u64> {
+        self.shared.lock().differences.clone()
+    }
 }
 
 fn cancelled() -> Refusal {
-    Refusal { reason: RefusalReason::Cancelled, waits: WaitTrace::default() }
+    Refusal {
+        reason: RefusalReason::Cancelled,
+        waits: WaitTrace::default(),
+    }
 }
 
 /// A waiting future owns cancellation until it transfers its lease to a guard.
@@ -506,14 +712,21 @@ impl Future for Waiting {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Ok(Ok(lease))) => {
                 let key = self.key.take();
-                Poll::Ready(Ok(LeaseGuard { shared: self.shared.clone(), key, lease }))
+                Poll::Ready(Ok(LeaseGuard {
+                    shared: self.shared.clone(),
+                    key,
+                    lease,
+                }))
             }
             Poll::Ready(result) => {
                 if let Some(key) = self.key.take() {
                     let now = self.shared.now();
                     self.shared.lock().cancel(key, now);
                 }
-                Poll::Ready(Err(match result { Ok(Err(refusal)) => refusal, _ => cancelled() }))
+                Poll::Ready(Err(match result {
+                    Ok(Err(refusal)) => refusal,
+                    _ => cancelled(),
+                }))
             }
         }
     }
@@ -537,11 +750,15 @@ pub(crate) struct LeaseGuard {
 
 impl LeaseGuard {
     /// Borrow routing metadata; the release right stays in this guard.
-    pub(crate) fn lease(&self) -> &Lease { &self.lease }
+    pub(crate) fn lease(&self) -> &Lease {
+        &self.lease
+    }
 
     /// Release at the registered terminal boundary, if enabled, at most once.
     pub(crate) fn terminal(&mut self, _outcome: LeaseOutcome) {
-        if self.shared.release_at == ReleaseAt::Terminal { self.release(); }
+        if self.shared.release_at == ReleaseAt::Terminal {
+            self.release();
+        }
     }
 
     fn release(&mut self) {
@@ -553,13 +770,14 @@ impl LeaseGuard {
 }
 
 impl Drop for LeaseGuard {
-    fn drop(&mut self) { self.release(); }
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
     use hv_contracts::ident::Name;
     use hv_contracts::identity::{PrincipalKind, PrincipalRef};
     use hv_contracts::model::RequestClass;
@@ -569,46 +787,93 @@ mod tests {
     use hv_inference::admission::owner::paid::PaidBankConfig;
     use hv_inference::admission::owner::person::PersonRow;
     use hv_inference::admission::owner::team::TeamRow;
+    use std::collections::BTreeSet;
 
-    fn account(value: &str) -> AccountRef { AccountRef::new(value).unwrap() }
-    fn family(value: &str) -> ModelFamily { ModelFamily(Name::new(value).unwrap()) }
+    fn account(value: &str) -> AccountRef {
+        AccountRef::new(value).unwrap()
+    }
+    fn family(value: &str) -> ModelFamily {
+        ModelFamily(Name::new(value).unwrap())
+    }
     fn person(value: &str) -> PersonKey {
         PrincipalRef::new(PrincipalKind::Person, value, "team").unwrap()
     }
     fn authority(value: &str) -> Authority {
-        Authority { person: person(value), team: Id::new("team").unwrap() }
+        Authority {
+            person: person(value),
+            team: Id::new("team").unwrap(),
+        }
     }
     fn request(key: u64) -> AcquireRequest {
         AcquireRequest {
-            class: RequestClass::Main, fairness: FairnessKey(key), family: family("claude"),
-            eligibility: Eligibility { prefer: None, prefer_until: Tick(0), bound: None,
-                exclude: vec![], paid_allowed: true }, deadline: Tick(60_000),
+            class: RequestClass::Main,
+            fairness: FairnessKey(key),
+            family: family("claude"),
+            eligibility: Eligibility {
+                prefer: None,
+                prefer_until: Tick(0),
+                bound: None,
+                exclude: vec![],
+                paid_allowed: true,
+            },
+            deadline: Tick(60_000),
         }
     }
     fn fixture(mode: Mode, release_at: ReleaseAt, paid: bool) -> AdmissionOwner {
         let view = Arc::new(AccountsView {
             revision: 1,
             accounts: vec![AccountView {
-                account: account("a"), credential: CredentialHandle(1),
-                families: vec![family("claude")].into(), cooldown_until: None,
-                family_cooldowns: Arc::from([]), quota_windows: Arc::from([]),
-            }].into(),
+                account: account("a"),
+                credential: CredentialHandle(1),
+                families: vec![family("claude")].into(),
+                cooldown_until: None,
+                family_cooldowns: Arc::from([]),
+                quota_windows: Arc::from([]),
+            }]
+            .into(),
         });
-        let pools = [PoolId(1), PoolId(2)].into_iter().map(|id| (id, Pool {
-            core: AdmissionCore::new(PoolRow::new(2, 16).unwrap(), CapacityScope::Person, view.clone()),
-            view: view.clone(), candidates: vec![ScoredCandidate { account: account("a"), score: 1.0, paid }],
-        })).collect();
+        let pools = [PoolId(1), PoolId(2)]
+            .into_iter()
+            .map(|id| {
+                (
+                    id,
+                    Pool {
+                        core: AdmissionCore::new(
+                            PoolRow::new(2, 16).unwrap(),
+                            CapacityScope::Person,
+                            view.clone(),
+                        ),
+                        view: view.clone(),
+                        candidates: vec![ScoredCandidate {
+                            account: account("a"),
+                            score: 1.0,
+                            paid,
+                        }],
+                    },
+                )
+            })
+            .collect();
         let mut authority = AdmissionRows::new();
         for name in ["alice", "bob"] {
             authority.install_person(PersonRow::with_cap(person(name), 1, 1).unwrap());
         }
-        authority.install_team(TeamRow::new(Id::new("team").unwrap(), TeamBudgetAnswer::allowed(1)));
+        authority.install_team(TeamRow::new(
+            Id::new("team").unwrap(),
+            TeamBudgetAnswer::allowed(1),
+        ));
         let rows = Rows {
             authority,
-            lanes: BTreeMap::from([((account("a"), family("claude")), Lane {
-                row: LaneRow::new(8.0, 6000.0), max_limit: 8.0, max_rpm: 6000.0, paid,
-            })]),
-            burst: BurstRow::new(0), governor: GovernorRow::new(Tick(0), 100.0, 6000.0),
+            lanes: BTreeMap::from([(
+                (account("a"), family("claude")),
+                Lane {
+                    row: LaneRow::new(8.0, 6000.0),
+                    max_limit: 8.0,
+                    max_rpm: 6000.0,
+                    paid,
+                },
+            )]),
+            burst: BurstRow::new(0),
+            governor: GovernorRow::new(Tick(0), 100.0, 6000.0),
             paid: PaidBank::new(PaidBankConfig::new(2, 2, 2)),
         };
         AdmissionOwner::new(mode, release_at, pools, rows)
@@ -642,8 +907,22 @@ mod tests {
         assert!(live(&owner).is_empty());
         let state = owner.shared.lock();
         assert_eq!(state.rows.paid.limits(), (2, 2, 0));
-        assert_eq!(state.rows.authority.person(&person("alice")).unwrap().in_flight, 0);
-        assert_eq!(state.rows.lanes[&(account("a"), family("claude"))].row.current_snapshot().in_flight, 0);
+        assert_eq!(
+            state
+                .rows
+                .authority
+                .person(&person("alice"))
+                .unwrap()
+                .in_flight,
+            0
+        );
+        assert_eq!(
+            state.rows.lanes[&(account("a"), family("claude"))]
+                .row
+                .current_snapshot()
+                .in_flight,
+            0
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -656,11 +935,17 @@ mod tests {
         first.terminal(LeaseOutcome::Success);
         drop(first);
         assert_eq!(live(&owner), BTreeSet::from([(PoolId(2), Ticket(1))]));
-        assert_eq!(owner.shared.lock().releases, BTreeMap::from([((PoolId(1), Ticket(1)), 1)]), "INV-13: release called exactly once");
+        assert_eq!(
+            owner.shared.lock().releases,
+            BTreeMap::from([((PoolId(1), Ticket(1)), 1)]),
+            "INV-13: release called exactly once"
+        );
         drop(next);
-        assert_eq!(owner.shared.lock().releases, BTreeMap::from([
-            ((PoolId(1), Ticket(1)), 1), ((PoolId(2), Ticket(1)), 1),
-        ]), "INV-13: each guard releases once");
+        assert_eq!(
+            owner.shared.lock().releases,
+            BTreeMap::from([((PoolId(1), Ticket(1)), 1), ((PoolId(2), Ticket(1)), 1),]),
+            "INV-13: each guard releases once"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -679,10 +964,16 @@ mod tests {
         let first = waiting(&owner, 1, 1, "alice").await.unwrap();
         let blocked = waiting(&owner, 2, 2, "alice");
         let unrelated = waiting(&owner, 2, 3, "bob").await.unwrap();
-        assert_eq!(live(&owner), BTreeSet::from([(PoolId(1), Ticket(1)), (PoolId(2), Ticket(2))]));
+        assert_eq!(
+            live(&owner),
+            BTreeSet::from([(PoolId(1), Ticket(1)), (PoolId(2), Ticket(2))])
+        );
         assert_eq!(parked(&owner), BTreeSet::from([(PoolId(2), Ticket(1))]));
         assert_eq!(owner.shared.lock().rows.paid.limits(), (2, 2, 2));
-        owner.refresh_team(&Id::new("team").unwrap(), TeamBudgetAnswer::refused(Some(2), None, "spent"));
+        owner.refresh_team(
+            &Id::new("team").unwrap(),
+            TeamBudgetAnswer::refused(Some(2), None, "spent"),
+        );
         drop(first);
         drop(unrelated);
         assert!(live(&owner).is_empty());
@@ -697,16 +988,79 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn inv13_two_pool_concurrent_acquires_share_the_person_cap() {
         let owner = fixture(Mode::Owner, ReleaseAt::Drop, false);
-        let (first, second) = tokio::join!(
-            async { waiting(&owner, 1, 1, "alice") },
-            async { waiting(&owner, 2, 2, "alice") },
+        let barrier = std::sync::Barrier::new(2);
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                barrier.wait();
+                waiting(&owner, 1, 1, "alice")
+            });
+            let second = scope.spawn(|| {
+                barrier.wait();
+                waiting(&owner, 2, 2, "alice")
+            });
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        let winner = live(&owner);
+        let (held, queued, remaining) = if winner == BTreeSet::from([(PoolId(1), Ticket(1))]) {
+            assert_eq!(parked(&owner), BTreeSet::from([(PoolId(2), Ticket(1))]));
+            (first, second, PoolId(2))
+        } else {
+            assert_eq!(winner, BTreeSet::from([(PoolId(2), Ticket(1))]));
+            assert_eq!(parked(&owner), BTreeSet::from([(PoolId(1), Ticket(1))]));
+            (second, first, PoolId(1))
+        };
+        drop(held);
+        let granted = queued.await.unwrap();
+        assert_eq!(live(&owner), BTreeSet::from([(remaining, Ticket(1))]));
+        drop(granted);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn inv13_paid_ids_are_unique_across_pools_with_identical_ticket_numbers() {
+        let owner = fixture(Mode::Owner, ReleaseAt::Drop, true);
+        let first = waiting(&owner, 1, 1, "alice").await.unwrap();
+        let second = waiting(&owner, 2, 2, "bob").await.unwrap();
+        assert_eq!(
+            live(&owner),
+            BTreeSet::from([(PoolId(1), Ticket(1)), (PoolId(2), Ticket(1))])
         );
-        assert_eq!(live(&owner), BTreeSet::from([(PoolId(1), Ticket(1))]));
-        assert_eq!(parked(&owner), BTreeSet::from([(PoolId(2), Ticket(1))]));
+        assert_eq!(owner.shared.lock().rows.paid.limits(), (2, 2, 2));
         drop(first);
-        let second = second.await.unwrap();
-        assert_eq!(live(&owner), BTreeSet::from([(PoolId(2), Ticket(1))]));
         drop(second);
+        assert_eq!(owner.shared.lock().rows.paid.limits(), (2, 2, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn governor_timer_grants_without_an_arrival_or_wall_clock_wait() {
+        let owner = fixture(Mode::Owner, ReleaseAt::Drop, false);
+        owner.shared.lock().rows.governor = GovernorRow::new(Tick(0), 1.0, 60.0);
+        let first = waiting(&owner, 1, 1, "alice").await.unwrap();
+        let second = waiting(&owner, 2, 2, "bob");
+        assert_eq!(parked(&owner), BTreeSet::from([(PoolId(2), Ticket(1))]));
+        tokio::time::advance(Duration::from_millis(1000)).await;
+        let second = second.await.unwrap();
+        assert_eq!(
+            live(&owner),
+            BTreeSet::from([(PoolId(1), Ticket(1)), (PoolId(2), Ticket(1))])
+        );
+        drop(first);
+        drop(second);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn inv13_failed_handoff_returns_all_rows_before_the_next_turn() {
+        let owner = fixture(Mode::Owner, ReleaseAt::Drop, true);
+        let first = waiting(&owner, 1, 1, "alice").await.unwrap();
+        let mut closed = waiting(&owner, 1, 2, "alice");
+        closed.rx.close();
+        let next = waiting(&owner, 2, 3, "alice");
+        drop(first);
+        let next = next.await.unwrap();
+        assert_eq!(live(&owner), BTreeSet::from([(PoolId(2), Ticket(1))]));
+        drop(closed);
+        assert_eq!(live(&owner), BTreeSet::from([(PoolId(2), Ticket(1))]));
+        drop(next);
+        assert_eq!(owner.shared.lock().rows.paid.limits(), (2, 2, 0));
     }
 
     #[tokio::test(start_paused = true)]
@@ -715,11 +1069,28 @@ mod tests {
         let held = waiting(&owner, 1, 1, "alice").await.unwrap();
         let mut req = request(2);
         req.deadline = Tick(10);
-        let Admission::Owner(expiring) = owner.acquire(PoolId(2), req, authority("alice"), None) else { panic!("future") };
-        assert_eq!(owner.shared.lock().pools.iter().filter_map(|(id, p)| p.timer.borrow().map(|wake| (*id, wake))).collect::<BTreeSet<_>>(),
-            BTreeSet::from([(PoolId(2), Tick(10))]));
+        let Admission::Owner(expiring) = owner.acquire(PoolId(2), req, authority("alice"), None)
+        else {
+            panic!("future")
+        };
+        assert_eq!(
+            owner
+                .shared
+                .lock()
+                .pools
+                .iter()
+                .filter_map(|(id, p)| p.timer.borrow().map(|wake| (*id, wake)))
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([(PoolId(2), Tick(10))])
+        );
         tokio::time::advance(Duration::from_millis(10)).await;
-        assert!(matches!(expiring.await, Err(Refusal { reason: RefusalReason::Deadline, .. })));
+        assert!(matches!(
+            expiring.await,
+            Err(Refusal {
+                reason: RefusalReason::Deadline,
+                ..
+            })
+        ));
         assert!(parked(&owner).is_empty());
         drop(held);
     }
@@ -727,17 +1098,47 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn inv12_audit_counts_each_field_and_never_returns_a_lease() {
         let owner = fixture(Mode::Audit, ReleaseAt::Drop, true);
-        let legacy = Observation::Granted { account: account("other"), family: family("other"), paid: false };
-        let Admission::Audit(Some(ticket)) = owner.acquire(PoolId(1), request(1), authority("alice"), Some(legacy)) else { panic!("audit has no live grant") };
-        assert_eq!(owner.differences(), BTreeMap::from([
-            (Difference::Account, 1), (Difference::Family, 1), (Difference::Paid, 1),
-        ]));
-        let Admission::Audit(Some(queued)) = owner.acquire(PoolId(2), request(2), authority("alice"), Some(Observation::Waiting)) else { panic!("shadow waiting") };
+        let legacy = Observation::Granted {
+            account: account("other"),
+            family: family("other"),
+            paid: false,
+        };
+        let Admission::Audit(Some(ticket)) =
+            owner.acquire(PoolId(1), request(1), authority("alice"), Some(legacy))
+        else {
+            panic!("audit has no live grant")
+        };
+        assert_eq!(
+            owner.differences(),
+            BTreeMap::from([
+                (Difference::Account, 1),
+                (Difference::Family, 1),
+                (Difference::Paid, 1),
+            ])
+        );
+        let Admission::Audit(Some(queued)) = owner.acquire(
+            PoolId(2),
+            request(2),
+            authority("alice"),
+            Some(Observation::Waiting),
+        ) else {
+            panic!("shadow waiting")
+        };
         owner.finish_audit(PoolId(1), ticket);
-        owner.observe_legacy(PoolId(2), queued, Observation::Refused(RefusalReason::Deadline));
-        assert_eq!(owner.differences(), BTreeMap::from([
-            (Difference::Decision, 1), (Difference::Account, 1), (Difference::Family, 1), (Difference::Paid, 1),
-        ]));
+        owner.observe_legacy(
+            PoolId(2),
+            queued,
+            Observation::Refused(RefusalReason::Deadline),
+        );
+        assert_eq!(
+            owner.differences(),
+            BTreeMap::from([
+                (Difference::Decision, 1),
+                (Difference::Account, 1),
+                (Difference::Family, 1),
+                (Difference::Paid, 1),
+            ])
+        );
         assert!(owner.shared.lock().waiters.is_empty());
         owner.finish_audit(PoolId(2), queued);
         assert!(live(&owner).is_empty());
@@ -749,7 +1150,10 @@ mod tests {
         assert_eq!(Mode::default(), Mode::Legacy);
         assert_eq!(Mode::from_key("legacy"), Mode::Legacy);
         let owner = fixture(Mode::default(), ReleaseAt::Drop, false);
-        assert!(matches!(owner.acquire(PoolId(1), request(1), authority("alice"), None), Admission::Legacy));
+        assert!(matches!(
+            owner.acquire(PoolId(1), request(1), authority("alice"), None),
+            Admission::Legacy
+        ));
         assert!(live(&owner).is_empty());
         assert!(parked(&owner).is_empty());
         assert!(owner.differences().is_empty());
