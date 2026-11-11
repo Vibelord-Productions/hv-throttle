@@ -416,6 +416,8 @@ pub struct ExecResult {
     pub unresolved_effects: BoundedVec<OperationId, LIST_MAX>,
     /// The interrupted item, on `stream_interrupted`.
     pub partial_item: Option<ItemId>,
+    /// The inference refusal row and the control or part it names.
+    pub inference_refusal: Option<super::item::InferenceRefusalDetail>,
 }
 
 impl ExecResult {
@@ -440,6 +442,7 @@ impl ExecResult {
             usage: None,
             unresolved_effects: BoundedVec::empty(),
             partial_item: None,
+            inference_refusal: None,
         }
         .checked()
     }
@@ -495,6 +498,8 @@ struct ExecResultWire {
     unresolved_effects: BoundedVec<OperationId, LIST_MAX>,
     #[serde(deserialize_with = "crate::ident::nullable")]
     partial_item: Option<ItemId>,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    inference_refusal: Option<super::item::InferenceRefusalDetail>,
 }
 
 impl TryFrom<ExecResultWire> for ExecResult {
@@ -513,6 +518,7 @@ impl TryFrom<ExecResultWire> for ExecResult {
             usage: wire.usage,
             unresolved_effects: wire.unresolved_effects,
             partial_item: wire.partial_item,
+            inference_refusal: wire.inference_refusal,
         }
         .checked()
     }
