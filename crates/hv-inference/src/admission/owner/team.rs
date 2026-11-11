@@ -48,7 +48,11 @@ impl TeamBudgetAnswer {
     }
 
     /// Creates a spent-budget refusal.
-    pub fn refused(revision: Option<u64>, retry_after_ms: Option<u64>, detail: impl Into<String>) -> Self {
+    pub fn refused(
+        revision: Option<u64>,
+        retry_after_ms: Option<u64>,
+        detail: impl Into<String>,
+    ) -> Self {
         Self::Refused {
             revision,
             retry_after_ms,
@@ -153,7 +157,7 @@ pub fn is_team_budget_refusal(refusal: &Refusal) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::admission::owner::person::{AdmissionRows, PersonRow, PersonKey};
+    use crate::admission::owner::person::{AdmissionRows, PersonKey, PersonRow};
     use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 
     fn org(value: &str) -> Id {
@@ -184,10 +188,7 @@ mod tests {
             TeamBudgetAnswer::refused(Some(1), None, "spent"),
         ));
         let before = rows.epoch();
-        assert!(rows.refresh_team_budget(
-            &organization,
-            TeamBudgetAnswer::allowed(2)
-        ));
+        assert!(rows.refresh_team_budget(&organization, TeamBudgetAnswer::allowed(2)));
         assert!(rows.epoch() > before);
         assert!(rows.check_team(&organization).is_ok());
     }

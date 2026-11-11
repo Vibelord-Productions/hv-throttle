@@ -260,10 +260,7 @@ impl AdmissionRows {
 
     /// Releases one shared person slot and advances the reevaluation epoch.
     pub fn release_person(&mut self, person: &PersonKey) -> bool {
-        let released = self
-            .people
-            .get_mut(person)
-            .is_some_and(PersonRow::release);
+        let released = self.people.get_mut(person).is_some_and(PersonRow::release);
         if released {
             self.bump_epoch();
         }
@@ -271,12 +268,7 @@ impl AdmissionRows {
     }
 
     /// Refreshes one person's cap and advances the epoch when the revision wins.
-    pub fn refresh_person_cap(
-        &mut self,
-        person: &PersonKey,
-        cap: u32,
-        revision: u64,
-    ) -> bool {
+    pub fn refresh_person_cap(&mut self, person: &PersonKey, cap: u32, revision: u64) -> bool {
         let changed = self
             .people
             .get_mut(person)
@@ -288,11 +280,7 @@ impl AdmissionRows {
     }
 
     /// Applies a team budget answer and advances the epoch.
-    pub fn refresh_team_budget(
-        &mut self,
-        organization: &Id,
-        answer: TeamBudgetAnswer,
-    ) -> bool {
+    pub fn refresh_team_budget(&mut self, organization: &Id, answer: TeamBudgetAnswer) -> bool {
         let Some(row) = self.teams.get_mut(organization) else {
             return false;
         };
