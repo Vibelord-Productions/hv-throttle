@@ -14,9 +14,8 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Router;
 use bytes::Bytes;
 use futures_util::stream::Stream;
 use tokio::net::TcpListener;
@@ -457,7 +456,7 @@ impl MockUpstream {
         let (shutdown, receiver) = oneshot::channel();
         let routed = Arc::clone(&state);
         let task = tokio::spawn(async move {
-            let router = Router::new().fallback(handle).with_state(routed);
+            let router = axum::Router::new().fallback(handle).with_state(routed);
             let _ = axum::serve(listener, router)
                 .with_graceful_shutdown(async move {
                     let _ = receiver.await;
@@ -618,7 +617,7 @@ fn response(
     let mut response = Response::new(Body::from_stream(stream));
     *response.status_mut() = status;
     response.headers_mut().insert(
-        header::CONTENT_TYPE,
+        axum::http::header::CONTENT_TYPE,
         HeaderValue::from_static(mode.content_type()),
     );
     if retry {
