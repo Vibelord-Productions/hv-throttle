@@ -209,7 +209,6 @@ pub struct WorkCut {
     pub commit: Revision,
 }
 
-/// The owner-side attribution state for usage evidence.
 wire_enum! {
     /// The owner-side attribution state for usage evidence.
     pub enum AttributionCoverage {
@@ -230,7 +229,6 @@ pub struct UsageCoverage {
     pub hidden_operations: u64,
 }
 
-/// The state of the journal owner read.
 wire_enum! {
     /// The state of the journal owner read.
     pub enum JournalState {
