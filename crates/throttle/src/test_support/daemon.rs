@@ -213,6 +213,11 @@ impl DaemonHandle {
         self.app.clone()
     }
 
+    /// Clone the daemon-wide proxy runtime for pool and ingress assertions.
+    pub fn runtime_handle(&self) -> Arc<Runtime> {
+        self._runtime.clone()
+    }
+
     /// The route's operation index.
     pub fn operations(&self) -> &NativeOperations {
         &self.operations

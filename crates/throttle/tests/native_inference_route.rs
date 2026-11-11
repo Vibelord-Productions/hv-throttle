@@ -84,6 +84,7 @@ use throttle::native_inference::{
 };
 use throttle::reasoning_custody::ReasoningCustody;
 use throttle::state::StateStore;
+use throttle::usage_fact::UsageFact;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 // ---------------------------------------------------------------------------
@@ -309,6 +310,7 @@ struct Daemon {
     upstream: Upstream,
     custody: Arc<ReasoningCustody>,
     app: Router,
+    runtime: Arc<throttle::proxy::Runtime>,
     revision: CatalogRevision,
     operations: Arc<NativeOperations>,
 }
@@ -382,6 +384,7 @@ fn daemon_from_handle(
         sink: handle.sink_handle(),
         custody: handle.custody_handle(),
         app: handle.app(),
+        runtime: handle.runtime_handle(),
         revision: handle.revision(),
         operations: handle.operations_handle(),
         _handle: handle,
@@ -750,7 +753,8 @@ async fn a_thinking_block_round_trips_by_reference_byte_identical() {
     );
     let second = completed(&decode_events(&reply));
     let forwarded = daemon.upstream.get(1).body;
-    let needle = throttle::test_support::daemon::stored_thinking_block_fixture()
+    let fixture = throttle::test_support::daemon::stored_thinking_block_fixture();
+    let needle = fixture
         .bytes
         .as_slice();
     assert!(
