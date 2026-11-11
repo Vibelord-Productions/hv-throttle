@@ -2394,7 +2394,10 @@ async fn sabotage_removing_the_aggregate_check_turns_the_flood_tests_red() {
             event,
             InferenceEvent::Failed { reason, .. } if reason == "stream_retention_exceeded"
         )));
-        assert!(matches!(events.last(), Some(InferenceEvent::Completed(_))), "{events:#?}");
+        assert!(
+            matches!(events.last(), Some(InferenceEvent::Completed(_))),
+            "{events:#?}"
+        );
     }
 }
 
@@ -2448,7 +2451,10 @@ async fn aggregate_bounds_accept_exact_minimums_and_refuse_one_over() {
         assert_eq!(reply.status, 200);
         let events = decode_events(&reply);
         if should_complete {
-            assert!(matches!(events.last(), Some(InferenceEvent::Completed(_))), "{events:#?}");
+            assert!(
+                matches!(events.last(), Some(InferenceEvent::Completed(_))),
+                "{events:#?}"
+            );
         } else {
             assert_eq!(
                 events.last(),
