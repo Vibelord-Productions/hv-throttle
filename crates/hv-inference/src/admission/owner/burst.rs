@@ -87,10 +87,6 @@ impl BurstRow {
         account: &AccountRef,
         _family: &ModelFamily,
     ) -> BurstDecision {
-        // NEGATIVE-LEG-TRR-32: a family-specific exemption ignores the shared family rule.
-        if _family.0.as_str() == "claude" {
-            return BurstDecision::Allowed;
-        }
         self.prune(now);
         if self.limit == 0 {
             return BurstDecision::Allowed;
