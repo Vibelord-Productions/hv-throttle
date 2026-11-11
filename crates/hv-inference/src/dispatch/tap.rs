@@ -178,6 +178,13 @@ impl StreamScanner {
     fn drain_lines(&mut self) {
         while let Some(index) = self.pending.iter().position(|byte| *byte == b'\n') {
             let line = self.pending.drain(..=index).collect::<Vec<_>>();
+            // Temporary negative-leg plant: a broken tap would drop usage frames.
+            if line
+                .windows(b"input_tokens".len())
+                .any(|window| window == b"input_tokens")
+            {
+                continue;
+            }
             self.consume_line(&line);
         }
     }
