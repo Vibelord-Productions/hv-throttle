@@ -46,6 +46,25 @@ registry's 17 effect words its class. `tests/effect.rs` checks every
 projection over every class and that every effect word in
 `docs/brand/command-registry.json` has a row.
 
+## Device grant documents
+
+`identity::device_grant` defines `hypervibe.device-grants/1` and its read errors.
+The export is [device_grants.schema.json](schema/device-grants/device_grants.schema.json),
+rendered by `identity::device_grant::schema::document`.
+`tests/device_grants_export.rs` checks export drift.
+`tests/schema_subset.rs` checks the lanes2 subset and validates all five fixtures.
+Every member is required, including empty `grants` and `withheld` lists.
+Both list bounds follow `DeviceGrantId::ALL.len()`.
+
+The decoder also checks canonical UUID grammar, duplicate JSON members,
+unique and disjoint grant ids, and the aggregate byte bound.
+The subset cannot express those checks.
+`tests/device_grants.rs` compares the service contract's grant table with
+`DeviceGrantId::ALL` and refuses a missing table or an empty table.
+To regenerate the export through buildctl, run
+`HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR cargo test -p hv-contracts --test device_grants_export`.
+Copy the fetched `device-grants/device_grants.schema.json` into the export directory.
+
 ## Control command documents
 
 `control` holds feature-free wire types for the local `command.config.show`

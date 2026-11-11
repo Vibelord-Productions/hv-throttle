@@ -5,6 +5,8 @@
 //! A connection reference authenticates nobody; the adapter resolves it from
 //! trusted authentication and checks its deployment and organization scope.
 
+pub mod schema;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ident::{BoundedVec, Name, Token};

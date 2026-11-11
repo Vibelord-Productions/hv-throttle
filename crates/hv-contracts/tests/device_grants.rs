@@ -10,6 +10,75 @@ const ORGANIZATION: &str = "6f1c1a4e-2b1d-4c7a-9a5e-0d5b3f1e2a10";
 const CONNECTION: &str = "0b6a4e0c-8d4f-8a1b-9c2d-3e4f5a6b7c8d";
 const GRANTED: &str = include_str!("fixtures/identity/device_grant/granted.json");
 const EMPTY: &str = include_str!("fixtures/identity/device_grant/empty.json");
+const SERVICE_CONTRACT: &str = include_str!("../../../docs/contracts/hypervibe-service/README.md");
+
+fn contract_grant_ids(document: &str) -> Result<Vec<&str>, &'static str> {
+    let mut lines = document.lines().map(str::trim);
+    lines.find(|line| line.starts_with("- **Device grants.**"))
+        .ok_or("Device grants label not found in the service contract")?;
+    let header = lines.find(|line| !line.is_empty());
+    if header != Some("| Grant id | Allows | Granted by |")
+        || lines.next() != Some("|---|---|---|")
+    {
+        return Err("Device grants table not found immediately after its label");
+    }
+    let mut ids = Vec::new();
+    for line in lines.take_while(|line| line.starts_with('|')) {
+        let cells: Vec<_> = line.trim_matches('|').split('|').map(str::trim).collect();
+        if cells.len() != 3 {
+            return Err("Device grants table row must have three cells");
+        }
+        let id = cells[0].strip_prefix('`').and_then(|cell| cell.strip_suffix('`'))
+            .filter(|id| !id.is_empty() && !id.contains('`'))
+            .ok_or("Device grants table row must start with a backticked id")?;
+        ids.push(id);
+    }
+    if ids.is_empty() {
+        return Err("Device grants table has no grant rows");
+    }
+    ids.sort_unstable();
+    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err("Device grants table has duplicate grant ids");
+    }
+    Ok(ids)
+}
+
+fn assert_contract_grants(document: &str) {
+    let found = contract_grant_ids(document).expect("read the Device grants table");
+    let mut expected: Vec<_> = DeviceGrantId::ALL.iter().map(|id| id.wire()).collect();
+    expected.sort_unstable();
+    assert_eq!(found, expected, "Device grants table differs from DeviceGrantId::ALL");
+}
+
+#[test]
+fn contract_grant_table_equals_the_closed_grant_set() {
+    assert_contract_grants(SERVICE_CONTRACT);
+}
+
+#[test]
+#[should_panic(expected = "Device grants")]
+fn contract_grant_table_detector_refuses_a_missing_id() {
+    let missing = SERVICE_CONTRACT.lines()
+        .filter(|line| !line.trim_start().starts_with("| `device:interactive` |"))
+        .collect::<Vec<_>>().join("\n");
+    assert_contract_grants(&missing);
+}
+
+#[test]
+fn contract_grant_table_parser_refuses_a_missing_label_or_table() {
+    assert_eq!(contract_grant_ids("| `device:interactive` | allowed | owner |"),
+        Err("Device grants label not found in the service contract"));
+    assert_eq!(contract_grant_ids("- **Device grants.**\n\n## Moved\n| Grant id | Allows | Granted by |"),
+        Err("Device grants table not found immediately after its label"));
+    let different = SERVICE_CONTRACT.replace("| `device:interactive` |", "| `device:future` |");
+    assert_eq!(contract_grant_ids(&different).unwrap(), ["device:future"]);
+}
+
+#[test]
+#[should_panic(expected = "Device grants table differs from DeviceGrantId::ALL")]
+fn contract_grant_table_detector_refuses_a_changed_id() {
+    assert_contract_grants(&SERVICE_CONTRACT.replace("| `device:interactive` |", "| `device:future` |"));
+}
 
 fn connection() -> DeviceConnectionRef {
     DeviceConnectionRef::new(DEPLOYMENT, ORGANIZATION, CONNECTION).unwrap()
