@@ -228,6 +228,7 @@ wire_enum_schemas!(
     CancelReason,
     CloseMode,
     BackgroundOwnerState,
+    super::method::ThreadAttention,
     DecisionKind,
     OptionRole,
     ResultDecision,
@@ -1600,7 +1601,14 @@ impl WireSchema for RpcError {
 impl WireSchema for ErrorData {
     fn schema() -> Value {
         object(vec![
-            required::<Name>("reason"),
+            required_schema(
+                "reason",
+                json!({
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]*$",
+                    "x-hv-registered": super::rpc::ERROR_REASONS,
+                }),
+            ),
             required_nullable::<Generation>("generation"),
             required_nullable::<Revision>("revision"),
             required_nullable::<OperationId>("operation_id"),
@@ -1661,6 +1669,7 @@ impl WireSchema for ThreadSummary {
             required::<u64>("item_count"),
             required::<u64>("last_activity_unix_ms"),
             required::<u32>("open_requests"),
+            required::<super::method::ThreadAttention>("attention"),
             required_nullable::<BackgroundOwnerState>("owner_state"),
         ])
     }
