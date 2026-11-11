@@ -5610,6 +5610,14 @@
                   "items": {
                     "additionalProperties": false,
                     "properties": {
+                      "attention": {
+                        "enum": [
+                          "needs_approval",
+                          "needs_input",
+                          "none"
+                        ],
+                        "type": "string"
+                      },
                       "item_count": {
                         "minimum": 0,
                         "type": "integer"
@@ -5848,6 +5856,7 @@
                       "item_count",
                       "last_activity_unix_ms",
                       "open_requests",
+                      "attention",
                       "owner_state"
                     ],
                     "type": "object"
