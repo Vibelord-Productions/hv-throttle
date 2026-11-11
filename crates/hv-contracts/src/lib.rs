@@ -86,6 +86,10 @@
 //!   backend-neutral `GraphStore` protocol in [`graph::store`] (C2,
 //!   BEY-7715), whose 15-case conformance suite the cargo feature
 //!   `conformance` compiles;
+//! * [`wire`], the one-bus NDJSON codec of A43, sans IO: the line and frame
+//!   rules with a per-protocol frame bound under a 1 MiB ceiling, nesting 32,
+//!   and the closed refusal set of the shared vectors
+//!   `docs/contracts/wire/a43-vectors.json`;
 //! * [`conversation`], whose Rocket!-owned `rocket.app/1` body protocol is
 //!   compiled only with the cargo feature `conv-rocket-app` (PRD section
 //!   5B.22 rule 1, O-HC5 option (c)).
@@ -115,3 +119,4 @@ pub mod run_receipt;
 pub mod settings;
 pub mod tools;
 pub mod usage;
+pub mod wire;
