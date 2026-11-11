@@ -438,8 +438,9 @@ mod tests {
         let (done_tx, done_rx) = mpsc::channel();
         let producer = std::thread::spawn(move || {
             let (mut mirror, guard, _dropped_lines) = non_blocking_stderr(writer);
+            let request_line = vec![b'x'; 4 * 1024];
             for _ in 0..1_000 {
-                mirror.write_all(b"request\n").unwrap();
+                mirror.write_all(&request_line).unwrap();
             }
             done_tx.send(()).unwrap();
             drop(mirror);
