@@ -27,6 +27,13 @@
 //! RKT-PL-2). A command contribution points at an existing ActionId and
 //! cannot define one. A hook result carries a decision, never an effect.
 //!
+//! Hook events have one enum, the hook port's: `ports::hooks::HookEvent` is
+//! the engine's contract (Rocket!'s ruling). A manifest's [`HookEvent`] is an
+//! alias table onto it: manifest words that decode to the port's events
+//! through [`HookEvent::port_event`], its one definition. The two compaction
+//! words decode to a pending port event ([`PortEvent::Pending`]), and the port
+//! events no word reaches are [`ENGINE_ONLY_PORT_EVENTS`].
+//!
 //! Compaction hooks (correction X9 of the architecture lock) are a class of
 //! their own: [`HookClass::Compaction`] at [`HookEvent::PreCompaction`] or
 //! [`HookEvent::PostCompaction`], and nowhere else. A compaction hook observes,
@@ -44,6 +51,7 @@ use crate::command;
 use crate::ident::{Generation, ShortText, is_payload_digest};
 use crate::model::{ModelRef, RequestClass};
 use crate::ports::capability::ToolDescriptor;
+use crate::ports::hooks::HookEvent as PortHookEvent;
 
 /// The tools the profile agent may use: the contract value
 /// `profile_agent.tools` of the Rocket! settings registry (bw-tools
@@ -444,31 +452,40 @@ impl CommandContribution {
     }
 }
 
-/// When a hook runs (PRD section 5B.13). The two compaction events take
-/// only [`HookClass::Compaction`] (correction X9).
+/// When a hook runs, as a manifest word (PRD section 5B.13).
+///
+/// The engine's one hook event enum is `ports::hooks::HookEvent` (Rocket!'s
+/// ruling). These words are aliases that decode to it through
+/// [`HookEvent::port_event`], the one alias table. The wire words are kept,
+/// so existing manifests still parse. The two compaction events take only
+/// [`HookClass::Compaction`] (correction X9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookEvent {
-    /// Before a tool call.
+    /// Before a tool call: the port's `pre_tool_use`.
     PreTool,
-    /// After a tool call.
+    /// After a tool call: the port's `post_tool_use`.
     PostTool,
-    /// At a turn boundary.
+    /// At a turn boundary, when the model ends a turn: the port's `stop`.
     Turn,
-    /// At a session boundary.
+    /// At a session boundary. The port has no session event, so no hook runs
+    /// for this word ([`PortEvent::Unmapped`]).
     Session,
     /// Before a compaction's summary call, once the pre-compaction branch is
     /// journaled (PRD RKT-CM-3). A hook may steer the summary. Its input
     /// carries only references and counts: the pre-compaction branch's head
     /// record id, item counts by kind, byte totals, the compaction reason
     /// (`manual`, `auto` or `resume`) and the pinned constraints' ids. It
-    /// never carries span or summary bytes (L17).
+    /// never carries span or summary bytes (L17). A pending port event
+    /// ([`PortEvent::Pending`]).
     PreCompaction,
     /// After the validated summary is swapped in (PRD RKT-CM-3). A hook
     /// observes only. Its input carries references and counts, as at
-    /// [`HookEvent::PreCompaction`].
+    /// [`HookEvent::PreCompaction`]. A pending port event
+    /// ([`PortEvent::Pending`]).
     PostCompaction,
-    /// On a notification.
+    /// On a notification. The port has no notification event, so no hook
+    /// runs for this word ([`PortEvent::Unmapped`]).
     Notification,
 }
 
@@ -488,7 +505,42 @@ impl HookEvent {
     pub fn is_compaction(self) -> bool {
         matches!(self, HookEvent::PreCompaction | HookEvent::PostCompaction)
     }
+
+    /// The hook port event this manifest word decodes to: the one definition
+    /// of the alias table. Each word decodes to exactly one outcome, and
+    /// `tests/contribution.rs` pins the table.
+    pub fn port_event(self) -> PortEvent {
+        match self {
+            HookEvent::PreTool => PortEvent::Event(PortHookEvent::PreToolUse),
+            HookEvent::PostTool => PortEvent::Event(PortHookEvent::PostToolUse),
+            HookEvent::Turn => PortEvent::Event(PortHookEvent::Stop),
+            HookEvent::PreCompaction | HookEvent::PostCompaction => PortEvent::Pending,
+            HookEvent::Session | HookEvent::Notification => PortEvent::Unmapped,
+        }
+    }
 }
+
+/// What a manifest hook word decodes to on the engine's hook port
+/// ([`HookEvent::port_event`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PortEvent {
+    /// The port event the word decodes to.
+    Event(PortHookEvent),
+    /// A pending port event: the port has no compaction event yet. Rocket!'s
+    /// compaction hook point adds the port's compaction event, its input and
+    /// the steer outcome (RKT-CM-3, correction X9). Only the two compaction
+    /// words decode to it.
+    Pending,
+    /// No port event, and none pending, so the engine runs no hook for the
+    /// word. The word stays so that a manifest naming it still parses, until
+    /// Rocket! rules whether the port gains the event or the word is retired.
+    Unmapped,
+}
+
+/// The port events no manifest word decodes to: engine-only. A package's
+/// hook contribution never runs at them. `user_prompt_submit` is engine-only
+/// so that no package hook reads a person's prompt before it commits.
+pub const ENGINE_ONLY_PORT_EVENTS: &[PortHookEvent] = &[PortHookEvent::UserPromptSubmit];
 
 /// A hook's class. Security, privacy and advisory are the contract value
 /// `hooks.classes` (PRD RKT-SF-1): security and privacy hooks fail closed;
