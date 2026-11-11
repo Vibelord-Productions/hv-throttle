@@ -61,7 +61,9 @@
 //!
 //! A KEK is configured by naming where its bytes are, never by its bytes
 //! ([`KekSource`]): a systemd credential (`LoadCredential=`) the composing
-//! root reads from `$CREDENTIALS_DIRECTORY`, or a named environment variable.
+//! root reads from `$CREDENTIALS_DIRECTORY`, or a named environment variable
+//! for the RC and development composition. BEY-8023 implements the team-server
+//! credential requirement and removes the variable before any child is spawned.
 //! A configuration value shaped like key material is refused, and the
 //! refusal never repeats it. KEKs never enter a database.
 
@@ -443,7 +445,11 @@ pub enum KekSourceKind {
     /// A systemd credential (`LoadCredential=` or `LoadCredentialEncrypted=`),
     /// read by the composing root from `$CREDENTIALS_DIRECTORY`.
     Credential,
-    /// A named environment variable.
+    /// A named environment variable for the RC and development composition.
+    /// A variable in a server's environment is inherited by every child unless
+    /// removed. The team server takes its KEK from a systemd credential.
+    /// BEY-8023 implements this fence: credential-only on the team server and
+    /// removal of the variable before anything is spawned.
     Environment,
 }
 
