@@ -23,13 +23,16 @@
 //! Directory link counts are not a count of outside aliases.
 //!
 //! The open functions return `O_PATH` descriptors, which cannot read file data.
-//! [`reopen_read`] is the one reader for regular files. It verifies procfs and
-//! the reopened file's device and inode while retaining the original descriptor.
+//! [`reopen_read`] reads regular files and returns [`ReopenError`] on failure:
+//! `NotRegular`, `Unreadable`, `IdentityMismatch`, `ProcUnavailable`, and `Io`.
+//! It verifies procfs and the reopened file's device and inode while retaining
+//! the original descriptor.
 //! Linux `openat(fd, "", O_RDONLY)` does not support reopening by an empty path.
 //! [`read_dir_names`] reopens a directory only to enumerate names.
 //! Names can change before a caller opens them.
 
 use std::ffi::{CStr, CString, OsString};
+use std::fmt;
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
@@ -64,6 +67,62 @@ pub enum Kind {
     Symlink,
     /// Any other object, including a socket, FIFO, or device.
     Other,
+}
+
+/// Why `reopen_read` refused or failed.
+#[derive(Debug)]
+pub enum ReopenError {
+    /// The descriptor is not a regular file; carries its kind.
+    NotRegular(Kind),
+    /// The reopen was refused with EACCES or EPERM: the file is not readable by this process.
+    Unreadable(io::Error),
+    /// The reopened descriptor is not the inode the caller opened (device or inode differs).
+    IdentityMismatch,
+    /// `/proc/self/fd` is missing or is not procfs.
+    ProcUnavailable,
+    /// Any other I/O failure, unchanged.
+    Io(io::Error),
+}
+
+impl ReopenError {
+    /// Return the corresponding I/O error kind.
+    pub fn kind(&self) -> io::ErrorKind {
+        match self {
+            Self::NotRegular(_) => io::ErrorKind::InvalidInput,
+            Self::Unreadable(_) | Self::IdentityMismatch => io::ErrorKind::PermissionDenied,
+            Self::ProcUnavailable => io::ErrorKind::Unsupported,
+            Self::Io(error) => error.kind(),
+        }
+    }
+}
+
+impl fmt::Display for ReopenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotRegular(kind) => write!(f, "not a regular file ({kind:?})"),
+            Self::Unreadable(error) | Self::Io(error) => fmt::Display::fmt(error, f),
+            Self::IdentityMismatch => f.write_str("reopened file has a different device or inode"),
+            Self::ProcUnavailable => f.write_str("/proc is not mounted as procfs"),
+        }
+    }
+}
+
+impl std::error::Error for ReopenError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Unreadable(error) | Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<ReopenError> for io::Error {
+    fn from(error: ReopenError) -> Self {
+        match error {
+            ReopenError::Unreadable(error) | ReopenError::Io(error) => error,
+            error => Self::new(error.kind(), error),
+        }
+    }
 }
 
 /// Metadata from one `fstat(2)` call. These values can change afterwards.
@@ -224,57 +283,57 @@ pub fn facts(fd: BorrowedFd<'_>) -> io::Result<Facts> {
 
 /// Reopen a regular file descriptor for reading through verified procfs.
 ///
-/// Other kinds return [`io::ErrorKind::InvalidInput`]. Missing procfs returns
-/// [`io::ErrorKind::Unsupported`]. A changed device or inode returns
-/// [`io::ErrorKind::PermissionDenied`]. File contents can still change.
-pub fn reopen_read(fd: BorrowedFd<'_>) -> io::Result<std::fs::File> {
-    reopen_read_with_facts(fd, facts(fd)?)
+/// Other kinds return [`ReopenError::NotRegular`]. Missing procfs returns
+/// [`ReopenError::ProcUnavailable`]. Refused read access returns
+/// [`ReopenError::Unreadable`]. A changed device or inode returns
+/// [`ReopenError::IdentityMismatch`]. Other I/O failures return [`ReopenError::Io`].
+/// File contents can still change.
+pub fn reopen_read(fd: BorrowedFd<'_>) -> Result<std::fs::File, ReopenError> {
+    reopen_read_with_facts(fd, facts(fd).map_err(ReopenError::Io)?)
 }
 
-fn reopen_read_with_facts(fd: BorrowedFd<'_>, expected: Facts) -> io::Result<std::fs::File> {
+fn reopen_read_with_facts(
+    fd: BorrowedFd<'_>,
+    expected: Facts,
+) -> Result<std::fs::File, ReopenError> {
     if expected.kind != Kind::File {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "cannot reopen {:?} for reading; expected File",
-                expected.kind
-            ),
-        ));
+        return Err(ReopenError::NotRegular(expected.kind));
     }
     let proc_dir = open_at(
         libc::AT_FDCWD,
-        &cstring(b"/proc/self/fd")?,
+        &cstring(b"/proc/self/fd").map_err(ReopenError::Io)?,
         libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
     )
     .map_err(|error| match error.raw_os_error() {
-        Some(libc::ENOENT) | Some(libc::ENOTDIR) => proc_not_mounted(),
-        _ => error,
+        Some(libc::ENOENT) | Some(libc::ENOTDIR) => ReopenError::ProcUnavailable,
+        _ => ReopenError::Io(error),
     })?;
     let mut stat = MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: proc_dir is live, and stat points to writable, aligned storage
     // for one libc::statfs. A successful fstatfs initializes that storage.
-    cvt(unsafe { libc::fstatfs(proc_dir.as_raw_fd(), stat.as_mut_ptr()) })?;
+    cvt(unsafe { libc::fstatfs(proc_dir.as_raw_fd(), stat.as_mut_ptr()) })
+        .map_err(ReopenError::Io)?;
     // SAFETY: the successful fstatfs call initialized the whole statfs, so
     // assume_init reads initialized storage.
     if unsafe { stat.assume_init() }.f_type != libc::PROC_SUPER_MAGIC {
-        return Err(proc_not_mounted());
+        return Err(ReopenError::ProcUnavailable);
     }
     // Follow the procfs magic link to the borrowed file, not its former path.
     // O_NOFOLLOW would refuse the magic link itself.
     let readable = open_at(
         proc_dir.as_raw_fd(),
-        &cstring(fd.as_raw_fd().to_string().as_bytes())?,
+        &cstring(fd.as_raw_fd().to_string().as_bytes()).map_err(ReopenError::Io)?,
         libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOCTTY,
-    )?;
-    let actual = facts(readable.as_fd())?;
+    )
+    .map_err(|error| match error.raw_os_error() {
+        Some(libc::EACCES) | Some(libc::EPERM) => ReopenError::Unreadable(error),
+        _ => ReopenError::Io(error),
+    })?;
+    let actual = facts(readable.as_fd()).map_err(ReopenError::Io)?;
     if actual.dev != expected.dev || actual.ino != expected.ino {
-        return Err(denied("reopened file has a different device or inode"));
+        return Err(ReopenError::IdentityMismatch);
     }
     Ok(std::fs::File::from(readable))
-}
-
-fn proc_not_mounted() -> io::Error {
-    io::Error::new(io::ErrorKind::Unsupported, "/proc is not mounted as procfs")
 }
 
 /// List sorted entry names without `.` or `..`, preserving non-UTF-8 names.
@@ -414,7 +473,7 @@ mod tests {
     use std::cell::Cell;
     use std::fs;
     use std::io::Read;
-    use std::os::unix::fs::{symlink, MetadataExt};
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -560,8 +619,7 @@ mod tests {
         ] {
             assert_eq!(facts(fd).unwrap().kind, kind);
             let error = reopen_read(fd).unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-            assert!(error.to_string().contains(&format!("{kind:?}")));
+            assert!(matches!(error, ReopenError::NotRegular(actual) if actual == kind));
         }
     }
 
@@ -581,12 +639,94 @@ mod tests {
                 ..expected
             },
         ] {
-            assert_eq!(
-                reopen_read_with_facts(fd.as_fd(), wrong)
-                    .unwrap_err()
-                    .kind(),
-                io::ErrorKind::PermissionDenied
+            assert!(matches!(
+                reopen_read_with_facts(fd.as_fd(), wrong),
+                Err(ReopenError::IdentityMismatch)
+            ));
+        }
+    }
+
+    #[test]
+    fn reopen_read_refuses_an_unreadable_file() {
+        let tree = Tree::new();
+        let root = tree.root();
+        fs::set_permissions(tree.0.join("home/file"), fs::Permissions::from_mode(0o000)).unwrap();
+        let fd = open_beneath(root.as_fd(), Path::new("file"), Links::Refuse).unwrap();
+        // SAFETY: geteuid reads the effective user ID and has no preconditions.
+        let effective_uid = unsafe { libc::geteuid() };
+        if effective_uid == 0 {
+            eprintln!(
+                "skipping the unreadable assertion: effective UID is 0, so root bypasses mode bits"
             );
+        } else {
+            match reopen_read(fd.as_fd()).unwrap_err() {
+                ReopenError::Unreadable(error) => {
+                    assert_eq!(error.raw_os_error(), Some(libc::EACCES));
+                }
+                error => panic!("expected Unreadable, got {error:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn reopen_errors_preserve_kinds_messages_and_sources() {
+        for (error, kind, message, errno) in [
+            (
+                ReopenError::NotRegular(Kind::Directory),
+                io::ErrorKind::InvalidInput,
+                "not a regular file (Directory)".to_owned(),
+                None,
+            ),
+            (
+                ReopenError::Unreadable(io::Error::from_raw_os_error(libc::EACCES)),
+                io::ErrorKind::PermissionDenied,
+                io::Error::from_raw_os_error(libc::EACCES).to_string(),
+                Some(libc::EACCES),
+            ),
+            (
+                ReopenError::Unreadable(io::Error::from_raw_os_error(libc::EPERM)),
+                io::ErrorKind::PermissionDenied,
+                io::Error::from_raw_os_error(libc::EPERM).to_string(),
+                Some(libc::EPERM),
+            ),
+            (
+                ReopenError::IdentityMismatch,
+                io::ErrorKind::PermissionDenied,
+                "reopened file has a different device or inode".to_owned(),
+                None,
+            ),
+            (
+                ReopenError::ProcUnavailable,
+                io::ErrorKind::Unsupported,
+                "/proc is not mounted as procfs".to_owned(),
+                None,
+            ),
+            (
+                ReopenError::Io(io::Error::from_raw_os_error(libc::EIO)),
+                io::ErrorKind::Other,
+                io::Error::from_raw_os_error(libc::EIO).to_string(),
+                Some(libc::EIO),
+            ),
+        ] {
+            assert_eq!(error.kind(), kind);
+            assert_eq!(error.to_string(), message);
+            let source = std::error::Error::source(&error);
+            if let Some(errno) = errno {
+                assert_eq!(
+                    source
+                        .unwrap()
+                        .downcast_ref::<io::Error>()
+                        .unwrap()
+                        .raw_os_error(),
+                    Some(errno)
+                );
+            } else {
+                assert!(source.is_none());
+            }
+            let converted = io::Error::from(error);
+            assert_eq!(converted.kind(), kind);
+            assert_eq!(converted.to_string(), message);
+            assert_eq!(converted.raw_os_error(), errno);
         }
     }
 
