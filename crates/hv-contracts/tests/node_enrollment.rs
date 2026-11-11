@@ -44,6 +44,10 @@ fn every_document_round_trips_byte_for_byte() -> TestResult {
     round_trip::<EnrollmentPreview>(PREVIEW)?;
     round_trip::<EnrollmentRedeemRequest>(REDEEM_REQUEST)?;
     round_trip::<EnrollmentRedemption>(REDEMPTION)?;
+    let redeem_request: EnrollmentRedeemRequest = serde_json::from_str(REDEEM_REQUEST)?;
+    let redemption: EnrollmentRedemption = serde_json::from_str(REDEMPTION)?;
+    // A redemption answers its request's operation.
+    assert_eq!(redemption.operation_id, redeem_request.operation_id);
     round_trip::<ServerIdentity>(include_str!("fixtures/node_enrollment/server.json"))?;
     round_trip::<MachineTeamMembership>(include_str!("fixtures/node_enrollment/membership.json"))?;
     round_trip::<WorkerHostFacts>(include_str!("fixtures/node_enrollment/worker_host.json"))?;
@@ -76,31 +80,139 @@ struct RefusalCase {
     value: Value,
 }
 
+fn valid_fixture(document: &str) -> Result<&'static str, Box<dyn Error>> {
+    match document {
+        "envelope" => Ok(ENVELOPE),
+        "preview_request" => Ok(PREVIEW_REQUEST),
+        "preview" => Ok(PREVIEW),
+        "redeem_request" => Ok(REDEEM_REQUEST),
+        "redemption" => Ok(REDEMPTION),
+        "server" => Ok(include_str!("fixtures/node_enrollment/server.json")),
+        "membership" => Ok(include_str!("fixtures/node_enrollment/membership.json")),
+        "worker_host" => Ok(include_str!("fixtures/node_enrollment/worker_host.json")),
+        "limits" => Ok(include_str!("fixtures/node_enrollment/limits.json")),
+        "refusal_enrollment_expired" => Ok(include_str!(
+            "fixtures/node_enrollment/refusal_enrollment_expired.json"
+        )),
+        "origin" => Ok(include_str!("fixtures/node_enrollment/origin.json")),
+        "code" => Ok(include_str!("fixtures/node_enrollment/code.json")),
+        _ => Err("unknown refusal fixture document".into()),
+    }
+}
+
+fn restore_single_change(current: &Value, valid: &Value) -> Option<Value> {
+    if current == valid {
+        return None;
+    }
+    match (current, valid) {
+        (Value::Object(current), Value::Object(valid)) => {
+            let mut differing_keys: Vec<&String> = current
+                .keys()
+                .filter(|key| current.get(*key) != valid.get(*key))
+                .collect();
+            differing_keys.extend(valid.keys().filter(|key| !current.contains_key(*key)));
+            if differing_keys.len() != 1 {
+                return None;
+            }
+            let key = differing_keys[0];
+            let mut restored = current.clone();
+            match (current.get(key), valid.get(key)) {
+                (Some(current_value), Some(valid_value)) => {
+                    let restored_value = restore_single_change(current_value, valid_value)?;
+                    restored.insert(key.clone(), restored_value);
+                }
+                (None, Some(valid_value)) => {
+                    restored.insert(key.clone(), valid_value.clone());
+                }
+                (Some(_), None) => {
+                    restored.remove(key);
+                }
+                (None, None) => return None,
+            }
+            Some(Value::Object(restored))
+        }
+        (Value::Array(current), Value::Array(valid)) => {
+            if current.len() != valid.len() {
+                return Some(Value::Array(valid.clone()));
+            }
+            let differing_indices: Vec<usize> = current
+                .iter()
+                .zip(valid)
+                .enumerate()
+                .filter_map(|(index, (current_value, valid_value))| {
+                    (current_value != valid_value).then_some(index)
+                })
+                .collect();
+            if differing_indices.len() != 1 {
+                return None;
+            }
+            let index = differing_indices[0];
+            let mut restored = current.clone();
+            restored[index] = restore_single_change(&current[index], &valid[index])?;
+            Some(Value::Array(restored))
+        }
+        _ => Some(valid.clone()),
+    }
+}
+
+fn decodes(document: &str, value: &Value) -> Result<bool, Box<dyn Error>> {
+    Ok(match document {
+        "envelope" => serde_json::from_value::<EnrollmentEnvelope>(value.clone()).is_ok(),
+        "preview_request" => {
+            serde_json::from_value::<EnrollmentPreviewRequest>(value.clone()).is_ok()
+        }
+        "preview" => serde_json::from_value::<EnrollmentPreview>(value.clone()).is_ok(),
+        "redeem_request" => {
+            serde_json::from_value::<EnrollmentRedeemRequest>(value.clone()).is_ok()
+        }
+        "redemption" => serde_json::from_value::<EnrollmentRedemption>(value.clone()).is_ok(),
+        "server" => serde_json::from_value::<ServerIdentity>(value.clone()).is_ok(),
+        "membership" => serde_json::from_value::<MachineTeamMembership>(value.clone()).is_ok(),
+        "worker_host" => serde_json::from_value::<WorkerHostFacts>(value.clone()).is_ok(),
+        "limits" => serde_json::from_value::<HostLimits>(value.clone()).is_ok(),
+        "refusal_enrollment_expired" => {
+            serde_json::from_value::<EnrollmentRefusal>(value.clone()).is_ok()
+        }
+        "origin" => serde_json::from_value::<HttpsOrigin>(value.clone()).is_ok(),
+        "code" => serde_json::from_value::<EnrollmentCode>(value.clone()).is_ok(),
+        _ => return Err("unknown refusal fixture document".into()),
+    })
+}
+
 #[test]
 fn malformed_documents_and_every_exceeded_bound_are_refused() -> TestResult {
     let cases: Vec<RefusalCase> =
         serde_json::from_str(include_str!("fixtures/node_enrollment/refused.json"))?;
-    assert_eq!(cases.len(), 189);
+    assert_eq!(cases.len(), 197);
     for case in cases {
-        let input = serde_json::to_string(&case.value)?;
-        let refused = match case.document.as_str() {
-            "envelope" => serde_json::from_str::<EnrollmentEnvelope>(&input).is_err(),
-            "preview_request" => serde_json::from_str::<EnrollmentPreviewRequest>(&input).is_err(),
-            "preview" => serde_json::from_str::<EnrollmentPreview>(&input).is_err(),
-            "redeem_request" => serde_json::from_str::<EnrollmentRedeemRequest>(&input).is_err(),
-            "redemption" => serde_json::from_str::<EnrollmentRedemption>(&input).is_err(),
-            "server" => serde_json::from_str::<ServerIdentity>(&input).is_err(),
-            "membership" => serde_json::from_str::<MachineTeamMembership>(&input).is_err(),
-            "worker_host" => serde_json::from_str::<WorkerHostFacts>(&input).is_err(),
-            "limits" => serde_json::from_str::<HostLimits>(&input).is_err(),
-            "refusal_enrollment_expired" => {
-                serde_json::from_str::<EnrollmentRefusal>(&input).is_err()
-            }
-            "origin" => serde_json::from_str::<HttpsOrigin>(&input).is_err(),
-            "code" => serde_json::from_str::<EnrollmentCode>(&input).is_err(),
-            _ => return Err("unknown refusal fixture document".into()),
-        };
-        assert!(refused, "{}: {}", case.document, case.rule);
+        let valid: Value = serde_json::from_str(valid_fixture(&case.document)?)?;
+        let base = restore_single_change(&case.value, &valid).ok_or_else(|| {
+            format!(
+                "{}: {} does not contain exactly one change",
+                case.document, case.rule
+            )
+        })?;
+        // Each valid base leaves the case's one named mutation as its refusal cause.
+        if case.rule == "non-machine principal person" {
+            assert_eq!(base["machine_principal"]["kind"], "machine");
+        }
+        assert_eq!(
+            base, valid,
+            "{}: {} base changed more than once",
+            case.document, case.rule
+        );
+        assert!(
+            decodes(&case.document, &base)?,
+            "{}: {} base does not decode",
+            case.document,
+            case.rule
+        );
+        assert!(
+            !decodes(&case.document, &case.value)?,
+            "{}: {}",
+            case.document,
+            case.rule
+        );
     }
     Ok(())
 }
