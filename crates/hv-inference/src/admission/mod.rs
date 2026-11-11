@@ -5,3 +5,8 @@
 
 pub mod identity;
 pub mod limiter;
+
+/// Pure owner seams; no live admission path uses these declarations yet.
+pub mod owner;
+/// Content-free wait observations for the runtime refactor.
+pub mod trace;
