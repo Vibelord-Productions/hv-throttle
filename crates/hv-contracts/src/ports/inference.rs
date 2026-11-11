@@ -3235,6 +3235,17 @@ pub struct ConnectedAccount {
     pub plan: Option<ShortText>,
 }
 
+impl ConnectedAccount {
+    /// Registered disconnect command for this opaque reference and revision.
+    pub fn disconnect_command(&self) -> Option<String> {
+        let reference = self.account_ref.as_str();
+        if !reference.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
+            return None;
+        }
+        Some(format!("hyper inference account disconnect {reference} --expected-revision {}", self.revision))
+    }
+}
+
 /// Public result of durable custody. Credentials never appear here.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
