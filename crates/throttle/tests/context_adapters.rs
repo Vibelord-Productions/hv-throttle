@@ -26,6 +26,12 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
+
+#[test]
+fn hv_trr_07_planted_failure() {
+    panic!("HV_TRR_07_PLANTED_FAILURE");
+}
+
 use throttle::cli::{remove_context_adapter_absences, stage_context_adapter_plans};
 use throttle::client_config::{apply, restore, AppliedReceipt, ChangeSet, ClientFileState};
 use throttle::context::adapters::{
