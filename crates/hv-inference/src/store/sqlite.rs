@@ -28,6 +28,9 @@ use super::rollup::{
 };
 use super::{now_ms, require_uuid, MigrationRefusal, Refusal, StoreError};
 
+// The team usage read (team wave PR 8): the snapshot, the audit row and the
+// quota readings, in their own file.
+mod team_usage;
 // The team daily budget's transactions (team wave PR 6): a child module, so
 // they share this adapter's error mapping and its one fact writer.
 pub mod client_journal;
@@ -110,6 +113,8 @@ impl SqliteStore {
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(path, flags).map_err(map_err)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(map_err)?;
         let mode: String = conn
             .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
             .map_err(map_err)?;
@@ -191,6 +196,11 @@ impl SqliteStore {
             applied.push(migration.version);
         }
         Ok(applied)
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_connection(&self) -> &Connection {
+        &self.conn
     }
 
     /// Insert one fact in its own transaction.
@@ -395,6 +405,23 @@ impl SqliteStore {
         verdict: Option<&IntrospectionVerdictRow>,
         admission: Option<&AdmissionRow>,
     ) -> Result<(), StoreError> {
+        self.write_request(request, verdict, admission, false)
+    }
+
+    /// Claim an existing listener admission without replacing its identity or verdict.
+    /// A missing or already claimed admission is refused. The live index and
+    /// terminal digest check apply in the same transaction as this transition.
+    pub fn claim_admitted_request(&mut self, request: &RequestRow) -> Result<(), StoreError> {
+        self.write_request(request, None, None, true)
+    }
+
+    fn write_request(
+        &mut self,
+        request: &RequestRow,
+        verdict: Option<&IntrospectionVerdictRow>,
+        admission: Option<&AdmissionRow>,
+        claim_admitted: bool,
+    ) -> Result<(), StoreError> {
         request.validate()?;
         if let Some(verdict) = verdict {
             verdict.validate(request)?;
@@ -406,7 +433,53 @@ impl SqliteStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_err)?;
-        insert_row(&tx, "hv_inference_requests", &request.columns())?;
+        if claim_admitted {
+            if !request.is_live_claim() {
+                return Err(StoreError::Refused(Refusal::NotFound));
+            }
+            let changed = tx
+                .execute(
+                    "UPDATE hv_inference_requests SET outcome = NULL
+                 WHERE request_id = ?1 AND organization_id IS ?2 AND operation_id = ?3
+                   AND payload_digest = ?4 AND principal_id = ?5
+                   AND outcome = 'admitted' AND route = 'served'",
+                    params![
+                        request.request_id,
+                        request.organization_id,
+                        request.operation_id,
+                        request.payload_digest,
+                        request.principal_id
+                    ],
+                )
+                .map_err(map_err)?;
+            if changed != 1 {
+                return Err(StoreError::Refused(Refusal::NotFound));
+            }
+        } else {
+            insert_row(&tx, "hv_inference_requests", &request.columns())?;
+        }
+        // Insert first: the partial unique index wins over digest checking.
+        // The IMMEDIATE transaction keeps the claim and retry check atomic.
+        if request.is_live_claim() {
+            let conflict: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM hv_inference_requests
+                 WHERE organization_id IS ?1 AND operation_id = ?2
+                   AND request_id <> ?3 AND route = 'served' AND outcome = 'terminal'
+                   AND payload_digest <> ?4)",
+                    params![
+                        request.organization_id,
+                        request.operation_id,
+                        request.request_id,
+                        request.payload_digest
+                    ],
+                    |row| row.get(0),
+                )
+                .map_err(map_err)?;
+            if conflict {
+                return Err(StoreError::Refused(Refusal::OperationConflict));
+            }
+        }
         if let Some(verdict) = verdict {
             insert_row(
                 &tx,
@@ -418,6 +491,85 @@ impl SqliteStore {
             insert_row(&tx, "hv_inference_admissions", &admission.columns())?;
         }
         tx.commit().map_err(map_err)?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_blanket_request_upsert(
+        &self,
+        request: &RequestRow,
+    ) -> Result<(), StoreError> {
+        let columns = request.columns();
+        let names: Vec<_> = columns.iter().map(|(name, _)| *name).collect();
+        let placeholders: Vec<_> = (1..=names.len()).map(|i| format!("?{i}")).collect();
+        let sql = format!(
+            "INSERT INTO hv_inference_requests ({}) VALUES ({}) ON CONFLICT (request_id)
+             DO UPDATE SET route = excluded.route, refusal = excluded.refusal,
+             capacity_cause = excluded.capacity_cause, capacity_scope = excluded.capacity_scope",
+            names.join(", "),
+            placeholders.join(", "),
+        );
+        let values: Vec<_> = columns.iter().map(|(_, value)| sql_value(*value)).collect();
+        self.conn
+            .execute(&sql, params_from_iter(values))
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    /// Read a committed native claim by its principal and operation.
+    pub fn native_claim(
+        &self,
+        organization: Option<&str>,
+        operation: &str,
+    ) -> Result<Option<RequestRow>, StoreError> {
+        let sql = format!(
+            "SELECT {} FROM hv_inference_requests WHERE organization_id IS ?1 \
+             AND operation_id = ?2 AND route = 'served' AND outcome IS NULL AND payload_digest IS NOT NULL \
+             ORDER BY received_at DESC LIMIT 1",
+            request_column_names().join(", ")
+        );
+        self.conn
+            .query_row(&sql, params![organization, operation], read_request)
+            .optional()
+            .map_err(map_err)
+    }
+
+    /// Update only an existing request's route, refusal and capacity projection.
+    /// Identity, custody outcome and introspection evidence remain unchanged.
+    /// A missing request in this organization is refused as `NotFound`.
+    pub fn update_request_projection(&mut self, request: &RequestRow) -> Result<(), StoreError> {
+        request.validate()?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE hv_inference_requests SET route = ?1, refusal = ?2,
+             capacity_cause = ?3, capacity_scope = ?4
+             WHERE request_id = ?5 AND organization_id IS ?6",
+                params![
+                    request.route,
+                    request.refusal,
+                    request.capacity_cause,
+                    request.capacity_scope,
+                    request.request_id,
+                    request.organization_id
+                ],
+            )
+            .map_err(map_err)?;
+        if changed != 1 {
+            return Err(StoreError::Refused(Refusal::NotFound));
+        }
+        Ok(())
+    }
+
+    /// Release custody only after a known terminal outcome, by request id.
+    pub fn finish_native_claim(&mut self, request_id: &str) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "UPDATE hv_inference_requests SET outcome = 'terminal'
+             WHERE request_id = ?1 AND outcome IS NULL",
+                [request_id],
+            )
+            .map_err(map_err)?;
         Ok(())
     }
 
@@ -952,6 +1104,10 @@ fn read_request(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestRow> {
         settings_revision: row.get(17)?,
         capacity_cause: row.get(18)?,
         capacity_scope: row.get(19)?,
+        payload_digest: row.get(20)?,
+        request_class: row.get(21)?,
+        catalog_revision: row.get(22)?,
+        outcome: row.get(23)?,
     })
 }
 
@@ -1003,7 +1159,15 @@ fn map_err(error: rusqlite::Error) -> StoreError {
                         .unwrap_or_default(),
                 ),
                 ffi::SQLITE_CONSTRAINT_UNIQUE | ffi::SQLITE_CONSTRAINT_PRIMARYKEY => {
-                    Refusal::Unique(constraint_columns(&message))
+                    let columns = constraint_columns(&message);
+                    if message.contains("hv_inference_requests.")
+                        && (columns == ["organization_id", "operation_id"]
+                            || columns == ["operation_id"])
+                    {
+                        Refusal::OperationInCustody
+                    } else {
+                        Refusal::Unique(columns)
+                    }
                 }
                 _ => Refusal::Other(message),
             });
@@ -1049,7 +1213,7 @@ mod tests {
         );
         assert_eq!(store.writer_schema().expect("schema"), WRITER_SCHEMA);
         let journal = store.journal().expect("journal");
-        for (row, migration) in journal.iter().zip(&MIGRATIONS) {
+        for (row, migration) in journal.iter().zip(MIGRATIONS) {
             assert_eq!(row.version, migration.version);
             assert_eq!(row.sha256, migration.sha256(Dialect::Sqlite));
             assert!(row.applied_ms > 0);
@@ -1063,7 +1227,7 @@ mod tests {
     #[test]
     fn each_version_has_the_pinned_catalogue() {
         let mut store = SqliteStore::open_in_memory().expect("open");
-        for version in 1..=WRITER_SCHEMA {
+        for version in MIGRATIONS.iter().map(|m| m.version) {
             store.migrate_to(version).expect("migrate");
             assert_eq!(
                 store.catalogue().expect("catalogue"),
@@ -1112,7 +1276,7 @@ mod tests {
     #[test]
     fn a_duplicate_or_absent_fact_seq_is_refused() {
         let mut store = migrated();
-        let fact = FactRow::new(
+        let mut fact = FactRow::new(
             "00000000-0000-4000-8000-000000000001",
             1,
             "11111111-1111-4111-8111-111111111111",
@@ -1121,6 +1285,7 @@ mod tests {
             "edge",
             "evt-1",
         );
+        fact.catalog_revision = Some("0123456789abc".to_owned());
         store.insert_fact(&fact).expect("the first fact");
         assert_eq!(store.fact_seq_cursor(ORG), Ok(Some(2)));
         let raw = |id: &str, fact_seq: Option<i64>| {
@@ -1134,9 +1299,9 @@ mod tests {
                     &format!(
                         "INSERT INTO hv_inference_usage_facts
                            (id, occurred_at, deployment_id, organization_id, kind, source,
-                            source_watermark, source_event_id, ingest_xid8{column})
+                            source_watermark, source_event_id, ingest_xid8, catalog_revision{column})
                          VALUES (?1, 1, '11111111-1111-4111-8111-111111111111', ?2,
-                                 'request', 'edge', 0, ?1, 9{value})"
+                                 'request', 'edge', 0, ?1, 9, '0123456789abc'{value})"
                     ),
                     [id, ORG],
                 )
@@ -1266,6 +1431,7 @@ mod tests {
                 "edge",
                 &format!("evt-{index}"),
             );
+            fact.catalog_revision = Some("0123456789abc".to_owned());
             fact.client_class = Some((*candidate).to_owned());
             let stored = store.insert_fact(&fact);
             if is_client_class(candidate) {
@@ -1286,7 +1452,7 @@ mod tests {
     fn one_batch_shares_a_commit_sequence_and_the_next_batch_moves_it() {
         let mut store = migrated();
         let fact = |n: u32| {
-            FactRow::new(
+            let mut fact = FactRow::new(
                 &format!("00000000-0000-4000-8000-{n:012x}"),
                 1,
                 "11111111-1111-4111-8111-111111111111",
@@ -1294,7 +1460,9 @@ mod tests {
                 "request",
                 "edge",
                 &format!("evt-{n}"),
-            )
+            );
+            fact.catalog_revision = Some("0123456789abc".to_owned());
+            fact
         };
         store.insert_facts(&[fact(1), fact(2)]).expect("batch one");
         store.insert_facts(&[fact(3)]).expect("batch two");

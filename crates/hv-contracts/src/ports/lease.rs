@@ -10,6 +10,9 @@
 //! its own default and maximum through [`LeaseLimits`], within that ceiling.
 //! An undeclared default is fifteen minutes. The Google integration declares
 //! 600 seconds for both limits, retaining its established horizon.
+//!
+//! The classic `throttle::tool_gateway::credential::{LeaseRecord, LeaseScope,
+//! LeaseBackend, Redacted}` copy remains until its AR-4 retirement (THR-FR-113).
 
 use std::fmt;
 
@@ -58,15 +61,6 @@ impl LeaseTtl {
         }
         .resolve(requested)
     }
-
-    /// Clamp an observed provider lifetime to the requested lease lifetime.
-    pub const fn clamp(self, observed_secs: u64) -> u64 {
-        if self.0 < observed_secs {
-            self.0
-        } else {
-            observed_secs
-        }
-    }
 }
 
 /// An implementation's lifetime policy, bounded by [`LEASE_TTL_CEILING`].
@@ -91,7 +85,7 @@ impl LeaseLimits {
     }
 
     /// Validate the declared limits, refuse requests above the absolute
-    /// ceiling, then clamp to this implementation's maximum. Zero and absent
+    /// ceiling or this implementation's maximum. Zero and absent
     /// requests use the implementation's default.
     pub fn resolve(self, requested: Option<LeaseTtl>) -> Result<LeaseTtl, LeaseRefusal> {
         Self::new(Some(self.default), self.max)?;
@@ -105,27 +99,13 @@ impl LeaseLimits {
                 maximum: LEASE_TTL_CEILING,
             });
         }
-        Ok(LeaseTtl::seconds(self.max.clamp(requested.as_secs())))
-    }
-}
-
-/// A timestamp supplied by the implementation, measured in Unix seconds.
-/// Constructing one reads no clock; the caller supplies the value.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[serde(transparent)]
-pub struct LeaseTimestamp(u64);
-
-impl LeaseTimestamp {
-    /// Wrap a Unix-seconds timestamp.
-    pub const fn unix_seconds(seconds: u64) -> Self {
-        Self(seconds)
-    }
-
-    /// The Unix-seconds value.
-    pub const fn as_unix_seconds(self) -> u64 {
-        self.0
+        if requested > self.max {
+            return Err(LeaseRefusal::TtlOverMaximum {
+                requested,
+                maximum: self.max,
+            });
+        }
+        Ok(requested)
     }
 }
 
@@ -192,7 +172,7 @@ impl Redacted {
 
 impl fmt::Debug for Redacted {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("<redacted>")
+        f.write_str(super::secrets::REDACTED)
     }
 }
 
@@ -208,10 +188,10 @@ pub struct LeaseRecord {
     pub authority: AuthorityRef,
     /// The secret scope covered by this lease.
     pub scope: LeaseScope,
-    /// The implementation-provided issue time.
-    pub issued_at: LeaseTimestamp,
-    /// The implementation-provided expiry time.
-    pub expires_at: LeaseTimestamp,
+    /// The implementation-provided issue time in Unix milliseconds.
+    pub issued_at_unix_ms: u64,
+    /// The implementation-provided expiry time in Unix milliseconds.
+    pub expires_at_unix_ms: u64,
     /// Current lifecycle state.
     pub state: LeaseState,
     /// Material is intentionally absent from the wire record.
@@ -233,7 +213,7 @@ pub struct LeasePage {
 /// Why a lease operation was refused.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LeaseRefusal {
-    /// The requested lifetime exceeds [`LEASE_TTL_CEILING`].
+    /// The requested lifetime exceeds the provider maximum or [`LEASE_TTL_CEILING`].
     #[error("requested lease ttl {requested:?} exceeds maximum {maximum:?}")]
     TtlOverMaximum {
         /// The refused request.

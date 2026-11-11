@@ -9,8 +9,7 @@ use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::WireEnum;
 use hv_contracts::ports::lease::{
     AuthorityRef, LEASE_DEFAULT_TTL, LEASE_TTL_CEILING, LeaseLimits, LeasePage, LeasePageBound,
-    LeaseRecord, LeaseRefusal, LeaseRevokeReason, LeaseScope, LeaseState, LeaseTimestamp, LeaseTtl,
-    Redacted,
+    LeaseRecord, LeaseRefusal, LeaseRevokeReason, LeaseScope, LeaseState, LeaseTtl, Redacted,
 };
 use hv_contracts::tools::secret::LeaseId;
 
@@ -30,6 +29,8 @@ fn golden_record_and_page_round_trip_byte_for_byte() {
     assert_eq!(record.scope, LeaseScope::Workspace);
     assert_eq!(record.state, LeaseState::Active);
     assert_eq!(record.material, Redacted::new());
+    assert_eq!(record.issued_at_unix_ms, 1_700_000_000_000);
+    assert_eq!(record.expires_at_unix_ms, 1_700_000_600_000);
     assert_eq!(
         serde_json::to_string(&record).unwrap(),
         fixture("record.active.json")
@@ -37,6 +38,10 @@ fn golden_record_and_page_round_trip_byte_for_byte() {
 
     let page: LeasePage = serde_json::from_str(&fixture("page.one.json")).unwrap();
     assert_eq!(page.leases.len(), 1);
+    let old_names = fixture("record.active.json")
+        .replace("issued_at_unix_ms", "issued_at")
+        .replace("expires_at_unix_ms", "expires_at");
+    assert!(serde_json::from_str::<LeaseRecord>(&old_names).is_err());
     assert_eq!(
         serde_json::to_string(&page).unwrap(),
         fixture("page.one.json")
@@ -45,9 +50,22 @@ fn golden_record_and_page_round_trip_byte_for_byte() {
 
 #[test]
 fn closed_words_and_unknowns_are_pinned() {
-    assert_eq!(LeaseScope::ALL.len(), 3);
-    assert_eq!(LeaseState::ALL.len(), 3);
-    assert_eq!(LeaseRevokeReason::ALL.len(), 5);
+    fn sorted(mut words: Vec<&str>) -> Vec<&str> {
+        words.sort_unstable();
+        words
+    }
+    assert_eq!(
+        sorted(LeaseScope::ALL.iter().map(|v| v.wire()).collect()),
+        ["coordinator", "fleet", "workspace"]
+    );
+    assert_eq!(
+        sorted(LeaseState::ALL.iter().map(|v| v.wire()).collect()),
+        ["active", "expired", "revoked"]
+    );
+    assert_eq!(
+        sorted(LeaseRevokeReason::ALL.iter().map(|v| v.wire()).collect()),
+        ["expired", "operator", "requested", "security", "superseded"]
+    );
     assert_eq!(LeaseScope::Workspace.wire(), "workspace");
     assert_eq!(LeaseState::Revoked.wire(), "revoked");
     assert_eq!(LeaseRevokeReason::Security.wire(), "security");
@@ -124,44 +142,43 @@ fn undeclared_provider_default_is_fifteen_minutes() {
 }
 
 #[test]
-fn google_limits_keep_the_six_hundred_second_default_and_clamp() {
-    let google = LeaseLimits::new(Some(LeaseTtl::seconds(600)), LeaseTtl::seconds(600)).unwrap();
-    assert_eq!(google.resolve(None).unwrap().as_secs(), 600);
-    assert_eq!(
-        google
-            .resolve(Some(LeaseTtl::seconds(0)))
-            .unwrap()
-            .as_secs(),
-        600
-    );
-    assert_eq!(
-        google
-            .resolve(Some(LeaseTtl::seconds(600)))
-            .unwrap()
-            .as_secs(),
-        600
-    );
-    let ttl = google.resolve(Some(LeaseTtl::seconds(900))).unwrap();
-    assert_eq!(ttl.as_secs(), 600);
-    assert_eq!(ttl.clamp(900), 600);
-    assert_eq!(ttl.clamp(30), 30);
-    assert_eq!(
-        google.resolve(Some(LEASE_TTL_CEILING)).unwrap().as_secs(),
-        600
-    );
-    assert!(matches!(
-        google.resolve(Some(LeaseTtl::seconds(28_801))),
-        Err(LeaseRefusal::TtlOverMaximum {
-            maximum: LEASE_TTL_CEILING,
-            ..
-        })
-    ));
+fn provider_maximum_is_granted_and_one_second_over_is_refused() {
+    for (default, maximum) in [(1_200, 1_800), (600, 600)] {
+        let maximum = LeaseTtl::seconds(maximum);
+        let limits = LeaseLimits::new(Some(LeaseTtl::seconds(default)), maximum).unwrap();
+        assert_eq!(limits.resolve(None).unwrap().as_secs(), default);
+        assert_eq!(
+            limits
+                .resolve(Some(LeaseTtl::seconds(0)))
+                .unwrap()
+                .as_secs(),
+            default
+        );
+        assert_eq!(limits.resolve(Some(maximum)), Ok(maximum));
+        for requested in [LeaseTtl::seconds(maximum.as_secs() + 1), LEASE_TTL_CEILING] {
+            assert_eq!(
+                limits.resolve(Some(requested)),
+                Err(LeaseRefusal::TtlOverMaximum { requested, maximum })
+            );
+        }
+        let requested = LeaseTtl::seconds(LEASE_TTL_CEILING.as_secs() + 1);
+        assert_eq!(
+            limits.resolve(Some(requested)),
+            Err(LeaseRefusal::TtlOverMaximum {
+                requested,
+                maximum: LEASE_TTL_CEILING,
+            })
+        );
+    }
 }
 
 #[test]
 fn material_is_a_non_serializable_redacted_marker() {
     let marker = Redacted::new();
-    assert_eq!(format!("{marker:?}"), "<redacted>");
+    assert_eq!(
+        format!("{marker:?}"),
+        hv_contracts::ports::secrets::REDACTED
+    );
     let authority: AuthorityRef =
         PrincipalRef::new(PrincipalKind::Person, "person-1", "org-1").unwrap();
     let record = LeaseRecord {
@@ -169,8 +186,8 @@ fn material_is_a_non_serializable_redacted_marker() {
         record_id: Id::new("secret-1").unwrap(),
         authority,
         scope: LeaseScope::Coordinator,
-        issued_at: LeaseTimestamp::unix_seconds(10),
-        expires_at: LeaseTimestamp::unix_seconds(20),
+        issued_at_unix_ms: 10_000,
+        expires_at_unix_ms: 20_000,
         state: LeaseState::Active,
         material: marker,
     };
