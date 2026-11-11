@@ -106,9 +106,11 @@ impl BurstRow {
 
     /// Removes starts that are outside the half-open rolling window.
     pub fn prune(&mut self, now: Tick) {
-        let cutoff = now.0.saturating_sub(BURST_WINDOW_MS);
         for starts in self.starts.values_mut() {
-            while starts.front().is_some_and(|tick| tick.0 <= cutoff) {
+            while starts
+                .front()
+                .is_some_and(|tick| tick.0.saturating_add(BURST_WINDOW_MS) <= now.0)
+            {
                 starts.pop_front();
             }
         }
