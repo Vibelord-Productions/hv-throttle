@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::time::Instant;
 
 /// The result of waiting for a process incarnation to exit.
@@ -92,6 +92,11 @@ impl ProcessHandle {
     /// Transfer the owned pidfd to another hv-sys primitive in this crate.
     pub(crate) fn into_owned_fd(self) -> OwnedFd {
         self.fd
+    }
+
+    /// Borrow the pidfd for an identity-checked observation in this crate.
+    pub(crate) fn fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
     }
 
     /// Whether the kernel has witnessed this incarnation's exit.
