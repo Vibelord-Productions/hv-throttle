@@ -155,6 +155,7 @@ use crate::ident::{
 };
 use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, wire_enum};
 use crate::money::{ApiPriceRates, MicroDollars};
+use crate::ports::work::CommissionId;
 
 mod artefact;
 
@@ -337,6 +338,17 @@ pub struct Attribution {
     /// The engine's turn id, as text. Throttle echoes it for the join (PRD
     /// section 5B.6).
     pub turn_key: Option<String>,
+    /// The commission the call runs under, when it runs under one (E1b's
+    /// [`CommissionId`]; the coordinator's id ruling, BEY-7611). It only
+    /// scopes the run receipt's read (R5): inference facts join Work's run
+    /// attempts on [`InferenceRequest::operation_id`], which Throttle's
+    /// [`InferenceOutcome::request_id`] refines, and the session and the
+    /// turn key are display and grouping only there. A request never
+    /// carries an attempt id. Additive: a request without the member runs
+    /// under no commission, and `None` is not written, so a request outside
+    /// a commission keeps its encoding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commission: Option<CommissionId>,
 }
 
 /// Whether Throttle may serve a model other than the one asked for (T2).

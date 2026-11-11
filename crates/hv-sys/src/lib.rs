@@ -50,11 +50,16 @@
 //! constructor. The three pinned RC11 constructors in `throttle-base` remain
 //! until step 2 at the HVQ-67 donor re-pin, when they become wrappers too.
 //! The `Clock` trait and `SystemClock` remain in `throttle-base`.
+//! On Linux, `memfd` and `fd_pass` carry sealed bundles to a host.
 
 pub mod clock;
 pub mod command;
+#[cfg(target_os = "linux")]
+pub mod fd_pass;
 #[cfg(unix)]
 pub mod local_socket;
+#[cfg(target_os = "linux")]
+pub mod memfd;
 #[cfg(unix)]
 pub mod nofile;
 #[cfg(unix)]

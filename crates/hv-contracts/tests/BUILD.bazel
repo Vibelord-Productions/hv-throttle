@@ -595,6 +595,7 @@ hv_integration_test(
         "//crates/hv-contracts:package_files",
         "//crates/hv-engine:src/admission.rs",
         "//crates/hv-engine:src/commands.rs",
+        "//crates/hv-engine:src/commission.rs",
         "//crates/hv-engine:src/config.rs",
         "//crates/hv-engine:src/context_log.rs",
         "//crates/hv-engine:src/controls.rs",
