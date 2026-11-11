@@ -87,6 +87,7 @@ exports_files(
         "src/graph/products.rs",
         "src/graph/read.rs",
         "src/graph/seal.rs",
+        "src/graph/spelling.rs",
         "src/graph/store/conformance.rs",
         "src/graph/store/ids.rs",
         "src/graph/store/mem.rs",
