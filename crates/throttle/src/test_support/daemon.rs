@@ -31,6 +31,7 @@ use crate::usage_fact::{UsageFact, UsageFactSink};
 
 const DEFAULT_UPSTREAM: &str = "http://127.0.0.1:9";
 const STORED_THINKING_BLOCK: &[u8] = include_bytes!("fixtures/stored_thinking_block.json");
+type ConfigTweak = Box<dyn FnOnce(&mut Config) + 'static>;
 
 /// The bytes and custody key for the canonical thinking-block cassette.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,7 +78,7 @@ impl RecordingSink {
 
 /// Configuration for [`start_daemon`].
 pub struct DaemonSpec {
-    config_tweak: Option<Box<dyn FnOnce(&mut Config) + 'static>>,
+    config_tweak: Option<ConfigTweak>,
     settled_max: Option<usize>,
     durable_store: bool,
     upstream: String,
