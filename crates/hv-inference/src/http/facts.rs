@@ -216,7 +216,10 @@ impl RequestFacts {
         Ok(Self {
             model,
             family,
-            stream: object.get("stream").and_then(Value::as_bool).unwrap_or(false),
+            stream: object
+                .get("stream")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             max_tokens,
             max_output_tokens,
             speed,
@@ -298,7 +301,10 @@ pub fn replace_span(
     replace_json_span(body, span, replacement, output)
 }
 
-fn optional_u64(object: &serde_json::Map<String, Value>, key: &'static str) -> Result<Option<u64>, FactsError> {
+fn optional_u64(
+    object: &serde_json::Map<String, Value>,
+    key: &'static str,
+) -> Result<Option<u64>, FactsError> {
     match object.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => value
@@ -308,7 +314,10 @@ fn optional_u64(object: &serde_json::Map<String, Value>, key: &'static str) -> R
     }
 }
 
-fn optional_name(object: &serde_json::Map<String, Value>, key: &'static str) -> Result<Option<Name>, FactsError> {
+fn optional_name(
+    object: &serde_json::Map<String, Value>,
+    key: &'static str,
+) -> Result<Option<Name>, FactsError> {
     match object.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => value
@@ -319,7 +328,9 @@ fn optional_name(object: &serde_json::Map<String, Value>, key: &'static str) -> 
     }
 }
 
-fn service_tier(object: &serde_json::Map<String, Value>) -> Result<ServiceTierDecision, FactsError> {
+fn service_tier(
+    object: &serde_json::Map<String, Value>,
+) -> Result<ServiceTierDecision, FactsError> {
     let Some(value) = object.get("service_tier") else {
         return Ok(ServiceTierDecision::Unspecified);
     };
@@ -379,7 +390,10 @@ fn affinity_key(value: &str) -> AffinityKey {
 fn classifier(value: &Value, class: RequestClass) -> ClassifierInputs {
     let mut inputs = ClassifierInputs {
         class,
-        has_tools: value.get("tools").and_then(Value::as_array).is_some_and(|v| !v.is_empty()),
+        has_tools: value
+            .get("tools")
+            .and_then(Value::as_array)
+            .is_some_and(|v| !v.is_empty()),
         has_images: false,
         has_tool_results: false,
     };
@@ -488,7 +502,8 @@ fn scan_spans(body: &[u8]) -> Result<RequestSpans, FactsError> {
         }
         let key_start = cursor.pos;
         let key_end = cursor.string_end()?;
-        let key: String = serde_json::from_slice(&body[key_start..key_end]).map_err(|_| FactsError::InvalidJson)?;
+        let key: String = serde_json::from_slice(&body[key_start..key_end])
+            .map_err(|_| FactsError::InvalidJson)?;
         cursor.skip_ws();
         if cursor.byte() != Some(b':') {
             return Err(FactsError::InvalidJson);
@@ -673,13 +688,14 @@ impl<'a> Cursor<'a> {
             }
             Some(_) => {
                 let start = self.pos;
-                while self
-                    .byte()
-                    .is_some_and(|byte| !byte.is_ascii_whitespace() && !matches!(byte, b',' | b'}' | b']'))
-                {
+                while self.byte().is_some_and(|byte| {
+                    !byte.is_ascii_whitespace() && !matches!(byte, b',' | b'}' | b']')
+                }) {
                     self.pos += 1;
                 }
-                (self.pos > start).then_some(self.pos).ok_or(FactsError::InvalidJson)
+                (self.pos > start)
+                    .then_some(self.pos)
+                    .ok_or(FactsError::InvalidJson)
             }
             None => Err(FactsError::InvalidJson),
         }
@@ -702,7 +718,10 @@ mod tests {
         assert!(parsed.stream);
         assert_eq!(parsed.max_tokens, Some(12));
         assert_eq!(parsed.speed.as_ref().map(Name::as_str), Some("fast"));
-        assert_eq!(parsed.service_tier, ServiceTierDecision::Forward(Name::new("priority").unwrap()));
+        assert_eq!(
+            parsed.service_tier,
+            ServiceTierDecision::Forward(Name::new("priority").unwrap())
+        );
         assert!(parsed.fingerprint.is_some());
         assert!(parsed.affinity.prompt_cache.is_some());
         assert_eq!(parsed.classifier.has_tools, true);
@@ -713,12 +732,25 @@ mod tests {
         let body = br#"{"model":"old","max_tokens":12,"speed":"fast","messages":[]}"#;
         let parsed = facts(body);
         let mut output = Vec::new();
-        parsed.edit(body, FactEdit::Model(Name::new("new").unwrap()), &mut output).unwrap();
+        parsed
+            .edit(
+                body,
+                FactEdit::Model(Name::new("new").unwrap()),
+                &mut output,
+            )
+            .unwrap();
         let value: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(value["model"], "new");
-        parsed.edit(body, FactEdit::RemoveSpeed, &mut output).unwrap();
+        parsed
+            .edit(body, FactEdit::RemoveSpeed, &mut output)
+            .unwrap();
         let value: Value = serde_json::from_slice(&output).unwrap();
-        let keys = value.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        let keys = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
         assert_eq!(keys, vec!["max_tokens", "messages", "model"]);
     }
 
