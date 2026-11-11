@@ -2969,15 +2969,21 @@ fn proposal_details_match_the_scoped_registry_without_refusal_codes() {
         .find(|v| v["id"] == "work.proposed.unverifiable")
         .unwrap();
     assert_eq!(vocabulary["owner"], "hypervibe-service");
-    assert_eq!(
-        vocabulary["scope"],
-        "ports.work.Proposed.unverifiable.reason"
-    );
+    assert_eq!(vocabulary["field"], "Proposed::Unverifiable.reason");
     let words: Vec<_> = UnverifiableReason::ALL
         .iter()
         .map(|reason| reason.wire())
         .collect();
-    assert_eq!(vocabulary["words"], serde_json::to_value(&words).unwrap());
+    let registered_words: Vec<_> = vocabulary["words"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            assert!(!entry["meaning"].as_str().unwrap().trim().is_empty());
+            entry["word"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(registered_words, words);
     for word in words {
         assert!(
             registry["refusalCodes"]
