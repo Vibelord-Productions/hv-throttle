@@ -29553,7 +29553,7 @@ mod tests {
         let (mut mirror, guard, dropped_lines) = crate::logging::non_blocking_stderr(writer);
         let (done_tx, done_rx) = mpsc::channel();
         let producer = std::thread::spawn(move || {
-            let request_line = vec![b'x'; 4 * 1024];
+            let request_line = vec![b'x'; 64 * 1024];
             for _ in 0..1_000 {
                 mirror.write_all(&request_line).unwrap();
             }
