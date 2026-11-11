@@ -91,6 +91,10 @@ pub struct ClassUsage {
     pub tokens: TokenUsage,
 }
 
+/// Thousandths in one whole: the scale of
+/// [`UsageReport::cache_read_share_permille`].
+pub const PERMILLE_WHOLE: u64 = 1_000;
+
 /// Run usage as owner telemetry (hypervibe PR #50, "Run usage": input,
 /// output, cache and context tokens and call classes). Tokens only: no
 /// settled cost, no pool headroom and no paid overflow. A refresh that

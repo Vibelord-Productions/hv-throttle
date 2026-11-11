@@ -113,6 +113,9 @@ use crate::ident::{
     BoundError, BoundedVec, Digest, ID_MAX_BYTES, OperationId, PAGE_MAX_ITEMS, Token,
 };
 
+mod durability;
+pub use durability::*;
+
 /// The setting key of [`StoreBounds::record_max_bytes`].
 pub const RECORD_MAX_BYTES_KEY: &str = "store.record_max_bytes";
 /// The setting key of [`StoreBounds::unit_max_writes`].
@@ -915,6 +918,16 @@ impl fmt::Display for Target {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum StoreError {
+    /// A writing connection opened below its declared durability profile.
+    #[error("store setting {setting} requires {required}, found {found}")]
+    BelowProfile {
+        /// The setting that refused the open.
+        setting: StoreSetting,
+        /// The required value.
+        required: crate::ident::Name,
+        /// The value read back, or unknown when it is not a bounded token.
+        found: crate::ident::Name,
+    },
     /// A compare-and-set missed; nothing was written. For a stream,
     /// `expected` and `current` are heads; for a document, revisions, with
     /// `None` meaning absent.

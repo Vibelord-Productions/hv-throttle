@@ -94,6 +94,7 @@ pub fn accepted() -> Disposition {
     Disposition::Accepted {
         receiver: receiver(),
         candidate: git(CANDIDATE),
+        answered_via: None,
     }
 }
 
@@ -106,6 +107,7 @@ pub fn rejected(category: RejectCategory, text: Option<&str>) -> Disposition {
             category,
             text: text.map(|text| ShortText::new(text).expect("fixture text")),
         },
+        answered_via: None,
     }
 }
 
