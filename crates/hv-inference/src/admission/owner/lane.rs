@@ -35,17 +35,17 @@ pub(crate) fn rpm_burst_cap(rpm: f64) -> f64 {
 /// refill behavior. Callers provide configured ceilings for every calculation.
 #[derive(Debug, Clone)]
 pub struct LaneRow {
-    limit: f64,
+    pub(crate) limit: f64,
     in_flight: u32,
     recent_429: f64,
-    recent_updated: Instant,
+    pub(crate) recent_updated: Instant,
     rpm: f64,
     rpm_tokens: f64,
     rpm_updated: Instant,
     /// True until the lane receives its first burst rate-limit response.
     slow_start: bool,
     /// Last monotonic observation used for idle recovery.
-    drift_updated: Instant,
+    pub(crate) drift_updated: Instant,
     /// Provider-declared hard concurrency entitlement for this lane.
     declared_limit: Option<f64>,
 }

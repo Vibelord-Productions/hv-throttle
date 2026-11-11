@@ -21,9 +21,9 @@ use std::time::Instant;
 use parking_lot::Mutex;
 
 use super::owner::lane::{rpm_burst_cap, LaneRow};
+#[allow(unused_imports)]
 pub(crate) use super::owner::lane::{
-    AI_STEP, DRIFT_LIMIT_PER_MIN, DRIFT_RPM_PER_MIN, MD_FACTOR, MIN_LIMIT, RATE_ALPHA,
-    RECENT_429_HALF_LIFE_SECS, RPM_BURST_TOKENS, SLOW_START_STEP,
+    AI_STEP, DRIFT_LIMIT_PER_MIN, DRIFT_RPM_PER_MIN, MD_FACTOR, MIN_LIMIT, RPM_BURST_TOKENS,
 };
 
 #[derive(Clone)]
