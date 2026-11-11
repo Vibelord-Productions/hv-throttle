@@ -24,6 +24,7 @@ use crate::state::{RoutingSnapshot, StateStore};
 /// returned result contains only an opaque [`AccountRef`](hv_contracts::account_identity::AccountRef)
 /// and the pass sequence; it holds no credential, prompt, or response body.
 /// The caller supplies `now` because the owner has no clock.
+#[allow(dead_code)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn select_for_grant(
     accounts: &[AccountConfig],
