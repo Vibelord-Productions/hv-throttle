@@ -87,9 +87,7 @@ pub fn select_account(
 
     let mut feasible: Vec<&ScoredCandidate> = candidates
         .iter()
-        .filter(|candidate| {
-            candidate_is_feasible(view, family, eligibility, now, candidate)
-        })
+        .filter(|candidate| candidate_is_feasible(view, family, eligibility, now, candidate))
         .collect();
 
     // Keep the adapter's order for exact router tie behavior. Stable sorting
