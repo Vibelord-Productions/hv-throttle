@@ -230,6 +230,12 @@ impl StreamScanner {
                 | StreamMarker::Error => self.record_terminal(marker, TerminalEvent::UpstreamError),
                 _ => {}
             }
+            if matches!(
+                marker,
+                StreamMarker::ResponseIncomplete | StreamMarker::ResponseFailed
+            ) {
+                self.facts.usage = UsageFacts::Unknown;
+            }
         }
 
         let usage = value
