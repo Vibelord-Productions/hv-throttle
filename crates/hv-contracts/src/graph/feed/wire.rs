@@ -12,10 +12,13 @@
 //! both ends must agree on.
 //!
 //! **Framing.** The one-bus NDJSON codec of A43, [`crate::wire`], with the
-//! frame bound [`FEED_FRAME_BOUND`] (the codec's 1 MiB ceiling). A framing
+//! frame bound [`FEED_FRAME_BOUND`] (the codec's 1 MiB ceiling). A codec
 //! refusal leaves the stream out of sync: the reader answers one `refused`
 //! line ([`RefusedCode::FrameTooLarge`] or [`RefusedCode::Malformed`]) and
-//! closes.
+//! closes. The message schema (the `type` member and each message's fields)
+//! is this protocol's own, checked after the codec: a line it refuses is
+//! [`RefusedCode::InvalidMessage`]. The protocol's own vectors are
+//! `docs/contracts/wire/hv.graph.feed-1.vectors.json`.
 //!
 //! **Handshake.** The local-socket convention's: the client's first line is
 //! `hello{protocol, versions}`, answered by `ready{protocol, version}` (the
@@ -353,16 +356,20 @@ pub enum ServerMessage {
     },
 }
 
-/// The `refused` code a reader answers a codec refusal with.
+/// The `refused` code a reader answers a codec refusal with: the shared
+/// codec's line and JSON refusals are `frame_too_large` or `malformed`.
 pub const fn refused_code(refusal: Refusal) -> RefusedCode {
     match refusal {
         Refusal::FrameTooLarge => RefusedCode::FrameTooLarge,
-        Refusal::MissingType => RefusedCode::InvalidMessage,
         _ => RefusedCode::Malformed,
     }
 }
 
-/// The `refused` code a reader answers a decode failure with.
+/// The `refused` code a reader answers a decode failure with. A line the
+/// codec accepts but this protocol's schema refuses (a missing or unknown
+/// `type`, an unknown member, a value of the wrong shape) is
+/// `invalid_message`: the feed's message schema is checked after the
+/// shared codec, never by it.
 pub const fn decode_refused_code(error: &DecodeError) -> RefusedCode {
     match error {
         DecodeError::Refused(refusal) => refused_code(*refusal),

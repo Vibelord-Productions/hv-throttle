@@ -1,11 +1,11 @@
 //! `hv_contracts::wire` against the shared A43 vectors,
-//! `docs/contracts/wire/a43-vectors.json` (`hv.wire.a43-vectors/1`): every
+//! `docs/contracts/wire/a43-vectors.json` (`hv.wire.a43-vectors/2`): every
 //! vector, fed to the line decoder whole and in small chunks, ends exactly
 //! as the vector says, and the codec's closed refusal set is the file's.
 
 use hv_contracts::wire::{
     DecodeError, EncodeError, FRAME_MAX_BYTES, FrameBound, LineDecoder, NESTING_MAX, Refusal,
-    check_frame, check_line, decode, encode,
+    check_json, check_line, decode, encode,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -79,7 +79,7 @@ fn run(data: &[u8], chunk: usize) -> Ending {
             match line {
                 Err(refusal) => return Ending::Refuse(refusal),
                 Ok(line) => {
-                    if let Err(refusal) = check_frame(&line, FrameBound::CEILING) {
+                    if let Err(refusal) = check_json(&line, FrameBound::CEILING) {
                         return Ending::Refuse(refusal);
                     }
                     values.push(serde_json::from_slice(&line).expect("a checked frame parses"));
@@ -106,7 +106,7 @@ fn run(data: &[u8], chunk: usize) -> Ending {
 #[test]
 fn the_file_pins_this_codecs_rules_and_closed_refusal_set() {
     let doc = vectors();
-    assert_eq!(doc["schema"], "hv.wire.a43-vectors/1");
+    assert_eq!(doc["schema"], "hv.wire.a43-vectors/2");
     assert_eq!(doc["rules"]["frame_max_bytes"], FRAME_MAX_BYTES);
     assert_eq!(doc["rules"]["nesting_max"], NESTING_MAX);
     let words: Vec<(&str, &str)> = doc["rules"]["refusals"]
@@ -139,7 +139,7 @@ fn the_file_pins_this_codecs_rules_and_closed_refusal_set() {
 fn layer_word(refusal: Refusal) -> &'static str {
     match refusal.layer() {
         hv_contracts::wire::Layer::Line => "line",
-        hv_contracts::wire::Layer::Frame => "frame",
+        hv_contracts::wire::Layer::Json => "json",
     }
 }
 
@@ -227,10 +227,12 @@ fn decode_classifies_every_parse_failure() {
         decode::<Message>(br#"{"type":"ping","n":}"#, bound),
         Err(DecodeError::Refused(Refusal::InvalidJson))
     );
-    assert_eq!(
+    // The codec judges no envelope: a missing `type` is the protocol's.
+    assert!(matches!(
         decode::<Message>(br#"{"n":1}"#, bound),
-        Err(DecodeError::Refused(Refusal::MissingType))
-    );
+        Err(DecodeError::Invalid(_))
+    ));
+    assert_eq!(check_json(br#"{"n":1}"#, bound), Ok(()));
     assert_eq!(
         decode::<Message>(br#"{"type":"ping","n":1}x"#, bound),
         Err(DecodeError::Refused(Refusal::SecondValue))

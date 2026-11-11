@@ -18,18 +18,19 @@
 //! words are the vector file's. The line layer ([`check_line`],
 //! [`LineDecoder`]) refuses `frame_too_large`, `empty_line`, `invalid_utf8`,
 //! `carriage_return` (a CR outside a JSON string), `not_an_object`,
-//! `second_value` and `unterminated`; this codec checks nesting in the same
-//! pass (`nesting_too_deep`). The frame layer ([`check_frame`], [`decode`])
-//! adds `invalid_json` (any other parse failure) and `missing_type` (an
-//! object without a string `type` member). A refusal leaves the stream out
-//! of sync: the reader answers one `refused` line, in its protocol's
+//! `second_value` and `unterminated`. The JSON layer refuses
+//! `nesting_too_deep` (this codec checks it in the line pass) and
+//! `invalid_json` (any other parse failure; [`check_json`], [`decode`]). The
+//! codec judges no envelope: a member such as `type` is each protocol's
+//! own schema, checked after the codec. A refusal leaves the stream out of
+//! sync: the reader answers one `refused` line, in its protocol's
 //! vocabulary, and closes.
 
 use std::fmt;
 use std::io;
 
-use serde::de::{self, DeserializeOwned, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::Serialize;
+use serde::de::{DeserializeOwned, IgnoredAny};
 
 /// The ceiling of every frame bound: 1 MiB before the LF.
 pub const FRAME_MAX_BYTES: usize = 1024 * 1024;
@@ -93,24 +94,22 @@ pub enum Refusal {
     NestingTooDeep,
     /// The line is framed but does not parse as JSON.
     InvalidJson,
-    /// The object has no string `type` member.
-    MissingType,
 }
 
-/// Where a refusal is checked: the line decoder, or the frame decode after
+/// Where a refusal is checked: the line decoder, or the JSON decode after
 /// it. A codec may check both in one call; a split codec asserts each at
 /// its own layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Layer {
     /// The line rules.
     Line,
-    /// The frame rules after the line rules.
-    Frame,
+    /// The JSON rules after the line rules: nesting and validity.
+    Json,
 }
 
 impl Refusal {
     /// Every refusal, in the vector file's order.
-    pub const ALL: [Refusal; 10] = [
+    pub const ALL: [Refusal; 9] = [
         Refusal::FrameTooLarge,
         Refusal::InvalidUtf8,
         Refusal::NotAnObject,
@@ -120,7 +119,6 @@ impl Refusal {
         Refusal::Unterminated,
         Refusal::NestingTooDeep,
         Refusal::InvalidJson,
-        Refusal::MissingType,
     ];
 
     /// The wire word.
@@ -135,7 +133,6 @@ impl Refusal {
             Refusal::Unterminated => "unterminated",
             Refusal::NestingTooDeep => "nesting_too_deep",
             Refusal::InvalidJson => "invalid_json",
-            Refusal::MissingType => "missing_type",
         }
     }
 
@@ -149,7 +146,7 @@ impl Refusal {
     /// The layer that checks it.
     pub const fn layer(self) -> Layer {
         match self {
-            Refusal::NestingTooDeep | Refusal::InvalidJson | Refusal::MissingType => Layer::Frame,
+            Refusal::NestingTooDeep | Refusal::InvalidJson => Layer::Json,
             _ => Layer::Line,
         }
     }
@@ -246,85 +243,18 @@ pub fn check_line(line: &[u8], bound: FrameBound) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Check one line against every rule: [`check_line`], then that it parses
-/// as JSON and has a string `type` member.
-pub fn check_frame(line: &[u8], bound: FrameBound) -> Result<(), Refusal> {
+/// Check one line against every rule of the codec: [`check_line`], then
+/// that it parses as JSON. No member is judged.
+pub fn check_json(line: &[u8], bound: FrameBound) -> Result<(), Refusal> {
     check_line(line, bound)?;
-    probe(line)
+    valid_json(line)
 }
 
-/// `invalid_json` or `missing_type` for a line that passed [`check_line`].
-fn probe(line: &[u8]) -> Result<(), Refusal> {
-    match serde_json::from_slice::<Probe>(line) {
-        Err(_) => Err(Refusal::InvalidJson),
-        Ok(Probe {
-            kind: Some(TypeIsText(true)),
-        }) => Ok(()),
-        Ok(_) => Err(Refusal::MissingType),
-    }
-}
-
-#[derive(Deserialize)]
-struct Probe {
-    #[serde(rename = "type", default)]
-    kind: Option<TypeIsText>,
-}
-
-/// Whether a value is a string, read without keeping it.
-struct TypeIsText(bool);
-
-impl<'de> Deserialize<'de> for TypeIsText {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(TypeIsTextVisitor)
-    }
-}
-
-struct TypeIsTextVisitor;
-
-impl<'de> Visitor<'de> for TypeIsTextVisitor {
-    type Value = TypeIsText;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("any JSON value")
-    }
-
-    fn visit_str<E: de::Error>(self, _: &str) -> Result<TypeIsText, E> {
-        Ok(TypeIsText(true))
-    }
-
-    fn visit_bool<E: de::Error>(self, _: bool) -> Result<TypeIsText, E> {
-        Ok(TypeIsText(false))
-    }
-
-    fn visit_i64<E: de::Error>(self, _: i64) -> Result<TypeIsText, E> {
-        Ok(TypeIsText(false))
-    }
-
-    fn visit_u64<E: de::Error>(self, _: u64) -> Result<TypeIsText, E> {
-        Ok(TypeIsText(false))
-    }
-
-    fn visit_f64<E: de::Error>(self, _: f64) -> Result<TypeIsText, E> {
-        Ok(TypeIsText(false))
-    }
-
-    fn visit_unit<E: de::Error>(self) -> Result<TypeIsText, E> {
-        Ok(TypeIsText(false))
-    }
-
-    fn visit_none<E: de::Error>(self) -> Result<TypeIsText, E> {
-        Ok(TypeIsText(false))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<TypeIsText, A::Error> {
-        while seq.next_element::<IgnoredAny>()?.is_some() {}
-        Ok(TypeIsText(false))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<TypeIsText, A::Error> {
-        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-        Ok(TypeIsText(false))
-    }
+/// `invalid_json` for a line that passed [`check_line`] but does not parse.
+fn valid_json(line: &[u8]) -> Result<(), Refusal> {
+    serde_json::from_slice::<IgnoredAny>(line)
+        .map(|_| ())
+        .map_err(|_| Refusal::InvalidJson)
 }
 
 /// The sans-IO line reader for one direction of a connection.
@@ -430,18 +360,19 @@ pub enum DecodeError {
     /// The codec refused the line.
     #[error("{0}")]
     Refused(Refusal),
-    /// The line is a framed JSON object with a `type`, but not a valid
-    /// message of the protocol.
+    /// The line is a framed JSON object, but not a valid message of the
+    /// protocol: its own schema refuses it.
     #[error("not a valid message: {0}")]
     Invalid(String),
 }
 
 /// Decode one line (without its LF) into `T`: the line rules first, then
-/// the parse. A parse failure is classified: `invalid_json`,
-/// `missing_type`, or a protocol-level [`DecodeError::Invalid`].
+/// the parse. A parse failure is classified: `invalid_json` when the line
+/// is not JSON, else a protocol-level [`DecodeError::Invalid`] (an unknown
+/// or missing member, a value of the wrong shape).
 pub fn decode<T: DeserializeOwned>(line: &[u8], bound: FrameBound) -> Result<T, DecodeError> {
     check_line(line, bound).map_err(DecodeError::Refused)?;
-    serde_json::from_slice(line).map_err(|error| match probe(line) {
+    serde_json::from_slice(line).map_err(|error| match valid_json(line) {
         Err(refusal) => DecodeError::Refused(refusal),
         Ok(()) => DecodeError::Invalid(error.to_string()),
     })
