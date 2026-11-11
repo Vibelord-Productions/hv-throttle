@@ -56,6 +56,10 @@ fn to_value<T: serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).expect("serialize")
 }
 
+/// The token count of one fixture usage fact ([`tokens`]): input, output,
+/// cache read and cache write.
+const FIXTURE_TOKENS: u64 = 1_200 + 340 + 48_000 + 2_100;
+
 // ------------------------------------------------------------ unknown is never zero
 
 /// An attempt that no usage fact names shows an inference line whose cost
@@ -92,7 +96,8 @@ fn an_attempt_without_usage_shows_an_unknown_inference_cost() {
         "estimated_micros": null,
         "estimated_lines": 0,
         "unknown_lines": 1,
-        "complete": false
+        "complete": false,
+        "tokens": null
     });
     assert_eq!(to_value(&only.totals), expected);
     assert_eq!(to_value(&receipt.totals), expected);
@@ -285,6 +290,267 @@ fn the_totals_never_turn_unknown_into_zero() {
     assert!(completeness.contains(&true) && completeness.contains(&false));
 }
 
+// ------------------------------------------------------------ the token total
+
+/// Token counts with the four the total adds and a reasoning count.
+fn counts(input: u64, output: u64, cache_read: u64, cache_write: u64, reasoning: u64) -> Usage {
+    Usage {
+        input_tokens: Some(input),
+        output_tokens: Some(output),
+        cache_read_tokens: Some(cache_read),
+        cache_write_tokens: Some(cache_write),
+        reasoning_tokens: Some(reasoning),
+    }
+}
+
+/// An inference line with a usage fact for call `k`, settled at one
+/// microdollar, carrying `tokens`. [`CostTotals::of`] reads only the cost
+/// and the counts.
+fn counted_line(k: u32, tokens: Usage) -> CostLine {
+    CostLine::Inference {
+        operation_id: Some(call(k)),
+        request_id: Some(id(&format!("req-{k:04}"))),
+        fact_seq: Some(u64::from(k)),
+        sent: None,
+        request_class: None,
+        model: None,
+        tokens,
+        cost: settled(1),
+    }
+}
+
+/// The token total is, over every line, input + output + cache read +
+/// cache write, the sum `money::TokenSpend::total_tokens` gives; reasoning,
+/// already inside output, is left out, and a job line adds nothing
+/// (CMP-FR-40).
+#[test]
+fn the_token_total_sums_the_four_known_counts() {
+    let mut first = fact(1, 1, Some(100), None);
+    first.tokens = counts(1_000, 200, 30_000, 4, 150);
+    let mut second = fact(2, 2, None, Some(50));
+    second.tokens = counts(7, 0, 0, 2_500, 9_999);
+    let receipt = assembled(
+        run(vec![calls(
+            attempt(1, &[("job-1", JobPurpose::Build)]),
+            [1, 2],
+        )]),
+        vec![first.clone(), second.clone()],
+        vec![job("job-1", JobState::Passed, Some(0), None, Some(8))],
+    );
+    assert_eq!(receipt.lines().count(), 3, "two inference lines and a job");
+    let expected = 1_000 + 200 + 30_000 + 4 + 7 + 2_500;
+    assert_eq!(receipt.attempts[0].totals.tokens, Some(expected));
+    assert_eq!(receipt.totals.tokens, Some(expected));
+
+    let spend = |usage: &Usage| {
+        hv_contracts::money::TokenSpend {
+            input: usage.input_tokens.expect("input"),
+            cache_read: usage.cache_read_tokens.expect("cache read"),
+            cache_creation: usage.cache_write_tokens.expect("cache write"),
+            cache_creation_1h: 0,
+            output: usage.output_tokens.expect("output"),
+        }
+        .total_tokens()
+    };
+    assert_eq!(spend(&first.tokens) + spend(&second.tokens), expected);
+
+    // An orphan fact counts in the run's total, not in the attempt's.
+    let mut orphan = fact(3, 3, Some(1), None);
+    orphan.tokens = counts(5, 5, 5, 5, 5);
+    let receipt = assembled(
+        run(vec![calls(attempt(1, &[]), [1, 2])]),
+        vec![first, second, orphan],
+        Vec::new(),
+    );
+    assert_eq!(receipt.orphans.len(), 1);
+    assert_eq!(receipt.attempts[0].totals.tokens, Some(expected));
+    assert_eq!(receipt.totals.tokens, Some(expected + 20));
+}
+
+/// A line whose four counts are not all known makes the token total
+/// `null`, never a partial sum, even when every cost is known.
+#[test]
+fn a_line_missing_a_count_makes_the_token_total_null() {
+    let mut partial = fact(2, 2, Some(10), None);
+    partial.tokens.cache_write_tokens = None;
+    let receipt = assembled(
+        run(vec![
+            calls(attempt(1, &[]), [1]),
+            calls(attempt(2, &[]), [2]),
+        ]),
+        vec![fact(1, 1, Some(10), None), partial],
+        Vec::new(),
+    );
+    assert!(receipt.totals.complete, "every cost is known");
+    assert_eq!(receipt.attempts[0].totals.tokens, Some(FIXTURE_TOKENS));
+    assert_eq!(receipt.attempts[1].totals.tokens, None);
+    assert_eq!(receipt.totals.tokens, None);
+}
+
+/// An inference line with no usage fact yet makes the token total `null`:
+/// a pending request, and a call or attempt no fact names. A read at a
+/// higher watermark gives the number.
+#[test]
+fn a_call_without_a_usage_fact_makes_the_token_total_null() {
+    let records = run(vec![calls(attempt(1, &[]), [1, 2])]);
+    let journal = vec![sent(2, None, SentOutcome::InFlight)];
+    let early = assemble(
+        records.clone(),
+        read(vec![fact(1, 1, Some(10), None)]),
+        journal.clone(),
+        Vec::new(),
+    )
+    .expect("the early read assembles");
+    assert_eq!(
+        *early.attempts[0].lines[1].cost(),
+        unknown(UnknownReason::PendingFact)
+    );
+    assert_eq!(early.attempts[0].totals.tokens, None);
+    assert_eq!(early.totals.tokens, None);
+
+    let later = assemble(
+        records.clone(),
+        read(vec![fact(1, 1, Some(10), None), fact(2, 2, None, Some(40))]),
+        journal,
+        Vec::new(),
+    )
+    .expect("the later read assembles");
+    assert_eq!(later.totals.tokens, Some(2 * FIXTURE_TOKENS));
+
+    let never_seen = assembled(records, vec![fact(1, 1, Some(10), None)], Vec::new());
+    assert_eq!(
+        *never_seen.attempts[0].lines[1].cost(),
+        unknown(UnknownReason::NoUsageFact)
+    );
+    assert_eq!(never_seen.totals.tokens, None);
+    let stand_in = assembled(run(vec![attempt(1, &[])]), Vec::new(), Vec::new());
+    assert_eq!(stand_in.totals.tokens, None);
+}
+
+/// Lines without a model call total `0` tokens: a job line never carries
+/// tokens, and no line adds nothing.
+#[test]
+fn no_model_call_totals_zero_tokens() {
+    let receipt = assemble(
+        run(Vec::new()),
+        read(Vec::new()),
+        Vec::new(),
+        vec![job("job-x", JobState::Passed, Some(0), None, Some(7))],
+    )
+    .expect("a run with only an orphan job assembles");
+    assert_eq!(receipt.lines().count(), 1);
+    assert!(matches!(receipt.orphans[0], CostLine::Job { .. }));
+    assert_eq!(receipt.totals.tokens, Some(0));
+    assert_eq!(to_value(&receipt.totals)["tokens"], json!(0));
+
+    let none: [CostLine; 0] = [];
+    assert_eq!(CostTotals::of(&none).expect("totals").tokens, Some(0));
+}
+
+/// A token total beyond `u64` is [`ReceiptError::Overflow`], never
+/// saturated, in any line order and beside a line that makes the total
+/// `null`; so is one line whose four counts overflow.
+#[test]
+fn a_token_total_beyond_u64_is_refused() {
+    let near = counts(u64::MAX - 1, 0, 0, 0, 0);
+    let mut first = fact(1, 1, Some(1), None);
+    first.tokens = near.clone();
+    let mut second = fact(2, 2, Some(1), None);
+    second.tokens = near.clone();
+    assert_eq!(
+        join(
+            run(vec![calls(attempt(1, &[]), [1, 2])]),
+            vec![first, second],
+            Vec::new(),
+        ),
+        Err(ReceiptError::Overflow)
+    );
+
+    let mut partial = near.clone();
+    partial.cache_write_tokens = None;
+    let lines = [
+        counted_line(1, partial),
+        counted_line(2, near.clone()),
+        counted_line(3, near.clone()),
+    ];
+    assert_eq!(CostTotals::of(&lines), Err(ReceiptError::Overflow));
+    assert_eq!(
+        CostTotals::of(lines.iter().rev()),
+        Err(ReceiptError::Overflow)
+    );
+    assert_eq!(
+        CostTotals::of(&[counted_line(1, counts(u64::MAX, 1, 0, 0, 0))]),
+        Err(ReceiptError::Overflow)
+    );
+    assert_eq!(
+        CostTotals::of(&[counted_line(1, counts(u64::MAX, 0, 0, 0, u64::MAX))])
+            .expect("reasoning is not added")
+            .tokens,
+        Some(u64::MAX)
+    );
+}
+
+/// `tokens` is always on the wire, as a number or as `null`; a document
+/// without it, or with a forged or negative count, is refused.
+#[test]
+fn the_token_total_is_always_on_the_wire() {
+    let complete = built(complete_run());
+    let value = to_value(&complete);
+    assert_eq!(value["totals"]["tokens"], json!(2 * FIXTURE_TOKENS));
+    assert_eq!(
+        value["attempts"][0]["totals"]["tokens"],
+        json!(2 * FIXTURE_TOKENS)
+    );
+    let incomplete = built(incomplete_run());
+    let value = to_value(&incomplete);
+    assert_eq!(value["totals"].get("tokens"), Some(&Value::Null));
+    for attempt in value["attempts"].as_array().expect("attempts") {
+        assert_eq!(attempt["totals"].get("tokens"), Some(&Value::Null));
+    }
+    for receipt in [complete.clone(), incomplete] {
+        let bytes = encode(&receipt).expect("encode");
+        assert_eq!(decode(&bytes).expect("decode"), receipt);
+    }
+    for tokens in [Value::Null, json!(0), json!(u64::MAX)] {
+        let wire = json!({ "settled_micros": null, "settled_lines": 0, "estimated_micros": null,
+                           "estimated_lines": 0, "unknown_lines": 0, "complete": true,
+                           "tokens": tokens });
+        let totals: CostTotals = serde_json::from_value(wire.clone()).expect("totals decode");
+        assert_eq!(totals.tokens, tokens.as_u64());
+        assert_eq!(to_value(&totals), wire);
+    }
+
+    // Absent, renamed or not a count: refused before any check.
+    assert!(is_undecodable(forged(|v| {
+        v["totals"].as_object_mut().expect("totals").remove("tokens");
+    })));
+    assert!(is_undecodable(forged(|v| {
+        v["attempts"][0]["totals"]
+            .as_object_mut()
+            .expect("totals")
+            .remove("tokens");
+    })));
+    assert!(is_undecodable(forged(|v| {
+        v["totals"]["token_total"] = json!(0);
+    })));
+    assert!(is_undecodable(forged(|v| v["totals"]["tokens"] = json!(-1))));
+    // A count the lines do not give: refused by the check.
+    assert!(is_invalid(forged(|v| v["totals"]["tokens"] = json!(0))));
+    assert!(is_invalid(forged(|v| {
+        v["attempts"][1]["totals"]["tokens"] = json!(0);
+    })));
+    let mut value = to_value(&complete);
+    value["totals"]["tokens"] = json!(2 * FIXTURE_TOKENS + 1);
+    assert!(is_invalid(decode(
+        &serde_json::to_vec(&value).expect("bytes")
+    )));
+    let mut value = to_value(&complete);
+    value["totals"]["tokens"] = Value::Null;
+    assert!(is_invalid(decode(
+        &serde_json::to_vec(&value).expect("bytes")
+    )));
+}
+
 // ------------------------------------------------------------ attempts and orphans
 
 /// Every attempt appears, by number, whatever order Work returned them in;
@@ -411,17 +677,20 @@ fn the_totals_of_a_mixed_run() {
         totals,
         [
             json!({ "settled_micros": 96_000, "settled_lines": 1, "estimated_micros": 7_200,
-                    "estimated_lines": 1, "unknown_lines": 1, "complete": false }),
+                    "estimated_lines": 1, "unknown_lines": 1, "complete": false,
+                    "tokens": null }),
             json!({ "settled_micros": null, "settled_lines": 0, "estimated_micros": null,
-                    "estimated_lines": 0, "unknown_lines": 3, "complete": false }),
+                    "estimated_lines": 0, "unknown_lines": 3, "complete": false,
+                    "tokens": null }),
             json!({ "settled_micros": null, "settled_lines": 0, "estimated_micros": 20_500,
-                    "estimated_lines": 1, "unknown_lines": 3, "complete": false }),
+                    "estimated_lines": 1, "unknown_lines": 3, "complete": false,
+                    "tokens": null }),
         ]
     );
     assert_eq!(
         to_value(&receipt.totals),
         json!({ "settled_micros": 108_000, "settled_lines": 2, "estimated_micros": 27_700,
-                "estimated_lines": 2, "unknown_lines": 7, "complete": false })
+                "estimated_lines": 2, "unknown_lines": 7, "complete": false, "tokens": null })
     );
     let reasons: Vec<UnknownReason> = receipt
         .lines()
@@ -447,7 +716,8 @@ fn the_totals_of_a_mixed_run() {
     assert_eq!(
         to_value(&receipt.totals),
         json!({ "settled_micros": 182_400, "settled_lines": 1, "estimated_micros": 55_650,
-                "estimated_lines": 3, "unknown_lines": 0, "complete": true })
+                "estimated_lines": 3, "unknown_lines": 0, "complete": true,
+                "tokens": 2 * FIXTURE_TOKENS })
     );
 }
 
@@ -928,9 +1198,10 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
 
 /// The largest receipt fits [`RUN_RECEIPT_MAX_BYTES`]: the most attempts,
 /// the most lines as inference lines (the largest kind) with every string at
-/// its bound and every token count at its largest. The run is the longest
-/// that keeps the last attempt's id (`<run>#500`) within its bound. The
-/// amounts are as large as a sum of them allows.
+/// its bound. The run is the longest that keeps the last attempt's id
+/// (`<run>#500`) within its bound. The amounts, and the four token counts
+/// the token total adds, are as large as a sum of them allows; the
+/// reasoning count, which the total leaves out, is at its largest.
 #[test]
 fn the_largest_receipt_fits_its_bound() {
     let width =
@@ -951,6 +1222,7 @@ fn the_largest_receipt_fits_its_bound() {
         })
         .collect();
     let amount = u64::MAX / RUN_RECEIPT_LINES_MAX as u64;
+    let counted = u64::MAX / (4 * RUN_RECEIPT_LINES_MAX as u64);
     let usage: Vec<UsageRecord> = (0..RUN_RECEIPT_LINES_MAX)
         .map(|i| UsageRecord {
             fact_seq: u64::MAX - i as u64,
@@ -959,10 +1231,10 @@ fn the_largest_receipt_fits_its_bound() {
             request_class: Some(RequestClass::SideQuestion),
             model: Some(name(&width("m", i, NAME_MAX_BYTES))),
             tokens: Usage {
-                input_tokens: Some(u64::MAX),
-                output_tokens: Some(u64::MAX),
-                cache_read_tokens: Some(u64::MAX),
-                cache_write_tokens: Some(u64::MAX),
+                input_tokens: Some(counted),
+                output_tokens: Some(counted),
+                cache_read_tokens: Some(counted),
+                cache_write_tokens: Some(counted),
                 reasoning_tokens: Some(u64::MAX),
             },
             settled_micros: None,
@@ -992,6 +1264,10 @@ fn the_largest_receipt_fits_its_bound() {
     assert_eq!(receipt.lines().count(), RUN_RECEIPT_LINES_MAX);
     assert_eq!(receipt.orphans.len(), RUN_RECEIPT_LINES_MAX - listed);
     assert_eq!(receipt.facts_through, u64::MAX);
+    assert_eq!(
+        receipt.totals.tokens,
+        Some(4 * RUN_RECEIPT_LINES_MAX as u64 * counted)
+    );
     let bytes = encode(&receipt).expect("the largest receipt encodes");
     assert!(
         bytes.len() <= RUN_RECEIPT_MAX_BYTES,

@@ -276,6 +276,7 @@ fn totals() -> Value {
         ("estimated_lines", count()),
         ("unknown_lines", count()),
         ("complete", boolean()),
+        ("tokens", nullable(unsigned())),
     ])
 }
 
