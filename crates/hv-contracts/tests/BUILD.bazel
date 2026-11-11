@@ -382,6 +382,31 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "execution_handoff",
+    package = "crates/hv-contracts",
+    crate_name = "execution_handoff",
+    crate_root = "execution_handoff.rs",
+    srcs = ["execution_handoff.rs"],
+    compile_data = [
+        "fixtures/execution_handoff/acks.json",
+        "fixtures/execution_handoff/claim_refusal_refusals.json",
+        "fixtures/execution_handoff/claim_refusals.json",
+        "fixtures/execution_handoff/refusals.json",
+        "fixtures/execution_handoff/reports.json",
+        "fixtures/execution_handoff/requests.json",
+        "fixtures/execution_handoff/responses.json",
+        "fixtures/execution_handoff/spec.json",
+    ],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "graph_fact",
     package = "crates/hv-contracts",
     crate_name = "graph_fact",
