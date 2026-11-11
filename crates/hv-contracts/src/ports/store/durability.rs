@@ -184,8 +184,30 @@ pub struct DurabilityProfile {
     pub covers: QualifiedCovers,
     /// Each external-effect record class served by this adapter.
     pub effects: BoundedVec<EffectClassProfile, EFFECT_CLASSES_MAX>,
-    /// Additional settings required at open.
+    /// Additional settings required at open. Synchronization belongs only
+    /// to `synchronous`, never to this list.
+    #[serde(deserialize_with = "deserialize_profile_settings")]
     pub settings: BoundedVec<ProfileSetting, PROFILE_SETTINGS_MAX>,
+}
+
+fn deserialize_profile_settings<'de, D>(
+    deserializer: D,
+) -> Result<BoundedVec<ProfileSetting, PROFILE_SETTINGS_MAX>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let settings = BoundedVec::<ProfileSetting, PROFILE_SETTINGS_MAX>::deserialize(deserializer)?;
+    if settings.iter().any(|setting| {
+        matches!(
+            setting.setting,
+            StoreSetting::Synchronous | StoreSetting::SynchronousCommit
+        )
+    }) {
+        return Err(serde::de::Error::custom(
+            "synchronization belongs only to the synchronous field",
+        ));
+    }
+    Ok(settings)
 }
 
 impl DurabilityProfile {
@@ -289,7 +311,12 @@ pub fn check_state_owner_profiles(
 pub fn below_profile(setting: StoreSetting, required: &str, found: &str) -> StoreError {
     StoreError::BelowProfile {
         setting,
-        required: Name::new(required).unwrap_or_else(|_| Name::new("unknown").expect("a token")),
-        found: Name::new(found).unwrap_or_else(|_| Name::new("unknown").expect("a token")),
+        required: profile_value_name(required),
+        found: profile_value_name(found),
     }
+}
+
+/// Keep profile values within the Name grammar without retaining arbitrary text.
+fn profile_value_name(value: &str) -> Name {
+    Name::new(value).unwrap_or_else(|_| Name::new("unknown").expect("a token"))
 }
