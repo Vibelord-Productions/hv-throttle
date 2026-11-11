@@ -124,7 +124,9 @@ const CORPUS: &[CorpusResponse] = &[
         name: "provider/codex/sse-response-failed-server-is-overloaded.sse",
         status: 200,
         retry_after_ms: None,
-        body: include_bytes!("fixtures/provider/codex/sse-response-failed-server-is-overloaded.sse"),
+        body: include_bytes!(
+            "fixtures/provider/codex/sse-response-failed-server-is-overloaded.sse"
+        ),
         expected: Verdict::Overloaded,
     },
     CorpusResponse {
@@ -161,7 +163,9 @@ const CORPUS: &[CorpusResponse] = &[
         name: "provider/zai/429-1113-insufficient-balance-openai.body.json",
         status: 429,
         retry_after_ms: Some(1_000),
-        body: include_bytes!("fixtures/provider/zai/429-1113-insufficient-balance-openai.body.json"),
+        body: include_bytes!(
+            "fixtures/provider/zai/429-1113-insufficient-balance-openai.body.json"
+        ),
         expected: Verdict::BalanceExhausted,
     },
     CorpusResponse {

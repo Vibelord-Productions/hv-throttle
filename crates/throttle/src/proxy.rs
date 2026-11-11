@@ -30225,12 +30225,27 @@ mod tests {
         // This match has no wildcard arm. A new legacy class must add a row to
         // the sorted table and choose its closed wire verdict before it builds.
         let table = [
-            ("bad_request", StatusClass::BadRequest, "request_rejected", 400),
+            (
+                "bad_request",
+                StatusClass::BadRequest,
+                "request_rejected",
+                400,
+            ),
             ("forbidden", StatusClass::Forbidden, "request_rejected", 403),
             ("other", StatusClass::Other, "terminal_failure", 404),
             ("overloaded", StatusClass::Overloaded, "overloaded", 529),
-            ("rate_limited", StatusClass::RateLimited, "rate_limited", 429),
-            ("server_error", StatusClass::ServerError, "retryable_failure", 503),
+            (
+                "rate_limited",
+                StatusClass::RateLimited,
+                "rate_limited",
+                429,
+            ),
+            (
+                "server_error",
+                StatusClass::ServerError,
+                "retryable_failure",
+                503,
+            ),
             ("success", StatusClass::Success, "accepted", 200),
             (
                 "unauthorized",
@@ -30259,42 +30274,56 @@ mod tests {
             let verdict = match class {
                 StatusClass::BadRequest => {
                     hv_inference::dispatch::wire::Verdict::from_legacy_response(
-                        status, None, b"status class",
+                        status,
+                        None,
+                        b"status class",
                     )
                 }
                 StatusClass::Forbidden => {
                     hv_inference::dispatch::wire::Verdict::from_legacy_response(
-                        status, None, b"status class",
+                        status,
+                        None,
+                        b"status class",
                     )
                 }
-                StatusClass::Other => {
-                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
-                        status, None, b"status class",
-                    )
-                }
+                StatusClass::Other => hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                    status,
+                    None,
+                    b"status class",
+                ),
                 StatusClass::Overloaded => {
                     hv_inference::dispatch::wire::Verdict::from_legacy_response(
-                        status, None, b"status class",
+                        status,
+                        None,
+                        b"status class",
                     )
                 }
                 StatusClass::RateLimited => {
                     hv_inference::dispatch::wire::Verdict::from_legacy_response(
-                        status, None, b"status class",
+                        status,
+                        None,
+                        b"status class",
                     )
                 }
                 StatusClass::ServerError => {
                     hv_inference::dispatch::wire::Verdict::from_legacy_response(
-                        status, None, b"status class",
+                        status,
+                        None,
+                        b"status class",
                     )
                 }
                 StatusClass::Success => {
                     hv_inference::dispatch::wire::Verdict::from_legacy_response(
-                        status, None, b"status class",
+                        status,
+                        None,
+                        b"status class",
                     )
                 }
                 StatusClass::Unauthorized => {
                     hv_inference::dispatch::wire::Verdict::from_legacy_response(
-                        status, None, b"status class",
+                        status,
+                        None,
+                        b"status class",
                     )
                 }
             }
