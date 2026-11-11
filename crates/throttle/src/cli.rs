@@ -15595,6 +15595,11 @@ async fn cmd_doctor(
         // alone; only a `team-server` build of hv-inferenced serves it.
         let (ok, detail) = crate::native_inference::remote::doctor_verdict(config.inference());
         check("inference.remote-route", ok, detail);
+        let (ok, detail) = crate::native_inference::usage::doctor_verdict(
+            &config.inference().usage,
+            config.inference().remote.enabled,
+        );
+        check("inference.usage-route", ok, detail);
     }
 
     {

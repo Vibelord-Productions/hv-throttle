@@ -5,8 +5,8 @@
 //! here; the adapters run them and journal each in the same transaction as
 //! `(version, applied_ms, sha256)`, where `sha256` is the digest of the file
 //! the adapter ran. [`pending`] is the one planner: it refuses a journal that
-//! is not contiguous, an applied file whose digest drifted, a store ahead of
-//! this build, and any move backwards.
+//! is not a prefix of the embedded pairs, an applied file whose digest
+//! drifted, a store ahead of this build, and any move backwards.
 
 use sha2::{Digest as _, Sha256};
 
@@ -86,7 +86,7 @@ impl Migration {
 }
 
 /// Every pair, in order.
-pub const MIGRATIONS: [Migration; 7] = [
+pub const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
         slug: "usage_facts_baseline",
@@ -135,12 +135,45 @@ pub const MIGRATIONS: [Migration; 7] = [
             "../../migrations/postgres/0007_signer_audit_and_client_journal.sql"
         ),
     },
+    Migration {
+        version: 8,
+        slug: "usage_facts_catalog_validation",
+        sqlite: include_str!("../../migrations/sqlite/0008_usage_facts_catalog_validation.sql"),
+        postgres: include_str!("../../migrations/postgres/0008_usage_facts_catalog_validation.sql"),
+    },
+    Migration {
+        version: 9,
+        slug: "team_usage",
+        sqlite: include_str!("../../migrations/sqlite/0009_team_usage.sql"),
+        postgres: include_str!("../../migrations/postgres/0009_team_usage.sql"),
+    },
+    Migration {
+        version: 10,
+        slug: "economics_read_views",
+        sqlite: include_str!("../../migrations/sqlite/0010_economics_read_views.sql"),
+        postgres: include_str!("../../migrations/postgres/0010_economics_read_views.sql"),
+    },
+    Migration {
+        version: 11,
+        slug: "native_request_claim",
+        sqlite: include_str!("../../migrations/sqlite/0011_native_request_claim.sql"),
+        postgres: include_str!("../../migrations/postgres/0011_native_request_claim.sql"),
+    },
+    Migration {
+        version: 12,
+        slug: "spent_jti",
+        sqlite: include_str!("../../migrations/sqlite/0012_spent_jti.sql"),
+        postgres: include_str!("../../migrations/postgres/0012_spent_jti.sql"),
+    },
 ];
 
 /// The writer schema this build moves a store to: the highest pair.
 pub const WRITER_SCHEMA: u64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
-const _: () = assert!(WRITER_SCHEMA == 7, "0001..0007 set the writer schema to 7");
+const _: () = assert!(
+    WRITER_SCHEMA == 12,
+    "0001..0012 set the writer schema to 12"
+);
 
 /// One journal row as an adapter read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,9 +191,9 @@ pub fn writer_schema(journal: &[JournalRow]) -> u64 {
 
 /// The pairs to apply, in order, to move a store with `journal` to `target`.
 ///
-/// Refused, with nothing to apply, when the journal is not exactly
-/// `1..=n`, when an applied row's digest is not this build's file for that
-/// version, when the store is ahead of this build, when `target` is not a
+/// Refused, with nothing to apply, when the journal is not a prefix of the
+/// embedded pairs, when an applied row's digest is not this build's file for
+/// that version, when the store is ahead of this build, when `target` is not a
 /// version this build carries, or when `target` is below the writer schema.
 pub fn pending(
     dialect: Dialect,
@@ -168,13 +201,6 @@ pub fn pending(
     target: u64,
 ) -> Result<Vec<&'static Migration>, MigrationRefusal> {
     let found: Vec<u64> = journal.iter().map(|row| row.version).collect();
-    if found
-        .iter()
-        .enumerate()
-        .any(|(index, version)| *version != index as u64 + 1)
-    {
-        return Err(MigrationRefusal::Gap { found });
-    }
     let current = writer_schema(journal);
     if current > WRITER_SCHEMA {
         return Err(MigrationRefusal::Ahead {
@@ -182,8 +208,15 @@ pub fn pending(
             known: WRITER_SCHEMA,
         });
     }
-    for row in journal {
-        let migration = &MIGRATIONS[(row.version - 1) as usize];
+    if journal.len() > MIGRATIONS.len()
+        || journal
+            .iter()
+            .zip(MIGRATIONS)
+            .any(|(row, migration)| row.version != migration.version)
+    {
+        return Err(MigrationRefusal::Gap { found });
+    }
+    for (row, migration) in journal.iter().zip(MIGRATIONS) {
         let embedded = migration.sha256(dialect);
         if row.sha256 != embedded {
             return Err(MigrationRefusal::Drift {
@@ -193,7 +226,11 @@ pub fn pending(
             });
         }
     }
-    if target > WRITER_SCHEMA {
+    if target != 0
+        && !MIGRATIONS
+            .iter()
+            .any(|migration| migration.version == target)
+    {
         return Err(MigrationRefusal::UnknownTarget { target });
     }
     if target < current {
@@ -230,12 +267,16 @@ mod tests {
         JournalRow {
             version,
             applied_ms: 0,
-            sha256: MIGRATIONS[(version - 1) as usize].sha256(dialect),
+            sha256: MIGRATIONS
+                .iter()
+                .find(|m| m.version == version)
+                .expect("registered pair")
+                .sha256(dialect),
         }
     }
 
     /// The pairs on disk are exactly the embedded pairs: the same file names
-    /// in both directories, numbered contiguously from 0001, each file's
+    /// in both directories, numbered increasingly from 0001, each file's
     /// bytes the embedded text. A file added to one directory only, or added
     /// to both but not embedded, fails here.
     #[test]
@@ -257,8 +298,11 @@ mod tests {
         );
         let expected: Vec<String> = MIGRATIONS.iter().map(Migration::file_name).collect();
         assert_eq!(names[0], expected, "a migration file is not embedded");
-        for (index, migration) in MIGRATIONS.iter().enumerate() {
-            assert_eq!(migration.version, index as u64 + 1, "not contiguous from 1");
+        assert_eq!(MIGRATIONS[0].version, 1);
+        assert!(MIGRATIONS
+            .windows(2)
+            .all(|pair| pair[0].version + 1 == pair[1].version));
+        for migration in MIGRATIONS {
             for dialect in Dialect::ALL {
                 let path = root.join(dialect.dir()).join(migration.file_name());
                 let on_disk = std::fs::read_to_string(&path).expect("read a migration file");
@@ -280,13 +324,13 @@ mod tests {
             let all = pending(dialect, &[], WRITER_SCHEMA).expect("plan");
             assert_eq!(
                 all.iter().map(|m| m.version).collect::<Vec<_>>(),
-                vec![1, 2, 3, 4, 5, 6, 7]
+                vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
             );
-            let journal: Vec<JournalRow> = (1..=7).map(|v| row(v, dialect)).collect();
+            let journal: Vec<JournalRow> = (1..=12).map(|v| row(v, dialect)).collect();
             assert!(pending(dialect, &journal, WRITER_SCHEMA)
                 .expect("plan")
                 .is_empty());
-            assert_eq!(writer_schema(&journal), 7);
+            assert_eq!(writer_schema(&journal), 12);
             let partial = pending(dialect, &journal[..1], 2).expect("plan");
             assert_eq!(
                 partial.iter().map(|m| m.version).collect::<Vec<_>>(),
@@ -316,7 +360,8 @@ mod tests {
             pending(dialect, &crossed, 3),
             Err(MigrationRefusal::Drift { version: 1, .. })
         ));
-        let mut ahead: Vec<JournalRow> = (1..=WRITER_SCHEMA).map(|v| row(v, dialect)).collect();
+        let mut ahead: Vec<JournalRow> =
+            MIGRATIONS.iter().map(|m| row(m.version, dialect)).collect();
         ahead.push(JournalRow {
             version: WRITER_SCHEMA + 1,
             applied_ms: 0,
@@ -346,13 +391,53 @@ mod tests {
     }
 
     #[test]
+    fn every_registered_prefix_plans_its_remaining_pairs_and_no_unregistered_target() {
+        for dialect in Dialect::ALL {
+            let journal: Vec<_> = MIGRATIONS.iter().map(|m| row(m.version, dialect)).collect();
+            for count in 0..=journal.len() {
+                let plan = pending(dialect, &journal[..count], WRITER_SCHEMA)
+                    .expect("a registered prefix");
+                assert_eq!(plan, MIGRATIONS[count..].iter().collect::<Vec<_>>());
+            }
+            for version in 1..WRITER_SCHEMA {
+                if !MIGRATIONS.iter().any(|m| m.version == version) {
+                    assert_eq!(
+                        pending(dialect, &[], version),
+                        Err(MigrationRefusal::UnknownTarget { target: version })
+                    );
+                    let mut unknown = journal[..1].to_vec();
+                    unknown.push(JournalRow {
+                        version,
+                        applied_ms: 0,
+                        sha256: "a".repeat(64),
+                    });
+                    assert!(matches!(
+                        pending(dialect, &unknown, WRITER_SCHEMA),
+                        Err(MigrationRefusal::Gap { .. })
+                    ));
+                }
+            }
+            for omitted in 0..journal.len() {
+                let mut gap = journal.clone();
+                gap.remove(omitted);
+                if omitted + 1 < journal.len() {
+                    assert!(matches!(
+                        pending(dialect, &gap, WRITER_SCHEMA),
+                        Err(MigrationRefusal::Gap { .. })
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn digests_are_lower_case_hex_of_the_file() {
         // sha256("") is the well-known empty digest.
         assert_eq!(
             sha256_hex(b""),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
-        for migration in &MIGRATIONS {
+        for migration in MIGRATIONS {
             for dialect in Dialect::ALL {
                 let digest = migration.sha256(dialect);
                 assert_eq!(digest.len(), 64);

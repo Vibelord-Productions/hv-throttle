@@ -78,6 +78,8 @@ wire_enum! {
         AwaitingApproval = "awaiting_approval",
         /// Waiting for an input answer.
         AwaitingInput = "awaiting_input",
+        /// Suspended with retained state; resumption is explicit.
+        Paused = "paused",
         /// Finished normally.
         Completed = "completed",
         /// Interrupted by a person or by an engine restart.

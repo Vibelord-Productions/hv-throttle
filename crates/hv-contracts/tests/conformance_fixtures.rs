@@ -112,16 +112,23 @@ fn running(done: &Item) -> Item {
 
 /// The role of an item's status span when the colour tier is not plain. A
 /// completed item shows no status span, and a pending one is muted, so any
-/// role will do for them.
-fn status_role(status: ItemStatus) -> Option<Role> {
-    match status {
+/// role will do for them. An error item whose effect is unresolved
+/// (`effect_unknown`, `unresolved_effects`) reads "not confirmed yet" as a
+/// warning and is never painted as not done (design system `vocabulary.md`,
+/// "Status sets" and the refusal table), whatever its wire status.
+fn status_role(item: &Item) -> Option<Role> {
+    if let ItemBody::Error(error) = &item.body
+        && matches!(error.code.as_str(), "effect_unknown" | "unresolved_effects")
+    {
+        return Some(Role::Warning);
+    }
+    match item.status {
         ItemStatus::Running => Some(Role::StatusWorking),
-        ItemStatus::Failed | ItemStatus::Interrupted | ItemStatus::Refused => {
-            Some(Role::StatusError)
-        }
+        ItemStatus::Failed | ItemStatus::Refused => Some(Role::StatusError),
         ItemStatus::AwaitingApproval => Some(Role::StatusApproval),
         ItemStatus::AwaitingInput => Some(Role::StatusInput),
-        ItemStatus::Substituted => Some(Role::Warning),
+        ItemStatus::Substituted | ItemStatus::Interrupted => Some(Role::Warning),
+        ItemStatus::Cancelled | ItemStatus::Denied => Some(Role::Muted),
         ItemStatus::Completed | ItemStatus::Pending => None,
     }
 }
@@ -141,7 +148,7 @@ fn expect_item(
         item: item.id.clone(),
         kind: item.body.kind(),
         status: item.status,
-        status_role: status_role(item.status),
+        status_role: status_role(item),
         must_show: labels(must_show),
         must_hide: labels(must_hide),
         collapsed_by_default: collapsed,
@@ -160,6 +167,7 @@ fn expectation(
 ) -> Expectation {
     Expectation {
         stream: name(stream),
+        client_render_cases: BoundedVec::empty(),
         claims: BoundedVec::new(claims.to_vec()).expect("claims"),
         items: BoundedVec::new(items).expect("items"),
         hidden_text: labels(hidden_text),
@@ -191,6 +199,9 @@ fn transcript() -> Built {
         6,
         ItemStatus::Failed,
         ItemBody::Error(ErrorBody {
+            unresolved: None,
+            inference_refusal: None,
+            effect_change: None,
             code: name("stream_interrupted"),
             message: short("The stream was cut mid-response; the partial item is kept."),
         }),
@@ -242,6 +253,7 @@ fn streaming_resume() -> Built {
     });
     stream.durable(EventPayload::ItemCheckpoint {
         item: checkpoint.clone(),
+        covered_through: Some(0),
     });
     // Delta 1 is lost: delta 2 arrives next, and the fold marks a gap.
     stream.live(EventPayload::ItemDelta {
@@ -420,7 +432,10 @@ fn pty_block() -> Built {
     };
     let mut stream = Stream::new();
     stream.durable(EventPayload::ItemStarted { item: started });
-    stream.durable(EventPayload::ItemCheckpoint { item: background });
+    stream.durable(EventPayload::ItemCheckpoint {
+        item: background,
+        covered_through: None,
+    });
     stream.durable(EventPayload::ItemCompleted { item: done.clone() });
     let expected = expectation(
         "pty_block",
@@ -778,6 +793,194 @@ fn result_cards() -> Built {
     (stream.completed(), expected)
 }
 
+/// HV-CT-16: the watermark heals a missing chunk on a live or fresh client.
+fn checkpoint_watermark() -> Built {
+    let mut partial = item(
+        60,
+        ItemStatus::Running,
+        message(MessageRole::Assistant, None),
+    );
+    let mut stream = Stream::new();
+    stream.durable(EventPayload::ItemStarted {
+        item: partial.clone(),
+    });
+    stream.live(EventPayload::ItemDelta {
+        item: partial.id.clone(),
+        seq: 0,
+        text: common::content("one "),
+    });
+    stream.live(EventPayload::ItemDelta {
+        item: partial.id.clone(),
+        seq: 2,
+        text: common::content("three "),
+    });
+    partial.body = message(MessageRole::Assistant, Some("one two three "));
+    stream.durable(EventPayload::ItemCheckpoint {
+        item: partial.clone(),
+        covered_through: Some(2),
+    });
+    // A late chunk and a stale checkpoint must neither duplicate nor roll back.
+    stream.live(EventPayload::ItemDelta {
+        item: partial.id.clone(),
+        seq: 1,
+        text: common::content("two "),
+    });
+    stream.live(EventPayload::ItemDelta {
+        item: partial.id.clone(),
+        seq: 3,
+        text: common::content("four"),
+    });
+    stream.durable(EventPayload::Resync {
+        reason: name("lagged"),
+    });
+    let mut expected = expectation(
+        "checkpoint_watermark",
+        &[ConformanceLeg::C2],
+        vec![expect_item(&partial, &["one two three four"], &[], false)],
+        &[],
+        Vec::new(),
+        TurnState::Running,
+    );
+    expected.client_render_cases = BoundedVec::new(vec![name("HV-CT-16")]).expect("tags");
+    (stream.events, expected)
+}
+
+/// Render-only portions of the runtime handoffs: silence is still running,
+/// interruption does not settle effects, replay loss is visible, store failure
+/// retains obligations, and a paused turn stays paused. Runtime owners prove
+/// dispatch, fencing, cessation and storage guarantees in their own packages.
+fn runtime_facts() -> Built {
+    let mut stream = Stream::new();
+    let interrupted = item(
+        61,
+        ItemStatus::Interrupted,
+        message(
+            MessageRole::Assistant,
+            Some("Interruption reported\nExecution stop unconfirmed\nResources retained"),
+        ),
+    );
+    stream.run(interrupted.clone());
+    let unresolved = item(
+        62,
+        ItemStatus::Failed,
+        ItemBody::Error(ErrorBody {
+            code: name("effect_unknown"),
+            message: short("Effect unresolved after storage loss"),
+            unresolved: Some(UnresolvedState {
+                owner: name("work"),
+                obligations: BoundedVec::new(vec![RetainedObligation {
+                    operation_id: common::op(62),
+                    attempt: Some(common::id("attempt-62")),
+                    summary: common::label("Retain the original effect"),
+                }])
+                .expect("obligations"),
+                recovery: RecoveryAction::Reconcile,
+            }),
+            inference_refusal: None,
+            effect_change: None,
+        }),
+    );
+    stream.run(unresolved.clone());
+    let store = item(
+        63,
+        ItemStatus::Failed,
+        ItemBody::Error(ErrorBody {
+            code: name("store_unavailable"),
+            message: short("Journal unavailable; no new effects"),
+            unresolved: None,
+            inference_refusal: None,
+            effect_change: None,
+        }),
+    );
+    stream.run(store.clone());
+    let dispositions = [
+        ReplayDisposition::Sent {
+            artefact: Opaque::new("art-sent").expect("reference"),
+        },
+        ReplayDisposition::DroppedUnreadable {
+            artefact: Opaque::new("art-unreadable").expect("reference"),
+        },
+        ReplayDisposition::DroppedPrefixChanged {
+            artefact: Opaque::new("art-prefix").expect("reference"),
+        },
+        ReplayDisposition::DroppedAccountBound {
+            artefact: Opaque::new("art-account").expect("reference"),
+        },
+        ReplayDisposition::Substituted {
+            artefact: Opaque::new("art-substituted").expect("reference"),
+            with: hv_contracts::ports::inference::ReplaySubstitute::Neutral,
+        },
+        ReplayDisposition::RefusedOpenTurn {
+            artefact: Opaque::new("art-open").expect("reference"),
+        },
+    ];
+    stream.durable(EventPayload::ReplayReported {
+        report: ReplayReport {
+            turn: common::turn_id(),
+            request_id: Some(common::id("request-replay")),
+            entries: BoundedVec::new(
+                dispositions
+                    .into_iter()
+                    .map(|disposition| ReplayEntry {
+                        item: interrupted.id.clone(),
+                        disposition,
+                    })
+                    .collect(),
+            )
+            .expect("entries"),
+        },
+    });
+    let mut paused = turn_running();
+    paused.state = TurnState::Paused;
+    stream.durable(EventPayload::TurnStarted { turn: paused });
+    stream.durable(EventPayload::Resync {
+        reason: name("lagged"),
+    });
+    let mut expected = expectation(
+        "runtime_facts",
+        &[ConformanceLeg::C1],
+        vec![
+            expect_item(
+                &interrupted,
+                &[
+                    "Interruption reported",
+                    "Resources retained",
+                    "dropped_unreadable",
+                    "dropped_prefix_changed",
+                    "dropped_account_bound",
+                    "substituted",
+                    "refused_open_turn",
+                    "sent",
+                ],
+                &[],
+                false,
+            ),
+            expect_item(
+                &unresolved,
+                &[
+                    "not confirmed yet",
+                    "owner: work",
+                    "Retain the original effect",
+                    "recovery: reconcile",
+                ],
+                &[],
+                false,
+            ),
+            expect_item(&store, &["Journal unavailable"], &[], false),
+        ],
+        &[],
+        Vec::new(),
+        TurnState::Paused,
+    );
+    expected.client_render_cases = BoundedVec::new(
+        ["HV-RB-04", "HV-RB-15", "HV-CT-10", "HV-CT-20", "HV-CT-23"]
+            .map(name)
+            .to_vec(),
+    )
+    .expect("tags");
+    (stream.events, expected)
+}
+
 /// Every stream, by directory name.
 fn streams() -> Vec<(&'static str, Vec<Event>, Expectation)> {
     let built = [
@@ -791,6 +994,8 @@ fn streams() -> Vec<(&'static str, Vec<Event>, Expectation)> {
         ("artifacts_usage", artifacts_usage()),
         ("ownership", ownership()),
         ("result_cards", result_cards()),
+        ("checkpoint_watermark", checkpoint_watermark()),
+        ("runtime_facts", runtime_facts()),
     ];
     built
         .into_iter()
@@ -829,7 +1034,7 @@ fn the_checked_in_streams_match_the_builders() {
         .into_iter()
         .map(|(name, events, expected)| (name, files_of(&events, &expected)))
         .collect();
-    assert_eq!(built.len(), 10);
+    assert_eq!(built.len(), 12);
     if std::env::var_os("HV_CONFORMANCE_BLESS").is_some() {
         if root.exists() {
             for entry in fs::read_dir(&root).expect("read the kit") {
@@ -894,7 +1099,7 @@ fn fold(events: &[Event]) -> Vec<Item> {
     let mut latest: BTreeMap<ItemId, Item> = BTreeMap::new();
     for event in events {
         if let EventPayload::ItemStarted { item }
-        | EventPayload::ItemCheckpoint { item }
+        | EventPayload::ItemCheckpoint { item, .. }
         | EventPayload::ItemCompleted { item } = &event.payload
         {
             if !latest.contains_key(&item.id) {

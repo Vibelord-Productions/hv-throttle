@@ -8,10 +8,11 @@
 //! BEY-7575); `client_class` is a grammar ([`is_client_class`]), because the
 //! runtime's client profile registry owns its list.
 
-/// `provider`: the donor's `capacity.provider` labels in enum order. The first
+/// Historical `provider` CHECK (0001, removed in 0008): the donor's `capacity.provider` labels in enum order. The first
 /// four (0002, 0033) are the e39a0c18 baseline's; the last six are donor
 /// 0071..0076 (bw-tools #921), pinned at bw-tools b27fb42366, a declared
-/// deviation from that baseline (postgres/0001's header).
+/// deviation from that baseline (postgres/0001's header). This is not the
+/// current provider admission list; the runtime catalogue owns that decision.
 pub const PROVIDERS: &[&str] = &[
     "anthropic",
     "openai",

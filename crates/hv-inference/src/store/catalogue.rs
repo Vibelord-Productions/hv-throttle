@@ -220,6 +220,7 @@ pub const USAGE_FACT_COLUMNS: &[ColumnSpec] = &[
     col("request_id", Uuid, true, 6),
     col("operation_id", Uuid, true, 6),
     col("settlement_coverage", Text, true, 6),
+    col("catalog_revision", Text, false, 8),
 ];
 
 const FACT_SEQ_CURSOR_COLUMNS: &[ColumnSpec] = &[
@@ -286,6 +287,10 @@ const REQUEST_COLUMNS: &[ColumnSpec] = &[
     col("settings_revision", Int64, true, 5),
     col("capacity_cause", Text, true, 5),
     col("capacity_scope", Text, true, 5),
+    col("payload_digest", Text, true, 11),
+    col("request_class", Text, true, 11),
+    col("catalog_revision", Text, true, 11),
+    col("outcome", Text, true, 11),
 ];
 
 const INTROSPECTION_VERDICT_COLUMNS: &[ColumnSpec] = &[
@@ -390,8 +395,41 @@ const REQUEST_JOURNAL_COLUMNS: &[ColumnSpec] = &[
     col("settings_revision_seen", Int64, true, 7),
 ];
 
+const QUOTA_OBSERVATION_COLUMNS: &[ColumnSpec] = &[
+    col("organization_id", Uuid, false, 9),
+    col("pool", Text, false, 9),
+    col("kind", Text, false, 9),
+    col("observed_at", Timestamp, false, 9),
+    col("utilisation_ppm", Int32, true, 9),
+    col("source", Text, false, 9),
+];
+const USAGE_READ_COLUMNS: &[ColumnSpec] = &[
+    col("read_id", Uuid, false, 9),
+    col("read_at", Timestamp, false, 9),
+    col("reader_principal_id", Text, false, 9),
+    col("organization_id", Uuid, false, 9),
+    col("role", Text, false, 9),
+    col("window_from", Timestamp, false, 9),
+    col("window_to", Timestamp, false, 9),
+    col("commission", Text, true, 9),
+    col("facts_through", Int64, false, 9),
+];
+
 /// Every table of the store at [`super::WRITER_SCHEMA`].
-pub const TABLES: [TableSpec; 11] = [
+pub const TABLES: [TableSpec; 14] = [
+    TableSpec {
+        name: "spent_jti",
+        since: 12,
+        columns: &[
+            col("key_thumbprint", Text, false, 12),
+            col("jti", Text, false, 12),
+            col("iat", Int64, false, 12),
+        ],
+        primary_key: Some(("spent_jti_pkey", &["key_thumbprint", "jti"])),
+        uniques: &[],
+        indexes: &[("spent_jti_iat_ix", &["iat"])],
+        checks: &[],
+    },
     TableSpec {
         name: "schema_migrations",
         since: 1,
@@ -458,6 +496,7 @@ pub const TABLES: [TableSpec; 11] = [
             ("facts_basis_check", 6),
             ("facts_commission_check", 6),
             ("facts_settlement_coverage_check", 6),
+            ("facts_catalog_revision_check", 8),
         ],
     },
     TableSpec {
@@ -498,7 +537,14 @@ pub const TABLES: [TableSpec; 11] = [
         since: 5,
         columns: REQUEST_COLUMNS,
         primary_key: Some(("requests_pkey", &["request_id"])),
-        uniques: &[],
+        uniques: &[
+            (
+                "requests_live_operation_key",
+                &["organization_id", "operation_id"],
+                11,
+            ),
+            ("requests_live_local_operation_key", &["operation_id"], 11),
+        ],
         indexes: &[
             ("requests_operation_ix", &["operation_id"]),
             (
@@ -520,6 +566,7 @@ pub const TABLES: [TableSpec; 11] = [
             ("requests_actor_check", 5),
             ("requests_capacity_pair_check", 5),
             ("requests_remote_stamp_check", 5),
+            ("requests_outcome_check", 11),
         ],
     },
     TableSpec {
@@ -649,7 +696,62 @@ pub const TABLES: [TableSpec; 11] = [
             ("request_journal_ended_check", 7),
         ],
     },
+    TableSpec {
+        name: "quota_observations",
+        since: 9,
+        columns: QUOTA_OBSERVATION_COLUMNS,
+        primary_key: Some((
+            "quota_observations_pkey",
+            &["organization_id", "pool", "kind", "observed_at"],
+        )),
+        uniques: &[],
+        indexes: &[],
+        checks: &[
+            ("quota_observations_pool_check", 9),
+            ("quota_observations_kind_check", 9),
+            ("quota_observations_utilisation_check", 9),
+            ("quota_observations_source_check", 9),
+        ],
+    },
+    TableSpec {
+        name: "usage_reads",
+        since: 9,
+        columns: USAGE_READ_COLUMNS,
+        primary_key: Some(("usage_reads_pkey", &["read_id"])),
+        uniques: &[],
+        indexes: &[(
+            "usage_reads_organization_watermark_ix",
+            &["organization_id", "facts_through"],
+        )],
+        checks: &[
+            ("usage_reads_reader_check", 9),
+            ("usage_reads_role_check", 9),
+            ("usage_reads_commission_check", 9),
+            ("usage_reads_facts_through_check", 9),
+            ("usage_reads_window_check", 9),
+        ],
+    },
 ];
+
+/// Indexes added to existing tables: table, name, columns and version.
+pub const INDEX_ADDITIONS: &[(&str, &str, &[&str], u64)] = &[
+    (
+        "usage_facts",
+        "facts_organization_request_ix",
+        &["organization_id", "request_id"],
+        9,
+    ),
+    (
+        "usage_facts",
+        "facts_organization_operation_request_ix",
+        &["organization_id", "operation_id", "request_id"],
+        9,
+    ),
+];
+
+/// CHECKs retired by later pairs: table, name and removal version. The
+/// original declaration remains pinned for historical-schema validation.
+pub const CHECK_REMOVALS: &[(&str, &str, u64)] = &[("usage_facts", "facts_provider_check", 8)];
 
 /// The pinned spec of a logical table.
 pub fn table(name: &str) -> Option<&'static TableSpec> {
@@ -734,11 +836,22 @@ pub fn expected(dialect: Dialect, version: u64) -> Catalogue {
                 .indexes
                 .iter()
                 .map(|(name, cols)| ((*name).to_owned(), owned(cols)))
+                .chain(
+                    INDEX_ADDITIONS
+                        .iter()
+                        .filter(|(table, _, _, since)| *table == spec.name && *since <= version)
+                        .map(|(_, name, cols, _)| ((*name).to_owned(), owned(cols))),
+                )
                 .collect(),
             checks: spec
                 .checks
                 .iter()
-                .filter(|(_, since)| *since <= version)
+                .filter(|(name, since)| {
+                    *since <= version
+                        && !CHECK_REMOVALS.iter().any(|(table, removed, at)| {
+                            *table == spec.name && name == removed && version >= *at
+                        })
+                })
                 .map(|(name, _)| (*name).to_owned())
                 .collect(),
         };
@@ -830,6 +943,12 @@ mod tests {
                 .iter()
                 .map(|(name, cols)| (name, cols))
                 .chain(uniques)
+                .chain(
+                    INDEX_ADDITIONS
+                        .iter()
+                        .filter(|(table, _, _, _)| *table == spec.name)
+                        .map(|(_, name, cols, _)| (name, cols)),
+                )
             {
                 assert!(
                     index_names.insert(*name),
@@ -851,14 +970,29 @@ mod tests {
     #[test]
     fn the_pinned_checks_are_the_checks_each_pair_declares() {
         for dialect in Dialect::ALL {
-            for migration in &MIGRATIONS {
+            for migration in MIGRATIONS {
                 let declared = named_checks_in_sql(migration.sql(dialect));
-                let pinned: BTreeSet<String> = TABLES
+                let mut pinned: BTreeSet<String> = TABLES
                     .iter()
                     .flat_map(|t| t.checks.iter())
                     .filter(|(_, since)| *since == migration.version)
                     .map(|(name, _)| (*name).to_owned())
                     .collect();
+                // SQLite redeclares surviving CHECKs when it rebuilds a
+                // table. Hold that full declaration to the versioned schema.
+                for table in &TABLES {
+                    if table.since < migration.version
+                        && migration
+                            .sql(dialect)
+                            .contains(&format!("CREATE TABLE {} (", dialect.table(table.name)))
+                    {
+                        pinned.extend(
+                            expected(dialect, migration.version).tables[table.name]
+                                .checks
+                                .clone(),
+                        );
+                    }
+                }
                 assert_eq!(declared, pinned, "{dialect:?} {}", migration.file_name());
             }
         }
@@ -884,6 +1018,21 @@ mod tests {
             assert_eq!(four.tables["usage_facts"].columns.len(), 68);
             assert_eq!(four.tables["usage_facts"].checks.len(), 25);
             assert_eq!(four.tables["usage_facts"].uniques.len(), 2);
+            let eight = expected(dialect, 8);
+            assert!(!eight.tables["usage_facts"]
+                .checks
+                .contains("facts_provider_check"));
+            assert!(eight.tables["usage_facts"]
+                .checks
+                .contains("facts_catalog_revision_check"));
+            assert_eq!(
+                eight.tables["usage_facts"]
+                    .columns
+                    .last()
+                    .expect("revision")
+                    .name,
+                "catalog_revision"
+            );
             assert_eq!(
                 four.tables["fact_seq_cursors"].primary_key,
                 vec!["organization_id".to_owned()]
