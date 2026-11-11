@@ -21,7 +21,9 @@ conv-rocket-app = []
 # cases (the in-memory store in this crate's tests and throttle-observatory's,
 # the PostgreSQL store in throttle-platform's pg tests). throttle-observatory's
 # own `conformance` feature enables it. No production build enables it, and it
-# adds no dependency.
+# adds no dependency. The same feature carries the FactFeed producer
+# qualification suite and its in-memory reference, `graph::feed::conformance`
+# (C3), which every producer feed and the feed transport run.
 conformance = []
 
 # Versions are the ones the committed Cargo.lock already pins (closure-and-import.md,

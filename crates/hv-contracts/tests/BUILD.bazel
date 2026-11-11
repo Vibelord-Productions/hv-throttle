@@ -555,6 +555,39 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "graph_feed_conformance",
+    package = "crates/hv-contracts",
+    crate_name = "graph_feed_conformance",
+    crate_root = "graph_feed_conformance.rs",
+    srcs = ["graph_feed_conformance.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "graph_feed_conformance__hv_all",
+    package = "crates/hv-contracts",
+    crate_name = "graph_feed_conformance",
+    crate_root = "graph_feed_conformance.rs",
+    srcs = ["graph_feed_conformance.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "graph_feed_seal",
     package = "crates/hv-contracts",
     crate_name = "graph_feed_seal",
