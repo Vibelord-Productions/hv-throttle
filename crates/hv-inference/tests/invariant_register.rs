@@ -548,11 +548,9 @@ fn architecture_and_register_pin_the_sorted_invariant_keys() {
         ]
     );
     assert!(PENDING_CEILING.windows(2).all(|pair| pair[0] < pair[1]));
-    assert!(
-        PENDING_FIRST_FILE_PINS
-            .windows(2)
-            .all(|pair| pair[0].0 < pair[1].0)
-    );
+    assert!(PENDING_FIRST_FILE_PINS
+        .windows(2)
+        .all(|pair| pair[0].0 < pair[1].0));
     assert!(PENDING_FIRST_FILE_PINS.iter().all(|(_, pin)| {
         *pin == "absent"
             || (pin.len() == 64
@@ -649,22 +647,18 @@ fn holders_reject_duplicates_missing_reasons_and_landed_pending_packages() {
         ])
     );
     let pending: &[(&str, &[Holder])] = &[("INV-01", &[Holder::Pending(&["HV-TRR-63"])])];
-    assert!(
-        coverage_errors(
-            pending,
-            &BTreeSet::new(),
-            &BTreeMap::from([("HV-TRR-63".to_owned(), false)])
-        )
-        .is_empty()
-    );
-    assert!(
-        coverage_errors(
-            pending,
-            &BTreeSet::from(["fixture::inv_01_real_test".to_owned()]),
-            &landed
-        )
-        .is_empty()
-    );
+    assert!(coverage_errors(
+        pending,
+        &BTreeSet::new(),
+        &BTreeMap::from([("HV-TRR-63".to_owned(), false)])
+    )
+    .is_empty());
+    assert!(coverage_errors(
+        pending,
+        &BTreeSet::from(["fixture::inv_01_real_test".to_owned()]),
+        &landed
+    )
+    .is_empty());
 }
 
 #[test]
@@ -866,16 +860,12 @@ fn inv_18_no_test_or_acceptance_item_waits_for_wall_clock_time() {
         [],
         "the pinned allow set can only shrink"
     );
-    assert!(
-        ALLOWED_WAIT_HELPERS
-            .windows(2)
-            .all(|pair| (pair[0].0, pair[0].1) < (pair[1].0, pair[1].1))
-    );
-    assert!(
-        ALLOWED_WAIT_HELPERS
-            .iter()
-            .all(|(_, _, reason)| !reason.trim().is_empty() && reason.lines().count() == 1)
-    );
+    assert!(ALLOWED_WAIT_HELPERS
+        .windows(2)
+        .all(|pair| (pair[0].0, pair[0].1) < (pair[1].0, pair[1].1)));
+    assert!(ALLOWED_WAIT_HELPERS
+        .iter()
+        .all(|(_, _, reason)| !reason.trim().is_empty() && reason.lines().count() == 1));
     let root = root();
     let paths = rust_sources(&root.join("crates/hv-inference/src"))
         .into_iter()
@@ -920,25 +910,21 @@ fn static_detectors_reject_store_calls_and_real_time_waits() {
         store_hits("use crate::store::Refusal as Other;", &store_types),
         BTreeSet::from(["Refusal".to_owned(), "store".to_owned()])
     );
-    assert!(
-        store_hits(
-            "pub enum Refusal { Full } fn pure() -> Refusal { Refusal::Full }",
-            &store_types
-        )
-        .is_empty()
-    );
+    assert!(store_hits(
+        "pub enum Refusal { Full } fn pure() -> Refusal { Refusal::Full }",
+        &store_types
+    )
+    .is_empty());
     let declarations = BTreeMap::from([(
         "crate::pure".to_owned(),
         BTreeSet::from(["Refusal".to_owned()]),
     )]);
-    assert!(
-        store_hits_with_imports(
-            "use crate::pure::Refusal; fn pure() -> Refusal {}",
-            &store_types,
-            &declarations
-        )
-        .is_empty()
-    );
+    assert!(store_hits_with_imports(
+        "use crate::pure::Refusal; fn pure() -> Refusal {}",
+        &store_types,
+        &declarations
+    )
+    .is_empty());
     assert!(
         !store_hits_with_imports("use crate::store::Refusal;", &store_types, &declarations)
             .is_empty()
