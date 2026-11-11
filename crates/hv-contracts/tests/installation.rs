@@ -3,10 +3,10 @@
 
 use hv_contracts::identity::SigningPurpose;
 use hv_contracts::installation::{
-    ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, Closure, ContractError, DoctorReport,
-    DoctorState, Document, InstallationPolicy, KeyPurpose, LocalInstallation, NodeBootstrap,
-    Publication, ReadinessResult, ReleaseSet, ReleaseSigning, SetupOutcome, SetupResult,
-    TrustPolicy, UNRESOLVED, UNSIGNED,
+    ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, Closure, ContractError,
+    DoctorReport, DoctorState, Document, InstallationPolicy, KeyPurpose, LocalInstallation,
+    NodeBootstrap, Publication, ReadinessResult, ReleaseSet, ReleaseSigning, SetupOutcome,
+    SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED,
 };
 use serde::de::DeserializeOwned;
 
@@ -321,13 +321,20 @@ fn release_set_closure_digest_is_order_independent_and_binds_digests() {
     release.artifacts[2].digest = "sha256:".to_owned() + &"c".repeat(64);
     release.closures = vec![Closure {
         deployment_profile: "integrated-local".into(),
-        artifacts: vec!["artifact:inferenced".into(), "artifact:hyper".into(), "artifact:agent".into()],
+        artifacts: vec![
+            "artifact:inferenced".into(),
+            "artifact:hyper".into(),
+            "artifact:agent".into(),
+        ],
         basis: "decision:docs/architecture/decisions.md@revision#L7".into(),
     }];
     release.check().expect("closure structure");
     let first = release.closure_digest("integrated-local").expect("digest");
     release.closures[0].artifacts.reverse();
-    assert_eq!(release.closure_digest("integrated-local"), Some(first.clone()));
+    assert_eq!(
+        release.closure_digest("integrated-local"),
+        Some(first.clone())
+    );
     release.artifacts[1].digest = "sha256:".to_owned() + &"d".repeat(64);
     assert_ne!(release.closure_digest("integrated-local"), Some(first));
 }

@@ -479,7 +479,10 @@ impl ReleaseSet {
             .into_iter()
             .map(|(id, digest)| format!("{id} {digest}\n"))
             .collect::<String>();
-        Some(format!("{SHA256_DIGEST_PREFIX}{}", hex::encode(Sha256::digest(bytes))))
+        Some(format!(
+            "{SHA256_DIGEST_PREFIX}{}",
+            hex::encode(Sha256::digest(bytes))
+        ))
     }
 
     /// The check for an unsigned release set, which v1 installs only through
@@ -649,7 +652,9 @@ impl Document for ReleaseSet {
         unique(
             Self::NAME,
             "external artifact id",
-            self.external_artifacts.iter().map(|artifact| artifact.id.as_str()),
+            self.external_artifacts
+                .iter()
+                .map(|artifact| artifact.id.as_str()),
         )?;
         for artifact in &self.artifacts {
             let kinds = [
