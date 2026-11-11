@@ -254,7 +254,8 @@ fn reopen_read_with_facts(fd: BorrowedFd<'_>, expected: Facts) -> io::Result<std
     // SAFETY: proc_dir is live, and stat points to writable, aligned storage
     // for one libc::statfs. A successful fstatfs initializes that storage.
     cvt(unsafe { libc::fstatfs(proc_dir.as_raw_fd(), stat.as_mut_ptr()) })?;
-    // SAFETY: the successful fstatfs call initialized the f_type field we read.
+    // SAFETY: the successful fstatfs call initialized the whole statfs, so
+    // assume_init reads initialized storage.
     if unsafe { stat.assume_init() }.f_type != libc::PROC_SUPER_MAGIC {
         return Err(proc_not_mounted());
     }
