@@ -3,6 +3,7 @@
 #![cfg(feature = "conv-rocket-app")]
 
 mod common;
+mod contract_values;
 
 use std::collections::BTreeSet;
 
@@ -87,11 +88,11 @@ fn fixtures_cover_every_method_result_and_event() {
         item_kinds,
         ItemKind::ALL.iter().copied().collect::<BTreeSet<_>>()
     );
-    assert_eq!(event_kinds.len(), 15, "{event_kinds:?}");
+    assert_eq!(event_kinds.len(), 16, "{event_kinds:?}");
     assert_eq!(
         MethodName::ALL.len(),
-        46,
-        "39 client methods, 6 server requests, 1 notification"
+        43,
+        "36 client methods, 6 server requests, 1 notification"
     );
 }
 
@@ -464,16 +465,65 @@ fn decision_fields_are_checked_against_the_options_on_decode() {
     );
 }
 
+/// Lowercase ASCII words of letters and digits, joined by single
+/// underscores, starting with a letter.
+fn is_snake_case(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_lowercase())
+        && text.split('_').all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
+/// Process rule 13: no count. Other PRs add reasons, so each reason is
+/// checked on its own and the list against itself.
 #[test]
 fn error_reasons_are_sorted_unique_names() {
-    assert_eq!(ERROR_REASONS.len(), 28);
+    let words = contract_values::list("rocket.app.error_reasons", "values");
+    assert_eq!(ERROR_REASONS, words);
+    assert_eq!(
+        <ErrorData as schema::WireSchema>::schema()["properties"]["reason"]["type"],
+        "string"
+    );
+    let reason_schema = &<ErrorData as schema::WireSchema>::schema()["properties"]["reason"];
+    assert_eq!(reason_schema["pattern"], "^[a-z][a-z0-9_]*$");
+    assert_eq!(
+        serde_json::to_vec(&reason_schema["x-hv-registered"]).unwrap(),
+        serde_json::to_vec(&ERROR_REASONS).unwrap()
+    );
+    assert!(reason_schema.get("enum").is_none());
     for reason in ERROR_REASONS {
         assert!(Name::new(reason).is_ok(), "{reason}");
     }
+    assert!(!ERROR_REASONS.is_empty(), "ERROR_REASONS is empty");
     assert!(
         ERROR_REASONS.windows(2).all(|pair| pair[0] < pair[1]),
         "ERROR_REASONS is not sorted and unique"
     );
+    for reason in ERROR_REASONS {
+        assert!(is_snake_case(reason), "{reason} is not snake_case");
+        let name = Name::new(reason).unwrap_or_else(|error| panic!("{reason}: {error}"));
+        // The reason survives the wire: an error response carrying it
+        // encodes and decodes back to itself.
+        let message = Message::Error(ErrorResponse::new(
+            Some(1),
+            RpcError {
+                code: ROCKET_ERROR,
+                message: common::short("refused"),
+                data: Some(ErrorData {
+                    reason: name,
+                    generation: None,
+                    revision: None,
+                    operation_id: None,
+                }),
+            },
+        ));
+        let bytes = encode(&message, BODY_MAX).unwrap_or_else(|error| panic!("{reason}: {error}"));
+        let back = decode(&bytes, BODY_MAX).unwrap_or_else(|error| panic!("{reason}: {error}"));
+        assert_eq!(back, message, "{reason}");
+    }
 }
 
 #[test]
@@ -520,7 +570,7 @@ fn every_added_method_is_a_named_capability() {
             assert_eq!(word, method.wire(), "a method's word is its name: {method}");
         }
     }
-    assert_eq!(added, 29);
+    assert_eq!(added, 26);
     assert_eq!(MethodName::ThreadFork.capability(), Some("thread/fork"));
     assert_eq!(MethodName::AgentSend.capability(), Some("agent/*"));
     assert_eq!(

@@ -1,0 +1,84 @@
+{
+  "claims": [
+    "C1"
+  ],
+  "client_render_cases": [
+    "HV-RB-04",
+    "HV-RB-15",
+    "HV-CT-10",
+    "HV-CT-20",
+    "HV-CT-23"
+  ],
+  "final_turn_state": "paused",
+  "gaps": [],
+  "hidden_text": [],
+  "items": [
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "item.edit",
+        "item.restore",
+        "item.fork_here",
+        "item.label",
+        "context.omit",
+        "context.replace",
+        "context.pin",
+        "context.restore"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-61",
+      "kind": "message",
+      "must_hide": [],
+      "must_show": [
+        "Interruption reported",
+        "Resources retained",
+        "Reasoning left out: fable can't read it.",
+        "Reasoning left out: the history before it changed.",
+        "Reasoning left out: it's tied to another account.",
+        "Reasoning replaced: sent as readable text.",
+        "Reasoning replaced: sent as another provider artefact.",
+        "Reasoning not sent: the open turn can't continue without it."
+      ],
+      "risk_flags": [],
+      "status": "interrupted",
+      "status_role": "warning"
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-62",
+      "kind": "error",
+      "must_hide": [],
+      "must_show": [
+        "not confirmed yet",
+        "Work can confirm this outcome.",
+        "Retain the original effect",
+        "Look up outcome before running it again."
+      ],
+      "risk_flags": [],
+      "status": "failed",
+      "status_role": "warning"
+    },
+    {
+      "actions": [
+        "item.expand",
+        "item.copy"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-63",
+      "kind": "error",
+      "must_hide": [],
+      "must_show": [
+        "Journal unavailable"
+      ],
+      "risk_flags": [],
+      "status": "failed",
+      "status_role": "status-error"
+    }
+  ],
+  "stream": "runtime_facts"
+}

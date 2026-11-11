@@ -52,7 +52,7 @@
       "scopes": [
         "account"
       ],
-      "summary": "The boards a principal hides, as workspace ids; a set, so order carries no meaning.",
+      "summary": "The workspaces a principal hides, as workspace ids; a set, so order carries no meaning.",
       "type": {
         "kind": "id_set",
         "max_id_chars": 128,
@@ -76,7 +76,7 @@
         "account",
         "device"
       ],
-      "summary": "The principal's board order, as workspace ids; boards it does not list follow in their own order.",
+      "summary": "Your workspace order, as workspace ids; workspaces it does not list follow in their own order.",
       "type": {
         "kind": "id_list",
         "max_id_chars": 128,
@@ -97,7 +97,7 @@
       "scopes": [
         "account"
       ],
-      "summary": "One viewed-Done mark per lane: the lane's Done revision the principal has seen, never a time.",
+      "summary": "One viewed Done mark per lane: the lane's Done revision the principal has seen, never a time.",
       "type": {
         "kind": "record_set",
         "max_bytes": 1048576,
@@ -236,7 +236,7 @@
       "scopes": [
         "account"
       ],
-      "summary": "Whether the fleet section is folded on every client.",
+      "summary": "Whether the health rows are folded on every client.",
       "type": {
         "kind": "bool"
       },
@@ -324,7 +324,7 @@
       "scopes": [
         "workspace"
       ],
-      "summary": "The board's title; while unset, the catalog title applies.",
+      "summary": "The workspace's title; while unset, the catalog title applies.",
       "type": {
         "kind": "text",
         "max_chars": 128
@@ -340,7 +340,7 @@
       "scopes": [
         "workspace"
       ],
-      "summary": "The lane address that coordinates the board; while unset, the L2d default rule applies.",
+      "summary": "The lane address that coordinates the workspace; while unset, the default rule applies.",
       "type": {
         "kind": "text",
         "max_chars": 160
@@ -356,7 +356,7 @@
       "scopes": [
         "workspace"
       ],
-      "summary": "Where `lanes cursor-commit` lands this board's changes (container, folder, branch, options) or why it skips; while unset, the board is skipped.",
+      "summary": "Where `lanes cursor-commit` commits this workspace's changes (container, folder, branch, options) or why it skips; while unset, the workspace is skipped.",
       "type": {
         "kind": "structured",
         "max_bytes": 16384,
@@ -375,7 +375,7 @@
       "scopes": [
         "workspace"
       ],
-      "summary": "The tmux sessions adopted as lanes of this board outside any repository declaration.",
+      "summary": "The lanes registered in this workspace outside any repository declaration.",
       "type": {
         "kind": "record_set",
         "max_bytes": 131072,
@@ -409,7 +409,7 @@
       "scopes": [
         "lane"
       ],
-      "summary": "The lane's address alias; while unset, `<board>.<slug>` applies.",
+      "summary": "The lane's address; while unset, `<workspace>.<slug>` applies.",
       "type": {
         "kind": "text",
         "max_chars": 160
@@ -493,7 +493,7 @@
       "scopes": [
         "device"
       ],
-      "summary": "Which lane handles the sidebar draws on this device.",
+      "summary": "Which lane addresses the sidebar shows on this device.",
       "type": {
         "kind": "choice",
         "values": [
@@ -569,15 +569,10 @@
       "unit": "none"
     },
     {
-      "default": null,
+      "default": 1048576,
       "key": "lanes.device.display_backlog_bytes",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "attach.py:45 admits 2*CHUNK..256 MiB; read CHUNK and the unset default at the port",
-        "status": "pending"
-      },
       "scopes": [
         "device"
       ],
@@ -585,20 +580,15 @@
       "type": {
         "kind": "integer",
         "max": 268435456,
-        "min": 1
+        "min": 131072
       },
       "unit": "bytes"
     },
     {
-      "default": null,
+      "default": 5,
       "key": "lanes.device.display_stall_s",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "attach.py:46 admits 1.0..600.0 s; read the unset default at the port",
-        "status": "pending"
-      },
       "scopes": [
         "device"
       ],
@@ -611,15 +601,10 @@
       "unit": "seconds"
     },
     {
-      "default": null,
+      "default": false,
       "key": "lanes.device.display_stall_record",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "attach.py:48 STALL_RECORD_ENV; read its value grammar at the port",
-        "status": "pending"
-      },
       "scopes": [
         "device"
       ],
@@ -646,15 +631,10 @@
       "unit": "none"
     },
     {
-      "default": null,
+      "default": true,
       "key": "lanes.device.desktop",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "install.sh:105-129 DESKTOP value grammar not read at the pin",
-        "status": "pending"
-      },
       "scopes": [
         "device"
       ],
@@ -665,35 +645,24 @@
       "unit": "none"
     },
     {
-      "default": null,
+      "default": false,
       "key": "lanes.device.palette",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "install.sh PALETTE value set not read at the pin; tokens.py --ghostty-* names the palettes",
-        "status": "pending"
-      },
       "scopes": [
         "device"
       ],
-      "summary": "The client terminal palette the window uses; while unset, the installer's choice applies.",
+      "summary": "Whether the client installs the Ghostty palette projection.",
       "type": {
-        "kind": "text",
-        "max_chars": 64
+        "kind": "bool"
       },
       "unit": "none"
     },
     {
-      "default": null,
+      "default": false,
       "key": "lanes.device.coder_launch",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "install.sh CODER_LAUNCH value grammar not read at the pin",
-        "status": "pending"
-      },
       "scopes": [
         "device"
       ],
@@ -781,7 +750,7 @@
       "scopes": [
         "machine"
       ],
-      "summary": "The Lanes 2.0 cutover mode per component (off, shadow or on); a component not listed is off.",
+      "summary": "The component modes (off, shadow or on); a component not listed is off.",
       "type": {
         "kind": "record_set",
         "max_bytes": 16384,
@@ -797,7 +766,7 @@
       "nullable": true,
       "owner": "lanes",
       "range_status": {
-        "evidence": "native_bin.py:129 SETTINGS marks it a setting (AR 7.3); read its value grammar at the port",
+        "evidence": "qualify when a Lanes value reader for this key lands (lanes-runtime); the reader PR supplies the grammar, default and unset semantics with source evidence (settings-registry-draft D7/Q3)",
         "status": "pending"
       },
       "scopes": [
@@ -879,7 +848,7 @@
       "scopes": [
         "machine"
       ],
-      "summary": "Whether the Lanes 2.0 feature switch LANES_CONNECTOR_GITHUB is on for this machine.",
+      "summary": "Whether the GitHub connector is enabled for this machine.",
       "type": {
         "kind": "bool"
       },
@@ -894,7 +863,7 @@
       "scopes": [
         "machine"
       ],
-      "summary": "Whether the Lanes 2.0 feature switch LANES_CONNECTOR_LINEAR is on for this machine.",
+      "summary": "Whether the Linear connector is enabled for this machine.",
       "type": {
         "kind": "bool"
       },
@@ -923,7 +892,7 @@
       "nullable": true,
       "owner": "lanes",
       "range_status": {
-        "evidence": "LANES_TOPOLOGY is a declaration (native_bin.py:133); its grammar is not read at the pin",
+        "evidence": "qualify when a Lanes value reader for this key lands (lanes-runtime); the reader PR supplies the grammar, default and unset semantics with source evidence (settings-registry-draft D7/Q3)",
         "status": "pending"
       },
       "reload": "restart",
@@ -938,22 +907,20 @@
       "unit": "none"
     },
     {
-      "default": null,
+      "default": "warn",
       "key": "lanes.host.site_hook",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "LANES_SITE_HOOK grammar (command or path) not read at the pin",
-        "status": "pending"
-      },
       "scopes": [
         "machine"
       ],
-      "summary": "The out-of-repo registry hook the aggregator runs; while unset, none runs.",
+      "summary": "Whether doctor warns about or refuses a legacy site hook.",
       "type": {
-        "kind": "text",
-        "max_chars": 4096
+        "kind": "choice",
+        "values": [
+          "warn",
+          "refuse"
+        ]
       },
       "unit": "none"
     },
@@ -964,14 +931,14 @@
       "nullable": true,
       "owner": "lanes",
       "range_status": {
-        "evidence": "LANES_STATUSD_SLICES grammar not read at the pin (statusd.py)",
+        "evidence": "qualify when a Lanes value reader for this key lands (lanes-runtime); the reader PR supplies the grammar, default and unset semantics with source evidence (settings-registry-draft D7/Q3)",
         "status": "pending"
       },
       "reload": "restart",
       "scopes": [
         "machine"
       ],
-      "summary": "Which container slices statusd writes; while unset, every known container.",
+      "summary": "Which containers the status writer covers; while unset, every known container.",
       "type": {
         "kind": "text",
         "max_chars": 4096
@@ -986,7 +953,7 @@
       "scopes": [
         "machine"
       ],
-      "summary": "Whether the daily `lanes gc` ends idle unregistered sessions in write mode.",
+      "summary": "Whether the daily clean-up ends idle unregistered sessions.",
       "type": {
         "kind": "bool"
       },
@@ -1000,7 +967,7 @@
       "scopes": [
         "machine"
       ],
-      "summary": "How long a session's last output must lie back before the sweep may end it.",
+      "summary": "How long an unregistered session must have no output before cleanup may end it.",
       "type": {
         "kind": "integer",
         "max": 2592000,
@@ -1009,23 +976,22 @@
       "unit": "seconds"
     },
     {
-      "default": null,
+      "default": "agents",
       "key": "lanes.host.peers",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "LANES_PEERS grammar not read at the pin; likely an id_set once measured",
-        "status": "pending"
-      },
       "reload": "restart",
       "scopes": [
         "machine"
       ],
-      "summary": "The peer hosts this host federates with; while unset, none.",
+      "summary": "Which lanes the peers service reports: none, agent lanes, or all lanes.",
       "type": {
-        "kind": "text",
-        "max_chars": 4096
+        "kind": "choice",
+        "values": [
+          "0",
+          "agents",
+          "all"
+        ]
       },
       "unit": "none"
     },
@@ -1262,15 +1228,10 @@
       "unit": "none"
     },
     {
-      "default": null,
+      "default": 8184,
       "key": "lanes.host.enrol.port",
       "merge": "replace",
-      "nullable": true,
       "owner": "lanes",
-      "range_status": {
-        "evidence": "enrold.py default port not read at the pin",
-        "status": "pending"
-      },
       "reload": "restart",
       "scopes": [
         "machine"
@@ -1279,7 +1240,7 @@
       "type": {
         "kind": "integer",
         "max": 65535,
-        "min": 1
+        "min": 0
       },
       "unit": "none"
     },
@@ -1424,7 +1385,7 @@
       "scopes": [
         "machine"
       ],
-      "summary": "The Studio Host enrolment configuration (mode, server URL); while unset, the host is not a Studio Host.",
+      "summary": "The host's enrolment (mode, server URL); while unset, the host is not enrolled.",
       "type": {
         "kind": "structured",
         "max_bytes": 16384,
@@ -1638,6 +1599,284 @@
         "schema": "lanes.harness-profile/1"
       },
       "unit": "none"
+    },
+    {
+      "default": [],
+      "edit_merge": {
+        "field": "saved_revision",
+        "member_key": "name",
+        "rule": "keyed_max"
+      },
+      "key": "lanes.presentation.layouts",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "account",
+        "workspace"
+      ],
+      "summary": "Named saved layouts, as whole values keyed by name. Excess items or bytes are refused, never truncated.",
+      "type": {
+        "kind": "record_set",
+        "max_bytes": 1048576,
+        "max_items": 24,
+        "schema": "lanes.layout/1"
+      },
+      "unit": "none"
+    },
+    {
+      "default": 300000,
+      "key": "lanes.decisions.stale_after",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "account",
+        "workspace",
+        "device"
+      ],
+      "summary": "Age after which a decision appears stale. This display threshold grants no escalation or answer authority.",
+      "type": {
+        "kind": "integer",
+        "max": 86400000,
+        "min": 1000
+      },
+      "unit": "milliseconds"
+    },
+    {
+      "default": 4,
+      "key": "lanes.builds.join.max_candidates",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "workspace"
+      ],
+      "summary": "The most candidate lanes shown when a build receipt has no launch identity; candidates never select a lane.",
+      "type": {
+        "kind": "integer",
+        "max": 4,
+        "min": 1
+      },
+      "unit": "items"
+    },
+    {
+      "default": null,
+      "key": "lanes.builds.join.receipt_read_budget",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "qualify when the bounded receipt importer supplies its grammar, range, default and unset semantics with source evidence (LNS-FR-42 refutation, T7); neither the refutation nor c03 supplies a value reader",
+        "status": "pending"
+      },
+      "scopes": [
+        "workspace"
+      ],
+      "summary": "The most launch receipts the host reads during one builds-panel read.",
+      "type": {
+        "kind": "integer",
+        "max": 16,
+        "min": 0
+      },
+      "unit": "count"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.index_retry_s",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "qualify when the decisions-index publisher supplies measured defaults and ranges with source evidence (owner-decisions plan G3); the draft values are proposals only",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "How long the host's decisions-index publisher waits before it offers a row again after the index was unavailable or did not answer.",
+      "type": {
+        "kind": "number",
+        "max": 3600,
+        "min": 0.1
+      },
+      "unit": "seconds"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.index_publish_timeout_s",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "qualify when the decisions-index publisher supplies measured defaults and ranges with source evidence (owner-decisions plan G3); the draft values are proposals only",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "How long the host's decisions-index publisher waits for the index to answer one row before it counts the row unanswered and retries it.",
+      "type": {
+        "kind": "number",
+        "max": 600,
+        "min": 0.1
+      },
+      "unit": "seconds"
+    },
+    {
+      "default": null,
+      "key": "lanes.host.index_backlog_max",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "qualify when the decisions-index publisher supplies measured defaults and ranges with source evidence (owner-decisions plan G3); the draft values are proposals only",
+        "status": "pending"
+      },
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "How many decisions-index rows the host keeps waiting for the index; a row beyond it is counted unpublished, never blocking custody.",
+      "type": {
+        "kind": "integer",
+        "max": 65536,
+        "min": 1
+      },
+      "unit": "count"
+    },
+    {
+      "default": 40,
+      "key": "lanes.layout.tile.min.conversation.cols",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The fewest columns a conversation tile (a Rocket! conversation or an agent's terminal) needs; a split that cannot give both sides their minimum is drawn as tabs.",
+      "type": {
+        "kind": "integer",
+        "max": 65535,
+        "min": 1
+      },
+      "unit": "columns"
+    },
+    {
+      "default": 12,
+      "key": "lanes.layout.tile.min.conversation.rows",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The fewest rows a conversation tile (a Rocket! conversation or an agent's terminal) needs; a split that cannot give both sides their minimum is drawn as tabs.",
+      "type": {
+        "kind": "integer",
+        "max": 65535,
+        "min": 1
+      },
+      "unit": "lines"
+    },
+    {
+      "default": 24,
+      "key": "lanes.layout.tile.min.terminal.cols",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The fewest columns every other tile (a shell, a tool or a document) needs; a split that cannot give both sides their minimum is drawn as tabs.",
+      "type": {
+        "kind": "integer",
+        "max": 65535,
+        "min": 1
+      },
+      "unit": "columns"
+    },
+    {
+      "default": 8,
+      "key": "lanes.layout.tile.min.terminal.rows",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The fewest rows every other tile (a shell, a tool or a document) needs; a split that cannot give both sides their minimum is drawn as tabs.",
+      "type": {
+        "kind": "integer",
+        "max": 65535,
+        "min": 1
+      },
+      "unit": "lines"
+    },
+    {
+      "default": 12,
+      "key": "lanes.layout.ops_dock.rows",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "The rows the Operations dock asks for below the workspace; the terminal view gives it at most half the body and opens it only when it fits.",
+      "type": {
+        "kind": "integer",
+        "max": 65535,
+        "min": 5
+      },
+      "unit": "lines"
+    },
+    {
+      "default": true,
+      "key": "lanes.layout.reserve_last_column",
+      "merge": "replace",
+      "owner": "lanes",
+      "scopes": [
+        "device"
+      ],
+      "summary": "Whether a terminal leaves its last column unwritten (the autowrap guard), so the layout is drawn one column narrower than the terminal.",
+      "type": {
+        "kind": "bool"
+      },
+      "unit": "none"
+    },
+    {
+      "default": null,
+      "key": "lanes.decisions.host_unseen_after",
+      "merge": "replace",
+      "nullable": true,
+      "owner": "lanes",
+      "range_status": {
+        "evidence": "Lanes measures the host's admitted-contact interval (publish and heartbeat cadence)",
+        "status": "pending"
+      },
+      "scopes": [
+        "account",
+        "workspace",
+        "device"
+      ],
+      "summary": "A host appears unreachable when its last admitted contact is older than this duration.",
+      "type": {
+        "kind": "integer",
+        "max": 0,
+        "min": 0
+      },
+      "unit": "milliseconds"
+    },
+    {
+      "default": 2592000000,
+      "key": "lanes.host.operation_journal.retention",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "How long a final operation receipt retains its detail after the operation id was issued.",
+      "type": {
+        "kind": "integer",
+        "max": 2592000000,
+        "min": 2592000000
+      },
+      "unit": "milliseconds"
     }
   ]
 }
