@@ -530,6 +530,33 @@ mod tests {
 
     #[test]
     fn a_duplicate_descriptor_cannot_extend_the_dropped_owners_lock() {
+        const PROBE: &str = "HV_SYS_DUPLICATE_LOCK_PROBE";
+        if std::env::var_os(PROBE).is_none() {
+            // A sibling test can fork while the listener lives. Its child
+            // briefly keeps the socket live even after this owner drops it.
+            // Run the same assertions alone, so only the explicit duplicate
+            // can affect the lock lifetime this test measures.
+            let output = crate::command::child_command(
+                std::env::current_exe().expect("test executable"),
+            )
+            .args([
+                "--exact",
+                "local_socket::tests::a_duplicate_descriptor_cannot_extend_the_dropped_owners_lock",
+                "--nocapture",
+            ])
+            .env(PROBE, "1")
+            .output()
+            .expect("run the duplicate-lock probe");
+            assert!(
+                output.status.success(),
+                "duplicate-lock probe failed: {output:?}"
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("running 1 test"),
+                "the duplicate-lock probe must execute its assertions: {output:?}"
+            );
+            return;
+        }
         let dir = scratch("duplicate-lock");
         let path = dir.join("s.sock");
         let owner = bind(&path).unwrap();
