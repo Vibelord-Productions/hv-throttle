@@ -3,7 +3,7 @@
 //! Test declarations are source evidence only; the managed suites prove execution.
 //! Source: HV-TRR-87.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 const ARCHITECTURE: &str =
     include_str!("../../../docs/implementation/inference/runtime-architecture.md");
