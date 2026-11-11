@@ -144,7 +144,7 @@ impl PersonRow {
 
     /// Returns whether one more request fits under this row's ceiling.
     pub fn admits(&self) -> bool {
-        self.in_flight < self.cap
+        self.in_flight <= self.cap
     }
 
     /// Reserves one person slot, or returns the owner's concurrency refusal.
