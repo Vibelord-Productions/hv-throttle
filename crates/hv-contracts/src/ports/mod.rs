@@ -78,6 +78,7 @@
 pub mod capability;
 pub mod checkout;
 pub mod context;
+pub mod device_grant;
 pub mod execution;
 pub mod hooks;
 pub mod identity;

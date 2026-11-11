@@ -56,6 +56,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "HV-06, the run receipt's: the `hypervibe.run-receipt/1` schema export builds JSON Schema documents",
     ),
     (
+        "crates/hv-contracts/src/identity/device_grant/schema.rs",
+        "BEY-8017, the service's: the `hypervibe.device-grants/1` schema export builds JSON Schema documents",
+    ),
+    (
         "crates/hv-contracts/src/build/job.rs",
         "HV-REACTOR-03, Reactor's: the BuildCTL worker receipt keeps a foreign writer's additive keys unchanged in `JobReceipt::extra`",
     ),
