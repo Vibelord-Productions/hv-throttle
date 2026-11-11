@@ -29,7 +29,8 @@
 //!   [`UnknownReason`]. An unknown line has no amount. [`CostTotals`] keeps
 //!   the settled sum, the estimated sum and the unknown line count apart; a
 //!   sum with no line behind it is `null`, never `0`, and a total is complete
-//!   only when no line is unknown.
+//!   only when no line is unknown. Its token total is `null` unless every
+//!   line that carries token counts has them all.
 //! - **Every call shows its cost.** A call Work lists that no fact and no
 //!   sent request covers, and an attempt that lists no call and that no fact
 //!   names, get an inference line of unknown cost
@@ -402,6 +403,16 @@ impl CostLine {
     pub fn cost(&self) -> &LineCost {
         match self {
             CostLine::Inference { cost, .. } | CostLine::Job { cost, .. } => cost,
+        }
+    }
+
+    /// The token counts the line carries: an inference line's [`Usage`],
+    /// every count `null` on a line without a usage fact; `None` for a job
+    /// line, which never carries tokens.
+    pub fn tokens(&self) -> Option<&Usage> {
+        match self {
+            CostLine::Inference { tokens, .. } => Some(tokens),
+            CostLine::Job { .. } => None,
         }
     }
 
@@ -942,7 +953,8 @@ pub fn disposition_shown(disposition: Option<&Disposition>) -> Shown {
 
 /// Totals over a set of lines. The three states are never added together:
 /// the settled sum, the estimated sum and the unknown line count stand side
-/// by side.
+/// by side. The known token total stands beside them, so that a client
+/// shows it and never adds counts up itself (CMP-FR-40).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CostTotals {
@@ -960,21 +972,39 @@ pub struct CostTotals {
     pub unknown_lines: u32,
     /// Whether no line is unknown. Only a complete total is a full cost.
     pub complete: bool,
+    /// The known token total: over every line that carries token counts,
+    /// the sum of `input_tokens + output_tokens + cache_read_tokens +
+    /// cache_write_tokens`, the same sum as
+    /// [`TokenSpend::total_tokens`](crate::money::TokenSpend::total_tokens).
+    /// `reasoning_tokens` is excluded because the output count already
+    /// includes it. A line's count is known when those four are all known.
+    /// `null` when any line that carries token counts has one of the four
+    /// `null`, which every inference line without a usage fact has
+    /// (`pending_fact` and `no_usage_fact`). A job line adds nothing, so
+    /// lines without a model call total `0`.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub tokens: Option<u64>,
 }
 
 impl CostTotals {
     /// The totals of `lines`. An unknown line adds to the unknown count and
-    /// to no sum. A sum that leaves the microdollar range is
-    /// [`ReceiptError::Overflow`], never saturated.
+    /// to no sum, and each line adds the token counts it carries
+    /// ([`CostLine::tokens`]). A money sum that leaves the microdollar range
+    /// or a token total that leaves `u64` is [`ReceiptError::Overflow`],
+    /// never saturated.
     pub fn of<'a>(lines: impl IntoIterator<Item = &'a CostLine>) -> Result<Self, ReceiptError> {
-        Self::of_costs(lines.into_iter().map(CostLine::cost))
+        Self::of_costs(lines.into_iter().map(|line| (line.cost(), line.tokens())))
     }
 
-    /// The totals of bare line costs, by the same rule as
+    /// The totals of line costs, each with the token counts its line carries
+    /// (`None` for a line that never carries tokens), by the same rule as
     /// [`CostTotals::of`]: an unknown cost adds to the unknown count and to
-    /// no sum, and an estimate never adds to the settled sum.
+    /// no sum, an estimate never adds to the settled sum, and a line whose
+    /// four counts are not all known makes the token total `null`. Every
+    /// known count is added with checked arithmetic whatever the other lines
+    /// hold, so an overflow is refused in any line order.
     pub fn of_costs<'a>(
-        costs: impl IntoIterator<Item = &'a LineCost>,
+        lines: impl IntoIterator<Item = (&'a LineCost, Option<&'a Usage>)>,
     ) -> Result<Self, ReceiptError> {
         let mut totals = CostTotals {
             settled_micros: None,
@@ -983,8 +1013,19 @@ impl CostTotals {
             estimated_lines: 0,
             unknown_lines: 0,
             complete: true,
+            tokens: None,
         };
-        for cost in costs {
+        let mut tokens: u64 = 0;
+        let mut tokens_known = true;
+        for (cost, usage) in lines {
+            if let Some(usage) = usage {
+                match line_tokens(usage)? {
+                    Some(count) => {
+                        tokens = tokens.checked_add(count).ok_or(ReceiptError::Overflow)?;
+                    }
+                    None => tokens_known = false,
+                }
+            }
             match *cost {
                 LineCost::Settled { micros } => {
                     totals.settled_micros = Some(add(totals.settled_micros, micros)?);
@@ -1000,8 +1041,28 @@ impl CostTotals {
                 }
             }
         }
+        totals.tokens = tokens_known.then_some(tokens);
         Ok(totals)
     }
+}
+
+/// One line's token count for [`CostTotals::tokens`]: input, output, cache
+/// read and cache write, `None` unless all four are known. Reasoning is
+/// already inside output.
+fn line_tokens(usage: &Usage) -> Result<Option<u64>, ReceiptError> {
+    let (Some(input), Some(output), Some(cache_read), Some(cache_write)) = (
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cache_read_tokens,
+        usage.cache_write_tokens,
+    ) else {
+        return Ok(None);
+    };
+    [output, cache_read, cache_write]
+        .into_iter()
+        .try_fold(input, u64::checked_add)
+        .map(Some)
+        .ok_or(ReceiptError::Overflow)
 }
 
 fn add(sum: Option<MicroDollars>, micros: MicroDollars) -> Result<MicroDollars, ReceiptError> {
@@ -1135,8 +1196,9 @@ pub enum ReceiptError {
     /// A verdict on a candidate the receipt does not name.
     #[error("run receipt: a verdict without a candidate revision")]
     VerdictWithoutCandidate,
-    /// A total leaves the microdollar range.
-    #[error("run receipt: a cost total exceeds the microdollar range")]
+    /// A total leaves its range: a money sum the microdollar range, a line
+    /// count `u32`, or the token total `u64`.
+    #[error("run receipt: a total exceeds its range")]
     Overflow,
     /// A line's cost is a hold's reservation ([`EstimateBasis::Held`]),
     /// which no receipt line carries.
