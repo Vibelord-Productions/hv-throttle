@@ -110,7 +110,7 @@ pub fn setup(log_file: &Path, level: &str) -> Result<LogGuard> {
 ///
 /// The returned counter records each line rejected when the bounded queue is
 /// full. The worker guard must stay alive until shutdown so queued lines flush.
-fn non_blocking_stderr<W>(writer: W) -> (NonBlocking, WorkerGuard, ErrorCounter)
+pub(crate) fn non_blocking_stderr<W>(writer: W) -> (NonBlocking, WorkerGuard, ErrorCounter)
 where
     W: Write + Send + 'static,
 {
@@ -121,6 +121,11 @@ where
         .finish(writer);
     let dropped_lines = writer.error_counter();
     (writer, guard, dropped_lines)
+}
+
+#[cfg(test)]
+pub(crate) fn install_test_counter(counter: ErrorCounter) {
+    let _ = STDERR_DROPPED_LINES.set(counter);
 }
 
 /// Render the process-wide stderr-mirror counter for the aggregate `/metrics`

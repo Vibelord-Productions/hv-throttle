@@ -4130,7 +4130,9 @@ fn metrics_response(body: String) -> Response {
 }
 
 async fn metrics_handler(State(state): State<AppState>) -> Response {
-    metrics_response(render_metrics(&state, true))
+    let mut body = render_metrics(&state, true);
+    body.push_str(&crate::logging::render_metrics(true));
+    metrics_response(body)
 }
 
 async fn aggregate_metrics_handler(State(state): State<AppState>) -> Response {
@@ -29538,6 +29540,65 @@ mod tests {
         drop(ticket);
         assert!(render_metrics(&state, false)
             .contains("throttle_admission_outstanding{pool=\"claude\"} 0\n"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropped_line_counter_is_served_on_the_metrics_route() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        use std::sync::mpsc;
+
+        let (writer, reader) = UnixStream::pair().unwrap();
+        let (mut mirror, guard, dropped_lines) = crate::logging::non_blocking_stderr(writer);
+        let (done_tx, done_rx) = mpsc::channel();
+        let producer = std::thread::spawn(move || {
+            let request_line = vec![b'x'; 4 * 1024];
+            for _ in 0..1_000 {
+                mirror.write_all(&request_line).unwrap();
+            }
+            done_tx.send(()).unwrap();
+            drop(mirror);
+            drop(guard);
+        });
+        assert!(
+            done_rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok(),
+            "the request producer stalled on stderr"
+        );
+        drop(reader);
+        producer.join().unwrap();
+        let dropped = dropped_lines.dropped_lines();
+        assert!(dropped > 0, "the pipe test must force at least one drop");
+        crate::logging::install_test_counter(dropped_lines);
+
+        let (_, state) = status_cache_app();
+        let app = Router::new()
+            .route("/metrics", get(metrics_handler))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = stop_rx.await;
+                })
+                .await
+                .unwrap();
+        });
+
+        let response = reqwest::get(format!("http://{address}/metrics"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let body = response.text().await.unwrap();
+        assert!(body.contains("# TYPE throttle_stderr_log_dropped_lines_total counter\n"));
+        assert!(body.contains(&format!(
+            "throttle_stderr_log_dropped_lines_total {dropped}\n"
+        )));
+
+        stop_tx.send(()).unwrap();
+        server.await.unwrap();
     }
 
     async fn guarded_status_json(
