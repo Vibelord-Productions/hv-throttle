@@ -14,6 +14,7 @@ exports_files(
         "common/mod.rs",
         "contract_values/amendments.json",
         "contract_values/mod.rs",
+        "fixtures/decision/accepted/index-row-host-open.json",
         "fixtures/lanes.settings.json",
         "fixtures/ports/inference/catalog.capabilities.json",
         "fixtures/ports/work/commission/with_plan.json",
