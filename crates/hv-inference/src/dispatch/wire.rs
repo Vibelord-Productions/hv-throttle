@@ -74,6 +74,7 @@ impl Verdict {
             || has(b"quota exhausted")
             || has(b"recharge your account")
             || has(b"\"1113\"")
+            || has(b"\"1308\"")
             || has(b"[1310]")
         {
             return Ok(Self::BalanceExhausted);
