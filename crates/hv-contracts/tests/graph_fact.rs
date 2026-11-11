@@ -1338,20 +1338,18 @@ fn a_ref_target_in_a_keyed_family_is_canonical() {
 
 // ------------------------------------------------------------ feed gaps (C5)
 
+/// The subject id of [`feed_gap`]: see the test vector below.
+const FEED_GAP_VECTOR_ID: &str =
+    "sha256:9e34bed4ecbfd999d93ad59667f4cb429cedff3db17159c0ec80bf941b8379f5";
+
 #[test]
 fn a_feed_gap_subject_id_is_derived_from_its_source_and_range() {
     let gap = feed_gap();
-    // The pinned encoding and its digest.
-    let encoding = concat!(
-        "hv.graph.feed-gap-id/1\n",
-        r#"{"source":"build_receipts","from":"receipt:100","to":"receipt:180"}"#
-    );
-    let expected = {
-        use sha2::{Digest as _, Sha256};
-        format!("sha256:{}", hex::encode(Sha256::digest(encoding.as_bytes())))
-    };
+    // The pinned vector: the SHA-256 of `hv.graph.feed-gap-id/1`, a line
+    // break and
+    // `{"source":"build_receipts","from":"receipt:100","to":"receipt:180"}`.
     let id = feed_gap_id(&gap.source, gap.from.as_ref(), gap.to.as_ref());
-    assert_eq!(id.as_str(), expected);
+    assert_eq!(id.as_str(), FEED_GAP_VECTOR_ID);
     assert_eq!(FEED_GAP_ID_ENCODING, "hv.graph.feed-gap-id/1");
 
     // A re-export of the same gap reproduces the subject and the fact_id.
