@@ -254,7 +254,7 @@ mod tests {
                     retry_after_ms: None,
                 },
                 body: br#"{"code":"model_not_found"}"#,
-                expected: Verdict::TerminalFailure,
+                expected: Verdict::ModelUnavailable,
             },
             RecordedResponse {
                 response: ResponseFacts {
