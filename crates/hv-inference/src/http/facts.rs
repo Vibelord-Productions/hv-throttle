@@ -759,7 +759,10 @@ mod tests {
             .keys()
             .cloned()
             .collect::<Vec<_>>();
-        assert_eq!(keys, vec!["max_output_tokens", "max_tokens", "messages", "model"]);
+        assert_eq!(
+            keys,
+            vec!["max_output_tokens", "max_tokens", "messages", "model"]
+        );
     }
 
     #[test]
