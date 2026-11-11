@@ -419,7 +419,7 @@ type Sabotage = (&'static str, &'static str, fn(&mut Value));
 fn the_validator_refuses_what_the_decoder_refuses() {
     let schema = schema::document();
     let goldens = goldens();
-    let edits: [Sabotage; 11] = [
+    let edits: [Sabotage; 14] = [
         ("incomplete.json", "an amount on an unknown line", |v| {
             v["attempts"][1]["lines"][0]["cost"]["micros"] = json!(0);
         }),
@@ -460,6 +460,18 @@ fn the_validator_refuses_what_the_decoder_refuses() {
         ("complete.json", "a short candidate", |v| {
             v["disposition"]["candidate"] = json!("9f3e5a1b");
         }),
+        ("complete.json", "a disposition without answered_via", |v| {
+            v["disposition"]
+                .as_object_mut()
+                .expect("object")
+                .remove("answered_via");
+        }),
+        ("rejected.json", "answered_via outside the vocabulary", |v| {
+            v["disposition"]["answered_via"] = json!("mobile");
+        }),
+        ("rejected.json", "an unknown member beside answered_via", |v| {
+            v["disposition"]["answered_on"] = json!("phone");
+        }),
     ];
     for (golden, case, edit) in edits {
         let (receipt, _) = goldens.get(golden).expect("the golden");
@@ -470,6 +482,51 @@ fn the_validator_refuses_what_the_decoder_refuses() {
         assert!(!valid(&schema, &value), "the schema accepts {case}");
         let bytes = serde_json::to_vec(&value).expect("bytes");
         assert!(decode(&bytes).is_err(), "the decoder accepts {case}");
+    }
+}
+
+/// HV-12, CMP-FR-41: the receipt shows where the receiver answered. Work's
+/// disposition omits `answered_via` when none is recorded; the receipt
+/// writes it as `null` then (FC-T1), and as the word when recorded.
+#[test]
+fn the_receipt_shows_where_the_receiver_answered() {
+    use hv_contracts::conversation::index::AnsweredVia;
+    use hv_contracts::eval::Disposition;
+
+    let schema = schema::document();
+    for (name, records) in [("complete.json", complete_run()), ("rejected.json", rejected_run())] {
+        let unrecorded = serde_json::to_value(records.assemble().expect("assembles")).unwrap();
+        assert_eq!(
+            unrecorded["disposition"]["answered_via"],
+            Value::Null,
+            "{name}: not recorded is null on the receipt"
+        );
+
+        let mut records = records;
+        match records.disposition.as_mut().expect("a decided fixture") {
+            Disposition::Accepted { answered_via, .. }
+            | Disposition::Rejected { answered_via, .. } => *answered_via = Some(AnsweredVia::Phone),
+        }
+        let receipt = records.assemble().expect("assembles");
+        let value = serde_json::to_value(&receipt).expect("serialize");
+        assert_eq!(value["disposition"]["answered_via"], json!("phone"), "{name}");
+        assert!(valid(&schema, &value), "{name}: the export accepts a phone answer");
+        let bytes = serde_json::to_vec(&value).expect("bytes");
+        let back = decode(&bytes).expect("the decoder accepts a phone answer");
+        assert_eq!(back, receipt, "{name}: the receipt round-trips");
+        assert_eq!(
+            back.disposition.as_ref().and_then(Disposition::answered_via),
+            Some(AnsweredVia::Phone)
+        );
+
+        let mut null_kept = value.clone();
+        null_kept["disposition"]["answered_via"] = Value::Null;
+        assert!(valid(&schema, &null_kept), "{name}: null validates");
+        let decoded = decode(&serde_json::to_vec(&null_kept).unwrap()).expect("null decodes");
+        assert_eq!(
+            decoded.disposition.as_ref().and_then(Disposition::answered_via),
+            None
+        );
     }
 }
 

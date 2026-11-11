@@ -984,6 +984,7 @@ fn the_largest_receipt_fits_its_bound() {
             category: RejectCategory::InsufficientEvidence,
             text: Some(ShortText::new(&"t".repeat(TEXT_MAX_BYTES)).expect("text")),
         },
+        answered_via: None,
     });
     records.task = id(&"t".repeat(ID_MAX_BYTES));
     records.run = id(&longest_run);

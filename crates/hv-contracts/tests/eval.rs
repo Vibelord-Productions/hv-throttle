@@ -3,11 +3,14 @@
 //! grammar and every pure check, each with the case that must pass beside
 //! the cases that must be refused.
 
+use hv_contracts::conversation::index::AnsweredVia;
 use hv_contracts::eval::{
-    AWAITING_ACCEPTANCE, CandidateRef, CheckSpec, Disposition, EvalCase, EvalRun, EvidenceRef,
-    Outcome, RefError, RejectCategory, RejectReason, Verdict, VerdictRefusal, same_principal,
+    AWAITING_ACCEPTANCE, CandidateRef, CheckSpec, Disposition, DispositionWord, EvalCase, EvalRun,
+    EvidenceRef, Outcome, RefError, RejectCategory, RejectReason, Verdict, VerdictRefusal,
+    same_principal,
 };
 use hv_contracts::ident::{BoundedVec, Digest, Id, Name, ShortText, TEXT_MAX_BYTES};
+use hv_contracts::model::WireEnum;
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::ports::checkout::GitObjectId;
 use serde_json::{Value, json};
@@ -399,6 +402,7 @@ fn accepted() -> Disposition {
     Disposition::Accepted {
         receiver: receiver(),
         candidate: oid(CANDIDATE),
+        answered_via: None,
     }
 }
 
@@ -410,6 +414,7 @@ fn rejected(category: RejectCategory, text: Option<&str>) -> Disposition {
             category,
             text: text.map(|t| ShortText::new(t).expect("text")),
         },
+        answered_via: None,
     }
 }
 
@@ -443,6 +448,91 @@ fn both_dispositions_round_trip_with_every_category() {
             assert_eq!(value["reason"]["category"], json!(category.as_str()));
             assert_eq!(value["reason"]["text"], json!(text));
         }
+    }
+}
+
+/// A disposition stored before `answered_via` existed, as written then.
+const STORED_ACCEPTED: &str = r#"{"kind":"accepted","receiver":{"kind":"person","id":"owner","org":"personal"},"candidate":"2222222222222222222222222222222222222222"}"#;
+const STORED_REJECTED: &str = r#"{"kind":"rejected","receiver":{"kind":"person","id":"owner","org":"personal"},"candidate":"2222222222222222222222222222222222222222","reason":{"category":"needs_revision","text":null}}"#;
+
+#[test]
+fn a_disposition_stored_without_answered_via_reads_none_and_re_encodes_byte_for_byte() {
+    for stored in [STORED_ACCEPTED, STORED_REJECTED] {
+        let disposition: Disposition = serde_json::from_str(stored).expect("an old row decodes");
+        assert_eq!(disposition.answered_via(), None, "absent reads not recorded");
+        assert_eq!(
+            serde_json::to_string(&disposition).expect("encode"),
+            stored,
+            "an old row re-encodes byte for byte"
+        );
+    }
+}
+
+#[test]
+fn answered_via_round_trips_on_both_dispositions_with_every_word() {
+    let words = [
+        (AnsweredVia::Desk, "desk"),
+        (AnsweredVia::Phone, "phone"),
+        (AnsweredVia::Conversation, "conversation"),
+        (AnsweredVia::Directory, "directory"),
+    ];
+    assert_eq!(words.len(), AnsweredVia::ALL.len(), "every word is covered");
+    for (via, word) in words {
+        for mut disposition in [accepted(), rejected(RejectCategory::NeedsRevision, None)] {
+            match &mut disposition {
+                Disposition::Accepted { answered_via, .. }
+                | Disposition::Rejected { answered_via, .. } => *answered_via = Some(via),
+            }
+            let value = round_trip(&disposition);
+            assert_eq!(value["answered_via"], json!(word));
+            assert_eq!(disposition.answered_via(), Some(via));
+            assert_eq!(
+                DispositionWord::from(&disposition),
+                if disposition.is_accepted() {
+                    DispositionWord::Accepted
+                } else {
+                    DispositionWord::Rejected
+                },
+                "answered_via is not a disposition word"
+            );
+        }
+    }
+    let phone: Disposition = serde_json::from_str(
+        r#"{"kind":"accepted","receiver":{"kind":"person","id":"owner","org":"personal"},"candidate":"2222222222222222222222222222222222222222","answered_via":"phone"}"#,
+    )
+    .expect("a phone answer decodes");
+    assert_eq!(phone.answered_via(), Some(AnsweredVia::Phone));
+}
+
+#[test]
+fn answered_via_null_an_unknown_word_and_an_unknown_member_beside_it_are_refused() {
+    for stored in [STORED_ACCEPTED, STORED_REJECTED] {
+        let base: Value = serde_json::from_str(stored).unwrap();
+
+        let mut null = base.clone();
+        null["answered_via"] = Value::Null;
+        assert!(
+            serde_json::from_value::<Disposition>(null).is_err(),
+            "a present null is a second encoding of not recorded"
+        );
+
+        for word in ["Phone", "mobile", "", "unknown"] {
+            let mut unknown_word = base.clone();
+            unknown_word["answered_via"] = json!(word);
+            assert!(
+                serde_json::from_value::<Disposition>(unknown_word).is_err(),
+                "answered_via {word:?} is refused"
+            );
+        }
+
+        let mut beside = base.clone();
+        beside["answered_via"] = json!("phone");
+        refuses_unknown::<Disposition>(beside.clone(), &[]);
+        beside["answered_on"] = json!("phone");
+        assert!(
+            serde_json::from_value::<Disposition>(beside).is_err(),
+            "an unknown member next to answered_via is refused"
+        );
     }
 }
 
