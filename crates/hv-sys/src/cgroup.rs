@@ -364,6 +364,12 @@ pub struct MemoryStatus {
     pub events: MemoryEvents,
     /// Pressure stalls, or `None` when `memory.pressure` is absent.
     pub pressure: Option<MemoryPressure>,
+    /// `memory.current` at each level of `high.levels` (and so of
+    /// `max.levels`, the same walk), leaf first; `None` where the file is
+    /// absent, as at the mount root. A binding ancestor's usage includes its
+    /// other children, so [`decide`] judges the bound against that level's
+    /// usage, not the leaf's.
+    pub level_current: Vec<Option<u64>>,
 }
 
 /// Read memory state from a cgroup v2 leaf and its visible ancestry.
@@ -372,8 +378,9 @@ pub struct MemoryStatus {
 /// the canonical mount root where its walk stopped. Inside a container, a
 /// bound above a namespace root or bind-mounted subtree is invisible. A
 /// [`PressureLevel::Clear`] decision can therefore be wrong there.
-/// `current` comes from the leaf. An ancestor's limit can also cover siblings
-/// whose usage this value does not include.
+/// `current` comes from the leaf. An ancestor's limit also covers siblings,
+/// so `level_current` records each level's own `memory.current` for
+/// [`decide`] to judge the binding level.
 pub fn memory_status(root: &Path, cgroup: &Path) -> io::Result<MemoryStatus> {
     let high = ancestry(root, cgroup, LimitKey::MemoryHigh)?;
     let max = ancestry(root, cgroup, LimitKey::MemoryMax)?;
@@ -382,12 +389,12 @@ pub fn memory_status(root: &Path, cgroup: &Path) -> io::Result<MemoryStatus> {
         .first()
         .ok_or_else(|| invalid_data("memory.high", "ancestry has no root"))?
         .path;
-    let current = read_required_file(&high.root, leaf, "memory.current")?;
-    let fields: Vec<_> = current.split_whitespace().collect();
-    let [value] = fields.as_slice() else {
-        return Err(invalid_data("memory.current", "expected one byte count"));
-    };
-    let current = parse_decimal(value, "memory.current", false)?;
+    let current = parse_current(&read_required_file(&high.root, leaf, "memory.current")?)?;
+    let mut level_current = Vec::with_capacity(high.levels.len());
+    for level in &high.levels {
+        let usage = read_file(&high.root, &level.path, "memory.current")?;
+        level_current.push(usage.map(|text| parse_current(&text)).transpose()?);
+    }
     let events = parse_memory_events(&read_required_file(&high.root, leaf, "memory.events")?)?;
     let pressure = read_file(&high.root, leaf, "memory.pressure")?
         .map(|text| parse_memory_pressure(&text))
@@ -399,7 +406,16 @@ pub fn memory_status(root: &Path, cgroup: &Path) -> io::Result<MemoryStatus> {
         max,
         events,
         pressure,
+        level_current,
     })
+}
+
+fn parse_current(text: &str) -> io::Result<u64> {
+    let fields: Vec<_> = text.split_whitespace().collect();
+    let [value] = fields.as_slice() else {
+        return Err(invalid_data("memory.current", "expected one byte count"));
+    };
+    parse_decimal(value, "memory.current", false)
 }
 
 /// A read-only memory pressure decision for Lanes (INC-13).
@@ -418,7 +434,8 @@ pub enum PressureLevel {
 pub struct PressureDecision {
     /// The pressure level for the current snapshot.
     pub level: PressureLevel,
-    /// Current memory usage in bytes.
+    /// The usage judged, in bytes: `memory.current` at the binding level
+    /// (its whole subtree, siblings included), else the leaf's.
     pub current: u64,
     /// The configured fraction of the selected bound, in bytes.
     pub watermark: Option<u64>,
@@ -438,7 +455,9 @@ pub struct PressureDecision {
 /// `memory.high` (INC-13). The caller supplies the registered watermark fraction.
 /// Inside a container, a bound above a namespace root or bind-mounted subtree
 /// is invisible. [`PressureLevel::Clear`] can therefore be wrong there.
-/// A leaf's `memory.current` also excludes siblings under a binding ancestor.
+/// The bound is judged against the binding level's `memory.current`, which
+/// includes siblings under that ancestor; the leaf's usage is the fallback
+/// only when that level has no `memory.current`.
 pub fn decide(status: &MemoryStatus, watermark_fraction_ppm: u32) -> PressureDecision {
     let selected = match status.high.effective {
         Limit::Value(bound) => Some((&status.high, bound)),
@@ -460,19 +479,25 @@ pub fn decide(status: &MemoryStatus, watermark_fraction_ppm: u32) -> PressureDec
     };
     let scaled = u128::from(bound) * u128::from(watermark_fraction_ppm) / 1_000_000;
     let watermark = u64::try_from(scaled).unwrap_or(u64::MAX);
-    let level = if status.current >= bound {
+    // The bound applies to the binding level's whole subtree, siblings
+    // included: judge that level's usage, else the leaf's.
+    let used = ancestry
+        .binding
+        .and_then(|index| status.level_current.get(index).copied().flatten())
+        .unwrap_or(status.current);
+    let level = if used >= bound {
         PressureLevel::AtHigh
-    } else if status.current >= watermark {
+    } else if used >= watermark {
         PressureLevel::Approaching
     } else {
         PressureLevel::Clear
     };
     PressureDecision {
         level,
-        current: status.current,
+        current: used,
         watermark: Some(watermark),
         bound: Some(bound),
-        headroom: Some(bound.saturating_sub(status.current)),
+        headroom: Some(bound.saturating_sub(used)),
         binding: ancestry
             .binding
             .and_then(|index| ancestry.levels.get(index))
@@ -979,6 +1004,31 @@ mod tests {
         assert_eq!(unlimited.headroom, None);
         assert_eq!(unlimited.binding, None);
         assert_eq!(unlimited.root, status.high.root);
+    }
+
+    #[test]
+    fn decide_judges_the_binding_level_usage_including_siblings() {
+        // The slice's 800-byte memory.high binds; its other children use most
+        // of it. A leaf-only comparison (100 against a 600 watermark) would say
+        // Clear while the slice is at 790. Fails on a decide that reads only
+        // the leaf's memory.current.
+        let tree = memory_tree();
+        tree.file("slice/container/leaf/memory.current", "100\n");
+        tree.file("slice/memory.current", "790\n");
+        let status =
+            memory_status(&tree.0, Path::new("slice/container/leaf")).expect("read memory status");
+        assert_eq!(status.current, 100);
+        assert_eq!(status.level_current[2], Some(790));
+        let decision = decide(&status, 750_000);
+        assert_eq!(decision.level, PressureLevel::Approaching);
+        assert_eq!(decision.current, 790);
+        assert_eq!(decision.headroom, Some(10));
+        assert_eq!(decision.binding, Some(tree.0.join("slice")));
+
+        tree.file("slice/memory.current", "800\n");
+        let status =
+            memory_status(&tree.0, Path::new("slice/container/leaf")).expect("read memory status");
+        assert_eq!(decide(&status, 750_000).level, PressureLevel::AtHigh);
     }
 
     #[test]
