@@ -18,6 +18,7 @@
           "model_unqualified",
           "not_admitted",
           "not_input_owner",
+          "not_receiver",
           "operation_conflict",
           "operation_not_found",
           "page_out_of_range",
