@@ -83,6 +83,8 @@ exports_files(
         "src/eval.rs",
         "src/graph/fact.rs",
         "src/graph/feed.rs",
+        "src/graph/feed/conformance.rs",
+        "src/graph/feed/conformance/memory.rs",
         "src/graph/mod.rs",
         "src/graph/products.rs",
         "src/graph/read.rs",
