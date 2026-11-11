@@ -558,6 +558,22 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "installation_probe_rows",
+    package = "crates/hv-contracts",
+    crate_name = "installation_probe_rows",
+    crate_root = "installation_probe_rows.rs",
+    srcs = ["installation_probe_rows.rs"],
+    compile_data = ["fixtures/installation/probe/credential-census.json"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
     name = "installation_version",
     package = "crates/hv-contracts",
     crate_name = "installation_version",
