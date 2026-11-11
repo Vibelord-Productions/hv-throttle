@@ -61,7 +61,9 @@
 pub mod admission;
 mod commission;
 
-pub use commission::{AcceptanceContract, CommissionState, CommissionView, TaskSpec};
+pub use commission::{
+    AcceptanceContract, CommissionAdmission, CommissionState, CommissionView, TaskSpec,
+};
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -829,9 +831,10 @@ pub enum WorkError {
     /// ([`WorkPort::record_disposition`]). Nothing was recorded.
     #[error("disposition refused: {0}")]
     Disposition(DispositionRefusal),
-    /// Work refused a run attempt's record for the commission's state, for
-    /// the typed reason ([`WorkPort::record_inference`],
-    /// [`WorkPort::begin_run_attempt`]). Nothing was recorded.
+    /// Work refused admission or a run attempt's record for the commission's
+    /// state, for the typed reason ([`WorkPort::admit`],
+    /// [`WorkPort::record_inference`], [`WorkPort::begin_run_attempt`]).
+    /// No commission or run attempt was admitted by this request.
     #[error("commission refused: {0}")]
     Commission(CommissionRefusal),
 }
@@ -1110,6 +1113,20 @@ wire_enum! {
 /// The Work port (decision A21). Every call is synchronous and returns at
 /// once; the engine polls [`WorkPort::status`] instead of waiting.
 pub trait WorkPort {
+    /// Seal a new commission. A revision mints a new id and records the prior
+    /// id in `revision_of`; it never edits the prior commission in place.
+    /// The same operation and payload return the same id without new work.
+    /// Another payload is [`WorkError::Conflicting`]. A closed prior is
+    /// [`CommissionRefusal::Closed`], an unknown prior is
+    /// [`CommissionRefusal::NotAdmitted`], both in [`WorkError::Commission`].
+    /// A foreign scope or prior is [`WorkError::NotFound`].
+    /// [`WorkPort::commission`] remains the read of the sealed spec.
+    fn admit(
+        &mut self,
+        scope: &WorkScope,
+        admission: CommissionAdmission,
+    ) -> Result<CommissionId, WorkError>;
+
     /// Submit one attempt. Submission is idempotent by the scope, the
     /// operation id and the canonical payload: the arguments digest and the
     /// effect digest.
@@ -1188,7 +1205,10 @@ pub trait WorkPort {
     ///   first live execution and records the observation with the operation.
     ///   A caller's time is never trusted. An identical repeat reads the
     ///   original record; recovery never evaluates a disposition (L24 rule 3).
-    /// * `already_decided`: a different disposition already stands.
+    /// * `already_decided`: a different disposition already stands. Where
+    ///   the receiver answered (`answered_via`) is part of the disposition:
+    ///   the same decision answered on another surface is a different
+    ///   disposition, and only an identical repeat replays.
     /// * `not_passed`: applies to `Accepted` only, without a `pass` on
     ///   that candidate. A rejection is allowed whatever the verdict.
     ///

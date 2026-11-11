@@ -924,9 +924,11 @@ fn explain_cost_uses_the_run_receipt_money_types() {
     let unknown = LineCost::Unknown {
         reason: UnknownReason::NotPriced,
     };
+    // The money sums of bare costs, lines that carry no token counts.
+    let money = |costs: &[LineCost]| CostTotals::of_costs(costs.iter().map(|cost| (cost, None)));
     // No line known: every sum is null, not zero, and the total is
     // incomplete.
-    let total = CostTotals::of_costs(&[unknown, pending]).unwrap();
+    let total = money(&[unknown, pending]).unwrap();
     assert_eq!(total.settled_micros, None);
     assert_eq!(total.estimated_micros, None);
     assert_eq!(total.unknown_lines, 2);
@@ -934,7 +936,7 @@ fn explain_cost_uses_the_run_receipt_money_types() {
 
     // Conservative and held amounts are estimates: never added to the
     // settled sum.
-    let mixed = CostTotals::of_costs(&[
+    let mixed = money(&[
         settled(100),
         estimated(40, EstimateBasis::Conservative),
         estimated(5_000, EstimateBasis::Held),
@@ -948,10 +950,10 @@ fn explain_cost_uses_the_run_receipt_money_types() {
     assert!(mixed.complete);
 
     // A measured zero is a known zero; an overflow is refused.
-    let zero = CostTotals::of_costs(&[settled(0)]).unwrap();
+    let zero = money(&[settled(0)]).unwrap();
     assert_eq!(zero.settled_micros, Some(MicroDollars(0)));
     assert!(matches!(
-        CostTotals::of_costs(&[settled(u64::MAX), settled(1)]),
+        money(&[settled(u64::MAX), settled(1)]),
         Err(ReceiptError::Overflow)
     ));
 
@@ -983,6 +985,10 @@ fn explain_cost_uses_the_run_receipt_money_types() {
         Some(MicroDollars(5_000))
     );
     assert_eq!(totals.pending_liability.settled_micros, None);
+    // ExplainCost's lines carry no token counts: the token total is
+    // unknown, never zero.
+    assert_eq!(totals.cash.tokens, None);
+    assert_eq!(totals.pending_liability.tokens, None);
 
     let rows = vec![
         ExplainCostRow::Line(lines[0].clone()),
