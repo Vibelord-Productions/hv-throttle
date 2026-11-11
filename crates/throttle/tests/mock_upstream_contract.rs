@@ -8,6 +8,7 @@ use mock_upstream::{
     ScriptStatus, Tick, Timing, Wire,
 };
 use reqwest::Client;
+use std::time::{Duration, Instant};
 
 fn sorted_keys(value: &serde_json::Value) -> Vec<String> {
     value
@@ -56,24 +57,32 @@ fn upstream_address_rejects_a_planted_non_loopback_host() {
 
 #[tokio::test]
 async fn each_wire_returns_the_exact_fixture_bytes() {
-    let cases: &[(Script, &str, &[u8])] = &[
+    let cases = [
         (
             Script::anthropic_messages(),
             "/v1/messages",
-            b"event: message_start\ndata: {\"message\":{\"id\":\"msg_fixture\",\"model\":\"claude-fixture\",\"role\":\"assistant\",\"type\":\"message\",\"usage\":{\"input_tokens\":3,\"output_tokens\":0}},\"type\":\"message_start\"}\n\nevent: content_block_delta\ndata: {\"content_block\":{\"text\":\"ok\",\"type\":\"text\"},\"delta\":{\"text\":\"ok\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\n\nevent: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"type\":\"message_delta\",\"usage\":{\"output_tokens\":1}}\n\n",
+            std::fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/golden/in_anthropic_stream.sse"
+            ))
+            .expect("donor fixture"),
         ),
         (
             Script::openai_responses(),
             "/v1/responses",
-            b"event: response.created\ndata: {\"response\":{\"id\":\"resp_fixture\",\"status\":\"in_progress\"},\"type\":\"response.created\"}\n\nevent: response.output_text.delta\ndata: {\"delta\":\"ok\",\"item_id\":\"item_fixture\",\"output_index\":0,\"type\":\"response.output_text.delta\"}\n\nevent: response.completed\ndata: {\"response\":{\"id\":\"resp_fixture\",\"model\":\"gpt-fixture\",\"output\":[{\"content\":[{\"text\":\"ok\",\"type\":\"output_text\"}],\"id\":\"item_fixture\",\"role\":\"assistant\",\"type\":\"message\"}],\"status\":\"completed\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}},\"type\":\"response.completed\"}\n\n",
+            b"event: response.created\ndata: {\"response\":{\"id\":\"resp_fixture\",\"status\":\"in_progress\"},\"type\":\"response.created\"}\n\nevent: response.output_text.delta\ndata: {\"delta\":\"ok\",\"item_id\":\"item_fixture\",\"output_index\":0,\"type\":\"response.output_text.delta\"}\n\nevent: response.completed\ndata: {\"response\":{\"id\":\"resp_fixture\",\"model\":\"gpt-fixture\",\"output\":[{\"content\":[{\"text\":\"ok\",\"type\":\"output_text\"}],\"id\":\"item_fixture\",\"role\":\"assistant\",\"type\":\"message\"}],\"status\":\"completed\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}},\"type\":\"response.completed\"}\n\n".to_vec(),
         ),
         (
             Script::openai_chat(),
             "/v1/chat/completions",
-            b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\",\"role\":\"assistant\"},\"finish_reason\":null,\"index\":0}],\"id\":\"chat_fixture\",\"object\":\"chat.completion.chunk\"}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\",\"index\":0}],\"id\":\"chat_fixture\",\"object\":\"chat.completion.chunk\"}\n\ndata: [DONE]\n\n",
+            std::fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/golden/in_openai_stream.sse"
+            ))
+            .expect("donor fixture"),
         ),
     ];
-    for &(script, path, expected) in cases {
+    for (script, path, expected) in cases {
         let server =
             MockUpstream::start(script, vec![AccountLimit::new("fixture", 3, 60_000, 1_000)])
                 .await
@@ -88,20 +97,62 @@ async fn each_wire_returns_the_exact_fixture_bytes() {
             .expect("fixture response");
         assert_eq!(response.status(), 200);
         let body = response.bytes().await.expect("fixture bytes");
-        assert_eq!(body.as_ref(), expected);
+        assert_eq!(body.as_ref(), expected.as_slice());
         assert_eq!(server.account_ids(), ["fixture"]);
     }
 }
 
 #[tokio::test]
-async fn limits_retry_errors_and_timing_controls_are_scripted() {
-    let script = Script::openai_chat()
-        .with_status(ScriptStatus::TooManyRequests)
-        .with_timing(
-            Timing::immediate()
-                .with_first_byte_delay_ms(1)
-                .with_cut_after_chunks(1),
+async fn successful_stream_observes_cut_and_stall() {
+    let donor = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/in_anthropic_stream.sse"
+    ))
+    .expect("donor fixture");
+    // Include the double newline, as split_frames does.
+    let first_frame_end = donor
+        .windows(2)
+        .position(|pair| pair == b"\n\n")
+        .expect("first donor frame boundary")
+        + 2;
+    let cases = [
+        (
+            Timing::immediate().with_cut_after_chunks(1),
+            &donor[..first_frame_end],
+            Duration::ZERO,
+        ),
+        (
+            Timing::immediate().with_stall_after_chunks(1, 300),
+            donor.as_slice(),
+            Duration::from_millis(300),
+        ),
+    ];
+    for (timing, expected, minimum_elapsed) in cases {
+        let server = MockUpstream::start(
+            Script::anthropic_messages().with_timing(timing),
+            vec![AccountLimit::new("fixture", 1, 60_000, 1_000)],
+        )
+        .await
+        .expect("loopback mock");
+        let request = Client::new()
+            .post(format!("{}{}", server.url(), Wire::AnthropicMessages.path()))
+            .header("x-mock-account", "fixture");
+        let started = Instant::now();
+        let response = request.send().await.expect("successful stream");
+        assert_eq!(response.status(), 200);
+        let body = response.bytes().await.expect("stream bytes");
+        let elapsed = started.elapsed();
+        assert_eq!(body.as_ref(), expected);
+        assert!(
+            elapsed >= minimum_elapsed,
+            "body arrived after {elapsed:?}, before {minimum_elapsed:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn limits_retry_headers_and_sorted_error_keys_are_scripted() {
+    let script = Script::openai_chat().with_status(ScriptStatus::TooManyRequests);
     let server = MockUpstream::start(script, vec![AccountLimit::new("fixture", 1, 60_000, 1_250)])
         .await
         .expect("loopback mock");

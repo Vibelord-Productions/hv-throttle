@@ -152,7 +152,7 @@ impl Script {
         }
     }
 
-    /// Creates the recorded OpenAI Responses SSE script.
+    /// Creates a generated OpenAI Responses SSE script; no complete donor stream exists.
     pub const fn openai_responses() -> Self {
         Self {
             wire: Wire::OpenAiResponses,
@@ -633,16 +633,9 @@ fn error_fixture(kind: &str) -> Vec<u8> {
 
 fn fixture(wire: Wire, mode: OutputMode) -> Vec<u8> {
     match (wire, mode) {
-        (Wire::AnthropicMessages, OutputMode::Sse) => br#"event: message_start
-data: {"message":{"id":"msg_fixture","model":"claude-fixture","role":"assistant","type":"message","usage":{"input_tokens":3,"output_tokens":0}},"type":"message_start"}
-
-event: content_block_delta
-data: {"content_block":{"text":"ok","type":"text"},"delta":{"text":"ok","type":"text_delta"},"index":0,"type":"content_block_delta"}
-
-event: message_delta
-data: {"delta":{"stop_reason":"end_turn","stop_sequence":null},"type":"message_delta","usage":{"output_tokens":1}}
-
-"#.to_vec(),
+        (Wire::AnthropicMessages, OutputMode::Sse) => {
+            include_bytes!("../../golden/in_anthropic_stream.sse").to_vec()
+        }
         (Wire::OpenAiResponses, OutputMode::Sse) => br#"event: response.created
 data: {"response":{"id":"resp_fixture","status":"in_progress"},"type":"response.created"}
 
@@ -653,13 +646,9 @@ event: response.completed
 data: {"response":{"id":"resp_fixture","model":"gpt-fixture","output":[{"content":[{"text":"ok","type":"output_text"}],"id":"item_fixture","role":"assistant","type":"message"}],"status":"completed","usage":{"input_tokens":3,"output_tokens":1}},"type":"response.completed"}
 
 "#.to_vec(),
-        (Wire::OpenAiChat, OutputMode::Sse) => br#"data: {"choices":[{"delta":{"content":"ok","role":"assistant"},"finish_reason":null,"index":0}],"id":"chat_fixture","object":"chat.completion.chunk"}
-
-data: {"choices":[{"delta":{},"finish_reason":"stop","index":0}],"id":"chat_fixture","object":"chat.completion.chunk"}
-
-data: [DONE]
-
-"#.to_vec(),
+        (Wire::OpenAiChat, OutputMode::Sse) => {
+            include_bytes!("../../golden/in_openai_stream.sse").to_vec()
+        }
         (Wire::AnthropicMessages, OutputMode::Json) => br#"{"id":"msg_fixture","model":"claude-fixture","role":"assistant","stop_reason":"end_turn","type":"message","usage":{"input_tokens":3,"output_tokens":1}}"#.to_vec(),
         (Wire::OpenAiResponses, OutputMode::Json) => br#"{"id":"resp_fixture","model":"gpt-fixture","object":"response","output":[{"content":[{"text":"ok","type":"output_text"}],"id":"item_fixture","role":"assistant","type":"message"}],"status":"completed","usage":{"input_tokens":3,"output_tokens":1}}"#.to_vec(),
         (Wire::OpenAiChat, OutputMode::Json) => br#"{"choices":[{"finish_reason":"stop","index":0,"message":{"content":"ok","role":"assistant"}}],"id":"chat_fixture","model":"gpt-fixture","object":"chat.completion","usage":{"completion_tokens":1,"prompt_tokens":3,"total_tokens":4}}"#.to_vec(),
