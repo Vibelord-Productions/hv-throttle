@@ -71,12 +71,7 @@ impl BurstRow {
     }
 
     /// Reports whether an account can start now under the router burst rule.
-    pub fn is_candidate(
-        &mut self,
-        now: Tick,
-        account: &AccountRef,
-        family: &ModelFamily,
-    ) -> bool {
+    pub fn is_candidate(&mut self, now: Tick, account: &AccountRef, family: &ModelFamily) -> bool {
         matches!(self.check(now, account, family), BurstDecision::Allowed)
     }
 
