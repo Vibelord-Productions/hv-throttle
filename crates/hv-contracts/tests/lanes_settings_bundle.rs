@@ -1,9 +1,27 @@
 //! Descriptor-only acceptance for LNS-FR-35 P35-1 and LNS-FR-18 18a.
-use hv_contracts::settings::{EditMerge, Registry, Scope, SettingError, ValueError, ValueType};
+use hv_contracts::settings::{
+    EditMerge, Registry, Scope, SettingDescriptor, SettingError, ValueError, ValueType,
+};
 use serde_json::{Value, json};
 
 fn registry() -> Registry {
     Registry::from_json(include_str!("fixtures/lanes.settings.json")).unwrap()
+}
+
+#[test]
+fn candidate_descriptors_use_items_and_refuse_the_domain_unit() {
+    let registry = registry();
+    let descriptor = registry.get("lanes.builds.join.max_candidates").unwrap();
+    let mut descriptor = serde_json::to_value(descriptor).unwrap();
+    descriptor["unit"] = json!("items");
+    assert!(serde_json::from_value::<SettingDescriptor>(descriptor.clone()).is_ok());
+    descriptor["unit"] = json!("candidates");
+    let error = serde_json::from_value::<SettingDescriptor>(descriptor).unwrap_err();
+    assert!(error.is_data());
+    assert!(
+        error.to_string().contains("unknown variant `candidates`"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -154,7 +172,7 @@ fn join_and_layout_bounds_refuse_invalid_values() {
     let candidates = registry.get("lanes.builds.join.max_candidates").unwrap();
     assert_eq!(
         serde_json::to_value(candidates.unit).unwrap(),
-        json!("candidates")
+        json!("items")
     );
     assert_eq!(candidates.default, json!(4));
     for (key, low, high) in [
