@@ -57,10 +57,9 @@ impl PoolTimers {
 
     /// Returns the timer state for one registered pool.
     pub fn timer(&self, pool: PoolId) -> Option<PoolTimer> {
-        self.wakes.get(&pool).map(|wake| PoolTimer {
-            pool,
-            wake: *wake,
-        })
+        self.wakes
+            .get(&pool)
+            .map(|wake| PoolTimer { pool, wake: *wake })
     }
 
     /// Arms or disarms the single timer slot for `pool`.
@@ -145,14 +144,8 @@ impl TicketTimers {
 
     /// Arms a ticket deadline and returns the previous deadline, if any.
     pub fn arm(&mut self, ticket: Ticket, at: Tick, waits: WaitTrace) -> Option<Deadline> {
-        self.deadlines.insert(
-            ticket,
-            Deadline {
-                ticket,
-                at,
-                waits,
-            },
-        )
+        self.deadlines
+            .insert(ticket, Deadline { ticket, at, waits })
     }
 
     /// Cancels a ticket once and removes its pending deadline.
@@ -243,10 +236,7 @@ mod tests {
             [Ticket(7)]
         );
         assert_eq!(expired[0].longest_wait_cause(), Some(WaitCause::PoolFull));
-        assert!(matches!(
-            expired[0].refusal.reason,
-            RefusalReason::Deadline
-        ));
+        assert!(matches!(expired[0].refusal.reason, RefusalReason::Deadline));
         assert!(timers.expire(Tick(51)).is_empty());
     }
 
