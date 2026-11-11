@@ -357,7 +357,10 @@ hv_unit_test(
         "migrations/sqlite/0011_native_request_claim.sql",
         "migrations/sqlite/0012_spent_jti.sql",
     ],
-    data = [":package_files"],
+    data = [
+        "//crates/hv-inference/tests:all_files",
+        ":package_files",
+    ],
 )
 
 hv_unit_test(
@@ -400,5 +403,8 @@ hv_unit_test(
         "migrations/sqlite/0011_native_request_claim.sql",
         "migrations/sqlite/0012_spent_jti.sql",
     ],
-    data = [":package_files"],
+    data = [
+        "//crates/hv-inference/tests:all_files",
+        ":package_files",
+    ],
 )

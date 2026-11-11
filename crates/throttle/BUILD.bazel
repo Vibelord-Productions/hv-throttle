@@ -17,7 +17,12 @@ exports_files(
         "src/execution_grant.rs",
         "src/lane_bus/mod.rs",
         "src/main.rs",
+        "src/native_inference.rs",
+        "src/native_inference/remote.rs",
+        "src/pressure.rs",
         "src/proxy.rs",
+        "src/quota.rs",
+        "src/state_engine/host.rs",
     ],
 )
 
