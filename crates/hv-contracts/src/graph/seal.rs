@@ -280,6 +280,7 @@ impl ProjectionSeal {
         for (index, mark) in self.watermarks.iter().enumerate() {
             let twice = self.watermarks[..index].iter().any(|earlier| {
                 earlier.store.store_id == mark.store.store_id
+                    && earlier.store.creation == mark.store.creation
                     && earlier.store.incarnation == mark.store.incarnation
             });
             if twice {

@@ -37,3 +37,31 @@ fn an_outbox_fact_refuses_a_body_above_the_wire_ceiling() {
         "{error}"
     );
 }
+
+#[test]
+fn store_creation_accepts_only_32_lowercase_hex_characters() {
+    use hv_contracts::ports::store::StoreCreation;
+    let valid = "0123456789abcdef0123456789abcdef";
+    assert_eq!(StoreCreation::new(valid).unwrap().as_str(), valid);
+    for invalid in ["a".repeat(31), "a".repeat(33), "A".repeat(32), "g".repeat(32)] {
+        assert!(StoreCreation::new(&invalid).is_err());
+        assert!(serde_json::from_value::<StoreCreation>(serde_json::json!(invalid)).is_err());
+    }
+}
+
+#[test]
+fn store_identity_round_trip_requires_creation_and_refuses_unknown_fields() {
+    use hv_contracts::ports::store::StoreIdentity;
+    let value = serde_json::json!({
+        "store_id": "control-store", "creation": "0123456789abcdef0123456789abcdef",
+        "incarnation": 1, "owner_epoch": 1
+    });
+    let identity: StoreIdentity = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(identity).unwrap(), value);
+    let mut missing = value.clone();
+    missing.as_object_mut().unwrap().remove("creation");
+    assert!(serde_json::from_value::<StoreIdentity>(missing).is_err());
+    let mut unknown = value;
+    unknown["extra"] = serde_json::json!(1);
+    assert!(serde_json::from_value::<StoreIdentity>(unknown).is_err());
+}

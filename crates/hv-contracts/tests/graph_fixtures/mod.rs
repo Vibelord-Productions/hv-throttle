@@ -62,6 +62,7 @@ pub fn digest(c: char) -> Digest {
 
 pub fn store() -> StoreIdentity {
     StoreIdentity {
+        creation: hv_contracts::ports::store::StoreCreation::new("0123456789abcdef0123456789abcdef").unwrap(),
         store_id: StoreId::new("hv-control-1").expect("fixture store id"),
         incarnation: StoreGeneration(1),
         owner_epoch: OwnerEpoch(1),
@@ -412,6 +413,7 @@ pub fn seal() -> ProjectionSeal {
             Watermark {
                 authority: Authority::Throttle,
                 store: StoreIdentity {
+                    creation: hv_contracts::ports::store::StoreCreation::new("0123456789abcdef0123456789abcdef").unwrap(),
                     store_id: StoreId::new("hv-inference-1").expect("fixture store id"),
                     incarnation: StoreGeneration(2),
                     owner_epoch: OwnerEpoch(1),
@@ -424,6 +426,7 @@ pub fn seal() -> ProjectionSeal {
             Watermark {
                 authority: Authority::Reactor,
                 store: StoreIdentity {
+                    creation: hv_contracts::ports::store::StoreCreation::new("0123456789abcdef0123456789abcdef").unwrap(),
                     store_id: StoreId::new("reactor-jobs-1").expect("fixture store id"),
                     incarnation: StoreGeneration(1),
                     owner_epoch: OwnerEpoch(3),

@@ -406,6 +406,15 @@ fn a_seal_that_contradicts_itself_is_refused() {
         resealed(seal).check(),
         Err(SealError::DuplicateSource { .. })
     ));
+    // Another creation of the same store is another source too.
+    let mut seal = graph_fixtures::seal();
+    let mut marks = seal.watermarks.clone().into_inner();
+    let mut next = marks[0].clone();
+    next.store.creation = hv_contracts::ports::store::StoreCreation::new(
+        "fedcba9876543210fedcba9876543210").unwrap();
+    marks.push(next);
+    seal.watermarks = BoundedVec::new(marks).unwrap();
+    assert_eq!(resealed(seal).check(), Ok(()));
     // Another incarnation of the same store is another source.
     let mut seal = graph_fixtures::seal();
     let mut marks = seal.watermarks.clone().into_inner();
@@ -450,6 +459,7 @@ fn a_seal_that_contradicts_itself_is_refused() {
 #[test]
 fn the_worst_case_seal_fits_one_store_record() {
     let widest_store = hv_contracts::ports::store::StoreIdentity {
+        creation: hv_contracts::ports::store::StoreCreation::new("0123456789abcdef0123456789abcdef").unwrap(),
         store_id: hv_contracts::ports::store::StoreId::new(&"s".repeat(128)).unwrap(),
         incarnation: StoreGeneration(u64::MAX),
         owner_epoch: OwnerEpoch(u64::MAX),
