@@ -12,6 +12,8 @@ workspace = true
 
 [features]
 default = []
+# Fault injection for managed evidence only; absent from release sets.
+test-support = []
 # The owner SQLite adapter (Just me, `store::sqlite`). Off by default, so the
 # root `throttle` crate, which depends on this crate with default features,
 # links no SQLite through it. The unit tests always have the adapter: rusqlite

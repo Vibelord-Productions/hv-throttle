@@ -22,8 +22,13 @@ Rocket! conversation body protocol `rocket.app/1`
 (`conversation::rocket_app`), the small ports the Rocket! engine drives
 (`ports`), the native tool set's typed arguments, schemas, descriptors,
 footprint, resolved effect, secret references and results (`tools`), the
-types an extension package may contribute to the engine (`contribution`), and
-the one effect and exposure vocabulary (`effect`).
+types an extension package may contribute to the engine (`contribution`), the
+package identities: the package id and the pin a run holds (`package`), and
+the one effect and exposure vocabulary (`effect`). `ident::SqlIdent` is the one
+reviewed SQL identifier helper (decision L25.6 (b), BEY-7873): a name that
+matches `^[a-z_][a-z0-9_]{0,62}$` enters SQL text only as `quoted()`, values
+bind as `$n`, and `build/cargo-check.mjs --sql-scan` lists every other
+non-test site.
 
 ## Effects and exposure
 
@@ -44,6 +49,30 @@ without depending on the gateway. `Exposure::visibility_class` gives
 registry's 17 effect words its class. `tests/effect.rs` checks every
 projection over every class and that every effect word in
 `docs/brand/command-registry.json` has a row.
+
+## Control command documents
+
+`control` holds feature-free wire types for the local `command.config.show`
+arguments and answer, plus the `command.operation.show` arguments and status.
+It is separate from `command`, which holds command descriptors and dispatch
+ports. The team-layer configuration request remains a separate library contract.
+This crate holds no handler. The `command.operation.show` handler is in
+`apps/hv-service` (`command::operation_show`), and its host half is a seam not
+yet wired.
+
+The four checked-in documents live under `schema/control/`. The shared `schema`
+module holds `WireSchema`, `WireDocument`, and the export helpers. Rocket! keeps
+its original helper paths through re-exports. `tests/control_schema_drift.rs`
+regenerates and compares every control schema, including missing and stale files.
+
+Configuration answers retain explicit nulls for `workspace` and each setting's
+`scope`. The existing argument `workspace: null` remains accepted. New optional
+operation fields use absence for `None` and refuse present nulls. Refusal codes
+are bounded names from the action's authority. A code is required exactly for
+`refused`; only `applied` may include a retained answer. An absent receipt-window
+end means the record stays until released. Setting values remain descriptor-defined
+JSON; retained answers remain action-defined JSON. Configuration answers hold at
+most `CONFIG_SHOW_SETTINGS_MAX` settings (4,096).
 
 ## Ports and contributions
 
@@ -130,12 +159,36 @@ contribution types only; manifests, signing, hosts and activation belong to
 other owners. Its `ContributionKind` is the engine-hosted subset of the
 `hypervibe.extension/1` vocabulary (A44): an MCP server is hosted by
 `hv-capabilities`, not the engine. The declarative and process tiers allow
-the kinds the table lists, a selector preference is declarative, and the
-script and WASM tiers allow nothing until their decision rows exist (A45).
+the kinds the table lists, and a selector preference is declarative. The
+script tier is the QuickJS compatibility adapter only and allows tools and
+hooks; a command stays a declarative alias (A45 as amended, PLG-FR-03). The
+WASM tier allows nothing until its decision row exists.
 An agent definition names actions, never MCP servers: its MCP subset is the
 `external.mcp` ActionIds in its tools (RKT-CF-6).
 `docs/architecture/rocket-interfaces.md` indexes every Rocket! interface, its
 owner and its state.
+
+## Package identities and the run pin
+
+`package::RunPin` is the one identity of what a run pins (AR-3): one
+package generation for one run, `{run, package, generation}`. `run` is the
+run as Work names it, the same `Id` that `ports::work::RunAttemptId` holds.
+`package` is a `package::PackageId`: the manifest's reverse-domain id under
+the `hypervibe.extension/1` `package_id` pattern, at most 128 bytes.
+`generation` is the package revision digest, an `ident::Digest`. The pin is
+keyed by the run, not an attempt, and covers every attempt of the run
+(plugins Q4, the R5 grain); `RunPin::covers` answers for a run attempt.
+Pins order by run, then package, then generation, so a pin can key a row.
+
+Rocket!'s journal record `AdoptionRecorded` is the source fact: one fact per
+adoption of a dependency-closed revision vector (RKT-PL-8), carrying every
+pin of the vector. The engine does not record it yet, and its type will be
+the engine's. The registry's `registry.adoptions` row is a projection of
+that fact, one row per pin keyed by the `RunPin`, and never a second pin. A
+Work-only job adopts nothing. The pure state machine around a pin belongs
+to the lifecycle in `hv-extension-sdk`. `tests/run_pin.rs` round-trips the
+golden `tests/fixtures/package/run-pin.json` byte for byte and checks the
+refusals, the order and the attempt grain.
 
 ## Tools
 
@@ -254,6 +307,21 @@ five-axis outcome, typed reason and exit code, and the exit-code table from
 the registered contract values `exec.exit_codes` and `exec.outcome_exits`.
 It opens no stream and spawns nothing; the `rocket` binary is not in this
 crate. `tests/exec.rs` holds the table as data.
+
+## The environment scrub
+
+`env_scrub` holds `tools.env.scrub_keys`, the fixed contract default
+of PRD RKT-SF-8 ("The scrub", BEY-7555): the variable names no process an
+agent starts may receive, in eight classes (provider credentials, Throttle
+credentials, socket paths, device-pairing material, grant tokens, product variables, tool credentials and other
+secrets), as glob words with `*` only at either end, and `scrub_class`, the
+one matcher every executor shares (`hv-agent`'s spawn path, and Reactor's
+executor under `ExecutionPort`). The Rocket! settings fragment carries this default. Configured patterns may
+only add to it; the executor stores additions only and refuses malformed
+patterns or a resolved setting missing a default. The drift test compares
+the contract, the fragment and the executor delegation.
+The rule that removes a variable whose value names a protected path stays
+with the process root that knows its paths (`hv_agent::child_env`).
 
 ## The conformance kit
 

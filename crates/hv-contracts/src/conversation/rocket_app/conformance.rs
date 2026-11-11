@@ -113,6 +113,9 @@ pub struct Expectation {
     pub stream: Name,
     /// The legs this stream exercises.
     pub claims: BoundedVec<ConformanceLeg, LIST_MAX>,
+    /// Handoff cases whose client presentation this stream checks. These tags
+    /// claim rendering only; runtime fault acceptance stays with each owner.
+    pub client_render_cases: BoundedVec<Name, LIST_MAX>,
     /// The items, in the order a renderer must show them after folding.
     pub items: BoundedVec<ItemExpectation, PAGE_MAX_ITEMS>,
     /// Strings that must appear in no rendered line, such as a

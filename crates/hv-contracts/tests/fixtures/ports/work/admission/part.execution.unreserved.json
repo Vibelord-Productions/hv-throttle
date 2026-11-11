@@ -1,0 +1,1 @@
+{"state":"unreserved","demand":{"kind":"verification","jobs":2,"resources":[{"unit":"memory_gib","amount":8}]},"reason":"authority_cannot_reserve"}
