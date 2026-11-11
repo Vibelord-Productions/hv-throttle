@@ -826,4 +826,33 @@ mod tests {
         }
         assert!(limiter.recent_429("a") < 0.01, "10 half-lives ≈ zero");
     }
+
+    #[test]
+    fn recorded_trace_characterizes_legacy_limiter_arithmetic() {
+        let limiter = AdmissionLimiter::with_limits(2, 16, 10, 60);
+        let check = |expected_limit: f64, expected_tokens: f64| {
+            let limit = limiter.snapshot()["legacy"].1;
+            let tokens = limiter.admission_probe("legacy").rpm_tokens;
+            assert!((limit - expected_limit).abs() < 1e-2);
+            assert!((tokens - expected_tokens).abs() < 1e-2);
+        };
+
+        assert!(limiter.try_acquire("legacy"));
+        check(2.0, 2.0);
+        assert!(limiter.try_acquire("legacy"));
+        check(2.0, 1.0);
+        limiter.release("legacy");
+        check(2.0, 1.0);
+        limiter.on_success("legacy");
+        check(3.0, 1.0);
+        limiter.on_burst_429("legacy");
+        check(2.1, 1.0);
+        assert!(limiter.try_acquire("legacy"));
+        check(2.1, 0.0);
+        limiter.release("legacy");
+        limiter.on_success("legacy");
+        check(2.6, 0.0);
+        limiter.on_burst_429("legacy");
+        check(1.82, 0.0);
+    }
 }
