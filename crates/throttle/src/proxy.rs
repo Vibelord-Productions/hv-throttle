@@ -23985,6 +23985,191 @@ fn rewrite_json_model(body: &Bytes, target_model: &str) -> Result<Bytes, ProxyEr
 mod tests {
     use super::*;
 
+    #[test]
+    fn cp16_strict_admission_refused_debug_redacts_every_payload() {
+        use crate::paid_ceiling::{CeilingError, MicrosConversionError, SpendOwner};
+        use crate::state::CeilingBudgetRefusal;
+
+        const ACCOUNT: &str = "BEY7918-private-account";
+        const POOL: &str = "BEY7918-private-pool";
+        const CREDENTIAL: &str = "BEY7918-synthetic-credential";
+        const PAYLOAD: &str =
+            "BEY7918-private-account BEY7918-private-pool BEY7918-synthetic-credential";
+        let assert_redacted = |text: &str| {
+            for private in [ACCOUNT, POOL, CREDENTIAL] {
+                assert!(!text.contains(private), "strict refusal leaked {private}");
+            }
+        };
+        let assert_refusal = |refusal, expected| {
+            let budget = OverflowBudget::StrictAdmissionRefused(refusal);
+            let OverflowBudget::StrictAdmissionRefused(error) = budget else {
+                panic!("the fixture must exercise strict admission refusal");
+            };
+            // Both serve loops render this payload with Debug in the response.
+            let text = format!("{error:?}");
+            assert_redacted(&text);
+            assert_eq!(text, expected);
+        };
+        for (refusal, expected) in [
+            (CeilingBudgetRefusal::NoStrictHold, "NoStrictHold"),
+            (CeilingBudgetRefusal::ClockUnavailable, "ClockUnavailable"),
+            (CeilingBudgetRefusal::OverBudget, "OverBudget"),
+            (CeilingBudgetRefusal::HardCap, "HardCap"),
+            (CeilingBudgetRefusal::StoreUnavailable, "StoreUnavailable"),
+        ] {
+            assert_refusal(refusal, expected);
+        }
+        // Conversion errors and SpendOwner are closed enums with no text fields.
+        for (error, expected) in [
+            (MicrosConversionError::NotFinite, "Amount(NotFinite)"),
+            (MicrosConversionError::Negative, "Amount(Negative)"),
+            (MicrosConversionError::OutOfRange, "Amount(OutOfRange)"),
+        ] {
+            assert_refusal(CeilingBudgetRefusal::Amount(error), expected);
+        }
+        for (error, expected) in [
+            (
+                CeilingError::FailedClosed(PAYLOAD.into()),
+                "Ceiling(FailedClosed)",
+            ),
+            (CeilingError::Store(PAYLOAD.into()), "Ceiling(Store)"),
+            (CeilingError::Invalid(PAYLOAD), "Ceiling(Invalid)"),
+            (CeilingError::Conflict(PAYLOAD), "Ceiling(Conflict)"),
+            (CeilingError::Exclusive(PAYLOAD), "Ceiling(Exclusive)"),
+            (CeilingError::Capacity(PAYLOAD), "Ceiling(Capacity)"),
+        ] {
+            // Sabotage twin: the former derived Debug exposes each payload.
+            // Each sentinel independently makes the same detector fail.
+            for private in [ACCOUNT, POOL, CREDENTIAL] {
+                let sabotaged = format!("{error:?}").replace(PAYLOAD, private);
+                assert!(std::panic::catch_unwind(|| assert_redacted(&sabotaged)).is_err());
+            }
+            let refusal = CeilingBudgetRefusal::Ceiling(error.clone());
+            assert_refusal(refusal.clone(), expected);
+            assert_eq!(refusal, CeilingBudgetRefusal::Ceiling(error));
+        }
+        assert_refusal(
+            CeilingBudgetRefusal::Ceiling(CeilingError::NoPolicy),
+            "Ceiling(NoPolicy)",
+        );
+        for owner in SpendOwner::ALL {
+            assert_refusal(
+                CeilingBudgetRefusal::Ceiling(CeilingError::EnvelopeExhausted {
+                    owner,
+                    committed_micros: 1,
+                    envelope_micros: 2,
+                    requested_micros: 3,
+                }),
+                "Ceiling(EnvelopeExhausted)",
+            );
+        }
+        assert_refusal(
+            CeilingBudgetRefusal::Ceiling(CeilingError::CeilingExhausted {
+                committed_micros: 1,
+                ceiling_micros: 2,
+                requested_micros: 3,
+            }),
+            "Ceiling(CeilingExhausted)",
+        );
+    }
+
+    #[tokio::test]
+    async fn cp16_capped_paid_bodies_preserve_anthropic_auto_and_pin_openai() {
+        use axum::{routing::post, Router};
+
+        for openai in [false, true] {
+            let captured = Arc::new(ParkingMutex::new(Vec::<Bytes>::new()));
+            let received = Arc::clone(&captured);
+            let upstream = Router::new().route(
+                if openai {
+                    "/v1/responses"
+                } else {
+                    "/v1/messages"
+                },
+                post(move |headers: HeaderMap, body: Bytes| {
+                    let received = Arc::clone(&received);
+                    async move {
+                        let paid = openai
+                            || headers
+                                .get("authorization")
+                                .and_then(|h| h.to_str().ok())
+                                .and_then(|h| h.strip_prefix("Bearer "))
+                                == Some(SEC06_PAID_KEY);
+                        if paid {
+                            received.lock().push(body);
+                        }
+                        Response::builder()
+                            .status(if paid { 400 } else { 429 })
+                            .header("content-type", "application/json")
+                            .header("retry-after", "120")
+                            .header("anthropic-ratelimit-unified-5h-utilization", "1.0")
+                            .header("anthropic-ratelimit-unified-5h-status", "exhausted")
+                            .header(
+                                "anthropic-ratelimit-unified-5h-reset",
+                                (now_ms() / 1_000 + 900).to_string(),
+                            )
+                            .body(axum::body::Body::from(
+                                r#"{"type":"error","error":{"type":"fixture_refusal"}}"#,
+                            ))
+                            .unwrap()
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server =
+                tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+            let mut config = if openai {
+                codex_paid_config(&url)
+            } else {
+                paid_refusal_config(&url)
+            };
+            config.api_overflow.emergency_ceiling_usd = Some(100.0);
+            config.pools.codex.overflow.emergency_ceiling_usd = Some(100.0);
+            let recorder = Arc::new(SettlementRecorder::default());
+            let state = compose_with_sink(config, StateStore::new_empty(), &recorder);
+            let original = if openai {
+                json!({"model": "gpt-5.4", "input": "hello", "max_output_tokens": 16,
+                    "service_tier": "auto"})
+            } else {
+                json!({"model": "claude-sonnet-4-6", "max_tokens": 16,
+                    "messages": [{"role": "user", "content": "hello"}], "service_tier": "auto"})
+            };
+            let request = Request::builder()
+                .method("POST")
+                .uri(if openai {
+                    "/backend-api/codex/responses"
+                } else {
+                    "/v1/messages"
+                })
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::to_vec(&original).unwrap(),
+                ))
+                .unwrap();
+            if openai {
+                let _ = run_pipeline(state, request, CodexDialect).await;
+            } else {
+                let _ = run_pipeline(state, request, AnthropicDialect::CLAUDE).await;
+            }
+            server.abort();
+            let received = captured.lock();
+            assert_eq!(received.len(), 1, "one paid dispatch; openai={openai}");
+            let forwarded: serde_json::Value = serde_json::from_slice(&received[0]).unwrap();
+            let assert_forwarded = |body: &serde_json::Value| {
+                if openai {
+                    assert_eq!(body["service_tier"], "default");
+                } else {
+                    assert_eq!(body, &original, "the Anthropic body remains unchanged");
+                }
+            };
+            assert_forwarded(&forwarded);
+            let mut sabotaged = forwarded.clone();
+            sabotaged["service_tier"] = json!(if openai { "auto" } else { "default" });
+            assert!(std::panic::catch_unwind(|| assert_forwarded(&sabotaged)).is_err());
+        }
+    }
+
     fn parking_test_state() -> AppState {
         let (_, mut state) = status_cache_app();
         state.pool_controller =

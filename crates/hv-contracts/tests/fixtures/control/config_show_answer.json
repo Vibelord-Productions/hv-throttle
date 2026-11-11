@@ -1,0 +1,12 @@
+{
+  "revision": 3,
+  "workspace": "ws-1",
+  "settings": [
+    {
+      "key": "lanes.presentation.pinned",
+      "value": [],
+      "scope": "workspace",
+      "revision": 3
+    }
+  ]
+}

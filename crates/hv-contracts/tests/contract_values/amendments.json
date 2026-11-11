@@ -2,6 +2,47 @@
   "note": "Words this repository carries ahead of the bw-tools settings registry, applied in order over the pinned copies (tests/fixtures/rocket-contract-values.json and tests/fixtures/settings-registry.contract.json) by contract_values::amend, so a row may follow a word an earlier row adds; the copies stay verbatim and every drift test reads them amended. An amendment row has exactly the keys value, member, after, add, owner, authority and tracking, none empty. A registration row has value, members, owner, authority and tracking; members holds non-empty vocabulary lists without duplicate words. A copy that already carries an amended word or a registered value refuses its overlay, which must then retire.",
   "registrations": [
     {
+      "value": "rocket.app.error_reasons",
+      "members": {
+        "values": [
+          "agent_not_found",
+          "body_too_large",
+          "capability_missing",
+          "cursor_of_another_thread",
+          "effort_unknown",
+          "generation_stale",
+          "input_draining",
+          "item_not_found",
+          "item_not_pageable",
+          "model_unknown",
+          "model_unqualified",
+          "not_admitted",
+          "not_input_owner",
+          "operation_conflict",
+          "operation_not_found",
+          "page_out_of_range",
+          "page_part_missing",
+          "policy_refused",
+          "queue_full",
+          "read_only",
+          "request_closed",
+          "revision_conflict",
+          "run_not_found",
+          "session_name_taken",
+          "store_unavailable",
+          "thread_archived",
+          "thread_not_found",
+          "turn_active",
+          "turn_not_active",
+          "work_refused",
+          "work_unavailable"
+        ]
+      },
+      "owner": "rocket",
+      "authority": "AR-13; rocket.app/1 events/subscribe and thread/resume refuse a cursor that names another thread, with a hard error rather than a replay horizon. ADDITIVE: unknown reason words decode as unknown; the registered list is carried as x-hv-registered.",
+      "tracking": "cursor-other-thread-reason"
+    },
+    {
       "value": "mention",
       "members": {
         "kinds": ["context", "address", "route", "invoke"],
@@ -41,6 +82,124 @@
       "owner": "rocket",
       "authority": "Rocket! PRD RKT-OD-38 and section 5.2, word proposed by Rocket! and recorded by integration (decisions RKT-R7): a model's tool call whose arguments pass ports::inference::TOOL_CALL_ARGUMENTS_MAX_BYTES (INFERENCE_EVENT_LINE_MAX_BYTES less 1,024) ends the stream before the call runs, and rocket exec reports tool_call_too_large at exit 1 on the execution axis.",
       "tracking": "BEY-7766 (consumer BEY-7751)"
+    }
+  ],
+  "rocket_app_words": [
+    {
+      "type": "ItemStatus",
+      "members": [
+        "cancelled",
+        "denied"
+      ],
+      "owner": "integration",
+      "authority": "rocket-11",
+      "tracking": "DA-ENGINE"
+    },
+    {
+      "type": "ApprovalBody",
+      "members": [
+        "cwd",
+        "worktree",
+        "sandbox",
+        "policy",
+        "effect_digest",
+        "always"
+      ],
+      "owner": "integration",
+      "authority": "v1-scenario-09; v1-scenario-12",
+      "tracking": "DA-ENGINE"
+    },
+    {
+      "type": "ApprovalPolicy",
+      "members": [
+        "rule",
+        "words",
+        "revision"
+      ],
+      "owner": "integration",
+      "authority": "v1-scenario-09",
+      "tracking": "DA-ENGINE"
+    },
+    {
+      "type": "GrantCeiling",
+      "members": [
+        "tool",
+        "specifier",
+        "expires_at_unix_ms"
+      ],
+      "owner": "integration",
+      "authority": "v1-scenario-12",
+      "tracking": "DA-ENGINE"
+    },
+    {
+      "type": "ErrorBody",
+      "members": [
+        "inference_refusal",
+        "effect_change"
+      ],
+      "owner": "integration",
+      "authority": "coverage-suggestions-19; v1-scenario-11",
+      "tracking": "DA-ENGINE"
+    },
+    {
+      "type": "InferenceRefusalDetail",
+      "members": [
+        "refusal",
+        "control",
+        "part_index"
+      ],
+      "owner": "integration",
+      "authority": "coverage-suggestions-19",
+      "tracking": "DA-ENGINE"
+    },
+    {
+      "type": "ExecResult",
+      "members": [
+        "inference_refusal"
+      ],
+      "owner": "integration",
+      "authority": "coverage-suggestions-19",
+      "tracking": "DA-ENGINE"
+    },
+    {
+      "type": "MessageBody",
+      "members": [
+        "controls"
+      ],
+      "owner": "integration",
+      "authority": "coverage-suggestions-19",
+      "tracking": "DA-ENGINE"
+    },
+    {
+      "type": "ReplyControls",
+      "members": [
+        "forwarded",
+        "refused",
+        "stripped",
+        "unknown"
+      ],
+      "owner": "integration",
+      "authority": "coverage-suggestions-19",
+      "tracking": "DA-ENGINE"
+    },
+    {
+      "type": "OmissionReason",
+      "members": [
+        "reasoning_block_unavailable"
+      ],
+      "owner": "integration",
+      "authority": "coverage-suggestions-19",
+      "tracking": "DA-ENGINE"
+    },
+    {
+      "type": "EffectChange",
+      "members": [
+        "allowed",
+        "current"
+      ],
+      "owner": "integration",
+      "authority": "v1-scenario-11",
+      "tracking": "DA-ENGINE"
     }
   ]
 }

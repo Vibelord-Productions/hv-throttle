@@ -294,9 +294,12 @@ fn install_parent_death_signal(command: &mut std::process::Command, signal: libc
 pub fn child_exit_observed(child: &std::process::Child) -> std::io::Result<bool> {
     #[cfg(target_os = "linux")]
     {
-        // SAFETY: waitid writes a fully initialized siginfo_t and WNOWAIT
-        // leaves the child unreaped. The handle names this caller's child.
+        // SAFETY: siginfo_t is a plain C struct for which all-zero bytes are
+        // a valid value; waitid below overwrites it.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: waitid writes a fully initialized siginfo_t into `info`,
+        // and WNOWAIT leaves the child unreaped. The handle names this
+        // caller's child.
         let result = unsafe {
             libc::waitid(
                 libc::P_PID,
