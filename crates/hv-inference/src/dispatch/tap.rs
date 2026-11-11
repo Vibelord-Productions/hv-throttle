@@ -241,8 +241,7 @@ impl StreamScanner {
         };
         let (input, cache_read_from_prompt) = prompt_usage_components(usage);
         let output = first_u64(usage, &["output_tokens", "completion_tokens"]);
-        let cache_read = first_u64(usage, &["cache_read_input_tokens"])
-            .or(cache_read_from_prompt);
+        let cache_read = first_u64(usage, &["cache_read_input_tokens"]).or(cache_read_from_prompt);
         let cache_creation = first_u64(
             usage,
             &["cache_creation_input_tokens", "cache_creation_tokens"],
@@ -353,10 +352,10 @@ fn prompt_usage_components(
 ) -> (Option<u64>, Option<u64>) {
     let input = first_u64(usage, &["input_tokens", "prompt_tokens"]);
     let direct_cache = first_u64(usage, &["cache_read_input_tokens"]);
-    let cache_creation = first_u64(usage, &[
-        "cache_creation_input_tokens",
-        "cache_creation_tokens",
-    ]);
+    let cache_creation = first_u64(
+        usage,
+        &["cache_creation_input_tokens", "cache_creation_tokens"],
+    );
     if direct_cache.is_some() || cache_creation.is_some() {
         return (input, direct_cache);
     }
