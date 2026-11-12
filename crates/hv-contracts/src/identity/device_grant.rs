@@ -59,7 +59,9 @@ pub enum DeviceGrantReadError {
 }
 
 impl DeviceGrantReadError {
-    const INVALID_DEFAULT: Self = Self::InvalidRecord { detail: "invalid record" };
+    const INVALID_DEFAULT: Self = Self::InvalidRecord {
+        detail: "invalid record",
+    };
 
     fn invalid(detail: &'static str) -> Self {
         Self::InvalidRecord { detail }
@@ -136,7 +138,8 @@ pub struct DeviceConnectionUuid(Token<DEVICE_CONNECTION_UUID_BYTES>);
 impl DeviceConnectionUuid {
     /// Parse lowercase hex groups separated by hyphens at the UUID positions.
     pub fn new(text: &str) -> Result<Self, DeviceGrantReadError> {
-        let value = Token::new(text).map_err(|_| DeviceGrantReadError::invalid("connection uuid"))?;
+        let value =
+            Token::new(text).map_err(|_| DeviceGrantReadError::invalid("connection uuid"))?;
         Self::try_from(value)
     }
 
@@ -232,7 +235,8 @@ impl DeviceGrantRecord {
         if revision == 0 || revision > i64::MAX as u64 {
             return Err(DeviceGrantReadError::invalid("revision"));
         }
-        let grants = BoundedVec::new(grants).map_err(|_| DeviceGrantReadError::invalid("grants bound"))?;
+        let grants =
+            BoundedVec::new(grants).map_err(|_| DeviceGrantReadError::invalid("grants bound"))?;
         let withheld = BoundedVec::new(withheld)
             .map_err(|_| DeviceGrantReadError::invalid("withheld bound"))?;
         for (index, grant) in grants.iter().enumerate() {
@@ -255,8 +259,8 @@ impl DeviceGrantRecord {
             grants,
             withheld,
         };
-        let bytes = serde_json::to_vec(&record)
-            .map_err(|_| DeviceGrantReadError::invalid("encoding"))?;
+        let bytes =
+            serde_json::to_vec(&record).map_err(|_| DeviceGrantReadError::invalid("encoding"))?;
         if bytes.len() > DEVICE_GRANT_RECORD_MAX_BYTES {
             return Err(DeviceGrantReadError::invalid("record byte bound"));
         }
