@@ -917,7 +917,9 @@
       ],
       "summary": "How long the hook ingress waits for an event line before it closes without an acknowledgement.",
       "type": {
-        "kind": "integer"
+        "kind": "integer",
+        "max": 60000,
+        "min": 1
       },
       "unit": "milliseconds"
     },
@@ -932,7 +934,9 @@
       ],
       "summary": "How long a hook ingress commit may take after its event line before it closes without an acknowledgement.",
       "type": {
-        "kind": "integer"
+        "kind": "integer",
+        "max": 60000,
+        "min": 1
       },
       "unit": "milliseconds"
     },
