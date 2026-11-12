@@ -2581,7 +2581,7 @@ fn r5_refresh_tracks_each_owner_cut() {
     changed.coverage.journal = JournalState::Unavailable;
     assert!(changed.supersedes(&first).unwrap());
     changed = first.clone();
-    changed.verdict = Some(Outcome::Pass);
+    changed.verdict = Some(Outcome::Fail);
     assert!(changed.supersedes(&first).unwrap());
     changed = first.clone();
     changed.work_cut.generation.0 += 1;
