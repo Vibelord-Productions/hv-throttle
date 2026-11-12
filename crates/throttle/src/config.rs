@@ -1962,6 +1962,8 @@ fn resolve_router(raw: Option<&RawRouter>) -> RouterConfig {
 #[serde(deny_unknown_fields)]
 struct RawInference {
     #[serde(default)]
+    account: Option<RawInferenceAccount>,
+    #[serde(default)]
     native_route: Option<bool>,
     #[serde(default)]
     socket_path: Option<PathBuf>,
@@ -1976,6 +1978,9 @@ struct RawInference {
     /// `[inference.operations]`: bounded resolved operation metadata.
     #[serde(default)]
     operations: Option<RawInferenceOperations>,
+    /// `[inference.stream]`: aggregate native stream retention bounds.
+    #[serde(default)]
+    stream: Option<RawInferenceStream>,
     /// `[inference.remote]` (team wave PR 5): the team server's remote
     /// listener. Strict.
     #[serde(default)]
@@ -1986,12 +1991,41 @@ struct RawInference {
     /// `[inference.client]` (team wave PR 7).
     #[serde(default)]
     client: Option<RawInferenceClient>,
+    #[serde(default)]
+    usage: Option<RawInferenceUsage>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceAccount {
+    connect: Option<RawInferenceAccountConnect>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceAccountConnect {
+    confirmation_ttl_s: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawInferenceOperations {
     settled_max: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceStream {
+    retained_bytes_max: Option<usize>,
+    events_max: Option<usize>,
+}
+
+/// Raw team usage read bounds; unknown settings are refused.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceUsage {
+    team_window_max: Option<u64>,
+    allocation_meter: Option<String>,
 }
 
 /// Raw `[inference.remote]` table (team wave PR 5). Every key is refused
@@ -2143,6 +2177,27 @@ fn resolve_inference_remote(raw: Option<&RawInferenceRemote>) -> Result<RemoteIn
     })
 }
 
+fn resolve_inference_usage(
+    raw: Option<&RawInferenceUsage>,
+) -> Result<hv_inference::usage::UsageLimits> {
+    let mut limits = hv_inference::usage::UsageLimits::default();
+    if let Some(raw) = raw {
+        if let Some(value) = raw.team_window_max {
+            if !(3600..=31622400).contains(&value) {
+                bail!("inference.usage.team_window_max = {value} is outside [3600, 31622400]");
+            }
+            limits.window_max_seconds = value;
+        }
+        if let Some(meter) = &raw.allocation_meter {
+            if !hv_inference::usage::ALLOCATION_METERS.contains(&meter.as_str()) {
+                bail!("inference.usage.allocation_meter must be five_hour or seven_day");
+            }
+            limits.allocation_meter = meter.clone();
+        }
+    }
+    Ok(limits)
+}
+
 /// Resolve `[inference]` against the descriptor document's ranges
 /// (`docs/contracts/throttle/settings-registry.json`): absence means every
 /// default; a value outside its range is refused, never clamped.
@@ -2184,6 +2239,15 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
         }
     }
     Ok(InferenceConfig {
+        account_connect_confirmation_ttl_s: ranged(
+            "account.connect.confirmation_ttl_s",
+            raw.account
+                .as_ref()
+                .and_then(|a| a.connect.as_ref())
+                .and_then(|c| c.confirmation_ttl_s),
+            defaults.account_connect_confirmation_ttl_s,
+            account_connect_confirmation_limits().1,
+        )?,
         native_route: raw.native_route.unwrap_or(defaults.native_route),
         socket_path: raw.socket_path.clone(),
         allowed_peer_uids,
@@ -2217,6 +2281,29 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
             }
             InferenceOperationsConfig { settled_max }
         },
+        stream: {
+            let stream = raw.stream.as_ref();
+            let retained_bytes_max = stream
+                .and_then(|stream| stream.retained_bytes_max)
+                .unwrap_or(defaults.stream.retained_bytes_max);
+            let (min, max) = InferenceStreamConfig::RETAINED_BYTES_MAX_RANGE;
+            if !(min..=max).contains(&retained_bytes_max) {
+                bail!(
+                    "inference.stream.retained_bytes_max = {retained_bytes_max} is outside [{min}, {max}]"
+                );
+            }
+            let events_max = stream
+                .and_then(|stream| stream.events_max)
+                .unwrap_or(defaults.stream.events_max);
+            let (min, max) = InferenceStreamConfig::EVENTS_MAX_RANGE;
+            if !(min..=max).contains(&events_max) {
+                bail!("inference.stream.events_max = {events_max} is outside [{min}, {max}]");
+            }
+            InferenceStreamConfig {
+                retained_bytes_max,
+                events_max,
+            }
+        },
         remote_server,
         session_lease_secs: ranged(
             "identity.session_lease",
@@ -2235,6 +2322,7 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
             InferenceConfig::JOURNAL_RETENTION_SECS_RANGE,
         )?,
         remote: resolve_inference_remote(raw.remote.as_ref())?,
+        usage: resolve_inference_usage(raw.usage.as_ref())?,
     })
 }
 
@@ -4836,6 +4924,8 @@ pub struct PoolsConfig {
 /// pinned by `native_inference` tests).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InferenceConfig {
+    /// Confirmation lifetime from the account connect settings descriptor.
+    pub account_connect_confirmation_ttl_s: u64,
     /// `inference.native_route = true`: a composition that mounts the native
     /// socket (`hv-inferenced`) serves `hv.inference/1` on it. `false` binds
     /// no socket and the route answers `native_route_disabled`. The classic
@@ -4858,6 +4948,8 @@ pub struct InferenceConfig {
     pub reasoning_blocks_max_count: u64,
     /// `[inference.operations]`: the operation index's machine settings.
     pub operations: InferenceOperationsConfig,
+    /// `[inference.stream]`: aggregate native stream retention settings.
+    pub stream: InferenceStreamConfig,
     /// `inference.remote.server` (no default; team wave PR 7): the team
     /// origin `https://<host>` a `remote-client` hv-inferenced forwards
     /// `hv.inference/1` to and signs for. `hyper setup --join` writes it from
@@ -4876,6 +4968,8 @@ pub struct InferenceConfig {
     /// `[inference.remote]` (team wave PR 5): the team server's remote
     /// listener, off by default.
     pub remote: RemoteInferenceConfig,
+    /// `[inference.usage]`: the window bound and allocation meter (PR 8).
+    pub usage: hv_inference::usage::UsageLimits,
 }
 
 /// Resolved machine settings for the native operation index.
@@ -4894,6 +4988,31 @@ impl Default for InferenceOperationsConfig {
     fn default() -> Self {
         Self {
             settled_max: crate::native_inference::operations::SETTLED_MAX,
+        }
+    }
+}
+
+/// Resolved machine settings for native stream retention.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InferenceStreamConfig {
+    /// `inference.stream.retained_bytes_max = 67108864` bytes.
+    pub retained_bytes_max: usize,
+    /// `inference.stream.events_max = 65536` events.
+    pub events_max: usize,
+}
+
+impl InferenceStreamConfig {
+    /// The descriptor's qualified range, in bytes.
+    pub const RETAINED_BYTES_MAX_RANGE: (usize, usize) = (1_048_576, 1_073_741_824);
+    /// The descriptor's qualified range, in events.
+    pub const EVENTS_MAX_RANGE: (usize, usize) = (256, 1_048_576);
+}
+
+impl Default for InferenceStreamConfig {
+    fn default() -> Self {
+        Self {
+            retained_bytes_max: 64 * 1024 * 1024,
+            events_max: 65_536,
         }
     }
 }
@@ -4999,9 +5118,16 @@ impl InferenceConfig {
     }
 }
 
+/// Static account confirmation limits, pinned to the JSON registry by the
+/// native inference descriptor test, like the other inference settings.
+pub const fn account_connect_confirmation_limits() -> (u64, (u64, u64)) {
+    (120, (10, 600))
+}
+
 impl Default for InferenceConfig {
     fn default() -> Self {
         Self {
+            account_connect_confirmation_ttl_s: account_connect_confirmation_limits().0,
             native_route: true,
             socket_path: None,
             allowed_peer_uids: Vec::new(),
@@ -5009,10 +5135,12 @@ impl Default for InferenceConfig {
             reasoning_block_max_bytes: 268_435_456,
             reasoning_blocks_max_count: 100_000,
             operations: InferenceOperationsConfig::default(),
+            stream: InferenceStreamConfig::default(),
             remote_server: None,
             session_lease_secs: 300,
             client_journal_retention_secs: 604_800,
             remote: RemoteInferenceConfig::default(),
+            usage: hv_inference::usage::UsageLimits::default(),
         }
     }
 }
@@ -9426,6 +9554,48 @@ mod tests {
         }
         toml::from_str::<RawConfig>("unrelated_root_key = true\n")
             .expect("the existing root compatibility contract remains permissive");
+    }
+
+    #[test]
+    fn native_inference_account_confirmation_uses_registered_bounds() {
+        let (default, (min, max)) = account_connect_confirmation_limits();
+        assert_eq!((default, min, max), (120, 10, 600));
+        for value in [min, max] {
+            let text = format!("[account.connect]\nconfirmation_ttl_s = {value}\n");
+            let raw: RawInference = toml::from_str(&text).unwrap();
+            let resolved = resolve_inference(Some(&raw)).unwrap();
+            assert_eq!(resolved.account_connect_confirmation_ttl_s, value);
+        }
+        for value in [min - 1, max + 1] {
+            let text = format!("[account.connect]\nconfirmation_ttl_s = {value}\n");
+            let raw: RawInference = toml::from_str(&text).unwrap();
+            let error = resolve_inference(Some(&raw)).unwrap_err();
+            assert!(error.to_string().contains("confirmation_ttl_s"));
+        }
+        let raw: RawInference = toml::from_str("[account.connect]\n").unwrap();
+        let resolved = resolve_inference(Some(&raw)).unwrap();
+        assert_eq!(resolved.account_connect_confirmation_ttl_s, default);
+    }
+
+    #[test]
+    fn team_usage_bounds_parse_and_refuse_unknown_settings_without_clamping() {
+        let raw: RawInferenceUsage =
+            toml::from_str("team_window_max = 3600\nallocation_meter = 'five_hour'\n").unwrap();
+        let limits = resolve_inference_usage(Some(&raw)).unwrap();
+        assert_eq!(limits.window_max_seconds, 3600);
+        assert_eq!(limits.allocation_meter, "five_hour");
+        for declaration in [
+            "team_window_max = 3599",
+            "team_window_max = 31622401",
+            "allocation_meter = 'tokens'",
+        ] {
+            let raw: RawInferenceUsage = toml::from_str(declaration).unwrap();
+            assert!(
+                resolve_inference_usage(Some(&raw)).is_err(),
+                "{declaration}"
+            );
+        }
+        assert!(toml::from_str::<RawInferenceUsage>("team_windows_max = 3600").is_err());
     }
 
     /// BEY-7522 wave 1 PR 3: the root `[inference]` table. Absent means every

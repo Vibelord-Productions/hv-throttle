@@ -6,6 +6,7 @@
 
 use hv_contracts::conversation::rocket_app::*;
 use hv_contracts::eval::{Outcome, RejectCategory, RejectReason};
+use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::ports::checkout::GitObjectId;
 
 /// CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4.
@@ -240,6 +241,7 @@ pub fn item(n: u32, status: ItemStatus, body: ItemBody) -> Item {
 
 pub fn message(role: MessageRole, text: Option<&str>) -> ItemBody {
     ItemBody::Message(MessageBody {
+        controls: None,
         role,
         text: text.map(content),
         truncated: false,
@@ -349,6 +351,12 @@ pub fn approval_item_id(n: u32) -> ItemId {
 /// The approval item body of server request `n` of kind `kind`.
 pub fn approval_of(n: u32, kind: ApprovalKind, decision: Option<ApprovalDecision>) -> ItemBody {
     ItemBody::Approval(ApprovalBody {
+        cwd: None,
+        worktree: None,
+        sandbox: None,
+        policy: None,
+        effect_digest: None,
+        always: None,
         request: request_id(n),
         operation_id: request_op(n),
         revision: Revision(1),
@@ -367,6 +375,8 @@ pub fn approval(decision: Option<ApprovalDecision>) -> ItemBody {
 pub fn error_item() -> ItemBody {
     ItemBody::Error(ErrorBody {
         unresolved: None,
+        inference_refusal: None,
+        effect_change: None,
         code: name("pool_refused"),
         message: short("codex refused: 5h window full until 16:00 UTC"),
     })
@@ -377,8 +387,21 @@ pub fn commit(nibble: char) -> GitObjectId {
     GitObjectId::parse(&nibble.to_string().repeat(40)).expect("fixture commit")
 }
 
+/// The producer every fixture card names: the agent's principal, a lane
+/// agent of the fixture organization (illustrative fixture values).
+pub fn producer() -> PrincipalRef {
+    PrincipalRef::new(PrincipalKind::LaneAgent, "@desk.rocket", "org-hyper").expect("producer")
+}
+
+/// The receiver every fixture card names unless a test says otherwise: a
+/// person of the same organization.
+pub fn receiver() -> PrincipalRef {
+    PrincipalRef::new(PrincipalKind::Person, "usr-host", "org-hyper").expect("receiver")
+}
+
 /// The Result card of Work operation 0x40 with `verdict`: a candidate ref,
-/// two evidence lines, one limitation, a known cost and a paged diff.
+/// two evidence lines, one limitation, a known cost, a paged diff, the
+/// producer and the receiver.
 pub fn result_request(verdict: VerdictSummary) -> ResultRequest {
     ResultRequest {
         work_operation_id: op(0x40),
@@ -409,6 +432,8 @@ pub fn result_request(verdict: VerdictSummary) -> ResultRequest {
             2048,
             Some("@@ fn choose(pool: &Pool, role: Role) -> Engine"),
         )),
+        producer: producer(),
+        receiver: Some(receiver()),
     }
 }
 
@@ -1155,6 +1180,7 @@ pub fn added_results() -> Vec<ResultBody> {
                     item_count: 12,
                     last_activity_unix_ms: T0 + 4_200,
                     open_requests: 1,
+                    attention: ThreadAttention::NeedsApproval,
                     owner_state: None,
                 },
                 ThreadSummary {
@@ -1162,6 +1188,7 @@ pub fn added_results() -> Vec<ResultBody> {
                     item_count: 6,
                     last_activity_unix_ms: T0 + 9_000,
                     open_requests: 0,
+                    attention: ThreadAttention::None,
                     owner_state: Some(BackgroundOwnerState::Completed),
                 },
             ])

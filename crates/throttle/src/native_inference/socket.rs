@@ -15,7 +15,7 @@
 //! path) and refuses any credential header (`400 local_socket_credential_presented`).
 //! The other routes of the listener's app never answer on the socket.
 
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
 use axum::extract::Request;
@@ -37,15 +37,93 @@ use super::{
 /// Who the socket admits. The composition root implements it from the
 /// connection's peer credentials; it decides before any byte is read.
 pub trait NativeAdmission: Send + Sync + 'static {
+    /// Optional account authority, created once per admitted connection.
+    fn account_connect(&self, _peer: OwnedFd) -> Option<Arc<dyn AccountConnectSession>> {
+        None
+    }
+
     /// The principal of the connected socket `peer` (a borrowed descriptor),
     /// or why it is refused.
     fn admit(&self, peer: RawFd) -> Result<NativePrincipal, String>;
 }
 
+/// The account path is served only on the native local socket.
+pub const ACCOUNT_CONNECT_PATH: &str = "/hv.inference/1/account/connect";
+
+/// Connection-local authority supplied by hv-inferenced, never by HTTP fields.
+pub trait AccountConnectSession: Send + Sync + 'static {
+    /// Handle one bounded typed message without retaining its secret in logs.
+    fn handle(
+        &self,
+        message: hv_contracts::ports::inference::AccountConnectMessage,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = hv_contracts::ports::inference::AccountConnectResponse>
+                + Send
+                + '_,
+        >,
+    >;
+}
+
+#[derive(Clone)]
+struct AccountSession(Arc<dyn AccountConnectSession>);
+
+async fn account_connect(request: Request) -> Response {
+    let Some(session) = request.extensions().get::<AccountSession>().cloned() else {
+        return refusal_response(
+            NativeRefusal::PeerNotAdmitted,
+            None,
+            None,
+            "account connect requires the daemon owner",
+        );
+    };
+    if !super::accepts_v1(request.headers()) {
+        return refusal_response(
+            NativeRefusal::MediaTypeRequired,
+            None,
+            None,
+            "account connect requires hv.inference/1",
+        );
+    }
+    // Bound the transport before decoding. Decoded paste buffers erase on drop.
+    let bytes = match axum::body::to_bytes(request.into_body(), 32768).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return refusal_response(
+                NativeRefusal::RequestTooLarge,
+                None,
+                None,
+                "account message exceeds its bound",
+            )
+        }
+    };
+    let body = zeroize::Zeroizing::new(bytes.to_vec());
+    let message: hv_contracts::ports::inference::AccountConnectMessage =
+        match serde_json::from_slice(&body) {
+            Ok(message) => message,
+            Err(_) => {
+                return refusal_response(
+                    NativeRefusal::RequestInvalid,
+                    None,
+                    None,
+                    "invalid account message",
+                )
+            }
+        };
+    let response = session.0.handle(message).await;
+    let status = match &response {
+        hv_contracts::ports::inference::AccountConnectResponse::Refused(row) => {
+            NativeRefusal::Inference(row.code).status()
+        }
+        _ => axum::http::StatusCode::OK,
+    };
+    axum::response::IntoResponse::into_response((status, axum::Json(response)))
+}
+
 /// The gate every request of an admitted connection passes.
 async fn gate(request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    if path != NATIVE_ROUTE_PATH && path != CATALOG_PATH {
+    if path != NATIVE_ROUTE_PATH && path != CATALOG_PATH && path != ACCOUNT_CONNECT_PATH {
         return refusal_response(
             NativeRefusal::UnknownPath,
             None,
@@ -106,7 +184,9 @@ pub async fn serve(
     services: Arc<NativeServices>,
     shutdown: CancellationToken,
 ) -> std::io::Result<()> {
-    let gated = app.layer(axum::middleware::from_fn(gate));
+    let gated = app
+        .route(ACCOUNT_CONNECT_PATH, axum::routing::post(account_connect))
+        .layer(axum::middleware::from_fn(gate));
     let mut connections = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
@@ -138,10 +218,16 @@ pub async fn serve(
                         continue;
                     }
                 };
+                let account = stream.as_fd().try_clone_to_owned().ok()
+                    .and_then(|peer| admission.account_connect(peer));
                 let app = gated.clone().layer(axum::Extension(NativeConnection {
                     principal,
                     services: services.clone(),
                 }));
+                let app = match account {
+                    Some(account) => app.layer(axum::Extension(AccountSession(account))),
+                    None => app,
+                };
                 let shutdown = shutdown.clone();
                 connections.spawn(async move {
                     let io = hyper_util::rt::TokioIo::new(stream);
@@ -304,5 +390,74 @@ mod tests {
             assert!(!refused.contains("local:1000"), "{refused}");
         }
         shutdown.cancel();
+    }
+}
+
+#[cfg(test)]
+mod no_account_client_test {
+    use super::*;
+    use hv_contracts::ports::inference::{InferenceError, InferenceRefusal, InferenceRequest};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // This test measures the validator and wire response. Root tests exercise
+    // kernel peer admission; the imported crate receives that decision as a port.
+    struct AdmittedFixture;
+    impl NativeAdmission for AdmittedFixture {
+        fn admit(&self, _peer: RawFd) -> Result<NativePrincipal, String> {
+            Ok(NativePrincipal::local_person(7))
+        }
+    }
+    async fn no_account(axum::Json(request): axum::Json<InferenceRequest>) -> Response {
+        let refused = super::super::validate::plan(
+            &request,
+            &super::super::validate::Env {
+                revision: Ok(()),
+                native_account: false,
+                principal: "local:test",
+            },
+            None,
+            &mut |_, _| None,
+        )
+        .unwrap_err();
+        refusal_response(
+            NativeRefusal::Inference(refused.refusal),
+            refused.control,
+            refused.part_index,
+            &refused.detail,
+        )
+    }
+    #[tokio::test]
+    async fn no_account_connected_is_served_to_a_native_socket_client_as_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("native.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let stop = ShutdownToken::new();
+        let server = tokio::spawn(serve(
+            listener,
+            Router::new().route(NATIVE_ROUTE_PATH, axum::routing::post(no_account)),
+            Arc::new(AdmittedFixture),
+            Arc::new(NativeServices::default()),
+            stop.clone(),
+        ));
+        let body = include_str!(
+            "../../../hv-contracts/tests/fixtures/ports/inference/request.unset_controls.json"
+        );
+        let mut client = tokio::net::UnixStream::connect(&path).await.unwrap();
+        client.write_all(format!("POST {NATIVE_ROUTE_PATH} HTTP/1.1\r\nHost: localhost\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", super::super::MEDIA_TYPE, body.len()).as_bytes()).await.unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 409"));
+        let error: InferenceError =
+            serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert!(matches!(
+            error,
+            InferenceError::Refused {
+                refusal: InferenceRefusal::NoAccountConnected,
+                control: None,
+                part_index: None
+            }
+        ));
+        stop.cancel();
+        server.await.unwrap().unwrap();
     }
 }

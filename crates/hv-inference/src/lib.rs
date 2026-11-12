@@ -1,3 +1,5 @@
+#![deny(clippy::disallowed_methods)]
+#![forbid(unsafe_code)]
 //! Hypervibe inference domain (`hv-inference`).
 //!
 //! First extraction step of the throttle-edge port (port-architecture
@@ -19,16 +21,29 @@
 //! behind the `sqlite` and `pg` features, so the root `throttle` crate's
 //! default build links neither database client.
 //!
+//! [`usage`] is the team usage read behind `GET /hv.inference/1/usage/team`
+//! (team wave PR 8): the document, the window bound, the reader's scope and
+//! the allocated-fee basis, pure over one store snapshot.
+//!
 //! [`team_budget`] is the team daily budget's vocabulary and decisions (team
 //! wave PR 6): the overflow pool's cap per organization and UTC day, applied
 //! from the team settings revision, refused as the port's `Capacity` with
 //! cause `budget` and scope `team`. Its rows are the store's 0006.
 //!
-//! Three modules here read `hv-contracts`: [`catalog::controls`],
+//! Modules here read `hv-contracts`: [`catalog::controls`],
 //! [`store::registration`] (the owner migration contract's ids, step ids and
-//! compositions) and [`team_budget`] (the `Capacity` refusal it answers).
+//! compositions), [`team_budget`] (the `Capacity` refusal it answers) and
+//! [`usage`] (identity, inference usage and run receipt contracts).
 
+//! The runtime refactor seams are declarations only: [`admission::owner`],
+//! [`dispatch`], [`http::facts`], and [`accounts`]. No serving path calls them.
+//! Bodies stay in the I/O shell; these types carry routing and usage facts only.
+
+pub mod accounts;
 pub mod admission;
 pub mod catalog;
+pub mod dispatch;
+pub mod http;
 pub mod store;
 pub mod team_budget;
+pub mod usage;

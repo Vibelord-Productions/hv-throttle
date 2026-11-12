@@ -1646,7 +1646,7 @@ pub struct CeilingBudgetReservation {
 }
 
 /// Why [`StateStore::reserve_budget_within_ceiling`] admitted nothing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum CeilingBudgetRefusal {
     /// The attempt has no strict hold (an unpriced model, or a zero hold):
     /// it must never draw, and neither the owner nor the ceiling was touched.
@@ -1665,6 +1665,33 @@ pub enum CeilingBudgetRefusal {
     /// The project ceiling refused; the owner's reservation was removed
     /// before any dispatch, so nothing was charged.
     Ceiling(crate::paid_ceiling::CeilingError),
+}
+
+// StrictAdmissionRefused includes this Debug text in client responses. Keep
+// diagnostic payloads in the typed error, but never expose their arbitrary text.
+impl std::fmt::Debug for CeilingBudgetRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::paid_ceiling::CeilingError;
+        match self {
+            Self::NoStrictHold => formatter.write_str("NoStrictHold"),
+            Self::ClockUnavailable => formatter.write_str("ClockUnavailable"),
+            Self::OverBudget => formatter.write_str("OverBudget"),
+            Self::HardCap => formatter.write_str("HardCap"),
+            Self::StoreUnavailable => formatter.write_str("StoreUnavailable"),
+            Self::Amount(error) => formatter.debug_tuple("Amount").field(error).finish(),
+            Self::Ceiling(error) => formatter.write_str(match error {
+                CeilingError::FailedClosed(_) => "Ceiling(FailedClosed)",
+                CeilingError::Store(_) => "Ceiling(Store)",
+                CeilingError::NoPolicy => "Ceiling(NoPolicy)",
+                CeilingError::Invalid(_) => "Ceiling(Invalid)",
+                CeilingError::Conflict(_) => "Ceiling(Conflict)",
+                CeilingError::Exclusive(_) => "Ceiling(Exclusive)",
+                CeilingError::Capacity(_) => "Ceiling(Capacity)",
+                CeilingError::EnvelopeExhausted { .. } => "Ceiling(EnvelopeExhausted)",
+                CeilingError::CeilingExhausted { .. } => "Ceiling(CeilingExhausted)",
+            }),
+        }
+    }
 }
 
 /// The owner settlement and the ceiling receipt of one
@@ -1744,6 +1771,7 @@ fn apply_budget_settlement(
     // Each fact records the increment above the budget, not a crossing count.
     // Sum these amounts; a held increment remains explicitly conservative.
     let soft_budget_overshoot_micros = reservation.strict.as_ref().and_then(|limits| {
+        crate::paid_ceiling::usd_charge_to_micros(cost_usd).ok()?;
         let budget = crate::paid_ceiling::usd_cap_to_micros(limits.daily_budget_usd)
             .ok()?
             .micros;
@@ -6317,6 +6345,110 @@ impl StateStore {
     // Request log
     // -----------------------------------------------------------------------
 
+    /// Open the native request authority in the durable SQLite file.
+    /// A null or non-SQLite store cannot acknowledge native custody.
+    #[cfg(feature = "sqlite")]
+    fn native_records(&self) -> Result<hv_inference::store::sqlite::SqliteStore> {
+        let Durable::Sqlite(backend) = self.durable.as_ref() else {
+            anyhow::bail!("native request records require a durable SQLite store");
+        };
+        let mut records = hv_inference::store::sqlite::SqliteStore::open(
+            &SqliteBackend::sqlite_path(&backend.json_path),
+        )?;
+        records.migrate()?;
+        Ok(records)
+    }
+
+    /// Read custody from committed request rows, never the display ring.
+    pub fn native_record(
+        &self,
+        organization: Option<&str>,
+        operation: &str,
+    ) -> Result<Option<hv_inference::store::request::RequestRow>> {
+        #[cfg(feature = "sqlite")]
+        {
+            let _disk = self.disk_lock.lock();
+            Ok(self
+                .native_records()?
+                .native_claim(organization, operation)?)
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            let _ = (organization, operation);
+            anyhow::bail!("native request records require SQLite")
+        }
+    }
+
+    /// Persist a confirmed terminal outcome before releasing native custody.
+    pub fn finish_native_record(&self, request_id: &str) -> Result<()> {
+        #[cfg(feature = "sqlite")]
+        {
+            let _disk = self.disk_lock.lock();
+            Ok(self.native_records()?.finish_native_claim(request_id)?)
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            let _ = request_id;
+            anyhow::bail!("native request records require SQLite")
+        }
+    }
+
+    /// Update an existing native request's refusal projection, preserving its identity.
+    pub fn update_native_request_projection(
+        &self,
+        organization: Option<&str>,
+        request_id: &str,
+    ) -> Result<()> {
+        #[cfg(feature = "sqlite")]
+        {
+            let _disk = self.disk_lock.lock();
+            let mut records = self.native_records()?;
+            let mut row = records.request(organization, request_id)?.ok_or(
+                hv_inference::store::StoreError::Refused(hv_inference::store::Refusal::NotFound),
+            )?;
+            row.route = "refused".to_owned();
+            row.refusal = Some("capacity".to_owned());
+            row.capacity_cause = Some("pool".to_owned());
+            row.capacity_scope = Some("person".to_owned());
+            Ok(records.update_request_projection(&row)?)
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            let _ = (organization, request_id);
+            anyhow::bail!("native request records require SQLite")
+        }
+    }
+
+    /// Commit custody, then acknowledge its display projection. Write errors
+    /// propagate to admission; a failed acknowledgement never dispatches.
+    pub fn commit_native_record(
+        &self,
+        request: &hv_inference::store::request::RequestRow,
+        display: RequestLog,
+    ) -> Result<()> {
+        #[cfg(feature = "sqlite")]
+        {
+            {
+                let _disk = self.disk_lock.lock();
+                let mut records = self.native_records()?;
+                let prior =
+                    records.request(request.organization_id.as_deref(), &request.request_id)?;
+                if prior.is_some_and(|row| row.outcome.as_deref() == Some("admitted")) {
+                    records.claim_admitted_request(request)?;
+                } else {
+                    records.insert_request(request, None, None)?;
+                }
+            }
+            self.record_request(display);
+            self.flush_sync_checked()
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            let _ = (request, display);
+            anyhow::bail!("native request records require SQLite")
+        }
+    }
+
     pub fn record_request(&self, mut log: RequestLog) {
         let mut data = self.inner.lock();
         data.model_usage.record(&log);
@@ -6355,7 +6487,7 @@ impl StateStore {
 
     /// The newest request-log row `pick` maps to `Some`, read in place under
     /// the log's lock (no copy of the log): the native route's operation
-    /// index reads the durable request record through it (L24 A02).
+    /// display cache uses it. Custody reads `native_record` instead.
     pub fn latest_request_where<T>(&self, pick: impl FnMut(&RequestLog) -> Option<T>) -> Option<T> {
         let data = self.inner.lock();
         data.recent_requests.iter().rev().find_map(pick)
@@ -11945,6 +12077,60 @@ mod tests {
                 let wire = serde_json::to_value(evidence(&id, &settled)).unwrap();
                 assert!(wire.get("soft_budget_overshoot_micros").is_none());
                 assert_eq!(wire["amount_micros"], output * 5);
+            }
+        }
+
+        #[test]
+        fn an_unpriceable_charge_omits_soft_budget_overshoot_while_a_priceable_charge_reports_it() {
+            for (output, overshoot, amount, committed_micros) in [
+                (u64::MAX, None, None, u64::MAX),
+                (100_000, Some(375_000), Some(500_000), 500_000),
+            ] {
+                let store = StateStore::new_empty();
+                let id = reserve(&store, 0.125, 0.5).unwrap();
+                let settled = store
+                    .complete_budget_reservation(&id, Some(actual(output)))
+                    .unwrap();
+                assert!(!settled.held);
+                assert!(!settled.conservative);
+                assert_eq!(settled.soft_budget_overshoot_micros, overshoot);
+                assert_eq!(committed(&store), committed_micros);
+                let fact = evidence(&id, &settled);
+                assert_eq!(fact.amount_micros, amount);
+                assert_eq!(fact.soft_budget_overshoot_micros, overshoot);
+                let wire = serde_json::to_value(fact).unwrap();
+                assert_eq!(wire["basis"], "observed");
+                let mut keys = wire
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>();
+                keys.sort_unstable();
+                let mut expected = vec![
+                    "account",
+                    "attempt",
+                    "basis",
+                    "budget_day",
+                    "currency",
+                    "edge_version",
+                    "fact_event_id",
+                    "pricing_version",
+                    "request_id",
+                    "reservation_id",
+                    "settled_ms",
+                    "site",
+                    "token_vector",
+                ];
+                if let Some(overshoot) = overshoot {
+                    assert_eq!(wire["soft_budget_overshoot_micros"], overshoot);
+                    expected.extend(["amount_micros", "soft_budget_overshoot_micros"]);
+                    expected.sort_unstable();
+                } else {
+                    assert!(wire.get("soft_budget_overshoot_micros").is_none());
+                    assert!(wire.get("amount_micros").is_none());
+                }
+                assert_eq!(keys, expected);
             }
         }
 

@@ -434,6 +434,210 @@
                             "body": {
                               "additionalProperties": false,
                               "properties": {
+                                "controls": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "forwarded": {
+                                          "items": {
+                                            "enum": [
+                                              "effort",
+                                              "thinking_budget",
+                                              "reasoning_summary",
+                                              "verbosity",
+                                              "temperature_milli",
+                                              "top_p_milli",
+                                              "top_k",
+                                              "max_output_tokens",
+                                              "stop",
+                                              "tool_choice",
+                                              "parallel_tool_calls",
+                                              "response_format",
+                                              "service_tier",
+                                              "betas",
+                                              "family_options"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "maxItems": 32,
+                                          "type": "array"
+                                        },
+                                        "refused": {
+                                          "items": {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "control": {
+                                                "enum": [
+                                                  "effort",
+                                                  "thinking_budget",
+                                                  "reasoning_summary",
+                                                  "verbosity",
+                                                  "temperature_milli",
+                                                  "top_p_milli",
+                                                  "top_k",
+                                                  "max_output_tokens",
+                                                  "stop",
+                                                  "tool_choice",
+                                                  "parallel_tool_calls",
+                                                  "response_format",
+                                                  "service_tier",
+                                                  "betas",
+                                                  "family_options"
+                                                ],
+                                                "type": "string"
+                                              },
+                                              "item": {
+                                                "oneOf": [
+                                                  {
+                                                    "maxLength": 64,
+                                                    "minLength": 1,
+                                                    "type": "string",
+                                                    "x-lanes-alphabet": "token",
+                                                    "x-lanes-max-bytes": 64
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              },
+                                              "reason": {
+                                                "enum": [
+                                                  "no_account_connected",
+                                                  "custody_not_attached",
+                                                  "provider_unreachable",
+                                                  "confirmation_required",
+                                                  "confirmation_expired",
+                                                  "code_not_accepted",
+                                                  "no_code",
+                                                  "oauth_not_allowed_for_organization",
+                                                  "reasoning_route_unavailable",
+                                                  "reasoning_block_unavailable",
+                                                  "control_unsupported_by_model",
+                                                  "control_unsupported_by_route",
+                                                  "family_options_invalid",
+                                                  "request_invalid",
+                                                  "operation_conflict",
+                                                  "operation_in_custody",
+                                                  "stream_retention_exceeded"
+                                                ],
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "control",
+                                              "item",
+                                              "reason"
+                                            ],
+                                            "type": "object"
+                                          },
+                                          "maxItems": 32,
+                                          "type": "array"
+                                        },
+                                        "stripped": {
+                                          "items": {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "control": {
+                                                "enum": [
+                                                  "effort",
+                                                  "thinking_budget",
+                                                  "reasoning_summary",
+                                                  "verbosity",
+                                                  "temperature_milli",
+                                                  "top_p_milli",
+                                                  "top_k",
+                                                  "max_output_tokens",
+                                                  "stop",
+                                                  "tool_choice",
+                                                  "parallel_tool_calls",
+                                                  "response_format",
+                                                  "service_tier",
+                                                  "betas",
+                                                  "family_options"
+                                                ],
+                                                "type": "string"
+                                              },
+                                              "item": {
+                                                "oneOf": [
+                                                  {
+                                                    "maxLength": 64,
+                                                    "minLength": 1,
+                                                    "type": "string",
+                                                    "x-lanes-alphabet": "token",
+                                                    "x-lanes-max-bytes": 64
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              },
+                                              "policy": {
+                                                "maxLength": 64,
+                                                "minLength": 1,
+                                                "type": "string",
+                                                "x-lanes-alphabet": "token",
+                                                "x-lanes-max-bytes": 64
+                                              },
+                                              "reason": {
+                                                "enum": [
+                                                  "unsupported_by_model",
+                                                  "unsupported_by_route",
+                                                  "local_policy",
+                                                  "catalogue_unknown"
+                                                ],
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "control",
+                                              "item",
+                                              "reason",
+                                              "policy"
+                                            ],
+                                            "type": "object"
+                                          },
+                                          "maxItems": 32,
+                                          "type": "array"
+                                        },
+                                        "unknown": {
+                                          "items": {
+                                            "enum": [
+                                              "effort",
+                                              "thinking_budget",
+                                              "reasoning_summary",
+                                              "verbosity",
+                                              "temperature_milli",
+                                              "top_p_milli",
+                                              "top_k",
+                                              "max_output_tokens",
+                                              "stop",
+                                              "tool_choice",
+                                              "parallel_tool_calls",
+                                              "response_format",
+                                              "service_tier",
+                                              "betas",
+                                              "family_options"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "maxItems": 32,
+                                          "type": "array"
+                                        }
+                                      },
+                                      "required": [
+                                        "forwarded",
+                                        "refused",
+                                        "stripped",
+                                        "unknown"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "role": {
                                   "enum": [
                                     "you",
@@ -462,6 +666,7 @@
                               },
                               "required": [
                                 "role",
+                                "controls",
                                 "text",
                                 "truncated"
                               ],
@@ -918,6 +1123,63 @@
                             "body": {
                               "additionalProperties": false,
                               "properties": {
+                                "always": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "expires_at_unix_ms": {
+                                          "minimum": 0,
+                                          "type": "integer"
+                                        },
+                                        "specifier": {
+                                          "oneOf": [
+                                            {
+                                              "maxLength": 163840,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "text",
+                                              "x-lanes-max-bytes": 163840
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "tool": {
+                                          "maxLength": 64,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        }
+                                      },
+                                      "required": [
+                                        "tool",
+                                        "specifier",
+                                        "expires_at_unix_ms"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "cwd": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 256
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "decision": {
                                   "oneOf": [
                                     {
@@ -928,6 +1190,20 @@
                                         "edit"
                                       ],
                                       "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "effect_digest": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 71,
+                                      "minLength": 71,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "payload-digest",
+                                      "x-lanes-max-bytes": 71
                                     },
                                     {
                                       "type": "null"
@@ -955,6 +1231,42 @@
                                   "x-lanes-alphabet": "token",
                                   "x-lanes-max-bytes": 36
                                 },
+                                "policy": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "revision": {
+                                          "minimum": 0,
+                                          "type": "integer"
+                                        },
+                                        "rule": {
+                                          "maxLength": 64,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        },
+                                        "words": {
+                                          "maxLength": 4096,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "text",
+                                          "x-lanes-max-bytes": 4096
+                                        }
+                                      },
+                                      "required": [
+                                        "rule",
+                                        "words",
+                                        "revision"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "request": {
                                   "maxLength": 128,
                                   "minLength": 1,
@@ -981,12 +1293,39 @@
                                   "maxItems": 64,
                                   "type": "array"
                                 },
+                                "sandbox": {
+                                  "oneOf": [
+                                    {
+                                      "enum": [
+                                        "none"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "summary": {
                                   "maxLength": 256,
                                   "minLength": 1,
                                   "type": "string",
                                   "x-lanes-alphabet": "text",
                                   "x-lanes-max-bytes": 256
+                                },
+                                "worktree": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 256
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
                                 }
                               },
                               "required": [
@@ -996,6 +1335,12 @@
                                 "generation",
                                 "kind",
                                 "summary",
+                                "cwd",
+                                "worktree",
+                                "sandbox",
+                                "policy",
+                                "effect_digest",
+                                "always",
                                 "risk_flags",
                                 "decision"
                               ],
@@ -1023,6 +1368,116 @@
                                   "type": "string",
                                   "x-lanes-alphabet": "token",
                                   "x-lanes-max-bytes": 64
+                                },
+                                "effect_change": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "allowed": {
+                                          "maxLength": 71,
+                                          "minLength": 71,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "payload-digest",
+                                          "x-lanes-max-bytes": 71
+                                        },
+                                        "current": {
+                                          "maxLength": 71,
+                                          "minLength": 71,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "payload-digest",
+                                          "x-lanes-max-bytes": 71
+                                        }
+                                      },
+                                      "required": [
+                                        "allowed",
+                                        "current"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "inference_refusal": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "control": {
+                                          "oneOf": [
+                                            {
+                                              "enum": [
+                                                "effort",
+                                                "thinking_budget",
+                                                "reasoning_summary",
+                                                "verbosity",
+                                                "temperature_milli",
+                                                "top_p_milli",
+                                                "top_k",
+                                                "max_output_tokens",
+                                                "stop",
+                                                "tool_choice",
+                                                "parallel_tool_calls",
+                                                "response_format",
+                                                "service_tier",
+                                                "betas",
+                                                "family_options"
+                                              ],
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "part_index": {
+                                          "oneOf": [
+                                            {
+                                              "maximum": 4294967295,
+                                              "minimum": 0,
+                                              "type": "integer"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "refusal": {
+                                          "enum": [
+                                            "no_account_connected",
+                                            "custody_not_attached",
+                                            "provider_unreachable",
+                                            "confirmation_required",
+                                            "confirmation_expired",
+                                            "code_not_accepted",
+                                            "no_code",
+                                            "oauth_not_allowed_for_organization",
+                                            "reasoning_route_unavailable",
+                                            "reasoning_block_unavailable",
+                                            "control_unsupported_by_model",
+                                            "control_unsupported_by_route",
+                                            "family_options_invalid",
+                                            "request_invalid",
+                                            "operation_conflict",
+                                            "operation_in_custody",
+                                            "stream_retention_exceeded"
+                                          ],
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "refusal",
+                                        "control",
+                                        "part_index"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
                                 },
                                 "message": {
                                   "maxLength": 4096,
@@ -1113,7 +1568,9 @@
                               "required": [
                                 "code",
                                 "message",
-                                "unresolved"
+                                "unresolved",
+                                "inference_refusal",
+                                "effect_change"
                               ],
                               "type": "object"
                             },
@@ -2785,7 +3242,8 @@
                                     "reasoning_scope_changed",
                                     "model_changed",
                                     "engine_changed",
-                                    "carry_over"
+                                    "carry_over",
+                                    "reasoning_block_unavailable"
                                   ],
                                   "type": "string"
                                 },
@@ -3405,6 +3863,81 @@
                                       "maxItems": 64,
                                       "type": "array"
                                     },
+                                    "producer": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "maxLength": 128,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 128
+                                        },
+                                        "kind": {
+                                          "enum": [
+                                            "person",
+                                            "device",
+                                            "machine",
+                                            "lane_agent"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "org": {
+                                          "maxLength": 128,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 128
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "id",
+                                        "org"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "receiver": {
+                                      "oneOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "id": {
+                                              "maxLength": 128,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 128
+                                            },
+                                            "kind": {
+                                              "enum": [
+                                                "person",
+                                                "device",
+                                                "machine",
+                                                "lane_agent"
+                                              ],
+                                              "type": "string"
+                                            },
+                                            "org": {
+                                              "maxLength": 128,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 128
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "id",
+                                            "org"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
                                     "verdict": {
                                       "additionalProperties": false,
                                       "properties": {
@@ -3475,7 +4008,9 @@
                                     "evidence",
                                     "limitations",
                                     "cost",
-                                    "diff"
+                                    "diff",
+                                    "producer",
+                                    "receiver"
                                   ],
                                   "type": "object"
                                 },
@@ -3678,6 +4213,8 @@
                         "completed",
                         "failed",
                         "interrupted",
+                        "cancelled",
+                        "denied",
                         "refused",
                         "substituted",
                         "awaiting_approval",
@@ -3929,6 +4466,210 @@
                             "body": {
                               "additionalProperties": false,
                               "properties": {
+                                "controls": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "forwarded": {
+                                          "items": {
+                                            "enum": [
+                                              "effort",
+                                              "thinking_budget",
+                                              "reasoning_summary",
+                                              "verbosity",
+                                              "temperature_milli",
+                                              "top_p_milli",
+                                              "top_k",
+                                              "max_output_tokens",
+                                              "stop",
+                                              "tool_choice",
+                                              "parallel_tool_calls",
+                                              "response_format",
+                                              "service_tier",
+                                              "betas",
+                                              "family_options"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "maxItems": 32,
+                                          "type": "array"
+                                        },
+                                        "refused": {
+                                          "items": {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "control": {
+                                                "enum": [
+                                                  "effort",
+                                                  "thinking_budget",
+                                                  "reasoning_summary",
+                                                  "verbosity",
+                                                  "temperature_milli",
+                                                  "top_p_milli",
+                                                  "top_k",
+                                                  "max_output_tokens",
+                                                  "stop",
+                                                  "tool_choice",
+                                                  "parallel_tool_calls",
+                                                  "response_format",
+                                                  "service_tier",
+                                                  "betas",
+                                                  "family_options"
+                                                ],
+                                                "type": "string"
+                                              },
+                                              "item": {
+                                                "oneOf": [
+                                                  {
+                                                    "maxLength": 64,
+                                                    "minLength": 1,
+                                                    "type": "string",
+                                                    "x-lanes-alphabet": "token",
+                                                    "x-lanes-max-bytes": 64
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              },
+                                              "reason": {
+                                                "enum": [
+                                                  "no_account_connected",
+                                                  "custody_not_attached",
+                                                  "provider_unreachable",
+                                                  "confirmation_required",
+                                                  "confirmation_expired",
+                                                  "code_not_accepted",
+                                                  "no_code",
+                                                  "oauth_not_allowed_for_organization",
+                                                  "reasoning_route_unavailable",
+                                                  "reasoning_block_unavailable",
+                                                  "control_unsupported_by_model",
+                                                  "control_unsupported_by_route",
+                                                  "family_options_invalid",
+                                                  "request_invalid",
+                                                  "operation_conflict",
+                                                  "operation_in_custody",
+                                                  "stream_retention_exceeded"
+                                                ],
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "control",
+                                              "item",
+                                              "reason"
+                                            ],
+                                            "type": "object"
+                                          },
+                                          "maxItems": 32,
+                                          "type": "array"
+                                        },
+                                        "stripped": {
+                                          "items": {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "control": {
+                                                "enum": [
+                                                  "effort",
+                                                  "thinking_budget",
+                                                  "reasoning_summary",
+                                                  "verbosity",
+                                                  "temperature_milli",
+                                                  "top_p_milli",
+                                                  "top_k",
+                                                  "max_output_tokens",
+                                                  "stop",
+                                                  "tool_choice",
+                                                  "parallel_tool_calls",
+                                                  "response_format",
+                                                  "service_tier",
+                                                  "betas",
+                                                  "family_options"
+                                                ],
+                                                "type": "string"
+                                              },
+                                              "item": {
+                                                "oneOf": [
+                                                  {
+                                                    "maxLength": 64,
+                                                    "minLength": 1,
+                                                    "type": "string",
+                                                    "x-lanes-alphabet": "token",
+                                                    "x-lanes-max-bytes": 64
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              },
+                                              "policy": {
+                                                "maxLength": 64,
+                                                "minLength": 1,
+                                                "type": "string",
+                                                "x-lanes-alphabet": "token",
+                                                "x-lanes-max-bytes": 64
+                                              },
+                                              "reason": {
+                                                "enum": [
+                                                  "unsupported_by_model",
+                                                  "unsupported_by_route",
+                                                  "local_policy",
+                                                  "catalogue_unknown"
+                                                ],
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "control",
+                                              "item",
+                                              "reason",
+                                              "policy"
+                                            ],
+                                            "type": "object"
+                                          },
+                                          "maxItems": 32,
+                                          "type": "array"
+                                        },
+                                        "unknown": {
+                                          "items": {
+                                            "enum": [
+                                              "effort",
+                                              "thinking_budget",
+                                              "reasoning_summary",
+                                              "verbosity",
+                                              "temperature_milli",
+                                              "top_p_milli",
+                                              "top_k",
+                                              "max_output_tokens",
+                                              "stop",
+                                              "tool_choice",
+                                              "parallel_tool_calls",
+                                              "response_format",
+                                              "service_tier",
+                                              "betas",
+                                              "family_options"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "maxItems": 32,
+                                          "type": "array"
+                                        }
+                                      },
+                                      "required": [
+                                        "forwarded",
+                                        "refused",
+                                        "stripped",
+                                        "unknown"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "role": {
                                   "enum": [
                                     "you",
@@ -3957,6 +4698,7 @@
                               },
                               "required": [
                                 "role",
+                                "controls",
                                 "text",
                                 "truncated"
                               ],
@@ -4413,6 +5155,63 @@
                             "body": {
                               "additionalProperties": false,
                               "properties": {
+                                "always": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "expires_at_unix_ms": {
+                                          "minimum": 0,
+                                          "type": "integer"
+                                        },
+                                        "specifier": {
+                                          "oneOf": [
+                                            {
+                                              "maxLength": 163840,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "text",
+                                              "x-lanes-max-bytes": 163840
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "tool": {
+                                          "maxLength": 64,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        }
+                                      },
+                                      "required": [
+                                        "tool",
+                                        "specifier",
+                                        "expires_at_unix_ms"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "cwd": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 256
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "decision": {
                                   "oneOf": [
                                     {
@@ -4423,6 +5222,20 @@
                                         "edit"
                                       ],
                                       "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "effect_digest": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 71,
+                                      "minLength": 71,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "payload-digest",
+                                      "x-lanes-max-bytes": 71
                                     },
                                     {
                                       "type": "null"
@@ -4450,6 +5263,42 @@
                                   "x-lanes-alphabet": "token",
                                   "x-lanes-max-bytes": 36
                                 },
+                                "policy": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "revision": {
+                                          "minimum": 0,
+                                          "type": "integer"
+                                        },
+                                        "rule": {
+                                          "maxLength": 64,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        },
+                                        "words": {
+                                          "maxLength": 4096,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "text",
+                                          "x-lanes-max-bytes": 4096
+                                        }
+                                      },
+                                      "required": [
+                                        "rule",
+                                        "words",
+                                        "revision"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "request": {
                                   "maxLength": 128,
                                   "minLength": 1,
@@ -4476,12 +5325,39 @@
                                   "maxItems": 64,
                                   "type": "array"
                                 },
+                                "sandbox": {
+                                  "oneOf": [
+                                    {
+                                      "enum": [
+                                        "none"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "summary": {
                                   "maxLength": 256,
                                   "minLength": 1,
                                   "type": "string",
                                   "x-lanes-alphabet": "text",
                                   "x-lanes-max-bytes": 256
+                                },
+                                "worktree": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 256
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
                                 }
                               },
                               "required": [
@@ -4491,6 +5367,12 @@
                                 "generation",
                                 "kind",
                                 "summary",
+                                "cwd",
+                                "worktree",
+                                "sandbox",
+                                "policy",
+                                "effect_digest",
+                                "always",
                                 "risk_flags",
                                 "decision"
                               ],
@@ -4518,6 +5400,116 @@
                                   "type": "string",
                                   "x-lanes-alphabet": "token",
                                   "x-lanes-max-bytes": 64
+                                },
+                                "effect_change": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "allowed": {
+                                          "maxLength": 71,
+                                          "minLength": 71,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "payload-digest",
+                                          "x-lanes-max-bytes": 71
+                                        },
+                                        "current": {
+                                          "maxLength": 71,
+                                          "minLength": 71,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "payload-digest",
+                                          "x-lanes-max-bytes": 71
+                                        }
+                                      },
+                                      "required": [
+                                        "allowed",
+                                        "current"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "inference_refusal": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "control": {
+                                          "oneOf": [
+                                            {
+                                              "enum": [
+                                                "effort",
+                                                "thinking_budget",
+                                                "reasoning_summary",
+                                                "verbosity",
+                                                "temperature_milli",
+                                                "top_p_milli",
+                                                "top_k",
+                                                "max_output_tokens",
+                                                "stop",
+                                                "tool_choice",
+                                                "parallel_tool_calls",
+                                                "response_format",
+                                                "service_tier",
+                                                "betas",
+                                                "family_options"
+                                              ],
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "part_index": {
+                                          "oneOf": [
+                                            {
+                                              "maximum": 4294967295,
+                                              "minimum": 0,
+                                              "type": "integer"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "refusal": {
+                                          "enum": [
+                                            "no_account_connected",
+                                            "custody_not_attached",
+                                            "provider_unreachable",
+                                            "confirmation_required",
+                                            "confirmation_expired",
+                                            "code_not_accepted",
+                                            "no_code",
+                                            "oauth_not_allowed_for_organization",
+                                            "reasoning_route_unavailable",
+                                            "reasoning_block_unavailable",
+                                            "control_unsupported_by_model",
+                                            "control_unsupported_by_route",
+                                            "family_options_invalid",
+                                            "request_invalid",
+                                            "operation_conflict",
+                                            "operation_in_custody",
+                                            "stream_retention_exceeded"
+                                          ],
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "refusal",
+                                        "control",
+                                        "part_index"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
                                 },
                                 "message": {
                                   "maxLength": 4096,
@@ -4608,7 +5600,9 @@
                               "required": [
                                 "code",
                                 "message",
-                                "unresolved"
+                                "unresolved",
+                                "inference_refusal",
+                                "effect_change"
                               ],
                               "type": "object"
                             },
@@ -6280,7 +7274,8 @@
                                     "reasoning_scope_changed",
                                     "model_changed",
                                     "engine_changed",
-                                    "carry_over"
+                                    "carry_over",
+                                    "reasoning_block_unavailable"
                                   ],
                                   "type": "string"
                                 },
@@ -6900,6 +7895,81 @@
                                       "maxItems": 64,
                                       "type": "array"
                                     },
+                                    "producer": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "maxLength": 128,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 128
+                                        },
+                                        "kind": {
+                                          "enum": [
+                                            "person",
+                                            "device",
+                                            "machine",
+                                            "lane_agent"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "org": {
+                                          "maxLength": 128,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 128
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "id",
+                                        "org"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "receiver": {
+                                      "oneOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "id": {
+                                              "maxLength": 128,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 128
+                                            },
+                                            "kind": {
+                                              "enum": [
+                                                "person",
+                                                "device",
+                                                "machine",
+                                                "lane_agent"
+                                              ],
+                                              "type": "string"
+                                            },
+                                            "org": {
+                                              "maxLength": 128,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 128
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "id",
+                                            "org"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
                                     "verdict": {
                                       "additionalProperties": false,
                                       "properties": {
@@ -6970,7 +8040,9 @@
                                     "evidence",
                                     "limitations",
                                     "cost",
-                                    "diff"
+                                    "diff",
+                                    "producer",
+                                    "receiver"
                                   ],
                                   "type": "object"
                                 },
@@ -7173,6 +8245,8 @@
                         "completed",
                         "failed",
                         "interrupted",
+                        "cancelled",
+                        "denied",
                         "refused",
                         "substituted",
                         "awaiting_approval",
@@ -7372,6 +8446,210 @@
                             "body": {
                               "additionalProperties": false,
                               "properties": {
+                                "controls": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "forwarded": {
+                                          "items": {
+                                            "enum": [
+                                              "effort",
+                                              "thinking_budget",
+                                              "reasoning_summary",
+                                              "verbosity",
+                                              "temperature_milli",
+                                              "top_p_milli",
+                                              "top_k",
+                                              "max_output_tokens",
+                                              "stop",
+                                              "tool_choice",
+                                              "parallel_tool_calls",
+                                              "response_format",
+                                              "service_tier",
+                                              "betas",
+                                              "family_options"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "maxItems": 32,
+                                          "type": "array"
+                                        },
+                                        "refused": {
+                                          "items": {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "control": {
+                                                "enum": [
+                                                  "effort",
+                                                  "thinking_budget",
+                                                  "reasoning_summary",
+                                                  "verbosity",
+                                                  "temperature_milli",
+                                                  "top_p_milli",
+                                                  "top_k",
+                                                  "max_output_tokens",
+                                                  "stop",
+                                                  "tool_choice",
+                                                  "parallel_tool_calls",
+                                                  "response_format",
+                                                  "service_tier",
+                                                  "betas",
+                                                  "family_options"
+                                                ],
+                                                "type": "string"
+                                              },
+                                              "item": {
+                                                "oneOf": [
+                                                  {
+                                                    "maxLength": 64,
+                                                    "minLength": 1,
+                                                    "type": "string",
+                                                    "x-lanes-alphabet": "token",
+                                                    "x-lanes-max-bytes": 64
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              },
+                                              "reason": {
+                                                "enum": [
+                                                  "no_account_connected",
+                                                  "custody_not_attached",
+                                                  "provider_unreachable",
+                                                  "confirmation_required",
+                                                  "confirmation_expired",
+                                                  "code_not_accepted",
+                                                  "no_code",
+                                                  "oauth_not_allowed_for_organization",
+                                                  "reasoning_route_unavailable",
+                                                  "reasoning_block_unavailable",
+                                                  "control_unsupported_by_model",
+                                                  "control_unsupported_by_route",
+                                                  "family_options_invalid",
+                                                  "request_invalid",
+                                                  "operation_conflict",
+                                                  "operation_in_custody",
+                                                  "stream_retention_exceeded"
+                                                ],
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "control",
+                                              "item",
+                                              "reason"
+                                            ],
+                                            "type": "object"
+                                          },
+                                          "maxItems": 32,
+                                          "type": "array"
+                                        },
+                                        "stripped": {
+                                          "items": {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "control": {
+                                                "enum": [
+                                                  "effort",
+                                                  "thinking_budget",
+                                                  "reasoning_summary",
+                                                  "verbosity",
+                                                  "temperature_milli",
+                                                  "top_p_milli",
+                                                  "top_k",
+                                                  "max_output_tokens",
+                                                  "stop",
+                                                  "tool_choice",
+                                                  "parallel_tool_calls",
+                                                  "response_format",
+                                                  "service_tier",
+                                                  "betas",
+                                                  "family_options"
+                                                ],
+                                                "type": "string"
+                                              },
+                                              "item": {
+                                                "oneOf": [
+                                                  {
+                                                    "maxLength": 64,
+                                                    "minLength": 1,
+                                                    "type": "string",
+                                                    "x-lanes-alphabet": "token",
+                                                    "x-lanes-max-bytes": 64
+                                                  },
+                                                  {
+                                                    "type": "null"
+                                                  }
+                                                ]
+                                              },
+                                              "policy": {
+                                                "maxLength": 64,
+                                                "minLength": 1,
+                                                "type": "string",
+                                                "x-lanes-alphabet": "token",
+                                                "x-lanes-max-bytes": 64
+                                              },
+                                              "reason": {
+                                                "enum": [
+                                                  "unsupported_by_model",
+                                                  "unsupported_by_route",
+                                                  "local_policy",
+                                                  "catalogue_unknown"
+                                                ],
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": [
+                                              "control",
+                                              "item",
+                                              "reason",
+                                              "policy"
+                                            ],
+                                            "type": "object"
+                                          },
+                                          "maxItems": 32,
+                                          "type": "array"
+                                        },
+                                        "unknown": {
+                                          "items": {
+                                            "enum": [
+                                              "effort",
+                                              "thinking_budget",
+                                              "reasoning_summary",
+                                              "verbosity",
+                                              "temperature_milli",
+                                              "top_p_milli",
+                                              "top_k",
+                                              "max_output_tokens",
+                                              "stop",
+                                              "tool_choice",
+                                              "parallel_tool_calls",
+                                              "response_format",
+                                              "service_tier",
+                                              "betas",
+                                              "family_options"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "maxItems": 32,
+                                          "type": "array"
+                                        }
+                                      },
+                                      "required": [
+                                        "forwarded",
+                                        "refused",
+                                        "stripped",
+                                        "unknown"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "role": {
                                   "enum": [
                                     "you",
@@ -7400,6 +8678,7 @@
                               },
                               "required": [
                                 "role",
+                                "controls",
                                 "text",
                                 "truncated"
                               ],
@@ -7856,6 +9135,63 @@
                             "body": {
                               "additionalProperties": false,
                               "properties": {
+                                "always": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "expires_at_unix_ms": {
+                                          "minimum": 0,
+                                          "type": "integer"
+                                        },
+                                        "specifier": {
+                                          "oneOf": [
+                                            {
+                                              "maxLength": 163840,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "text",
+                                              "x-lanes-max-bytes": 163840
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "tool": {
+                                          "maxLength": 64,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        }
+                                      },
+                                      "required": [
+                                        "tool",
+                                        "specifier",
+                                        "expires_at_unix_ms"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "cwd": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 256
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "decision": {
                                   "oneOf": [
                                     {
@@ -7866,6 +9202,20 @@
                                         "edit"
                                       ],
                                       "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "effect_digest": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 71,
+                                      "minLength": 71,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "payload-digest",
+                                      "x-lanes-max-bytes": 71
                                     },
                                     {
                                       "type": "null"
@@ -7893,6 +9243,42 @@
                                   "x-lanes-alphabet": "token",
                                   "x-lanes-max-bytes": 36
                                 },
+                                "policy": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "revision": {
+                                          "minimum": 0,
+                                          "type": "integer"
+                                        },
+                                        "rule": {
+                                          "maxLength": 64,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 64
+                                        },
+                                        "words": {
+                                          "maxLength": 4096,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "text",
+                                          "x-lanes-max-bytes": 4096
+                                        }
+                                      },
+                                      "required": [
+                                        "rule",
+                                        "words",
+                                        "revision"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "request": {
                                   "maxLength": 128,
                                   "minLength": 1,
@@ -7919,12 +9305,39 @@
                                   "maxItems": 64,
                                   "type": "array"
                                 },
+                                "sandbox": {
+                                  "oneOf": [
+                                    {
+                                      "enum": [
+                                        "none"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "summary": {
                                   "maxLength": 256,
                                   "minLength": 1,
                                   "type": "string",
                                   "x-lanes-alphabet": "text",
                                   "x-lanes-max-bytes": 256
+                                },
+                                "worktree": {
+                                  "oneOf": [
+                                    {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "text",
+                                      "x-lanes-max-bytes": 256
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
                                 }
                               },
                               "required": [
@@ -7934,6 +9347,12 @@
                                 "generation",
                                 "kind",
                                 "summary",
+                                "cwd",
+                                "worktree",
+                                "sandbox",
+                                "policy",
+                                "effect_digest",
+                                "always",
                                 "risk_flags",
                                 "decision"
                               ],
@@ -7961,6 +9380,116 @@
                                   "type": "string",
                                   "x-lanes-alphabet": "token",
                                   "x-lanes-max-bytes": 64
+                                },
+                                "effect_change": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "allowed": {
+                                          "maxLength": 71,
+                                          "minLength": 71,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "payload-digest",
+                                          "x-lanes-max-bytes": 71
+                                        },
+                                        "current": {
+                                          "maxLength": 71,
+                                          "minLength": 71,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "payload-digest",
+                                          "x-lanes-max-bytes": 71
+                                        }
+                                      },
+                                      "required": [
+                                        "allowed",
+                                        "current"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "inference_refusal": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "control": {
+                                          "oneOf": [
+                                            {
+                                              "enum": [
+                                                "effort",
+                                                "thinking_budget",
+                                                "reasoning_summary",
+                                                "verbosity",
+                                                "temperature_milli",
+                                                "top_p_milli",
+                                                "top_k",
+                                                "max_output_tokens",
+                                                "stop",
+                                                "tool_choice",
+                                                "parallel_tool_calls",
+                                                "response_format",
+                                                "service_tier",
+                                                "betas",
+                                                "family_options"
+                                              ],
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "part_index": {
+                                          "oneOf": [
+                                            {
+                                              "maximum": 4294967295,
+                                              "minimum": 0,
+                                              "type": "integer"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "refusal": {
+                                          "enum": [
+                                            "no_account_connected",
+                                            "custody_not_attached",
+                                            "provider_unreachable",
+                                            "confirmation_required",
+                                            "confirmation_expired",
+                                            "code_not_accepted",
+                                            "no_code",
+                                            "oauth_not_allowed_for_organization",
+                                            "reasoning_route_unavailable",
+                                            "reasoning_block_unavailable",
+                                            "control_unsupported_by_model",
+                                            "control_unsupported_by_route",
+                                            "family_options_invalid",
+                                            "request_invalid",
+                                            "operation_conflict",
+                                            "operation_in_custody",
+                                            "stream_retention_exceeded"
+                                          ],
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "refusal",
+                                        "control",
+                                        "part_index"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
                                 },
                                 "message": {
                                   "maxLength": 4096,
@@ -8051,7 +9580,9 @@
                               "required": [
                                 "code",
                                 "message",
-                                "unresolved"
+                                "unresolved",
+                                "inference_refusal",
+                                "effect_change"
                               ],
                               "type": "object"
                             },
@@ -9723,7 +11254,8 @@
                                     "reasoning_scope_changed",
                                     "model_changed",
                                     "engine_changed",
-                                    "carry_over"
+                                    "carry_over",
+                                    "reasoning_block_unavailable"
                                   ],
                                   "type": "string"
                                 },
@@ -10343,6 +11875,81 @@
                                       "maxItems": 64,
                                       "type": "array"
                                     },
+                                    "producer": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "maxLength": 128,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 128
+                                        },
+                                        "kind": {
+                                          "enum": [
+                                            "person",
+                                            "device",
+                                            "machine",
+                                            "lane_agent"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "org": {
+                                          "maxLength": 128,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 128
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "id",
+                                        "org"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "receiver": {
+                                      "oneOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "id": {
+                                              "maxLength": 128,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 128
+                                            },
+                                            "kind": {
+                                              "enum": [
+                                                "person",
+                                                "device",
+                                                "machine",
+                                                "lane_agent"
+                                              ],
+                                              "type": "string"
+                                            },
+                                            "org": {
+                                              "maxLength": 128,
+                                              "minLength": 1,
+                                              "type": "string",
+                                              "x-lanes-alphabet": "token",
+                                              "x-lanes-max-bytes": 128
+                                            }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "id",
+                                            "org"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
                                     "verdict": {
                                       "additionalProperties": false,
                                       "properties": {
@@ -10413,7 +12020,9 @@
                                     "evidence",
                                     "limitations",
                                     "cost",
-                                    "diff"
+                                    "diff",
+                                    "producer",
+                                    "receiver"
                                   ],
                                   "type": "object"
                                 },
@@ -10616,6 +12225,8 @@
                         "completed",
                         "failed",
                         "interrupted",
+                        "cancelled",
+                        "denied",
                         "refused",
                         "substituted",
                         "awaiting_approval",
@@ -11456,6 +13067,81 @@
                                   "maxItems": 64,
                                   "type": "array"
                                 },
+                                "producer": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "id": {
+                                      "maxLength": 128,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 128
+                                    },
+                                    "kind": {
+                                      "enum": [
+                                        "person",
+                                        "device",
+                                        "machine",
+                                        "lane_agent"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "org": {
+                                      "maxLength": 128,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 128
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "id",
+                                    "org"
+                                  ],
+                                  "type": "object"
+                                },
+                                "receiver": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "maxLength": 128,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 128
+                                        },
+                                        "kind": {
+                                          "enum": [
+                                            "person",
+                                            "device",
+                                            "machine",
+                                            "lane_agent"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "org": {
+                                          "maxLength": 128,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 128
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "id",
+                                        "org"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "verdict": {
                                   "additionalProperties": false,
                                   "properties": {
@@ -11526,7 +13212,9 @@
                                 "evidence",
                                 "limitations",
                                 "cost",
-                                "diff"
+                                "diff",
+                                "producer",
+                                "receiver"
                               ],
                               "type": "object"
                             },

@@ -9,12 +9,6 @@
 //! by the same pairs, so both share the writer schema, the step ids
 //! (`<store>@<to_schema>`) and the step kinds; each has its own migration
 //! digest, over its own dialect's files.
-//!
-//! TODO(BEY-7531): the `hv-inferenced` root does not exist yet. When it lands
-//! it answers `hv-inferenced migration <op> --json` from these facts and the
-//! adapters' journals, and the release set gains these two `state_owners`
-//! entries (A38; the release packaging spec adds an entry when a root's
-//! migration contract ships). Nothing here invents that root.
 
 use hv_contracts::ident::{BoundError, Id};
 use hv_contracts::installation::migration::{step_id, Composition, StepKind};
@@ -84,7 +78,7 @@ impl StoreRegistration {
     }
 
     /// The step id of every pair, in order: `<store>@1` creates the store
-    /// (schema 0, absent, to 1), and each later one moves it by one version.
+    /// (schema 0, absent, to 1), and each later one moves to its registered version.
     pub fn step_ids(&self) -> Result<Vec<Id>, BoundError> {
         let store = self.id()?;
         if self.store == CLIENT_JOURNAL.store {
@@ -105,7 +99,13 @@ impl StoreRegistration {
     /// turn key, the commission, the settlement coverage and the R5 join
     /// keys), the policy application record and the team budget authority.
     /// 0007 adds the signer audit and client journal of a remote-client machine.
-    /// None rewrites or removes what an older reader needs. 0004's column is
+    /// 0008 removes the provider CHECK and adds a required catalogue revision
+    /// with a sentinel for existing rows. It preserves old readers' columns.
+    /// 0009 adds quota observations, usage-read audit rows and R5 indexes;
+    /// 0010 adds the restricted economics role and views outside the pinned schema.
+    /// 0011 adds nullable native claim identity columns.
+    /// 0012 adds the durable spent proof table.
+    /// None removes what an older reader needs. 0004's column is
     /// NOT NULL, so a build older than 0004 cannot write a store at 0004; it
     /// already refuses a store ahead of its writer schema, and marking the
     /// plan's boundary belongs to the composition root (BEY-7531).
@@ -163,16 +163,20 @@ mod tests {
                 .into_iter()
                 .map(Id::into_string)
                 .collect();
-            let expected: Vec<String> = (1..=WRITER_SCHEMA)
-                .map(|v| format!("{}@{v}", registration.store))
+            let expected: Vec<String> = MIGRATIONS
+                .iter()
+                .map(|m| format!("{}@{}", registration.store, m.version))
                 .collect();
             assert_eq!(steps, expected);
-            assert_eq!(registration.writer_schema(), 7);
+            assert_eq!(registration.writer_schema(), 12);
             assert_eq!(registration.step_kind(1), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(6), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(7), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(0), None);
-            assert_eq!(registration.step_kind(8), None);
+            for version in 7..=12 {
+                assert_eq!(registration.step_kind(version), Some(StepKind::Expand));
+            }
+            assert_eq!(registration.step_kind(13), None);
             assert_eq!(registration.migration_digest().len(), 64);
         }
         assert_ne!(

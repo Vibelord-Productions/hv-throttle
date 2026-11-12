@@ -22,7 +22,9 @@
       "must_show": [
         "awaiting acceptance",
         "refs/hyper/select-window",
-        "cost $0.42"
+        "cost $0.42",
+        "producer @desk.rocket",
+        "receiver usr-host"
       ],
       "risk_flags": [],
       "status": "awaiting_approval",
@@ -65,11 +67,12 @@
       ],
       "must_show": [
         "inconclusive",
-        "cost unknown"
+        "cost unknown",
+        "receiver unknown"
       ],
       "risk_flags": [],
       "status": "interrupted",
-      "status_role": "status-error"
+      "status_role": "warning"
     }
   ],
   "stream": "result_cards"

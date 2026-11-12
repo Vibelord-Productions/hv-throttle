@@ -112,16 +112,23 @@ fn running(done: &Item) -> Item {
 
 /// The role of an item's status span when the colour tier is not plain. A
 /// completed item shows no status span, and a pending one is muted, so any
-/// role will do for them.
-fn status_role(status: ItemStatus) -> Option<Role> {
-    match status {
+/// role will do for them. An error item whose effect is unresolved
+/// (`effect_unknown`, `unresolved_effects`) reads "not confirmed yet" as a
+/// warning and is never painted as not done (design system `vocabulary.md`,
+/// "Status sets" and the refusal table), whatever its wire status.
+fn status_role(item: &Item) -> Option<Role> {
+    if let ItemBody::Error(error) = &item.body
+        && matches!(error.code.as_str(), "effect_unknown" | "unresolved_effects")
+    {
+        return Some(Role::Warning);
+    }
+    match item.status {
         ItemStatus::Running => Some(Role::StatusWorking),
-        ItemStatus::Failed | ItemStatus::Interrupted | ItemStatus::Refused => {
-            Some(Role::StatusError)
-        }
+        ItemStatus::Failed | ItemStatus::Refused => Some(Role::StatusError),
         ItemStatus::AwaitingApproval => Some(Role::StatusApproval),
         ItemStatus::AwaitingInput => Some(Role::StatusInput),
-        ItemStatus::Substituted => Some(Role::Warning),
+        ItemStatus::Substituted | ItemStatus::Interrupted => Some(Role::Warning),
+        ItemStatus::Cancelled | ItemStatus::Denied => Some(Role::Muted),
         ItemStatus::Completed | ItemStatus::Pending => None,
     }
 }
@@ -141,7 +148,7 @@ fn expect_item(
         item: item.id.clone(),
         kind: item.body.kind(),
         status: item.status,
-        status_role: status_role(item.status),
+        status_role: status_role(item),
         must_show: labels(must_show),
         must_hide: labels(must_hide),
         collapsed_by_default: collapsed,
@@ -193,6 +200,8 @@ fn transcript() -> Built {
         ItemStatus::Failed,
         ItemBody::Error(ErrorBody {
             unresolved: None,
+            inference_refusal: None,
+            effect_change: None,
             code: name("stream_interrupted"),
             message: short("The stream was cut mid-response; the partial item is kept."),
         }),
@@ -679,9 +688,10 @@ fn card_of(
 /// acceptance"; a result with no verdict reads not checked and says what
 /// blocked it, its cost is still pending, and another client's reject, with
 /// its reason, commits first; an inconclusive result is withdrawn when its
-/// turn is cancelled, with its cost unknown. Neither a pending nor an
-/// unknown cost reads as zero, and neither card without a passing verdict
-/// reads as a pass.
+/// turn is cancelled, with its cost unknown and its receiver unknown (RK2:
+/// the member is null, never invented). Every card names its producer.
+/// Neither a pending nor an unknown cost reads as zero, and neither card
+/// without a passing verdict reads as a pass.
 fn result_cards() -> Built {
     let cost = || ResultCost::Known {
         line: common::label("$0.42 over 2 attempts"),
@@ -692,11 +702,14 @@ fn result_cards() -> Built {
         VerdictSummary::unverified(short("no worker")),
         ResultCost::Pending {},
     );
-    let inconclusive = result_request_of(
+    let mut inconclusive = result_request_of(
         8,
         VerdictSummary::verified(Outcome::Inconclusive, Some(common::digest('a'))),
         ResultCost::Unknown {},
     );
+    if let ServerRequestPayload::Result(result) = &mut inconclusive.payload {
+        result.receiver = None;
+    }
     let open = card_of(13, &waiting, ItemStatus::AwaitingApproval, None);
     let rejected = card_of(
         14,
@@ -754,6 +767,8 @@ fn result_cards() -> Built {
                     "awaiting acceptance",
                     "refs/hyper/select-window",
                     "cost $0.42",
+                    "producer @desk.rocket",
+                    "receiver usr-host",
                 ],
                 &["evidence"],
                 false,
@@ -772,7 +787,7 @@ fn result_cards() -> Built {
             ),
             expect_item(
                 &withdrawn,
-                &["inconclusive", "cost unknown"],
+                &["inconclusive", "cost unknown", "receiver unknown"],
                 &["pass"],
                 false,
             ),
@@ -867,6 +882,8 @@ fn runtime_facts() -> Built {
                 .expect("obligations"),
                 recovery: RecoveryAction::Reconcile,
             }),
+            inference_refusal: None,
+            effect_change: None,
         }),
     );
     stream.run(unresolved.clone());
@@ -877,6 +894,8 @@ fn runtime_facts() -> Built {
             code: name("store_unavailable"),
             message: short("Journal unavailable; no new effects"),
             unresolved: None,
+            inference_refusal: None,
+            effect_change: None,
         }),
     );
     stream.run(store.clone());
@@ -896,6 +915,13 @@ fn runtime_facts() -> Built {
         ReplayDisposition::Substituted {
             artefact: Opaque::new("art-substituted").expect("reference"),
             with: hv_contracts::ports::inference::ReplaySubstitute::Neutral,
+        },
+        ReplayDisposition::Substituted {
+            artefact: Opaque::new("art-substituted-provider").expect("reference"),
+            with: hv_contracts::ports::inference::ReplaySubstitute::Artefact {
+                kind: hv_contracts::ports::inference::ArtefactKind::AnthropicThinkingSignature,
+                payload: Opaque::new("art-provider-replacement").expect("reference"),
+            },
         },
         ReplayDisposition::RefusedOpenTurn {
             artefact: Opaque::new("art-open").expect("reference"),
@@ -932,12 +958,12 @@ fn runtime_facts() -> Built {
                 &[
                     "Interruption reported",
                     "Resources retained",
-                    "dropped_unreadable",
-                    "dropped_prefix_changed",
-                    "dropped_account_bound",
-                    "substituted",
-                    "refused_open_turn",
-                    "sent",
+                    "Reasoning left out: fable can't read it.",
+                    "Reasoning left out: the history before it changed.",
+                    "Reasoning left out: it's tied to another account.",
+                    "Reasoning replaced: sent as readable text.",
+                    "Reasoning replaced: sent as another provider artefact.",
+                    "Reasoning not sent: the open turn can't continue without it.",
                 ],
                 &[],
                 false,
@@ -945,10 +971,10 @@ fn runtime_facts() -> Built {
             expect_item(
                 &unresolved,
                 &[
-                    "Effect unresolved",
-                    "owner: work",
+                    "not confirmed yet",
+                    "Work can confirm this outcome.",
                     "Retain the original effect",
-                    "recovery: reconcile",
+                    "Look up outcome before running it again.",
                 ],
                 &[],
                 false,

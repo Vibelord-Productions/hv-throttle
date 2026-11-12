@@ -741,13 +741,14 @@ mod tests {
             count: 1,
             status: SiteStatus::Typed,
         },
-        // Anthropic OAuth refresh refusal classification (BEY-7182): a
-        // token-endpoint 429 describes the endpoint's load, not the
-        // request, so it earns no scopeless retry; the comparison consumes
-        // an upstream status and emits nothing to clients.
+        // Anthropic OAuth token-endpoint classification, shared by the refresh
+        // ladder (BEY-7182: a 429 earns no scopeless retry) and the account
+        // connect exchange (BEY-7848: a 4xx other than 429 is
+        // `code_not_accepted`); `judged_by_the_endpoint` consumes an upstream
+        // status and emits nothing to clients.
         RegisteredSite {
             file: "crates/throttle-providers/src/oauth/anthropic.rs",
-            line: "self.status.is_client_error() && self.status != reqwest::StatusCode::TOO_MANY_REQUESTS",
+            line: "status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS",
             count: 1,
             status: SiteStatus::Typed,
         },
@@ -1428,7 +1429,7 @@ mod tests {
 
     // ------------------------------------------------------------------
     // Native-route refusals (`hv.inference/1`, BEY-7522 wave 1 PR 3): the
-    // five `InferenceRefusal` rows of the port and the socket's transport
+    // six `InferenceRefusal` rows of the port and the socket's transport
     // rows, each `(status, code, file)`, one status per code. Every native
     // emission takes its status from `native_inference::REFUSALS` (the
     // `NativeRefusal::site` lookup), so this root registry pins the table. A
@@ -1438,6 +1439,18 @@ mod tests {
 
     /// Every native-route refusal `(status, code, file)`, exactly once.
     const REGISTERED_NATIVE_INFERENCE_REFUSALS: &[(u16, &str, &str)] = &[
+        (409, "custody_not_attached", "src/native_inference.rs"),
+        (503, "provider_unreachable", "src/native_inference.rs"),
+        (403, "confirmation_required", "src/native_inference.rs"),
+        (403, "confirmation_expired", "src/native_inference.rs"),
+        (409, "no_account_connected", "src/native_inference.rs"),
+        (400, "code_not_accepted", "src/native_inference.rs"),
+        (400, "no_code", "src/native_inference.rs"),
+        (
+            403,
+            "oauth_not_allowed_for_organization",
+            "src/native_inference.rs",
+        ),
         (
             422,
             "reasoning_route_unavailable",
@@ -1473,10 +1486,12 @@ mod tests {
         (413, "native_request_too_large", "src/native_inference.rs"),
         (503, "native_route_disabled", "src/native_inference.rs"),
         (503, "native_catalog_unavailable", "src/native_inference.rs"),
+        (503, "native_record_unavailable", "src/native_inference.rs"),
         // L24 A02: one dispatch per operation; the dedupe word of the #320
         // ruling (item 5) and the in-custody refusal of a repeat.
         (409, "operation_conflict", "src/native_inference.rs"),
         (409, "operation_in_custody", "src/native_inference.rs"),
+        (422, "stream_retention_exceeded", "src/native_inference.rs"),
     ];
 
     fn native_retryability_diff(
@@ -1783,7 +1798,12 @@ mod tests {
             "{findings:?}"
         );
         let mut changed = union.clone();
-        changed[0].status = 409;
+        let site = changed
+            .iter_mut()
+            .find(|site| site.code == "control_unsupported_by_route")
+            .expect("the control refusal is registered");
+        assert_ne!(site.status, 409, "the sabotage must change the status");
+        site.status = 409;
         let findings = native_registry_diff(&changed, REGISTERED_NATIVE_INFERENCE_REFUSALS);
         assert!(
             findings.iter().any(|f| f.contains("not registered")),
@@ -2806,6 +2826,70 @@ mod tests {
         assert_eq!(
             codex_mint_blockers(empty, now),
             CodexMintBlockers::Capacity { horizon_ms: None }
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Team usage route refusals (`GET /hv.inference/1/usage/team`, team
+    // wave PR 8, BEY-7686): `(status, code, file)`, one status per code,
+    // pinned here as the native route's are. `usage_window_too_wide` is the
+    // one new word, minted in Throttle's taxonomy (Integration's ruling: the
+    // shared constant belongs in `hv_contracts::refusal`, which does not carry
+    // it yet); the others are existing words. Never a 429.
+    // ------------------------------------------------------------------
+
+    /// Every team usage refusal `(status, code, file)`, exactly once.
+    const REGISTERED_TEAM_USAGE_REFUSALS: &[(u16, &str, &str)] = &[
+        (
+            400,
+            "usage_window_too_wide",
+            "src/native_inference/usage.rs",
+        ),
+        (
+            400,
+            "native_request_invalid",
+            "src/native_inference/usage.rs",
+        ),
+        (404, "not_found", "src/native_inference/usage.rs"),
+        (
+            415,
+            "native_media_type_required",
+            "src/native_inference/usage.rs",
+        ),
+        (503, "unreachable", "src/native_inference/usage.rs"),
+    ];
+
+    #[test]
+    fn team_usage_refusals_are_registered_in_the_root_registry_and_never_429() {
+        let problems = native_registry_diff(
+            crate::native_inference::usage::USAGE_REFUSALS,
+            REGISTERED_TEAM_USAGE_REFUSALS,
+        );
+        assert!(problems.is_empty(), "{problems:#?}");
+    }
+
+    #[test]
+    fn team_usage_registration_sabotage_arms_go_red() {
+        use crate::native_inference::NativeRefusalRow;
+        let union: Vec<NativeRefusalRow> = crate::native_inference::usage::USAGE_REFUSALS.to_vec();
+        let mut planted = union.clone();
+        planted.push(NativeRefusalRow {
+            status: 400,
+            code: "usage_planted",
+            file: "src/native_inference/usage.rs",
+            retryability: crate::native_inference::NativeRetryability::Final,
+        });
+        let findings = native_registry_diff(&planted, REGISTERED_TEAM_USAGE_REFUSALS);
+        assert!(
+            findings.iter().any(|f| f.contains("usage_planted")),
+            "{findings:?}"
+        );
+        let mut capacity = union.clone();
+        capacity[0].status = 429;
+        let findings = native_registry_diff(&capacity, REGISTERED_TEAM_USAGE_REFUSALS);
+        assert!(
+            findings.iter().any(|f| f.contains("is a 429")),
+            "{findings:?}"
         );
     }
 }

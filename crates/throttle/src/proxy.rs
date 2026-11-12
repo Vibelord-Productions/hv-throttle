@@ -4130,7 +4130,9 @@ fn metrics_response(body: String) -> Response {
 }
 
 async fn metrics_handler(State(state): State<AppState>) -> Response {
-    metrics_response(render_metrics(&state, true))
+    let mut body = render_metrics(&state, true);
+    body.push_str(&crate::logging::render_metrics(true));
+    metrics_response(body)
 }
 
 async fn aggregate_metrics_handler(State(state): State<AppState>) -> Response {
@@ -21625,12 +21627,9 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     // requests racing get one dispatch. The claim ends with the call: settled
     // with the stream's outcome, released when the serve loop answers without
     // a stream, and its effect unknown when the caller hangs up first.
-    let claim = match operations.claim(
-        operation.clone(),
-        &identity.payload_digest,
-        context.request_id(),
-        || native::durable_match(&s.state, &operation),
-    ) {
+    let claim = match native::claim_before_dispatch(&s.state, &operations, &request, &identity, now)
+        .await
+    {
         Ok(claim) => claim,
         Err(decision) => {
             return native::operation_response(&s.state, &request, &identity, decision, now);
@@ -21666,13 +21665,14 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         if let Some(hold) = team_hold {
             hold.settle(true).await;
         }
-        claim.release();
         if status == StatusCode::TOO_MANY_REQUESTS {
+            claim.release_refused();
             return native::capacity_response(
                 response.headers(),
                 "the pool has no capacity for this call now",
             );
         }
+        claim.release();
         return native::failed_response(status, &request, &context);
     }
     let streamed = native::stream_response(
@@ -21682,6 +21682,10 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         custody,
         principal.principal,
         claim,
+        native::StreamLimits {
+            retained_bytes_max: s.config.inference().stream.retained_bytes_max,
+            events_max: s.config.inference().stream.events_max,
+        },
     );
     match team_hold {
         Some(hold) => native::team_budget::settle_when_body_ends(streamed, hold),
@@ -23982,10 +23986,195 @@ fn rewrite_json_model(body: &Bytes, target_model: &str) -> Result<Bytes, ProxyEr
     rewritten.extend_from_slice(&bytes[copied_through..]);
     Ok(Bytes::from(rewritten))
 }
-
+#[rustfmt::skip] #[cfg(test)] #[path = "proxy/request_facts_parity_tests.rs"] mod request_facts_parity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cp16_strict_admission_refused_debug_redacts_every_payload() {
+        use crate::paid_ceiling::{CeilingError, MicrosConversionError, SpendOwner};
+        use crate::state::CeilingBudgetRefusal;
+
+        const ACCOUNT: &str = "BEY7918-private-account";
+        const POOL: &str = "BEY7918-private-pool";
+        const CREDENTIAL: &str = "BEY7918-synthetic-credential";
+        const PAYLOAD: &str =
+            "BEY7918-private-account BEY7918-private-pool BEY7918-synthetic-credential";
+        let assert_redacted = |text: &str| {
+            for private in [ACCOUNT, POOL, CREDENTIAL] {
+                assert!(!text.contains(private), "strict refusal leaked {private}");
+            }
+        };
+        let assert_refusal = |refusal, expected| {
+            let budget = OverflowBudget::StrictAdmissionRefused(refusal);
+            let OverflowBudget::StrictAdmissionRefused(error) = budget else {
+                panic!("the fixture must exercise strict admission refusal");
+            };
+            // Both serve loops render this payload with Debug in the response.
+            let text = format!("{error:?}");
+            assert_redacted(&text);
+            assert_eq!(text, expected);
+        };
+        for (refusal, expected) in [
+            (CeilingBudgetRefusal::NoStrictHold, "NoStrictHold"),
+            (CeilingBudgetRefusal::ClockUnavailable, "ClockUnavailable"),
+            (CeilingBudgetRefusal::OverBudget, "OverBudget"),
+            (CeilingBudgetRefusal::HardCap, "HardCap"),
+            (CeilingBudgetRefusal::StoreUnavailable, "StoreUnavailable"),
+        ] {
+            assert_refusal(refusal, expected);
+        }
+        // Conversion errors and SpendOwner are closed enums with no text fields.
+        for (error, expected) in [
+            (MicrosConversionError::NotFinite, "Amount(NotFinite)"),
+            (MicrosConversionError::Negative, "Amount(Negative)"),
+            (MicrosConversionError::OutOfRange, "Amount(OutOfRange)"),
+        ] {
+            assert_refusal(CeilingBudgetRefusal::Amount(error), expected);
+        }
+        for (error, expected) in [
+            (
+                CeilingError::FailedClosed(PAYLOAD.into()),
+                "Ceiling(FailedClosed)",
+            ),
+            (CeilingError::Store(PAYLOAD.into()), "Ceiling(Store)"),
+            (CeilingError::Invalid(PAYLOAD), "Ceiling(Invalid)"),
+            (CeilingError::Conflict(PAYLOAD), "Ceiling(Conflict)"),
+            (CeilingError::Exclusive(PAYLOAD), "Ceiling(Exclusive)"),
+            (CeilingError::Capacity(PAYLOAD), "Ceiling(Capacity)"),
+        ] {
+            // Sabotage twin: the former derived Debug exposes each payload.
+            // Each sentinel independently makes the same detector fail.
+            for private in [ACCOUNT, POOL, CREDENTIAL] {
+                let sabotaged = format!("{error:?}").replace(PAYLOAD, private);
+                assert!(std::panic::catch_unwind(|| assert_redacted(&sabotaged)).is_err());
+            }
+            let refusal = CeilingBudgetRefusal::Ceiling(error.clone());
+            assert_refusal(refusal.clone(), expected);
+            assert_eq!(refusal, CeilingBudgetRefusal::Ceiling(error));
+        }
+        assert_refusal(
+            CeilingBudgetRefusal::Ceiling(CeilingError::NoPolicy),
+            "Ceiling(NoPolicy)",
+        );
+        for owner in SpendOwner::ALL {
+            assert_refusal(
+                CeilingBudgetRefusal::Ceiling(CeilingError::EnvelopeExhausted {
+                    owner,
+                    committed_micros: 1,
+                    envelope_micros: 2,
+                    requested_micros: 3,
+                }),
+                "Ceiling(EnvelopeExhausted)",
+            );
+        }
+        assert_refusal(
+            CeilingBudgetRefusal::Ceiling(CeilingError::CeilingExhausted {
+                committed_micros: 1,
+                ceiling_micros: 2,
+                requested_micros: 3,
+            }),
+            "Ceiling(CeilingExhausted)",
+        );
+    }
+
+    #[tokio::test]
+    async fn cp16_capped_paid_bodies_preserve_anthropic_auto_and_pin_openai() {
+        use axum::{routing::post, Router};
+
+        for openai in [false, true] {
+            let captured = Arc::new(ParkingMutex::new(Vec::<Bytes>::new()));
+            let received = Arc::clone(&captured);
+            let upstream = Router::new().route(
+                if openai {
+                    "/v1/responses"
+                } else {
+                    "/v1/messages"
+                },
+                post(move |headers: HeaderMap, body: Bytes| {
+                    let received = Arc::clone(&received);
+                    async move {
+                        let paid = openai
+                            || headers
+                                .get("authorization")
+                                .and_then(|h| h.to_str().ok())
+                                .and_then(|h| h.strip_prefix("Bearer "))
+                                == Some(SEC06_PAID_KEY);
+                        if paid {
+                            received.lock().push(body);
+                        }
+                        Response::builder()
+                            .status(if paid { 400 } else { 429 })
+                            .header("content-type", "application/json")
+                            .header("retry-after", "120")
+                            .header("anthropic-ratelimit-unified-5h-utilization", "1.0")
+                            .header("anthropic-ratelimit-unified-5h-status", "exhausted")
+                            .header(
+                                "anthropic-ratelimit-unified-5h-reset",
+                                (now_ms() / 1_000 + 900).to_string(),
+                            )
+                            .body(axum::body::Body::from(
+                                r#"{"type":"error","error":{"type":"fixture_refusal"}}"#,
+                            ))
+                            .unwrap()
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server =
+                tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+            let mut config = if openai {
+                codex_paid_config(&url)
+            } else {
+                paid_refusal_config(&url)
+            };
+            config.api_overflow.emergency_ceiling_usd = Some(100.0);
+            config.pools.codex.overflow.emergency_ceiling_usd = Some(100.0);
+            let recorder = Arc::new(SettlementRecorder::default());
+            let state = compose_with_sink(config, StateStore::new_empty(), &recorder);
+            let original = if openai {
+                json!({"model": "gpt-5.4", "input": "hello", "max_output_tokens": 16,
+                    "service_tier": "auto"})
+            } else {
+                json!({"model": "claude-sonnet-4-6", "max_tokens": 16,
+                    "messages": [{"role": "user", "content": "hello"}], "service_tier": "auto"})
+            };
+            let request = Request::builder()
+                .method("POST")
+                .uri(if openai {
+                    "/backend-api/codex/responses"
+                } else {
+                    "/v1/messages"
+                })
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::to_vec(&original).unwrap(),
+                ))
+                .unwrap();
+            if openai {
+                let _ = run_pipeline(state, request, CodexDialect).await;
+            } else {
+                let _ = run_pipeline(state, request, AnthropicDialect::CLAUDE).await;
+            }
+            server.abort();
+            let received = captured.lock();
+            assert_eq!(received.len(), 1, "one paid dispatch; openai={openai}");
+            let forwarded: serde_json::Value = serde_json::from_slice(&received[0]).unwrap();
+            let assert_forwarded = |body: &serde_json::Value| {
+                if openai {
+                    assert_eq!(body["service_tier"], "default");
+                } else {
+                    assert_eq!(body, &original, "the Anthropic body remains unchanged");
+                }
+            };
+            assert_forwarded(&forwarded);
+            let mut sabotaged = forwarded.clone();
+            sabotaged["service_tier"] = json!(if openai { "auto" } else { "default" });
+            assert!(std::panic::catch_unwind(|| assert_forwarded(&sabotaged)).is_err());
+        }
+    }
 
     fn parking_test_state() -> AppState {
         let (_, mut state) = status_cache_app();
@@ -29357,6 +29546,76 @@ mod tests {
             .contains("throttle_admission_outstanding{pool=\"claude\"} 0\n"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropped_line_counter_is_served_on_the_metrics_route() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        use std::sync::mpsc;
+
+        let (writer, reader) = UnixStream::pair().unwrap();
+        let (mirror, guard, dropped_lines) = crate::logging::non_blocking_stderr(writer);
+        let (done_tx, done_rx) = mpsc::channel();
+        let mut producers = Vec::new();
+        for _ in 0..8 {
+            let mut producer_mirror = mirror.clone();
+            let producer_done = done_tx.clone();
+            producers.push(std::thread::spawn(move || {
+                let request_line = vec![b'x'; 4 * 1024];
+                for _ in 0..1_000 {
+                    producer_mirror.write_all(&request_line).unwrap();
+                }
+                producer_done.send(()).unwrap();
+            }));
+        }
+        drop(mirror);
+        for _ in 0..8 {
+            assert!(
+                done_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .is_ok(),
+                "the request producer stalled on stderr"
+            );
+        }
+        drop(reader);
+        for producer in producers {
+            producer.join().unwrap();
+        }
+        drop(guard);
+        let dropped = dropped_lines.dropped_lines();
+        assert!(dropped > 0, "the pipe test must force at least one drop");
+        crate::logging::install_test_counter(dropped_lines);
+
+        let (_, state) = status_cache_app();
+        let app = Router::new()
+            .route("/metrics", get(metrics_handler))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = stop_rx.await;
+                })
+                .await
+                .unwrap();
+        });
+
+        let response = reqwest::get(format!("http://{address}/metrics"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let body = response.text().await.unwrap();
+        assert!(body.contains("# TYPE throttle_stderr_log_dropped_lines_total counter\n"));
+        assert!(body.contains(&format!(
+            "throttle_stderr_log_dropped_lines_total {dropped}\n"
+        )));
+
+        stop_tx.send(()).unwrap();
+        server.await.unwrap();
+    }
+
     async fn guarded_status_json(
         client: &reqwest::Client,
         addr: std::net::SocketAddr,
@@ -30038,26 +30297,115 @@ mod tests {
     }
 
     #[test]
-    fn classify_status_maps_every_ladder_discriminant() {
-        // The exact discriminants both serve loops previously matched on raw
-        // status numbers — pinned so `StatusClass::of` can never silently drift
-        // from the inline ladders it replaced (arch #6).
-        assert_eq!(StatusClass::of(200), StatusClass::Success);
-        assert_eq!(StatusClass::of(201), StatusClass::Success);
-        assert_eq!(StatusClass::of(299), StatusClass::Success);
-        assert_eq!(StatusClass::of(429), StatusClass::RateLimited);
-        assert_eq!(StatusClass::of(529), StatusClass::Overloaded);
-        assert_eq!(StatusClass::of(401), StatusClass::Unauthorized);
-        assert_eq!(StatusClass::of(403), StatusClass::Forbidden);
-        assert_eq!(StatusClass::of(400), StatusClass::BadRequest);
-        for s in [500u16, 502, 503, 504] {
-            assert_eq!(StatusClass::of(s), StatusClass::ServerError);
+    fn every_status_class_has_one_wire_verdict() {
+        // This match has no wildcard arm. A new legacy class must add a row to
+        // the sorted table and choose its closed wire verdict before it builds.
+        let table = [
+            (
+                "bad_request",
+                StatusClass::BadRequest,
+                "request_rejected",
+                400,
+            ),
+            ("forbidden", StatusClass::Forbidden, "request_rejected", 403),
+            ("other", StatusClass::Other, "terminal_failure", 404),
+            ("overloaded", StatusClass::Overloaded, "overloaded", 529),
+            (
+                "rate_limited",
+                StatusClass::RateLimited,
+                "rate_limited",
+                429,
+            ),
+            (
+                "server_error",
+                StatusClass::ServerError,
+                "retryable_failure",
+                503,
+            ),
+            ("success", StatusClass::Success, "accepted", 200),
+            (
+                "unauthorized",
+                StatusClass::Unauthorized,
+                "authentication_rejected",
+                401,
+            ),
+        ];
+        let keys = table.iter().map(|(key, _, _, _)| *key).collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            vec![
+                "bad_request",
+                "forbidden",
+                "other",
+                "overloaded",
+                "rate_limited",
+                "server_error",
+                "success",
+                "unauthorized",
+            ]
+        );
+
+        for (_, class, expected, status) in table {
+            assert_eq!(StatusClass::of(status), class);
+            let verdict = match class {
+                StatusClass::BadRequest => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Forbidden => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Other => hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                    status,
+                    None,
+                    b"status class",
+                ),
+                StatusClass::Overloaded => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::RateLimited => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::ServerError => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Success => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Unauthorized => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+            }
+            .expect("status class has a verdict");
+            assert_eq!(verdict.key(), expected);
         }
-        // 404 / 3xx / an uncatalogued 5xx are all "return verbatim".
-        assert_eq!(StatusClass::of(404), StatusClass::Other);
-        assert_eq!(StatusClass::of(302), StatusClass::Other);
-        assert_eq!(StatusClass::of(500), StatusClass::ServerError);
-        assert_eq!(StatusClass::of(501), StatusClass::Other);
     }
 
     /// The exact body observed in production on 2026-08-09, byte for byte, from a
