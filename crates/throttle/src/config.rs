@@ -1978,6 +1978,9 @@ struct RawInference {
     /// `[inference.operations]`: bounded resolved operation metadata.
     #[serde(default)]
     operations: Option<RawInferenceOperations>,
+    /// `[inference.stream]`: aggregate native stream retention bounds.
+    #[serde(default)]
+    stream: Option<RawInferenceStream>,
     /// `[inference.remote]` (team wave PR 5): the team server's remote
     /// listener. Strict.
     #[serde(default)]
@@ -2008,6 +2011,13 @@ struct RawInferenceAccountConnect {
 #[serde(deny_unknown_fields)]
 struct RawInferenceOperations {
     settled_max: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInferenceStream {
+    retained_bytes_max: Option<usize>,
+    events_max: Option<usize>,
 }
 
 /// Raw team usage read bounds; unknown settings are refused.
@@ -2270,6 +2280,29 @@ fn resolve_inference(raw: Option<&RawInference>) -> Result<InferenceConfig> {
                 bail!("inference.operations.settled_max = {settled_max} is outside [{min}, {max}]");
             }
             InferenceOperationsConfig { settled_max }
+        },
+        stream: {
+            let stream = raw.stream.as_ref();
+            let retained_bytes_max = stream
+                .and_then(|stream| stream.retained_bytes_max)
+                .unwrap_or(defaults.stream.retained_bytes_max);
+            let (min, max) = InferenceStreamConfig::RETAINED_BYTES_MAX_RANGE;
+            if !(min..=max).contains(&retained_bytes_max) {
+                bail!(
+                    "inference.stream.retained_bytes_max = {retained_bytes_max} is outside [{min}, {max}]"
+                );
+            }
+            let events_max = stream
+                .and_then(|stream| stream.events_max)
+                .unwrap_or(defaults.stream.events_max);
+            let (min, max) = InferenceStreamConfig::EVENTS_MAX_RANGE;
+            if !(min..=max).contains(&events_max) {
+                bail!("inference.stream.events_max = {events_max} is outside [{min}, {max}]");
+            }
+            InferenceStreamConfig {
+                retained_bytes_max,
+                events_max,
+            }
         },
         remote_server,
         session_lease_secs: ranged(
@@ -4915,6 +4948,8 @@ pub struct InferenceConfig {
     pub reasoning_blocks_max_count: u64,
     /// `[inference.operations]`: the operation index's machine settings.
     pub operations: InferenceOperationsConfig,
+    /// `[inference.stream]`: aggregate native stream retention settings.
+    pub stream: InferenceStreamConfig,
     /// `inference.remote.server` (no default; team wave PR 7): the team
     /// origin `https://<host>` a `remote-client` hv-inferenced forwards
     /// `hv.inference/1` to and signs for. `hyper setup --join` writes it from
@@ -4953,6 +4988,31 @@ impl Default for InferenceOperationsConfig {
     fn default() -> Self {
         Self {
             settled_max: crate::native_inference::operations::SETTLED_MAX,
+        }
+    }
+}
+
+/// Resolved machine settings for native stream retention.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InferenceStreamConfig {
+    /// `inference.stream.retained_bytes_max = 67108864` bytes.
+    pub retained_bytes_max: usize,
+    /// `inference.stream.events_max = 65536` events.
+    pub events_max: usize,
+}
+
+impl InferenceStreamConfig {
+    /// The descriptor's qualified range, in bytes.
+    pub const RETAINED_BYTES_MAX_RANGE: (usize, usize) = (1_048_576, 1_073_741_824);
+    /// The descriptor's qualified range, in events.
+    pub const EVENTS_MAX_RANGE: (usize, usize) = (256, 1_048_576);
+}
+
+impl Default for InferenceStreamConfig {
+    fn default() -> Self {
+        Self {
+            retained_bytes_max: 64 * 1024 * 1024,
+            events_max: 65_536,
         }
     }
 }
@@ -5075,6 +5135,7 @@ impl Default for InferenceConfig {
             reasoning_block_max_bytes: 268_435_456,
             reasoning_blocks_max_count: 100_000,
             operations: InferenceOperationsConfig::default(),
+            stream: InferenceStreamConfig::default(),
             remote_server: None,
             session_lease_secs: 300,
             client_journal_retention_secs: 604_800,

@@ -35,7 +35,8 @@
 //! * [`attempt`], the admitted-attempt carrier header the relay injects and the
 //!   edge reads (contracts §4), where the attempt descriptor arrives later;
 //! * [`ident`], bounded wire strings, lists and the identities every contract
-//!   shares (the lanes2 bounds and alphabets);
+//!   shares (the lanes2 bounds and alphabets), and [`ident::SqlIdent`], the
+//!   one reviewed SQL identifier helper (decision L25.6 (b), BEY-7873);
 //! * [`identity`], the [`identity::PrincipalRef`] that names a person,
 //!   device, machine or lane agent acting inside one organization, as the
 //!   service's `identity` module records it, the [`identity::GrantSubject`]
@@ -72,10 +73,11 @@
 //!   section 4): work, inference and the model catalog, policy,
 //!   capabilities, hooks, the generic inbox, session identity, the context
 //!   store, settings reads and writes, instruction documents, the checkout
-//!   owner and the control store; the inference port carries message parts with
-//!   inline attachments, opaque reasoning by reference, request controls
-//!   with their receipt and typed inference refusals, and its one catalogue
-//!   read port serves the catalogue document;
+//!   owner, the control store and Throttle's envelope vault for credential
+//!   values; the inference port carries message parts with inline attachments,
+//!   opaque reasoning by reference, request controls with their receipt and
+//!   typed inference refusals, and its one catalogue read port serves the
+//!   catalogue document;
 //! * [`build`], the finite build job contracts (HV-REACTOR-03, BEY-7489):
 //!   validated ids, the full BuildCTL job state union, the custody identity,
 //!   the store/epoch/sequence cursor with the event page, the cancel and
@@ -90,7 +92,10 @@
 //!   vocabulary and its kind table, the `GraphFact` envelope every owner
 //!   outbox carries, the `FactFeed` port, the `ProjectionSeal`, and the
 //!   derived-read envelope with the v1 products `graph.explain_work`,
-//!   `graph.explain_cost` and `graph.context_refs`;
+//!   `graph.explain_cost` and `graph.context_refs`, and the observatory's
+//!   backend-neutral `GraphStore` protocol in [`graph::store`] (C2,
+//!   BEY-7715), whose 15-case conformance suite the cargo feature
+//!   `conformance` compiles;
 //! * [`env_scrub`], the fixed contract default `tools.env.scrub_keys`:
 //!   the variable names (provider and Throttle credentials, socket paths,
 //!   device-pairing material, grant tokens and other secrets) no process an
