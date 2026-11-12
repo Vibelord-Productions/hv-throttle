@@ -164,6 +164,7 @@ hv_library(
         "skills/sakio-work/routing-cases.toml",
         "src/context/wordlist.txt",
         "src/model_catalog/metadata.json",
+        "src/test_support/fixtures/stored_thinking_block.json",
     ],
     features = [
         "calibration",
@@ -317,6 +318,7 @@ hv_library(
         "skills/sakio-work/routing-cases.toml",
         "src/context/wordlist.txt",
         "src/model_catalog/metadata.json",
+        "src/test_support/fixtures/stored_thinking_block.json",
     ],
     features = [
         "default",
@@ -449,6 +451,7 @@ hv_library(
         "skills/sakio-work/routing-cases.toml",
         "src/context/wordlist.txt",
         "src/model_catalog/metadata.json",
+        "src/test_support/fixtures/stored_thinking_block.json",
     ],
     features = [
         "calibration",
@@ -582,6 +585,7 @@ hv_library(
         "skills/sakio-work/routing-cases.toml",
         "src/context/wordlist.txt",
         "src/model_catalog/metadata.json",
+        "src/test_support/fixtures/stored_thinking_block.json",
     ],
     features = [
         "calibration",
@@ -713,6 +717,7 @@ hv_library(
         "skills/sakio-work/routing-cases.toml",
         "src/context/wordlist.txt",
         "src/model_catalog/metadata.json",
+        "src/test_support/fixtures/stored_thinking_block.json",
     ],
     features = [
         "default",
@@ -844,6 +849,7 @@ hv_library(
         "skills/sakio-work/routing-cases.toml",
         "src/context/wordlist.txt",
         "src/model_catalog/metadata.json",
+        "src/test_support/fixtures/stored_thinking_block.json",
     ],
     features = [
         "default",
@@ -976,6 +982,7 @@ hv_library(
         "skills/sakio-work/routing-cases.toml",
         "src/context/wordlist.txt",
         "src/model_catalog/metadata.json",
+        "src/test_support/fixtures/stored_thinking_block.json",
     ],
     features = [
         "default",
@@ -1107,6 +1114,7 @@ hv_library(
         "skills/sakio-work/routing-cases.toml",
         "src/context/wordlist.txt",
         "src/model_catalog/metadata.json",
+        "src/test_support/fixtures/stored_thinking_block.json",
     ],
     features = [
         "default",
@@ -1239,6 +1247,7 @@ hv_library(
         "skills/sakio-work/routing-cases.toml",
         "src/context/wordlist.txt",
         "src/model_catalog/metadata.json",
+        "src/test_support/fixtures/stored_thinking_block.json",
     ],
     features = [
         "default",
@@ -1410,6 +1419,7 @@ hv_unit_test(
         "skills/sakio-work/routing-cases.toml",
         "src/context/wordlist.txt",
         "src/model_catalog/metadata.json",
+        "src/test_support/fixtures/stored_thinking_block.json",
     ],
     data = [
         "//:Cargo.lock",

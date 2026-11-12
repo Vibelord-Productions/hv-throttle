@@ -1440,19 +1440,20 @@ hv_integration_test(
         "monitor",
         "sqlite",
         "swarm",
+        "test-support",
     ],
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
-        "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
+        "//crates/throttle:throttle_lib_throttle_sqlite_durability",
     ],
     data = [
         "//crates/throttle:package_files",
         ":all_files",
     ],
-    build_script = "//crates/throttle:throttle_lib_throttle_monitor_sqlite_build_script",
+    build_script = "//crates/throttle:throttle_lib_throttle_sqlite_durability_build_script",
     size = "medium",
 )
 
@@ -1471,19 +1472,20 @@ hv_integration_test(
         "monitor",
         "sqlite",
         "swarm",
+        "test-support",
     ],
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
-        "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
+        "//crates/throttle:throttle_lib_throttle_sqlite_durability",
     ],
     data = [
         "//crates/throttle:package_files",
         ":all_files",
     ],
-    build_script = "//crates/throttle:throttle_lib_throttle_monitor_sqlite_build_script",
+    build_script = "//crates/throttle:throttle_lib_throttle_sqlite_durability_build_script",
     size = "medium",
 )
 
@@ -1526,19 +1528,20 @@ hv_integration_test(
         "monitor",
         "sqlite",
         "swarm",
+        "test-support",
     ],
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
-        "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
+        "//crates/throttle:throttle_lib_throttle_sqlite_durability",
     ],
     data = [
         "//crates/throttle:package_files",
         ":all_files",
     ],
-    build_script = "//crates/throttle:throttle_lib_throttle_monitor_sqlite_build_script",
+    build_script = "//crates/throttle:throttle_lib_throttle_sqlite_durability_build_script",
     size = "medium",
 )
 
@@ -1614,19 +1617,20 @@ hv_integration_test(
         "monitor",
         "sqlite",
         "swarm",
+        "test-support",
     ],
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
         "//crates/hv-inference:hv-inference_rc",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
-        "//crates/throttle:throttle_lib_throttle_monitor_sqlite",
+        "//crates/throttle:throttle_lib_throttle_sqlite_durability",
     ],
     data = [
         "//crates/throttle:package_files",
         ":all_files",
     ],
-    build_script = "//crates/throttle:throttle_lib_throttle_monitor_sqlite_build_script",
+    build_script = "//crates/throttle:throttle_lib_throttle_sqlite_durability_build_script",
     size = "medium",
 )
 
