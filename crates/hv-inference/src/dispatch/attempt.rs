@@ -525,6 +525,11 @@ mod tests {
             vec![AttemptAction::Replay]
         );
         assert_eq!(machine.upstream_attempts(), 2);
+        // A transport error is observed after the replayed request was sent:
+        // `Sending` admits only the before-bytes failure, `AwaitingHeaders`
+        // admits the transport error (INV-07 keeps the two apart).
+        machine.step(AttemptEvent::RequestSent).unwrap();
+        assert_eq!(machine.state(), AttemptState::AwaitingHeaders);
         let actions = machine.step(AttemptEvent::TransportError).unwrap();
         assert_eq!(
             actions
