@@ -809,6 +809,11 @@ pub struct AttemptReceipt {
     pub arguments_digest: Option<String>,
     /// The effect digest the attempt carried, when it carried one.
     pub effect_digest: Option<String>,
+    /// The tool descriptor revision that admitted the attempt, as recorded on
+    /// its [`AttemptSpec`], so the engine compares it on replay (A11, WP-10).
+    /// Absent when the attempt carried no descriptor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descriptor: Option<DescriptorRef>,
     /// The isolation mechanism the executor ran the attempt under: the same
     /// word as the declared [`ExecutionContext::isolation`] (`none` in
     /// wave 1: no OS boundary).
@@ -1240,12 +1245,16 @@ pub trait WorkPort {
     /// Read an attempt's status.
     fn status(&mut self, attempt: &AttemptId) -> Result<AttemptStatus, WorkError>;
 
-    /// The current candidate of `commission` in `scope`, with its verdict
-    /// and the receiver's disposition ([`CandidateVerdict`], whose
-    /// documentation holds the field rules). `Ok(None)` means the
-    /// commission has no candidate yet. An unknown commission, and one
-    /// another scope holds, are both [`WorkError::NotFound`], so the answer
-    /// leaks nothing (the rule of [`WorkPort::lookup`]).
+    /// The current candidate of `commission` in `scope`, with its recorded
+    /// verdict and the receiver's disposition ([`CandidateVerdict`], whose
+    /// documentation holds the field rules). `Ok(None)` means no candidate
+    /// has a completed typed verification yet. A legacy verification record
+    /// without that typed verdict refuses with `verdict_unrecorded`; Work
+    /// never invents the case, base, or executor evidence. An accepted
+    /// disposition without a typed verdict uses the same refusal. An unknown
+    /// commission, and one another scope holds, are both
+    /// [`WorkError::NotFound`], so the answer leaks nothing (the rule of
+    /// [`WorkPort::lookup`]).
     fn verdict(
         &mut self,
         scope: &WorkScope,
