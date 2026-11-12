@@ -51,6 +51,13 @@
 //! - **Schema 0 is an absent store.** Creating it is a reversible `expand`
 //!   step from 0 to 1, shown in the plan; nothing is created lazily. A store
 //!   with no version marker on disk reads the missing marker as 1.
+//! - **Confirming head is an explicit apply.** At a control chain's head,
+//!   `plan` returns a zero-step plan. Setup then sends `apply` with that plan
+//!   digest and `step_id(store, head)` under the same operation. The owner
+//!   re-derives the zero-step plan, performs no migration or backup, and
+//!   answers `already-applied` with the store identity. Other owners keep
+//!   zero-step semantics; setup sends this confirm call only to the
+//!   control-sqlite and control-postgres chains.
 //!
 //! Sources: the gate-3 contract proposal and the owners' declarations
 //! (hv-service, Throttle, Lanes, Rocket!), pinned by integration's decision.
