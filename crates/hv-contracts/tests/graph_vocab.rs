@@ -81,13 +81,34 @@ const PRIOR_EDGE_WIRE_FORM: &[&str] = &[
 
 #[test]
 fn edge_wire_shape_keeps_the_prior_form_from_before_829() {
+    // Additive, not equal (integration's AR-3 review of #1050): later
+    // revisions may add edge kinds (#1040 adds 11 under J13 graph-fact
+    // revision 1), but every prior word must keep its exact spelling. A
+    // dropped or respelled prior word is missing here, and that fails.
     let observed = wires::<EdgeKind>();
+    let missing: Vec<&str> = PRIOR_EDGE_WIRE_FORM
+        .iter()
+        .copied()
+        .filter(|word| !observed.contains(word))
+        .collect();
+    let added: Vec<&str> = observed
+        .iter()
+        .copied()
+        .filter(|word| !PRIOR_EDGE_WIRE_FORM.contains(word))
+        .collect();
     println!(
-        "graph vocabulary edge wire shape: prior={} observed={}",
+        "graph vocabulary edge wire shape: prior={} observed={} missing={missing:?} added={added:?}",
         PRIOR_EDGE_WIRE_FORM.len(),
         observed.len()
     );
-    assert_eq!(observed, PRIOR_EDGE_WIRE_FORM);
+    assert!(
+        !PRIOR_EDGE_WIRE_FORM.is_empty(),
+        "the prior form lists the edge words to keep"
+    );
+    assert!(
+        missing.is_empty(),
+        "every prior edge word keeps its exact spelling; missing or respelled: {missing:?}"
+    );
 }
 
 #[test]
