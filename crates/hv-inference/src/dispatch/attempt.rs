@@ -364,6 +364,7 @@ impl AttemptMachine {
     fn retry_or_settle(&mut self) -> Result<Vec<AttemptAction>, AttemptError> {
         if self.upstream_attempts < self.max_upstream_attempts {
             self.upstream_attempts += 1;
+            self.state = AttemptState::Sending;
             Ok(vec![AttemptAction::Replay])
         } else {
             self.settle(unknown_facts(false, TerminalEvent::UnexpectedEnd))
