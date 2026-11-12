@@ -17,6 +17,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
+static CANCELLATION_WAITERS: AtomicUsize = AtomicUsize::new(0);
+
 #[derive(Clone)]
 pub struct RequestLifecycle {
     stop: CancellationToken,
@@ -166,14 +169,20 @@ async fn request_owner(
     let (parts, body) = response.into_parts();
     // Drop the inner body at cancellation, even when it isn't being polled by
     // a stalled socket consumer. CancellableIo wakes the connection in that case.
+    Response::from_parts(parts, response_body(body, lifecycle, lease))
+}
+
+fn response_body(body: Body, lifecycle: RequestLifecycle, lease: RequestLease) -> Body {
     let stream = async_stream::stream! {
         use futures_util::StreamExt;
         let _lease = lease;
         let mut body = body.into_data_stream();
+        let cancellation = cancellation_future(&lifecycle.force);
+        tokio::pin!(cancellation);
         loop {
             let frame = tokio::select! {
                 biased;
-                _ = lifecycle.force.cancelled() => Some(Err(axum::Error::new(io::Error::new(io::ErrorKind::Interrupted, "shutdown cancellation")))),
+                _ = &mut cancellation => Some(Err(axum::Error::new(io::Error::new(io::ErrorKind::Interrupted, "shutdown cancellation")))),
                 frame = body.next() => frame,
             };
             match frame {
@@ -186,7 +195,7 @@ async fn request_owner(
             }
         }
     };
-    Response::from_parts(parts, Body::from_stream(stream))
+    Body::from_stream(stream)
 }
 
 /// Axum 0.7 accepts a concrete TcpListener. Use the same Hyper connection
@@ -316,6 +325,7 @@ async fn accept_within_limit(
 ) -> io::Result<Accepted> {
     let Some(bound) = bound else {
         let (socket, _) = listener.accept().await?;
+        configure_accepted_socket(&socket)?;
         return Ok(Accepted::Served(socket, None));
     };
     let closed = || io::Error::other("connection slots closed");
@@ -326,6 +336,7 @@ async fn accept_within_limit(
         }
     }
     let (socket, _) = listener.accept().await?;
+    configure_accepted_socket(&socket)?;
     if let Ok(slot) = Arc::clone(&bound.slots).try_acquire_owned() {
         return Ok(Accepted::Served(socket, Some(slot)));
     }
@@ -342,6 +353,33 @@ async fn accept_within_limit(
             Ok(Accepted::Refused(socket, refusal.map_err(|_| closed())?))
         }
     }
+}
+
+trait AcceptedSocket {
+    fn set_nodelay_if_supported(&self) -> io::Result<()>;
+}
+
+impl AcceptedSocket for TcpStream {
+    fn set_nodelay_if_supported(&self) -> io::Result<()> {
+        self.set_nodelay(true)
+    }
+}
+
+#[cfg(unix)]
+impl AcceptedSocket for tokio::net::UnixStream {
+    fn set_nodelay_if_supported(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn configure_accepted_socket<S: AcceptedSocket>(socket: &S) -> io::Result<()> {
+    socket.set_nodelay_if_supported()
+}
+
+fn cancellation_future(token: &CancellationToken) -> impl Future<Output = ()> + Send + 'static {
+    #[cfg(test)]
+    CANCELLATION_WAITERS.fetch_add(1, Ordering::Relaxed);
+    token.clone().cancelled_owned()
 }
 
 /// Whether the client sent at least one byte (or closed) within `timeout`.
@@ -473,6 +511,59 @@ mod tests {
     }
 
     const GET: &[u8] = b"GET / HTTP/1.1\r\nhost: bound\r\n\r\n";
+
+    #[tokio::test]
+    async fn accepted_loopback_tcp_streams_enable_nodelay() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).await.unwrap();
+        let accepted = accept_within_limit(&listener, None).await.unwrap();
+        let Accepted::Served(socket, None) = accepted else {
+            panic!("unbounded accept must serve the socket");
+        };
+        assert!(socket.nodelay().unwrap());
+        drop(client);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn accepted_unix_streams_use_the_same_socket_setup_without_error() {
+        let path = std::env::temp_dir().join(format!(
+            "throttle-request-lifecycle-{}.sock",
+            uuid::Uuid::new_v4()
+        ));
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let client = tokio::spawn(tokio::net::UnixStream::connect(&path));
+        let (socket, _) = listener.accept().await.unwrap();
+        configure_accepted_socket(&socket).unwrap();
+        client.await.unwrap().unwrap();
+        drop(listener);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn request_response_uses_one_cancellation_waiter_for_many_frames() {
+        CANCELLATION_WAITERS.store(0, Ordering::Relaxed);
+        let lifecycle = RequestLifecycle::new(
+            CancellationToken::new(),
+            Duration::from_secs(5),
+            Duration::from_secs(30),
+        );
+        let frames = futures_util::stream::iter(
+            (0..32).map(|_| Ok::<_, axum::Error>(bytes::Bytes::from_static(b"frame"))),
+        );
+        let body = Body::from_stream(frames);
+        let stream = response_body(body, lifecycle.clone(), lifecycle.lease());
+        let mut stream = stream.into_data_stream();
+        let mut count = 0;
+        while stream.next().await.is_some() {
+            count += 1;
+        }
+        let waiters = CANCELLATION_WAITERS.load(Ordering::Relaxed);
+        println!("cancellation waiters: {waiters}");
+        assert_eq!(count, 32);
+        assert_eq!(waiters, 1);
+    }
 
     /// INT-09: idle sockets cannot pin a bounded listener. At the bound a new
     /// client gets a typed, explicit 503 at once (never a silent backlog);
