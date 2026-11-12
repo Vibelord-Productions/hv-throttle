@@ -14,9 +14,8 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderValue, StatusCode};
-use axum::response::Response;
-use axum::Router;
+use axum::http::{HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::stream::Stream;
 use tokio::net::TcpListener;
@@ -139,6 +138,7 @@ pub struct Script {
     mode: OutputMode,
     status: ScriptStatus,
     timing: Timing,
+    thinking: bool,
 }
 
 impl Script {
@@ -149,6 +149,15 @@ impl Script {
             mode: OutputMode::Sse,
             status: ScriptStatus::Ok,
             timing: Timing::immediate(),
+            thinking: false,
+        }
+    }
+
+    /// The synthetic thinking corpus for the one-machine custody proof.
+    pub const fn anthropic_thinking() -> Self {
+        Self {
+            thinking: true,
+            ..Self::anthropic_messages()
         }
     }
 
@@ -159,6 +168,7 @@ impl Script {
             mode: OutputMode::Sse,
             status: ScriptStatus::Ok,
             timing: Timing::immediate(),
+            thinking: false,
         }
     }
 
@@ -169,6 +179,7 @@ impl Script {
             mode: OutputMode::Sse,
             status: ScriptStatus::Ok,
             timing: Timing::immediate(),
+            thinking: false,
         }
     }
 
@@ -394,7 +405,7 @@ pub fn validate_loopback_url(value: &str) -> Result<SocketAddr, AddressError> {
 }
 
 /// A configured upstream server. Its state contains only routing metadata and
-/// counters; fixture bytes are generated inside the response task.
+/// counters by default. Fixture-only proofs may enable bounded body capture.
 pub struct MockUpstream {
     addr: SocketAddr,
     state: Arc<ServerState>,
@@ -406,11 +417,29 @@ struct ServerState {
     script: Script,
     started: Instant,
     admission: Mutex<Admission>,
+    captured: Mutex<Option<Vec<Vec<u8>>>>,
 }
 
 impl MockUpstream {
     /// Starts a script on an OS-assigned port bound to IPv4 loopback only.
     pub async fn start(script: Script, limits: Vec<AccountLimit>) -> Result<Self, AddressError> {
+        Self::start_inner(script, limits, false).await
+    }
+
+    /// Capture at most four synthetic request bodies, never request headers.
+    /// This opt-in is for fixture-only custody proofs, not live traffic.
+    pub async fn start_capturing(
+        script: Script,
+        limits: Vec<AccountLimit>,
+    ) -> Result<Self, AddressError> {
+        Self::start_inner(script, limits, true).await
+    }
+
+    async fn start_inner(
+        script: Script,
+        limits: Vec<AccountLimit>,
+        capture: bool,
+    ) -> Result<Self, AddressError> {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|_| AddressError::InvalidHost)?;
@@ -422,11 +451,12 @@ impl MockUpstream {
             script,
             started: Instant::now(),
             admission: Mutex::new(admission),
+            captured: Mutex::new(capture.then(Vec::new)),
         });
         let (shutdown, receiver) = oneshot::channel();
         let routed = Arc::clone(&state);
         let task = tokio::spawn(async move {
-            let router = Router::new().fallback(handle).with_state(routed);
+            let router = axum::Router::new().fallback(handle).with_state(routed);
             let _ = axum::serve(listener, router)
                 .with_graceful_shutdown(async move {
                     let _ = receiver.await;
@@ -439,6 +469,16 @@ impl MockUpstream {
             shutdown: Some(shutdown),
             task: Some(task),
         })
+    }
+
+    /// Copies the bounded synthetic corpus observed at the mock.
+    pub fn captured_bodies(&self) -> Vec<Vec<u8>> {
+        self.state
+            .captured
+            .lock()
+            .expect("capture lock")
+            .clone()
+            .unwrap_or_default()
     }
 
     /// Returns the loopback address on which this server listens.
@@ -492,12 +532,13 @@ async fn handle(State(state): State<Arc<ServerState>>, request: Request) -> Resp
         .headers()
         .get("x-mock-account")
         .and_then(|value| value.to_str().ok())
-        .unwrap_or("default");
+        .unwrap_or("default")
+        .to_owned();
     let tick = Tick::from_millis(state.started.elapsed().as_millis() as u64);
     let (decision, limit) = {
         let mut admission = state.admission.lock().expect("admission lock");
-        let decision = admission.admit(account, tick);
-        let limit = admission.limit(account).cloned();
+        let decision = admission.admit(&account, tick);
+        let limit = admission.limit(&account).cloned();
         (decision, limit)
     };
     let (status, remaining, retry_after_ms) = match decision {
@@ -508,13 +549,32 @@ async fn handle(State(state): State<Arc<ServerState>>, request: Request) -> Resp
             (StatusCode::TOO_MANY_REQUESTS, 0, Some(retry_after_ms))
         }
     };
+    let capture = state.captured.lock().expect("capture lock").is_some();
+    if capture {
+        let body = match axum::body::to_bytes(request.into_body(), 1024 * 1024).await {
+            Ok(body) => body,
+            Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        };
+        let mut captured = state.captured.lock().expect("capture lock");
+        let bodies = captured.as_mut().expect("capture enabled");
+        if bodies.len() >= 4 {
+            return StatusCode::INSUFFICIENT_STORAGE.into_response();
+        }
+        bodies.push(body.to_vec());
+    }
     let error_kind = match status {
         StatusCode::TOO_MANY_REQUESTS => Some("rate_limit"),
         status if status == StatusCode::from_u16(529).expect("529 is valid") => Some("overloaded"),
         _ => None,
     };
     let body = error_kind.map_or_else(
-        || fixture(state.script.wire(), state.script.mode()),
+        || {
+            if state.script.thinking {
+                include_bytes!("../../golden/synthetic_one_machine_thinking.sse").to_vec()
+            } else {
+                fixture(state.script.wire(), state.script.mode())
+            }
+        },
         error_fixture,
     );
     let retry_after_ms = retry_after_ms
@@ -557,7 +617,7 @@ fn response(
     let mut response = Response::new(Body::from_stream(stream));
     *response.status_mut() = status;
     response.headers_mut().insert(
-        header::CONTENT_TYPE,
+        axum::http::header::CONTENT_TYPE,
         HeaderValue::from_static(mode.content_type()),
     );
     if retry {

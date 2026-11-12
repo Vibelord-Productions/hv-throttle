@@ -52,6 +52,7 @@
 //!
 //! The types are pure: no clock reads, no I/O and no lookup.
 
+pub mod device_grant;
 pub mod introspection;
 
 use std::fmt;
