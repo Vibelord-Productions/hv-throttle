@@ -6,8 +6,8 @@
 //! them, so the same request always gets the same answer:
 //!
 //! 1. **Route.** Wave 1 serves the Claude family's native route only: a
-//!    model of another pool, or a daemon with no Anthropic-native account,
-//!    is `reasoning_route_unavailable`.
+//!    model of another pool is `reasoning_route_unavailable`. A daemon without
+//!    an Anthropic-native account returns `no_account_connected`.
 //! 2. **Catalogue revision.** A request that sets a control and names a
 //!    revision other than the served one is `control_unsupported_by_model`
 //!    (PR 2b's `model_catalog::request_controls_revision_matches`; a request
@@ -191,10 +191,10 @@ pub fn plan(
     }
     if !env.native_account {
         return Err(Refusal {
-            refusal: InferenceRefusal::ReasoningRouteUnavailable,
+            refusal: InferenceRefusal::NoAccountConnected,
             control: None,
             part_index: None,
-            detail: "no configured account serves the Anthropic-native route".to_owned(),
+            detail: "No account connected. Run hyper inference account connect claude.".to_owned(),
         });
     }
     let controls = &request.controls;
@@ -591,7 +591,7 @@ mod tests {
             &mut |_, _| None,
         )
         .unwrap_err();
-        assert_eq!(refused.refusal, InferenceRefusal::ReasoningRouteUnavailable);
+        assert_eq!(refused.refusal, InferenceRefusal::NoAccountConnected);
     }
 
     #[test]

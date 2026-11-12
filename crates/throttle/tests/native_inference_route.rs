@@ -76,35 +76,22 @@ use hv_contracts::ports::inference::{
     StripReason, Usage, INFERENCE_REQUEST_MAX_BYTES,
 };
 use sha2::Digest as _;
-use throttle::config::{AccountConfig, Config, ServerConfig};
-use throttle::credential::Credential;
-use throttle::model_catalog::{Modality, ModelCapabilities, ModelDeclaration, ModelLimits};
+use throttle::config::Config;
 use throttle::native_inference::operations::NativeOperations;
-use throttle::native_inference::socket::NativeAdmission;
 use throttle::native_inference::{
     attempt_facts, HeaderStageEnd, NativeAttempt, NativeIdentity, NativePrincipal,
-    NativeRouteContext, NativeServices, MEDIA_TYPE, RECONCILED_HEADER, REPLACED_BEFORE_CONTENT,
+    NativeRouteContext, MEDIA_TYPE, RECONCILED_HEADER, REPLACED_BEFORE_CONTENT,
 };
-use throttle::oauth::OAuthCredential;
-use throttle::provider::Provider;
-use throttle::reasoning_custody::{CustodyLimits, ReasoningCustody, FILE_NAME};
+use throttle::reasoning_custody::ReasoningCustody;
 use throttle::state::StateStore;
-use throttle::usage_fact::{UsageFact, UsageFactSink};
-use throttle_base::product::{RuntimePaths, PRODUCTION_IDENTITY};
-use throttle_base::ManagedLocalClientTokens;
+use throttle::usage_fact::UsageFact;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[cfg(feature = "test-support")]
 use tokio::sync::Mutex as AsyncMutex;
-use tokio_util::sync::CancellationToken;
 
 // ---------------------------------------------------------------------------
 // The mock upstream
 // ---------------------------------------------------------------------------
-
-/// The stored, canonical form of the exchange's thinking block (the SSE tap
-/// writes it with sorted keys).
-const STORED_BLOCK: &str =
-    r#"{"signature":"EqQBCkYI","thinking":"Plan the listing.","type":"thinking"}"#;
 
 /// A recorded-shape Claude exchange: thinking with its signature, text, a
 /// tool call, usage and stop.
@@ -257,7 +244,7 @@ struct Captured {
 struct Upstream {
     captured: Arc<Mutex<Vec<Captured>>>,
     served: Arc<AtomicUsize>,
-    durable_state: Option<PathBuf>,
+    durable_state: Arc<Mutex<Option<PathBuf>>>,
     rows_at_dispatch: Arc<Mutex<Vec<Vec<throttle::state::RequestLog>>>>,
 }
 
@@ -275,11 +262,11 @@ impl Upstream {
         if let Ok(root) = std::env::var("HV_CP17_ROOT") {
             cp17_probe::observe_dispatch(Path::new(&root));
         }
-        if let Some(path) = &self.durable_state {
+        if let Some(path) = self.durable_state.lock().unwrap().clone() {
             self.rows_at_dispatch
                 .lock()
                 .unwrap()
-                .push(committed_request_rows(path));
+                .push(committed_request_rows(&path));
         }
         let beta = request
             .headers()
@@ -439,131 +426,17 @@ async fn start_upstream(upstream: Upstream) -> String {
 // The daemon side
 // ---------------------------------------------------------------------------
 
-#[derive(Default)]
-struct RecordingSink(Mutex<Vec<UsageFact>>);
-
-impl UsageFactSink for RecordingSink {
-    fn deliver(&self, fact: UsageFact) {
-        self.0.lock().unwrap().push(fact);
-    }
-}
-
-impl RecordingSink {
-    fn count(&self) -> usize {
-        self.0.lock().unwrap().len()
-    }
-}
-
-struct LocalPerson;
-
-impl NativeAdmission for LocalPerson {
-    fn admit(&self, _peer: std::os::fd::RawFd) -> Result<NativePrincipal, String> {
-        Ok(NativePrincipal::local_person(1000))
-    }
-}
-
-fn oauth_account(name: &str) -> AccountConfig {
-    AccountConfig {
-        fable_subscription_share: throttle::config::DEFAULT_FABLE_SUBSCRIPTION_SHARE,
-        billing_target: Default::default(),
-        fable_credit_budget_usd: None,
-        on_credit_cap: Default::default(),
-        team_id: None,
-        name: name.into(),
-        plan_type: "max".into(),
-        provider: Provider::Anthropic,
-        credential: Some(Credential::Oauth(OAuthCredential {
-            email: None,
-            access_token: "native-route-oauth-token".into(),
-            refresh_token: "native-route-refresh".into(),
-            expires_at: u64::MAX / 2,
-            id_token: None,
-            chatgpt_account_id: None,
-            chatgpt_account_is_fedramp: false,
-            kimi_device_id: None,
-        })),
-        broker_lease: None,
-        upstream_url: None,
-        model: None,
-    }
-}
-
-/// A declared Claude model of the catalogue (PR 2b reads its controls from
-/// the capability table; the automatic inventory is off, as in PR 2b's
-/// declaration tests).
-fn claude_model(id: &str, output: u64) -> ModelDeclaration {
-    ModelDeclaration {
-        provider_id: "anthropic".into(),
-        id: id.into(),
-        name: format!("Declared {id}"),
-        enabled: true,
-        pool: "claude".into(),
-        request_model: id.into(),
-        limits: ModelLimits {
-            context: 200_000,
-            output,
-            input: None,
-        },
-        capabilities: ModelCapabilities {
-            tools: true,
-            input: vec![Modality::Text],
-            output: vec![Modality::Text],
-        },
-    }
-}
-
-fn config(upstream_url: String) -> Config {
-    let mut config = Config {
-        server: ServerConfig {
-            upstream_url,
-            host: "127.0.0.1".into(),
-            port: 0,
-            log_level: "error".into(),
-            ..ServerConfig::default()
-        },
-        accounts: vec![oauth_account("acct-1")],
-        config_file: PathBuf::from("/dev/null"),
-        model_mapping: Default::default(),
-        api_overflow: Default::default(),
-        schema_version: 1,
-        pools: Default::default(),
-        secrets: Default::default(),
-        classifier: Default::default(),
-        bridge: Default::default(),
-        capacity: Default::default(),
-        budgets: Default::default(),
-        context: Default::default(),
-        tier_targets: Default::default(),
-    };
-    config.pools.model_catalog.automatic = false;
-    config.pools.model_catalog.models = vec![
-        claude_model("claude-sonnet-4-6", 64_000),
-        claude_model("claude-haiku-4-5", 64_000),
-        claude_model("claude-opus-4-8", 128_000),
-    ];
-    config
-}
-
 struct Daemon {
-    _scratch: tempfile::TempDir,
+    _handle: throttle::test_support::daemon::DaemonHandle,
     socket: PathBuf,
     state: StateStore,
-    sink: Arc<RecordingSink>,
+    sink: Arc<throttle::test_support::daemon::RecordingSink>,
     upstream: Upstream,
     custody: Arc<ReasoningCustody>,
-    shutdown: CancellationToken,
     app: Router,
     runtime: Arc<throttle::proxy::Runtime>,
-    /// The catalogue revision, read through the socket as a client reads it.
     revision: CatalogRevision,
-    /// The route's operation index.
     operations: Arc<NativeOperations>,
-}
-
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        self.shutdown.cancel();
-    }
 }
 
 async fn start_daemon() -> Daemon {
@@ -571,104 +444,71 @@ async fn start_daemon() -> Daemon {
 }
 
 /// [`start_daemon`] with `tweak` applied to the daemon's configuration.
-async fn start_daemon_with(tweak: impl FnOnce(&mut Config)) -> Daemon {
-    start_daemon_full(tweak, Arc::new(NativeOperations::default())).await
+async fn start_daemon_with(tweak: impl FnOnce(&mut Config) + 'static) -> Daemon {
+    start_daemon_full(tweak).await
 }
 
 /// [`start_daemon`] whose route keeps at most `settled_max` resolved
 /// operations in memory.
 async fn start_daemon_keeping(settled_max: usize) -> Daemon {
-    start_daemon_full(|_| {}, Arc::new(NativeOperations::new(settled_max))).await
+    let upstream = Upstream::default();
+    let url = start_upstream(upstream.clone()).await;
+    let handle = throttle::test_support::daemon::start_daemon(
+        throttle::test_support::daemon::DaemonSpec::new()
+            .upstream(url)
+            .keeping(settled_max),
+    )
+    .await;
+    daemon_from_handle(handle, upstream)
 }
 
-async fn start_daemon_full(
-    tweak: impl FnOnce(&mut Config),
-    operations: Arc<NativeOperations>,
-) -> Daemon {
-    start_daemon_with_store(tweak, operations, false).await
+async fn start_daemon_full(tweak: impl FnOnce(&mut Config) + 'static) -> Daemon {
+    start_daemon_with_store(tweak, false).await
 }
 
 async fn start_daemon_with_store(
-    tweak: impl FnOnce(&mut Config),
-    operations: Arc<NativeOperations>,
+    tweak: impl FnOnce(&mut Config) + 'static,
     durable: bool,
 ) -> Daemon {
-    let scratch = tempfile::tempdir().unwrap();
-    let paths = RuntimePaths::from_roots(
-        &PRODUCTION_IDENTITY,
-        scratch.path().join("config"),
-        scratch.path().join("data"),
-    );
-    let tokens = ManagedLocalClientTokens::establish_for(&PRODUCTION_IDENTITY, &paths).unwrap();
-    let state_path = scratch.path().join("state.json");
-    #[cfg(feature = "test-support")]
-    let state_path = std::env::var("HV_CP17_ROOT")
-        .map(|root| PathBuf::from(root).join("state.json"))
-        .unwrap_or(state_path);
-    let state = StateStore::load(&state_path);
     let upstream = Upstream {
-        durable_state: durable.then_some(state_path),
+        durable_state: Arc::new(Mutex::new(if durable {
+            std::env::var_os("HV_CP17_ROOT")
+                .map(PathBuf::from)
+                .map(|root| root.join("state.json"))
+        } else {
+            None
+        })),
         ..Upstream::default()
     };
     let url = start_upstream(upstream.clone()).await;
-    let sink = Arc::new(RecordingSink::default());
-    let shared: throttle::usage_fact::SharedUsageFactSink = sink.clone();
-    let runtime = Arc::new(throttle::proxy::Runtime::new());
-    let (app, _) = throttle::proxy::create_proxy_app_with_telemetry_and_tokens(
-        {
-            let mut configured = config(url);
-            tweak(&mut configured);
-            configured
-        },
-        state.clone(),
-        None,
-        None,
-        None,
-        &runtime,
-        &tokens,
-        Some(shared),
-        None,
+    let handle = throttle::test_support::daemon::start_daemon(
+        throttle::test_support::daemon::DaemonSpec::new()
+            .upstream(url)
+            .with_config(tweak),
     )
-    .unwrap();
-    let custody = Arc::new(
-        ReasoningCustody::open(
-            &scratch.path().join("state").join(FILE_NAME),
-            CustodyLimits {
-                retention_ms: 604_800_000,
-                max_bytes: 268_435_456,
-                max_count: 100_000,
-            },
-        )
-        .unwrap(),
-    );
-    let socket = scratch.path().join("run").join("hv-inferenced.sock");
-    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
-    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-    let shutdown = CancellationToken::new();
-    tokio::spawn(throttle::native_inference::socket::serve(
-        listener,
-        app.clone(),
-        Arc::new(LocalPerson),
-        Arc::new(NativeServices {
-            custody: Some(custody.clone()),
-            team_budget: None,
-            operations: operations.clone(),
-        }),
-        shutdown.clone(),
-    ));
-    let document = catalog(&socket).await;
+    .await;
+    let upstream = upstream;
+    if durable && upstream.durable_state.lock().unwrap().is_none() {
+        *upstream.durable_state.lock().unwrap() = Some(handle.hyper_home().join("state.json"));
+    }
+    daemon_from_handle(handle, upstream)
+}
+
+fn daemon_from_handle(
+    handle: throttle::test_support::daemon::DaemonHandle,
+    upstream: Upstream,
+) -> Daemon {
     Daemon {
-        _scratch: scratch,
-        socket,
-        state,
-        sink,
+        socket: handle.inferenced_socket().to_path_buf(),
+        state: handle.state().clone(),
+        sink: handle.sink_handle(),
+        custody: handle.custody_handle(),
+        app: handle.app(),
+        runtime: handle.runtime_handle(),
+        revision: handle.revision(),
+        operations: handle.operations_handle(),
+        _handle: handle,
         upstream,
-        custody,
-        shutdown,
-        app,
-        runtime,
-        revision: document.revision,
-        operations,
     }
 }
 
@@ -855,7 +695,9 @@ fn reasoning(block_ref: &str) -> Part {
         },
         scope: None,
         block_ref: Id::new(block_ref).unwrap(),
-        bytes: STORED_BLOCK.len() as u64,
+        bytes: throttle::test_support::daemon::stored_thinking_block_fixture()
+            .bytes
+            .len() as u64,
         artefact: None,
     }
 }
@@ -966,7 +808,12 @@ async fn a_thinking_block_round_trips_by_reference_byte_identical() {
     let block_ref = block_ref_of(&events).unwrap();
     match &events[opaque_at] {
         InferenceEvent::OpaqueReasoning { bytes, .. } => {
-            assert_eq!(*bytes, STORED_BLOCK.len() as u64);
+            assert_eq!(
+                *bytes,
+                throttle::test_support::daemon::stored_thinking_block_fixture()
+                    .bytes
+                    .len() as u64
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -1026,7 +873,8 @@ async fn a_thinking_block_round_trips_by_reference_byte_identical() {
     );
     let second = completed(&decode_events(&reply));
     let forwarded = daemon.upstream.get(1).body;
-    let needle = STORED_BLOCK.as_bytes();
+    let fixture = throttle::test_support::daemon::stored_thinking_block_fixture();
+    let needle = fixture.bytes.as_slice();
     assert!(
         forwarded
             .windows(needle.len())
@@ -3555,7 +3403,7 @@ fn committed_request_rows(path: &Path) -> Vec<throttle::state::RequestLog> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_request_row_commits_before_dispatch_on_the_local_socket_path() {
-    let daemon = start_daemon_with_store(|_| {}, Arc::new(NativeOperations::default()), true).await;
+    let daemon = start_daemon_with_store(|_| {}, true).await;
     let call = attributed(&daemon, "list files");
     let frame = encode(&call);
     let reply = infer(&daemon.socket, &frame).await;
@@ -3588,7 +3436,7 @@ async fn cp17_process_helper() {
     };
     let root = PathBuf::from(root);
     let mode = std::env::var("HV_CP17_MODE").unwrap();
-    let daemon = start_daemon_with_store(|_| {}, Arc::new(NativeOperations::default()), true).await;
+    let daemon = start_daemon_with_store(|_| {}, true).await;
     let frame_path = root.join("frame.json");
     let frame = if frame_path.exists() {
         std::fs::read(&frame_path).unwrap()

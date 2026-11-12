@@ -17,6 +17,7 @@ exports_files(
         "fixtures/decision/accepted/index-row-host-open.json",
         "fixtures/lanes.settings.json",
         "fixtures/ports/inference/catalog.capabilities.json",
+        "fixtures/ports/inference/request.unset_controls.json",
         "fixtures/ports/work/commission/admit_new.json",
         "fixtures/ports/work/commission/with_plan.json",
         "fixtures/ports/work/commission/without_plan.json",
@@ -1248,6 +1249,41 @@ hv_integration_test(
         "//:docs/operations/examples/node-bootstrap.toml.example",
         "//:docs/operations/examples/release-set-internal.json.example",
         "//:docs/operations/examples/release-set.toml.example",
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "installation_probe_rows",
+    package = "crates/hv-contracts",
+    crate_name = "installation_probe_rows",
+    crate_root = "installation_probe_rows.rs",
+    srcs = ["installation_probe_rows.rs"],
+    compile_data = ["fixtures/installation/probe/credential-census.json"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "installation_probe_rows__hv_all",
+    package = "crates/hv-contracts",
+    crate_name = "installation_probe_rows",
+    crate_root = "installation_probe_rows.rs",
+    srcs = ["installation_probe_rows.rs"],
+    compile_data = ["fixtures/installation/probe/credential-census.json"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
+    data = [
         "//crates/hv-contracts:package_files",
         ":all_files",
     ],

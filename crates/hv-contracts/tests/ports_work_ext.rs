@@ -1075,6 +1075,7 @@ impl WorkPort for Ledger {
         let receipt = AttemptReceipt {
             arguments_digest: spec.arguments_digest.clone(),
             effect_digest: spec.effect_digest.clone(),
+            descriptor: spec.descriptor.clone(),
             isolation: spec
                 .context
                 .as_ref()
@@ -1390,6 +1391,7 @@ fn lookup_outcomes_and_the_receipt_round_trip() {
             receipt: AttemptReceipt {
                 arguments_digest: Some(text_digest("{}")),
                 effect_digest: None,
+                descriptor: None,
                 isolation: IsolationMechanism::None,
                 env_refs: Vec::new(),
                 credential_refs: vec![
