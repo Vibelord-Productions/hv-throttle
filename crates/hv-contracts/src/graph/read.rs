@@ -202,7 +202,10 @@ wire_enum! {
         /// Serve at the newest seal; coverage says how far it reaches.
         LatestSeal = "latest_seal",
         /// Serve only at a seal that covers the required source cut;
-        /// otherwise the result is unavailable.
+        /// otherwise the result is unavailable. A component is covered only
+        /// when [`crate::graph::seal::ProjectionSeal::cut_coverage`] says
+        /// so: a cursor the owner cannot order against the seal's is
+        /// coverage unknown, reported `below_required_cut`, never covered.
         RequireCut = "require_cut",
     }
 }

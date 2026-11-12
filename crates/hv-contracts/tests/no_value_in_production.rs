@@ -56,8 +56,16 @@ const EXEMPT: &[(&str, &str)] = &[
         "HV-06, the run receipt's: the `hypervibe.run-receipt/1` schema export builds JSON Schema documents",
     ),
     (
+        "crates/hv-contracts/src/identity/device_grant/schema.rs",
+        "BEY-8017, the service's: the `hypervibe.device-grants/1` schema export builds JSON Schema documents",
+    ),
+    (
         "crates/hv-contracts/src/build/job.rs",
         "HV-REACTOR-03, Reactor's: the BuildCTL worker receipt keeps a foreign writer's additive keys unchanged in `JobReceipt::extra`",
+    ),
+    (
+        "crates/hv-contracts/src/graph/store/payload.rs",
+        "C2, BEY-7715 (ruling Q11): `GraphPayload` is the one private holder of a graph node's or edge's JSON record, so no public field names the value",
     ),
     (
         "crates/hv-engine/src/config.rs",
