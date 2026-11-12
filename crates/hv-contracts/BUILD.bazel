@@ -12,6 +12,8 @@ package(default_visibility = ["//visibility:public"])
 exports_files(
     [
         "Cargo.toml",
+        "conformance/rocket.app-rpc/cursor_of_another_thread/request.json",
+        "conformance/rocket.app-rpc/cursor_of_another_thread/response.json",
         "conformance/rocket.app/agents_workflow/events.jsonl",
         "conformance/rocket.app/agents_workflow/expect.json",
         "conformance/rocket.app/approvals_race/events.jsonl",
@@ -36,6 +38,7 @@ exports_files(
         "conformance/rocket.app/streaming_resume/expect.json",
         "conformance/rocket.app/transcript/events.jsonl",
         "conformance/rocket.app/transcript/expect.json",
+        "schema/device-grants/device_grants.schema.json",
         "src/account_identity.rs",
         "src/attempt.rs",
         "src/build/cursor.rs",
@@ -85,9 +88,17 @@ exports_files(
         "src/graph/products.rs",
         "src/graph/read.rs",
         "src/graph/seal.rs",
+        "src/graph/spelling.rs",
+        "src/graph/store/conformance.rs",
+        "src/graph/store/ids.rs",
+        "src/graph/store/mem.rs",
+        "src/graph/store/mod.rs",
+        "src/graph/store/payload.rs",
         "src/graph/vocab.rs",
         "src/ident.rs",
         "src/identity.rs",
+        "src/identity/device_grant.rs",
+        "src/identity/device_grant/schema.rs",
         "src/identity/introspection.rs",
         "src/installation/enrollment.rs",
         "src/installation/home.rs",
@@ -102,6 +113,7 @@ exports_files(
         "src/ports/capability.rs",
         "src/ports/checkout.rs",
         "src/ports/context.rs",
+        "src/ports/device_grant.rs",
         "src/ports/execution.rs",
         "src/ports/execution/handoff.rs",
         "src/ports/hooks.rs",
@@ -109,9 +121,11 @@ exports_files(
         "src/ports/inference.rs",
         "src/ports/inference/artefact.rs",
         "src/ports/instructions.rs",
+        "src/ports/lease.rs",
         "src/ports/messaging.rs",
         "src/ports/mod.rs",
         "src/ports/policy.rs",
+        "src/ports/secrets.rs",
         "src/ports/settings.rs",
         "src/ports/store.rs",
         "src/ports/store/durability.rs",
@@ -182,6 +196,37 @@ hv_library(
     features = ["conv-rocket-app"],
 )
 
+# Test-scoped: the library as configuration `hv_all` compiles it.
+hv_library(
+    name = "hv-contracts_hv_all",
+    package = "crates/hv-contracts",
+    crate_name = "hv_contracts",
+    crate_root = "src/lib.rs",
+    srcs = [":rust_srcs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+    ],
+    tags = [
+        "hv-test-configuration",
+        "manual",
+    ],
+)
+
+# Test-scoped: the library as configuration `observatory_conformance` compiles it.
+hv_library(
+    name = "hv-contracts_observatory_conformance",
+    package = "crates/hv-contracts",
+    crate_name = "hv_contracts",
+    crate_root = "src/lib.rs",
+    srcs = [":rust_srcs"],
+    features = ["conformance"],
+    tags = [
+        "hv-test-configuration",
+        "manual",
+    ],
+)
+
 # Test-scoped: the library as configuration `rc` compiles it.
 hv_library(
     name = "hv-contracts_rc",
@@ -203,11 +248,35 @@ hv_doc_test(
     features = ["conv-rocket-app"],
 )
 
+hv_doc_test(
+    name = "hv-contracts_doc_test__hv_all",
+    package = "crates/hv-contracts",
+    crate = "//crates/hv-contracts:hv-contracts_hv_all",
+    features = [
+        "conformance",
+        "conv-rocket-app",
+    ],
+)
+
 hv_unit_test(
     name = "hv-contracts_test",
     package = "crates/hv-contracts",
     crate = "//crates/hv-contracts:hv-contracts",
     features = ["conv-rocket-app"],
+    data = [
+        "//crates/hv-contracts/tests:all_files",
+        ":package_files",
+    ],
+)
+
+hv_unit_test(
+    name = "hv-contracts_test__hv_all",
+    package = "crates/hv-contracts",
+    crate = "//crates/hv-contracts:hv-contracts_hv_all",
+    features = [
+        "conformance",
+        "conv-rocket-app",
+    ],
     data = [
         "//crates/hv-contracts/tests:all_files",
         ":package_files",
@@ -225,6 +294,24 @@ hv_binary(
     ],
     features = ["conv-rocket-app"],
     deps = ["//crates/hv-contracts:hv-contracts"],
+    dev = True,
+    tags = ["hv-test-configuration"],
+)
+
+hv_binary(
+    name = "release_set_check_example__hv_all",
+    package = "crates/hv-contracts",
+    crate_name = "release_set_check",
+    crate_root = "examples/release_set_check.rs",
+    srcs = [
+        ":rust_srcs",
+        "examples/release_set_check.rs",
+    ],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     dev = True,
     tags = ["hv-test-configuration"],
 )

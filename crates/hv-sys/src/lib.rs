@@ -18,6 +18,8 @@
 //! the window size and a wake the `SIGWINCH` handler makes readable ([`tty`]).
 //! On Unix, [`nofile`] reads the descriptor limits and sets a child's soft
 //! limit before exec. The caller chooses the target.
+//! On Linux, [`beneath`] resolves paths under an open directory and reports
+//! descriptor facts and directory entry names. Callers decide which files to admit.
 //! On Linux, [`cgroup`] reads cgroup v2 limits from a process's ancestry.
 //! The caller re-reads that ancestry after a limit change (INC-14).
 //! The poll and wake primitives are what the pausable terminal reader's input
@@ -55,6 +57,8 @@
 //! The `Clock` trait and `SystemClock` remain in `throttle-base`.
 //! On Linux, `memfd` and `fd_pass` carry sealed bundles to a host.
 
+#[cfg(target_os = "linux")]
+pub mod beneath;
 #[cfg(target_os = "linux")]
 pub mod cgroup;
 pub mod clock;
