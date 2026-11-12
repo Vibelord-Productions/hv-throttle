@@ -170,14 +170,20 @@ fn every_edge_rule_has_valid_endpoints() {
 #[test]
 fn every_required_id_has_a_canonical_spelling() {
     let examples = [
-        (RequiredId::OperationId, "01890a5d-ac96-774b-bcce-b302099a8057"),
+        (
+            RequiredId::OperationId,
+            "01890a5d-ac96-774b-bcce-b302099a8057",
+        ),
         (RequiredId::RunAttempt, "ra-0001#1"),
         (RequiredId::Attempt, "attempt-1"),
         (RequiredId::Principal, "person:u-1@org-1"),
         (RequiredId::Session, "rk_01JC3X9V8Q7M5N4P2R1T0W6YZA"),
         (RequiredId::Commission, "commission-1"),
         (RequiredId::Turn, "turn-1"),
-        (RequiredId::ContextSnapshot, "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"),
+        (
+            RequiredId::ContextSnapshot,
+            "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        ),
         (RequiredId::Profile, "profile-1"),
         (RequiredId::Lane, "lane-1"),
         (RequiredId::Workspace, "workspace-1"),
@@ -204,8 +210,15 @@ fn every_required_id_has_a_canonical_spelling() {
 #[test]
 fn every_ctx_fact_requires_the_access_scope_class() {
     let mut observed = 0;
-    for row in FACT_KINDS.iter().filter(|row| row.kind.wire().starts_with("ctx.")) {
-        assert!(row.required.contains(&RequiredId::AccessScope), "{}", row.kind);
+    for row in FACT_KINDS
+        .iter()
+        .filter(|row| row.kind.wire().starts_with("ctx."))
+    {
+        assert!(
+            row.required.contains(&RequiredId::AccessScope),
+            "{}",
+            row.kind
+        );
         observed += 1;
     }
     println!("ctx access-scope rows observed={observed}");
@@ -609,7 +622,10 @@ fn each_family_is_keyed_by_at_most_one_identity() {
     for id in RequiredId::ALL.iter().copied() {
         match id.family() {
             Some(family) => assert_eq!(family.keyed_by(), Some(id), "{id}"),
-            None => assert!(matches!(id, RequiredId::CatalogRevision | RequiredId::AccessScope)),
+            None => assert!(matches!(
+                id,
+                RequiredId::CatalogRevision | RequiredId::AccessScope
+            )),
         }
     }
     let keyed: Vec<_> = RecordFamily::ALL

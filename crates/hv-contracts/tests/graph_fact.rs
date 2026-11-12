@@ -460,7 +460,10 @@ fn decoding_refuses_out_of_bound_and_unknown_values() {
 #[test]
 fn a_quarantine_is_typed_and_never_guesses() {
     let mut fact = fact(FactKind::RocketContextInjected);
-    fact.ids = without(without(fact.ids, RequiredId::Turn), RequiredId::ContextSnapshot);
+    fact.ids = without(
+        without(fact.ids, RequiredId::Turn),
+        RequiredId::ContextSnapshot,
+    );
     let validation = fact.validate();
     assert!(!validation.is_valid());
     assert_eq!(
@@ -1262,13 +1265,20 @@ fn ctx_spellings_round_trip_and_refuse_noncanonical_forms() {
             "ctxs:item-1@03#byte:0-4",
         ),
         (RequiredId::ContextView, "ctxv:view-1", "ctxv:view 1"),
-        (RequiredId::RecallReceipt, "ctxr:receipt-1", "ctxr:receipt 1"),
+        (
+            RequiredId::RecallReceipt,
+            "ctxr:receipt-1",
+            "ctxr:receipt 1",
+        ),
         (RequiredId::AccessScope, "ctxa:scope-class-1", "ctxa:"),
     ];
     let mut observed = 0;
     for (id, canonical, noncanonical) in cases {
         assert!(is_canonical_spelling(id, canonical), "{id}: {canonical}");
-        assert!(!is_canonical_spelling(id, noncanonical), "{id}: {noncanonical}");
+        assert!(
+            !is_canonical_spelling(id, noncanonical),
+            "{id}: {noncanonical}"
+        );
         observed += 1;
     }
     println!("ctx spelling cases observed={observed}");

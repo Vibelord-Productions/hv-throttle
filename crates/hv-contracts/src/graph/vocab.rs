@@ -1610,7 +1610,12 @@ const CTX_SPAN_RECORDED_EDGES: &[EdgeRule] = &[edge(
 const CTX_SNAPSHOT_SEALED_EDGES: &[EdgeRule] = &[
     edge(EdgeKind::IncludesRequired, BySubject, ByRef, true),
     edge(EdgeKind::IncludesOptional, BySubject, ByRef, false),
-    edge(EdgeKind::SealedIn, BySubject, ById(RequiredId::Session), false),
+    edge(
+        EdgeKind::SealedIn,
+        BySubject,
+        ById(RequiredId::Session),
+        false,
+    ),
 ];
 const CTX_VIEW_COMPILED_EDGES: &[EdgeRule] = &[
     edge(
@@ -1621,12 +1626,7 @@ const CTX_VIEW_COMPILED_EDGES: &[EdgeRule] = &[
     ),
     edge(EdgeKind::Selects, BySubject, ByRef, false),
 ];
-const CTX_RECALL_ANSWERED_EDGES: &[EdgeRule] = &[edge(
-    EdgeKind::Recalled,
-    BySubject,
-    ByRef,
-    false,
-)];
+const CTX_RECALL_ANSWERED_EDGES: &[EdgeRule] = &[edge(EdgeKind::Recalled, BySubject, ByRef, false)];
 const ROCKET_PROFILE_SELECTED_EDGES: &[EdgeRule] = &[edge(
     EdgeKind::GovernedBy,
     ById(RequiredId::Session),
@@ -2081,7 +2081,11 @@ pub static FACT_KINDS: &[FactKindRow] = &[
         RecordFamily::RocketContextInjection,
         Occurrence,
         Assert,
-        &[RequiredId::Session, RequiredId::Turn, RequiredId::ContextSnapshot],
+        &[
+            RequiredId::Session,
+            RequiredId::Turn,
+            RequiredId::ContextSnapshot,
+        ],
         Some(NodeKind::ContextInjection),
         ROCKET_CONTEXT_INJECTED_EDGES,
         PayloadShape::ContextInjection,

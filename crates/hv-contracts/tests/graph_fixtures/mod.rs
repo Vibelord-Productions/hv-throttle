@@ -110,9 +110,9 @@ pub fn all_ids() -> FactIds {
 
 fn pending_id(home: RequiredId) -> Id {
     match home {
-        RequiredId::ContextSnapshot => id(
-            "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-        ),
+        RequiredId::ContextSnapshot => {
+            id("sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
+        }
         RequiredId::ContextItemRevision => id("ctxi:item-1@3"),
         RequiredId::ContextSpan => id("ctxs:item-1@3#byte:0-4"),
         RequiredId::ContextView => id("ctxv:view-1"),
@@ -262,8 +262,7 @@ pub fn payload(shape: PayloadShape) -> FactPayload {
             }])
             .expect("fixture watermarks"),
             completeness: ContextSnapshotCompleteness::Complete,
-            retention_hold_references: BoundedVec::new(vec![id("hold-1")])
-                .expect("fixture holds"),
+            retention_hold_references: BoundedVec::new(vec![id("hold-1")]).expect("fixture holds"),
             snapshot_digest: digest('e'),
         }),
         PayloadShape::ContextItemRevision => {
