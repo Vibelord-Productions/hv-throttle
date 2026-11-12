@@ -1130,6 +1130,7 @@ fn a_unit_fits_only_a_numeric_type() {
         Unit::Chars,
         Unit::Items,
         Unit::Operations,
+        Unit::Events,
         Unit::Thousandths,
         Unit::Fraction,
         Unit::Usd,
@@ -1139,9 +1140,15 @@ fn a_unit_fits_only_a_numeric_type() {
         assert!(registry_of(vec![d]).is_ok(), "{unit:?} on an integer");
     }
     assert_eq!(
-        serde_json::to_value([Unit::Hertz, Unit::Chars, Unit::Usd, Unit::Operations])
-            .expect("serialize"),
-        json!(["hertz", "chars", "usd", "operations"])
+        serde_json::to_value([
+            Unit::Hertz,
+            Unit::Chars,
+            Unit::Usd,
+            Unit::Operations,
+            Unit::Events
+        ])
+        .expect("serialize"),
+        json!(["hertz", "chars", "usd", "operations", "events"])
     );
     for unit in [Unit::Chars, Unit::Thousandths] {
         let mut d = typed(json!({ "kind": "text", "max_chars": 8 }), json!("x"));
