@@ -1,0 +1,5 @@
+{
+  "max_slots": 2147483647,
+  "disk_limit_bytes": 9223372036854775807,
+  "memory_limit_bytes": 9223372036854775807
+}

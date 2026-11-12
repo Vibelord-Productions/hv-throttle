@@ -33,12 +33,12 @@
       "must_show": [
         "Interruption reported",
         "Resources retained",
-        "dropped_unreadable",
-        "dropped_prefix_changed",
-        "dropped_account_bound",
-        "substituted",
-        "refused_open_turn",
-        "sent"
+        "Reasoning left out: fable can't read it.",
+        "Reasoning left out: the history before it changed.",
+        "Reasoning left out: it's tied to another account.",
+        "Reasoning replaced: sent as readable text.",
+        "Reasoning replaced: sent as another provider artefact.",
+        "Reasoning not sent: the open turn can't continue without it."
       ],
       "risk_flags": [],
       "status": "interrupted",
@@ -55,9 +55,9 @@
       "must_hide": [],
       "must_show": [
         "not confirmed yet",
-        "owner: work",
+        "Work can confirm this outcome.",
         "Retain the original effect",
-        "recovery: reconcile"
+        "Look up outcome before running it again."
       ],
       "risk_flags": [],
       "status": "failed",

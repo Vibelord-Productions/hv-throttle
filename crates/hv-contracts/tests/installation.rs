@@ -23,10 +23,55 @@ fn a_receipt_without_typed_readiness_round_trips_byte_for_byte() {
     assert_eq!(receipt.schema, "hypervibe.activation-receipt/1");
     assert_eq!(receipt.role_steps.len(), 1);
     assert_eq!(receipt.role_steps[0].readiness_result, None);
+    assert_eq!(receipt.worker_host, None);
+    assert_eq!(receipt.machine_team, None);
     assert_eq!(
         serde_json::to_string(&receipt).unwrap(),
         RECEIPT_BEFORE_READINESS
     );
+}
+
+#[test]
+fn worker_host_and_machine_team_round_trip_on_a_receipt() {
+    let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    value["worker_host"] = serde_json::json!("worker-host-1");
+    value["machine_team"] = serde_json::json!({
+        "machine_team_id": "machine-team-1",
+        "revision": 7
+    });
+    let receipt: ActivationReceipt = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(
+        receipt.worker_host.as_ref().unwrap().as_str(),
+        "worker-host-1"
+    );
+    let membership = receipt.machine_team.as_ref().unwrap();
+    assert_eq!(membership.machine_team_id.as_str(), "machine-team-1");
+    assert_eq!(membership.revision, hv_contracts::ident::Revision(7));
+    assert_eq!(serde_json::to_value(&receipt).unwrap(), value);
+    assert_eq!(
+        serde_json::from_str::<ActivationReceipt>(&serde_json::to_string(&receipt).unwrap())
+            .unwrap(),
+        receipt
+    );
+}
+
+#[test]
+fn present_null_and_unknown_receipt_members_are_refused() {
+    for member in ["worker_host", "machine_team"] {
+        let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+        value[member] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<ActivationReceipt>(value).is_err());
+    }
+    let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    value["unknown_member"] = serde_json::json!("surprise");
+    assert!(serde_json::from_value::<ActivationReceipt>(value).is_err());
+}
+
+#[test]
+fn worker_host_id_is_bounded_in_a_receipt() {
+    let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    value["worker_host"] = serde_json::json!("h".repeat(hv_contracts::ident::ID_MAX_BYTES + 1));
+    assert!(serde_json::from_value::<ActivationReceipt>(value).is_err());
 }
 
 #[test]
@@ -716,6 +761,8 @@ fn setup_exit_codes_and_what_changed() {
     assert_eq!(outcome(SetupResult::Unknown, vec![]).exit_code(), 4);
     assert_eq!(outcome(SetupResult::NeedsDecision, vec![]).exit_code(), 5);
     assert_eq!(outcome(SetupResult::NotReady, vec![]).exit_code(), 6);
+    // command.setup.status: 4 when nothing is installed (run hyper setup).
+    assert_eq!(outcome(SetupResult::NotInstalled, vec![]).exit_code(), 4);
 }
 
 /// Decision A32's seven exits, one per ending, and the constants that name
@@ -801,6 +848,19 @@ fn a_refusal_after_any_change_is_never_3_or_5() {
         assert_ne!(code, SetupOutcome::EXIT_REFUSED_UNCHANGED);
         assert_ne!(code, SetupOutcome::EXIT_NEEDS_DECISION);
     }
+}
+
+#[test]
+fn not_installed_is_a_kebab_case_word_on_the_wire() {
+    let outcome = SetupOutcome {
+        result: SetupResult::NotInstalled,
+        operation_id: "operation:none".into(),
+        changes: vec![],
+    };
+    let text = serde_json::to_string(&outcome).expect("encode");
+    assert!(text.contains(r#""result":"not-installed""#), "{text}");
+    let back: SetupOutcome = serde_json::from_str(&text).expect("decode");
+    assert_eq!(back, outcome);
 }
 
 #[test]

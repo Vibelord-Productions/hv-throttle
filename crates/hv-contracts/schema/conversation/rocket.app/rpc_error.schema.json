@@ -42,11 +42,42 @@
                   ]
                 },
                 "reason": {
-                  "maxLength": 64,
-                  "minLength": 1,
+                  "pattern": "^[a-z][a-z0-9_]*$",
                   "type": "string",
-                  "x-lanes-alphabet": "token",
-                  "x-lanes-max-bytes": 64
+                  "x-hv-registered": [
+                    "agent_not_found",
+                    "body_too_large",
+                    "capability_missing",
+                    "cursor_of_another_thread",
+                    "effort_unknown",
+                    "generation_stale",
+                    "input_draining",
+                    "item_not_found",
+                    "item_not_pageable",
+                    "model_unknown",
+                    "model_unqualified",
+                    "not_admitted",
+                    "not_input_owner",
+                    "not_receiver",
+                    "operation_conflict",
+                    "operation_not_found",
+                    "page_out_of_range",
+                    "page_part_missing",
+                    "policy_refused",
+                    "queue_full",
+                    "read_only",
+                    "request_closed",
+                    "revision_conflict",
+                    "run_not_found",
+                    "session_name_taken",
+                    "store_unavailable",
+                    "thread_archived",
+                    "thread_not_found",
+                    "turn_active",
+                    "turn_not_active",
+                    "work_refused",
+                    "work_unavailable"
+                  ]
                 },
                 "revision": {
                   "oneOf": [
