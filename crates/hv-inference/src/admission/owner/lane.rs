@@ -36,11 +36,11 @@ pub(crate) fn rpm_burst_cap(rpm: f64) -> f64 {
 #[derive(Debug, Clone)]
 pub struct LaneRow {
     pub(crate) limit: f64,
-    in_flight: u32,
+    pub(crate) in_flight: u32,
     recent_429: f64,
     pub(crate) recent_updated: Instant,
-    rpm: f64,
-    rpm_tokens: f64,
+    pub(crate) rpm: f64,
+    pub(crate) rpm_tokens: f64,
     rpm_updated: Instant,
     /// True until the lane receives its first burst rate-limit response.
     slow_start: bool,
