@@ -1134,20 +1134,8 @@ pub struct CheckpointBody {
     pub head: ItemId,
 }
 
-wire_enum! {
-    /// Why a compaction ran (PRD RKT-CM-3: at the threshold, on `/compact`,
-    /// or compact-and-retry after the context overflowed). The last word is
-    /// `context_limit`, not `overflow`, because `overflow` names paid
-    /// overflow, which never crosses this protocol (`tests/boundary.rs`).
-    pub enum CompactionReason {
-        /// The context passed its threshold.
-        Threshold = "threshold",
-        /// On request (`/compact`).
-        Manual = "manual",
-        /// A call exceeded the context window: compact, then retry.
-        ContextLimit = "context_limit",
-    }
-}
+// Keep one authority type while the node-side hook port stays feature-free.
+pub use crate::ports::hooks::CompactionReason;
 
 /// A compaction: a branch whose head supersedes a span of the active path
 /// (PRD RKT-RT-7, RKT-CM-3). The span stays in history.

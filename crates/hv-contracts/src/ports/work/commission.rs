@@ -26,6 +26,13 @@ use super::admission::AdmissionPlan;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcceptanceContract {
+    /// The resolved check sealed at task creation. Absence means not sealed.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub check: Option<crate::eval::CheckSpec>,
     /// The acceptance criteria, each a stable id or a sentence. At least one.
     pub criteria: Vec<String>,
     /// The independent verifier. It may not be the candidate's producer.
@@ -44,6 +51,20 @@ pub struct AcceptanceContract {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskSpec {
+    /// The inventory repository sealed at task creation.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub repository: Option<crate::ident::Id>,
+    /// The base commit sealed at task creation.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub base: Option<crate::ports::checkout::GitObjectId>,
     /// The required outcome. Not empty.
     pub outcome: String,
     /// The description.
