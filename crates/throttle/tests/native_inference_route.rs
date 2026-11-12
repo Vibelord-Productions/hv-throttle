@@ -76,20 +76,35 @@ use hv_contracts::ports::inference::{
     StripReason, Usage, INFERENCE_REQUEST_MAX_BYTES,
 };
 use sha2::Digest as _;
-use throttle::config::Config;
+use throttle::config::{AccountConfig, Config, ServerConfig};
+use throttle::credential::Credential;
+use throttle::model_catalog::{Modality, ModelCapabilities, ModelDeclaration, ModelLimits};
 use throttle::native_inference::operations::NativeOperations;
+use throttle::native_inference::socket::NativeAdmission;
 use throttle::native_inference::{
     attempt_facts, HeaderStageEnd, NativeAttempt, NativeIdentity, NativePrincipal,
-    NativeRouteContext, MEDIA_TYPE, RECONCILED_HEADER, REPLACED_BEFORE_CONTENT,
+    NativeRouteContext, NativeServices, MEDIA_TYPE, RECONCILED_HEADER, REPLACED_BEFORE_CONTENT,
 };
-use throttle::reasoning_custody::ReasoningCustody;
+use throttle::oauth::OAuthCredential;
+use throttle::provider::Provider;
+use throttle::reasoning_custody::{CustodyLimits, ReasoningCustody, FILE_NAME};
 use throttle::state::StateStore;
-use throttle::usage_fact::UsageFact;
+use throttle::usage_fact::{UsageFact, UsageFactSink};
+use throttle_base::product::{RuntimePaths, PRODUCTION_IDENTITY};
+use throttle_base::ManagedLocalClientTokens;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(feature = "test-support")]
+use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::sync::CancellationToken;
 
 // ---------------------------------------------------------------------------
 // The mock upstream
 // ---------------------------------------------------------------------------
+
+/// The stored, canonical form of the exchange's thinking block (the SSE tap
+/// writes it with sorted keys).
+const STORED_BLOCK: &str =
+    r#"{"signature":"EqQBCkYI","thinking":"Plan the listing.","type":"thinking"}"#;
 
 /// A recorded-shape Claude exchange: thinking with its signature, text, a
 /// tool call, usage and stop.
@@ -132,6 +147,27 @@ const CUT_MID_STREAM: &str = "cut the call mid-stream";
 /// A user text that makes the mock provider refuse the call at the header
 /// stage (a `400` the serve loop does not heal).
 const REFUSE_AT_THE_HEAD: &str = "refuse the call at the head";
+/// A marker for a stream with more decoded events than the configured bound.
+const FLOOD_SMALL_EVENTS: &str = "flood small events past the event bound";
+/// A marker for a stream whose fragments exceed the configured byte bound.
+const FLOOD_MANY_FRAGMENTS: &str = "stream many fragments past the byte bound";
+/// A marker for a stream whose provider body is exactly the byte bound.
+const EXACT_BYTE_BOUND: &str = "stream exactly at the byte bound";
+/// A marker for a stream whose provider body is one byte over the byte bound.
+const BYTE_BOUND_PLUS_ONE: &str = "stream one byte over the byte bound";
+/// A marker for a stream with exactly the event bound's decoded steps.
+const EXACT_EVENT_BOUND: &str = "stream exactly at the event bound";
+/// A marker for a stream with one decoded step over the event bound.
+const EVENT_BOUND_PLUS_ONE: &str = "stream one event over the event bound";
+
+const MIN_RETAINED_BYTES: usize = 1_048_576;
+const MIN_EVENTS: usize = 256;
+
+#[cfg(feature = "test-support")]
+async fn aggregate_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<AsyncMutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| AsyncMutex::new(())).lock().await
+}
 
 /// A provider stream that answers `200`, streams content, then fails.
 const MID_STREAM_FAILURE: &str = concat!(
@@ -156,6 +192,61 @@ const MID_STREAM_CUT: &str = concat!(
     "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Partial.\"}}\n\n",
 );
 
+fn aggregate_flood(events: usize, text_bytes: usize) -> String {
+    let text = "x".repeat(text_bytes);
+    let mut stream = String::from(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-4-6\",\"usage\":{}}}\n\n",
+    );
+    for index in 0..events {
+        stream.push_str(&format!(
+            "event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":{index},\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}\n\n"
+        ));
+        stream.push_str(&format!(
+            "event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":{index},\"delta\":{{\"type\":\"text_delta\",\"text\":{text:?}}}}}\n\n"
+        ));
+        stream.push_str(&format!(
+            "event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":{index}}}\n\n"
+        ));
+    }
+    stream.push_str("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
+    stream
+}
+
+/// Build a valid SSE body with exactly `bytes` provider bytes. The aggregate
+/// byte check counts every provider byte accepted by the decoder, including
+/// framing and line endings, so the text payload fills the remaining bytes.
+fn exact_byte_stream(bytes: usize) -> String {
+    let prefix = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-4-6\",\"usage\":{}}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"",
+    );
+    let suffix = concat!(
+        "\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    assert!(bytes >= prefix.len() + suffix.len());
+    format!(
+        "{prefix}{}{suffix}",
+        "x".repeat(bytes - prefix.len() - suffix.len())
+    )
+}
+
+fn fragmented_body(stream: String) -> axum::body::Body {
+    let chunks: Vec<Result<Bytes, std::convert::Infallible>> = stream
+        .into_bytes()
+        .chunks(97)
+        .map(|chunk| Ok(Bytes::copy_from_slice(chunk)))
+        .collect();
+    axum::body::Body::from_stream(futures_util::stream::iter(chunks))
+}
+
 #[derive(Clone)]
 struct Captured {
     beta: Option<String>,
@@ -166,7 +257,7 @@ struct Captured {
 struct Upstream {
     captured: Arc<Mutex<Vec<Captured>>>,
     served: Arc<AtomicUsize>,
-    durable_state: Arc<Mutex<Option<PathBuf>>>,
+    durable_state: Option<PathBuf>,
     rows_at_dispatch: Arc<Mutex<Vec<Vec<throttle::state::RequestLog>>>>,
 }
 
@@ -184,11 +275,11 @@ impl Upstream {
         if let Ok(root) = std::env::var("HV_CP17_ROOT") {
             cp17_probe::observe_dispatch(Path::new(&root));
         }
-        if let Some(path) = self.durable_state.lock().unwrap().clone() {
+        if let Some(path) = &self.durable_state {
             self.rows_at_dispatch
                 .lock()
                 .unwrap()
-                .push(committed_request_rows(&path));
+                .push(committed_request_rows(path));
         }
         let beta = request
             .headers()
@@ -208,6 +299,7 @@ impl Upstream {
             marked(CUT_MID_STREAM),
             marked(REFUSE_AT_THE_HEAD),
         );
+        let body_text = String::from_utf8_lossy(&body).into_owned();
         self.captured.lock().unwrap().push(Captured {
             beta: beta.clone(),
             body,
@@ -223,6 +315,54 @@ impl Upstream {
                 .body(axum::body::Body::from(
                     r#"{"type":"error","error":{"type":"invalid_request_error","message":"The mock provider refuses this request."}}"#,
                 ))
+                .unwrap();
+        }
+        if body_text.contains(FLOOD_SMALL_EVENTS) {
+            return self
+                .window(Response::builder())
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(fragmented_body(aggregate_flood(300, 1)))
+                .unwrap();
+        }
+        if body_text.contains(FLOOD_MANY_FRAGMENTS) {
+            return self
+                .window(Response::builder())
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(fragmented_body(aggregate_flood(10_000, 128)))
+                .unwrap();
+        }
+        if body_text.contains(EXACT_BYTE_BOUND) {
+            return self
+                .window(Response::builder())
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(fragmented_body(exact_byte_stream(MIN_RETAINED_BYTES)))
+                .unwrap();
+        }
+        if body_text.contains(BYTE_BOUND_PLUS_ONE) {
+            return self
+                .window(Response::builder())
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(fragmented_body(exact_byte_stream(MIN_RETAINED_BYTES + 1)))
+                .unwrap();
+        }
+        if body_text.contains(EXACT_EVENT_BOUND) {
+            return self
+                .window(Response::builder())
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(fragmented_body(aggregate_flood(MIN_EVENTS - 2, 1)))
+                .unwrap();
+        }
+        if body_text.contains(EVENT_BOUND_PLUS_ONE) {
+            return self
+                .window(Response::builder())
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(fragmented_body(aggregate_flood(MIN_EVENTS - 1, 1)))
                 .unwrap();
         }
         if fail || cut {
@@ -251,9 +391,6 @@ impl Upstream {
                 .unwrap();
         }
         // The fast-mode leg: this account's upstream refuses `speed`.
-        let body_text =
-            String::from_utf8_lossy(&self.captured.lock().unwrap().last().unwrap().body)
-                .into_owned();
         if body_text.contains("\"speed\":\"fast\"") {
             return Response::builder()
                 .status(400)
@@ -302,17 +439,131 @@ async fn start_upstream(upstream: Upstream) -> String {
 // The daemon side
 // ---------------------------------------------------------------------------
 
+#[derive(Default)]
+struct RecordingSink(Mutex<Vec<UsageFact>>);
+
+impl UsageFactSink for RecordingSink {
+    fn deliver(&self, fact: UsageFact) {
+        self.0.lock().unwrap().push(fact);
+    }
+}
+
+impl RecordingSink {
+    fn count(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+}
+
+struct LocalPerson;
+
+impl NativeAdmission for LocalPerson {
+    fn admit(&self, _peer: std::os::fd::RawFd) -> Result<NativePrincipal, String> {
+        Ok(NativePrincipal::local_person(1000))
+    }
+}
+
+fn oauth_account(name: &str) -> AccountConfig {
+    AccountConfig {
+        fable_subscription_share: throttle::config::DEFAULT_FABLE_SUBSCRIPTION_SHARE,
+        billing_target: Default::default(),
+        fable_credit_budget_usd: None,
+        on_credit_cap: Default::default(),
+        team_id: None,
+        name: name.into(),
+        plan_type: "max".into(),
+        provider: Provider::Anthropic,
+        credential: Some(Credential::Oauth(OAuthCredential {
+            email: None,
+            access_token: "native-route-oauth-token".into(),
+            refresh_token: "native-route-refresh".into(),
+            expires_at: u64::MAX / 2,
+            id_token: None,
+            chatgpt_account_id: None,
+            chatgpt_account_is_fedramp: false,
+            kimi_device_id: None,
+        })),
+        broker_lease: None,
+        upstream_url: None,
+        model: None,
+    }
+}
+
+/// A declared Claude model of the catalogue (PR 2b reads its controls from
+/// the capability table; the automatic inventory is off, as in PR 2b's
+/// declaration tests).
+fn claude_model(id: &str, output: u64) -> ModelDeclaration {
+    ModelDeclaration {
+        provider_id: "anthropic".into(),
+        id: id.into(),
+        name: format!("Declared {id}"),
+        enabled: true,
+        pool: "claude".into(),
+        request_model: id.into(),
+        limits: ModelLimits {
+            context: 200_000,
+            output,
+            input: None,
+        },
+        capabilities: ModelCapabilities {
+            tools: true,
+            input: vec![Modality::Text],
+            output: vec![Modality::Text],
+        },
+    }
+}
+
+fn config(upstream_url: String) -> Config {
+    let mut config = Config {
+        server: ServerConfig {
+            upstream_url,
+            host: "127.0.0.1".into(),
+            port: 0,
+            log_level: "error".into(),
+            ..ServerConfig::default()
+        },
+        accounts: vec![oauth_account("acct-1")],
+        config_file: PathBuf::from("/dev/null"),
+        model_mapping: Default::default(),
+        api_overflow: Default::default(),
+        schema_version: 1,
+        pools: Default::default(),
+        secrets: Default::default(),
+        classifier: Default::default(),
+        bridge: Default::default(),
+        capacity: Default::default(),
+        budgets: Default::default(),
+        context: Default::default(),
+        tier_targets: Default::default(),
+    };
+    config.pools.model_catalog.automatic = false;
+    config.pools.model_catalog.models = vec![
+        claude_model("claude-sonnet-4-6", 64_000),
+        claude_model("claude-haiku-4-5", 64_000),
+        claude_model("claude-opus-4-8", 128_000),
+    ];
+    config
+}
+
 struct Daemon {
-    _handle: throttle::test_support::daemon::DaemonHandle,
+    _scratch: tempfile::TempDir,
     socket: PathBuf,
     state: StateStore,
-    sink: Arc<throttle::test_support::daemon::RecordingSink>,
+    sink: Arc<RecordingSink>,
     upstream: Upstream,
     custody: Arc<ReasoningCustody>,
+    shutdown: CancellationToken,
     app: Router,
     runtime: Arc<throttle::proxy::Runtime>,
+    /// The catalogue revision, read through the socket as a client reads it.
     revision: CatalogRevision,
+    /// The route's operation index.
     operations: Arc<NativeOperations>,
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
 }
 
 async fn start_daemon() -> Daemon {
@@ -320,76 +571,104 @@ async fn start_daemon() -> Daemon {
 }
 
 /// [`start_daemon`] with `tweak` applied to the daemon's configuration.
-async fn start_daemon_with(tweak: impl FnOnce(&mut Config) + 'static) -> Daemon {
+async fn start_daemon_with(tweak: impl FnOnce(&mut Config)) -> Daemon {
     start_daemon_full(tweak, Arc::new(NativeOperations::default())).await
 }
 
 /// [`start_daemon`] whose route keeps at most `settled_max` resolved
 /// operations in memory.
 async fn start_daemon_keeping(settled_max: usize) -> Daemon {
-    let upstream = Upstream::default();
-    let url = start_upstream(upstream.clone()).await;
-    let handle = throttle::test_support::daemon::start_daemon(
-        throttle::test_support::daemon::DaemonSpec::new()
-            .upstream(url)
-            .keeping(settled_max),
-    )
-    .await;
-    daemon_from_handle(handle, upstream)
+    start_daemon_full(|_| {}, Arc::new(NativeOperations::new(settled_max))).await
 }
 
 async fn start_daemon_full(
-    tweak: impl FnOnce(&mut Config) + 'static,
-    _operations: Arc<NativeOperations>,
+    tweak: impl FnOnce(&mut Config),
+    operations: Arc<NativeOperations>,
 ) -> Daemon {
-    start_daemon_with_store(tweak, Arc::new(NativeOperations::default()), false).await
+    start_daemon_with_store(tweak, operations, false).await
 }
 
 async fn start_daemon_with_store(
-    tweak: impl FnOnce(&mut Config) + 'static,
-    _operations: Arc<NativeOperations>,
+    tweak: impl FnOnce(&mut Config),
+    operations: Arc<NativeOperations>,
     durable: bool,
 ) -> Daemon {
+    let scratch = tempfile::tempdir().unwrap();
+    let paths = RuntimePaths::from_roots(
+        &PRODUCTION_IDENTITY,
+        scratch.path().join("config"),
+        scratch.path().join("data"),
+    );
+    let tokens = ManagedLocalClientTokens::establish_for(&PRODUCTION_IDENTITY, &paths).unwrap();
+    let state_path = scratch.path().join("state.json");
+    #[cfg(feature = "test-support")]
+    let state_path = std::env::var("HV_CP17_ROOT")
+        .map(|root| PathBuf::from(root).join("state.json"))
+        .unwrap_or(state_path);
+    let state = StateStore::load(&state_path);
     let upstream = Upstream {
-        durable_state: Arc::new(Mutex::new(if durable {
-            std::env::var_os("HV_CP17_ROOT")
-                .map(PathBuf::from)
-                .map(|root| root.join("state.json"))
-        } else {
-            None
-        })),
+        durable_state: durable.then_some(state_path),
         ..Upstream::default()
     };
     let url = start_upstream(upstream.clone()).await;
-    let handle = throttle::test_support::daemon::start_daemon(
-        throttle::test_support::daemon::DaemonSpec::new()
-            .upstream(url)
-            .with_config(tweak)
-            .with_store(durable),
+    let sink = Arc::new(RecordingSink::default());
+    let shared: throttle::usage_fact::SharedUsageFactSink = sink.clone();
+    let runtime = Arc::new(throttle::proxy::Runtime::new());
+    let (app, _) = throttle::proxy::create_proxy_app_with_telemetry_and_tokens(
+        {
+            let mut configured = config(url);
+            tweak(&mut configured);
+            configured
+        },
+        state.clone(),
+        None,
+        None,
+        None,
+        &runtime,
+        &tokens,
+        Some(shared),
+        None,
     )
-    .await;
-    let upstream = upstream;
-    if durable && upstream.durable_state.lock().unwrap().is_none() {
-        *upstream.durable_state.lock().unwrap() = Some(handle.hyper_home().join("state.json"));
-    }
-    daemon_from_handle(handle, upstream)
-}
-
-fn daemon_from_handle(
-    handle: throttle::test_support::daemon::DaemonHandle,
-    upstream: Upstream,
-) -> Daemon {
+    .unwrap();
+    let custody = Arc::new(
+        ReasoningCustody::open(
+            &scratch.path().join("state").join(FILE_NAME),
+            CustodyLimits {
+                retention_ms: 604_800_000,
+                max_bytes: 268_435_456,
+                max_count: 100_000,
+            },
+        )
+        .unwrap(),
+    );
+    let socket = scratch.path().join("run").join("hv-inferenced.sock");
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let shutdown = CancellationToken::new();
+    tokio::spawn(throttle::native_inference::socket::serve(
+        listener,
+        app.clone(),
+        Arc::new(LocalPerson),
+        Arc::new(NativeServices {
+            custody: Some(custody.clone()),
+            team_budget: None,
+            operations: operations.clone(),
+        }),
+        shutdown.clone(),
+    ));
+    let document = catalog(&socket).await;
     Daemon {
-        socket: handle.inferenced_socket().to_path_buf(),
-        state: handle.state().clone(),
-        sink: handle.sink_handle(),
-        custody: handle.custody_handle(),
-        app: handle.app(),
-        runtime: handle.runtime_handle(),
-        revision: handle.revision(),
-        operations: handle.operations_handle(),
-        _handle: handle,
+        _scratch: scratch,
+        socket,
+        state,
+        sink,
         upstream,
+        custody,
+        shutdown,
+        app,
+        runtime,
+        revision: document.revision,
+        operations,
     }
 }
 
@@ -576,9 +855,7 @@ fn reasoning(block_ref: &str) -> Part {
         },
         scope: None,
         block_ref: Id::new(block_ref).unwrap(),
-        bytes: throttle::test_support::daemon::stored_thinking_block_fixture()
-            .bytes
-            .len() as u64,
+        bytes: STORED_BLOCK.len() as u64,
         artefact: None,
     }
 }
@@ -689,12 +966,7 @@ async fn a_thinking_block_round_trips_by_reference_byte_identical() {
     let block_ref = block_ref_of(&events).unwrap();
     match &events[opaque_at] {
         InferenceEvent::OpaqueReasoning { bytes, .. } => {
-            assert_eq!(
-                *bytes,
-                throttle::test_support::daemon::stored_thinking_block_fixture()
-                    .bytes
-                    .len() as u64
-            );
+            assert_eq!(*bytes, STORED_BLOCK.len() as u64);
         }
         other => panic!("{other:?}"),
     }
@@ -754,8 +1026,7 @@ async fn a_thinking_block_round_trips_by_reference_byte_identical() {
     );
     let second = completed(&decode_events(&reply));
     let forwarded = daemon.upstream.get(1).body;
-    let fixture = throttle::test_support::daemon::stored_thinking_block_fixture();
-    let needle = fixture.bytes.as_slice();
+    let needle = STORED_BLOCK.as_bytes();
     assert!(
         forwarded
             .windows(needle.len())
@@ -2027,6 +2298,213 @@ async fn an_interrupted_call_reports_its_attempt_and_cost_basis_before_interrupt
     assert_eq!(fact.settled_micros, None);
     assert_eq!(fact.cost_basis, Some(subscription_moved(100_000, 120_000)));
     assert_attempt_twins_go_red(&events, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flood_of_small_events_past_the_event_bound_is_refused_typed() {
+    #[cfg(feature = "test-support")]
+    let _aggregate_lock = aggregate_test_lock().await;
+    let daemon = start_daemon_with(|config| {
+        config.pools.inference.stream.events_max = 256;
+    })
+    .await;
+    let call = request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, FLOOD_SMALL_EVENTS)],
+        None,
+    );
+    let reply = infer(&daemon.socket, &encode(&call)).await;
+    assert_eq!(reply.status, 200);
+    let events = decode_events(&reply);
+    assert_eq!(
+        events.last(),
+        Some(&InferenceEvent::Failed {
+            reason: "stream_retention_exceeded".to_owned(),
+            retryable: false,
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_past_the_byte_bound_through_many_fragments_is_refused_typed() {
+    #[cfg(feature = "test-support")]
+    let _aggregate_lock = aggregate_test_lock().await;
+    let daemon = start_daemon_with(|config| {
+        config.pools.inference.stream.retained_bytes_max = 1_048_576;
+    })
+    .await;
+    let call = request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, FLOOD_MANY_FRAGMENTS)],
+        None,
+    );
+    let reply = infer(&daemon.socket, &encode(&call)).await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        decode_events(&reply).last(),
+        Some(&InferenceEvent::Failed {
+            reason: "stream_retention_exceeded".to_owned(),
+            retryable: false,
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn captured_output_mutation_is_only_a_weak_aggregate_control() {
+    #[cfg(feature = "test-support")]
+    let _aggregate_lock = aggregate_test_lock().await;
+    let daemon = start_daemon_with(|config| {
+        config.pools.inference.stream.events_max = 256;
+    })
+    .await;
+    let call = request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, FLOOD_SMALL_EVENTS)],
+        None,
+    );
+    let reply = infer(&daemon.socket, &encode(&call)).await;
+    let events = decode_events(&reply);
+    assert!(matches!(
+        events.last(),
+        Some(InferenceEvent::Failed { reason, retryable: false })
+            if reason == "stream_retention_exceeded"
+    ));
+    let mut sabotaged = events;
+    sabotaged.pop();
+    assert!(!matches!(
+        sabotaged.last(),
+        Some(InferenceEvent::Failed { reason, retryable: false })
+            if reason == "stream_retention_exceeded"
+    ));
+}
+
+/// The twin disables the production aggregate check itself. Both flood
+/// streams then complete without the typed refusal, so the positive tests
+/// depend on that production check rather than on captured output mutation.
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sabotage_removing_the_aggregate_check_turns_the_flood_tests_red() {
+    let _aggregate_lock = aggregate_test_lock().await;
+    let _sabotage = throttle::native_inference::disable_aggregate_check_for_test();
+    let daemon = start_daemon_with(|config| {
+        config.pools.inference.stream.retained_bytes_max = MIN_RETAINED_BYTES;
+        config.pools.inference.stream.events_max = MIN_EVENTS;
+    })
+    .await;
+
+    for marker in [FLOOD_SMALL_EVENTS, FLOOD_MANY_FRAGMENTS] {
+        let call = request(
+            daemon.revision,
+            sonnet(),
+            vec![text(PromptRole::User, marker)],
+            None,
+        );
+        let reply = infer(&daemon.socket, &encode(&call)).await;
+        assert_eq!(reply.status, 200);
+        let events = decode_events(&reply);
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            InferenceEvent::Failed { reason, .. } if reason == "stream_retention_exceeded"
+        )));
+        assert!(
+            matches!(events.last(), Some(InferenceEvent::Completed(_))),
+            "{events:#?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_legal_maximum_size_stream_passes_the_aggregate_bounds() {
+    let daemon = start_daemon_with(|config| {
+        config.pools.inference.stream.retained_bytes_max = 1_073_741_824;
+        config.pools.inference.stream.events_max = 1_048_576;
+    })
+    .await;
+    let call = request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, "list files")],
+        None,
+    );
+    let reply = infer(&daemon.socket, &encode(&call)).await;
+    assert_eq!(reply.status, 200);
+    assert!(matches!(
+        decode_events(&reply).last(),
+        Some(InferenceEvent::Completed(_))
+    ));
+}
+
+/// The byte check counts every provider byte accepted by the decoder,
+/// including SSE framing and line endings. The event check counts decoded
+/// steps retained for emission: one `ServedModel`, one step per text delta,
+/// and one final stop. The smallest registered limits are 1 MiB and 256.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn aggregate_bounds_accept_exact_minimums_and_refuse_one_over() {
+    #[cfg(feature = "test-support")]
+    let _aggregate_lock = aggregate_test_lock().await;
+    let daemon = start_daemon_with(|config| {
+        config.pools.inference.stream.retained_bytes_max = MIN_RETAINED_BYTES;
+        config.pools.inference.stream.events_max = MIN_EVENTS;
+    })
+    .await;
+
+    let cases = [
+        (EXACT_BYTE_BOUND, true),
+        (BYTE_BOUND_PLUS_ONE, false),
+        (EXACT_EVENT_BOUND, true),
+        (EVENT_BOUND_PLUS_ONE, false),
+    ];
+    for (marker, should_complete) in cases {
+        let call = request(
+            daemon.revision,
+            sonnet(),
+            vec![text(PromptRole::User, marker)],
+            None,
+        );
+        let reply = infer(&daemon.socket, &encode(&call)).await;
+        assert_eq!(reply.status, 200);
+        let events = decode_events(&reply);
+        if should_complete {
+            assert!(
+                matches!(events.last(), Some(InferenceEvent::Completed(_))),
+                "{events:#?}"
+            );
+        } else {
+            assert_eq!(
+                events.last(),
+                Some(&InferenceEvent::Failed {
+                    reason: "stream_retention_exceeded".to_owned(),
+                    retryable: false,
+                })
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_aggregate_bounds_are_read_from_their_registered_keys() {
+    #[cfg(feature = "test-support")]
+    let _aggregate_lock = aggregate_test_lock().await;
+    let daemon = start_daemon_with(|config| {
+        config.pools.inference.stream.events_max = 256;
+    })
+    .await;
+    let call = request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, FLOOD_SMALL_EVENTS)],
+        None,
+    );
+    let reply = infer(&daemon.socket, &encode(&call)).await;
+    assert_eq!(reply.status, 200);
+    assert!(matches!(
+        decode_events(&reply).last(),
+        Some(InferenceEvent::Failed { reason, retryable: false })
+            if reason == "stream_retention_exceeded"
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
