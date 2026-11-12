@@ -11,6 +11,7 @@ use common::{BODY_MAX, fixtures};
 use hv_contracts::conversation::rocket_app::codec::{
     DecodeError, decode, decode_notification, decode_request, decode_response, encode,
 };
+use hv_contracts::conversation::rocket_app::registration;
 use hv_contracts::conversation::rocket_app::*;
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -50,6 +51,36 @@ fn every_fixture_decodes_with_sorted_members() {
         let back = decode(&bytes, BODY_MAX).unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(back, message, "{name}");
     }
+}
+
+#[test]
+fn initialize_schema_is_optional_and_carries_the_accepted_digest_set() {
+    let mut result = InitializeResult {
+        protocol: common::name(PROTOCOL_ID),
+        version: PROTOCOL_VERSION,
+        engine_generation: Generation(1),
+        capabilities: common::names(&[]),
+        max_body_bytes: BODY_MAX as u64,
+        pages: true,
+        schema: None,
+    };
+    let without_schema = serde_json::to_value(&result).expect("initialize result encodes");
+    assert!(without_schema
+        .as_object()
+        .expect("initialize result is an object")
+        .get("schema")
+        .is_none());
+
+    let current = registration::schema_digest();
+    result.schema = Some(SchemaDigests {
+        current: current.clone(),
+        accepted: BoundedVec::new(vec![current]).expect("one accepted digest fits"),
+    });
+    let with_schema = serde_json::to_value(result).expect("initialize result encodes");
+    assert_eq!(
+        with_schema["schema"]["accepted"][0],
+        with_schema["schema"]["current"]
+    );
 }
 
 #[test]
