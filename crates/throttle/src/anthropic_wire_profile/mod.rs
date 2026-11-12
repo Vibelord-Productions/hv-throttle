@@ -523,13 +523,19 @@ mod tests {
     }
 
     #[cfg(unix)]
+    /// Linux stores a thread name in `comm` as at most `TASK_COMM_LEN - 1`
+    /// (15) bytes, so a longer pool name is compared by its kernel-truncated
+    /// prefix; the full name is still what the pool sets.
+    const TASK_COMM_NAME_LEN: usize = 15;
+
     fn named_thread_count(name: &str) -> usize {
+        let expected: String = name.chars().take(TASK_COMM_NAME_LEN).collect();
         std::fs::read_dir("/proc/self/task")
             .unwrap()
             .filter_map(Result::ok)
             .filter(|entry| {
                 std::fs::read_to_string(entry.path().join("comm"))
-                    .is_ok_and(|thread_name| thread_name.trim() == name)
+                    .is_ok_and(|thread_name| thread_name.trim() == expected)
             })
             .count()
     }
