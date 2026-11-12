@@ -155,6 +155,54 @@ hv_library(
     deps = ["//crates/hv-contracts:hv-contracts"],
 )
 
+# Test-scoped: the library as configuration `hv` compiles it.
+hv_library(
+    name = "hv-inference_hv",
+    package = "crates/hv-inference",
+    crate_name = "hv_inference",
+    crate_root = "src/lib.rs",
+    srcs = [":rust_srcs"],
+    compile_data = [
+        "fixtures/usage/economics-ledger.sql",
+        "fixtures/usage/team_usage.owner.json",
+        "migrations/client-journal/0001_metadata.sql",
+        "migrations/postgres/0001_usage_facts_baseline.sql",
+        "migrations/postgres/0002_usage_fact_tokenomics_dimensions.sql",
+        "migrations/postgres/0003_request_class_daily.sql",
+        "migrations/postgres/0004_fact_seq.sql",
+        "migrations/postgres/0005_remote_requests.sql",
+        "migrations/postgres/0006_team_budget.sql",
+        "migrations/postgres/0007_signer_audit_and_client_journal.sql",
+        "migrations/postgres/0008_usage_facts_catalog_validation.sql",
+        "migrations/postgres/0009_team_usage.sql",
+        "migrations/postgres/0010_economics_read_views.sql",
+        "migrations/postgres/0011_native_request_claim.sql",
+        "migrations/postgres/0012_spent_jti.sql",
+        "migrations/sqlite/0001_usage_facts_baseline.sql",
+        "migrations/sqlite/0002_usage_fact_tokenomics_dimensions.sql",
+        "migrations/sqlite/0003_request_class_daily.sql",
+        "migrations/sqlite/0004_fact_seq.sql",
+        "migrations/sqlite/0005_remote_requests.sql",
+        "migrations/sqlite/0006_team_budget.sql",
+        "migrations/sqlite/0007_signer_audit_and_client_journal.sql",
+        "migrations/sqlite/0008_usage_facts_catalog_validation.sql",
+        "migrations/sqlite/0009_team_usage.sql",
+        "migrations/sqlite/0010_economics_read_views.sql",
+        "migrations/sqlite/0011_native_request_claim.sql",
+        "migrations/sqlite/0012_spent_jti.sql",
+    ],
+    features = [
+        "default",
+        "pg",
+        "sqlite",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    tags = [
+        "hv-test-configuration",
+        "manual",
+    ],
+)
+
 # Test-scoped: the library as configuration `hv_all` compiles it.
 hv_library(
     name = "hv-inference_hv_all",
@@ -198,7 +246,7 @@ hv_library(
         "sqlite",
         "test-support",
     ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
     tags = [
         "hv-test-configuration",
         "manual",
@@ -346,7 +394,7 @@ hv_library(
 hv_doc_test(
     name = "hv-inference_doc_test",
     package = "crates/hv-inference",
-    crate = "//crates/hv-inference:hv-inference",
+    crate = "//crates/hv-inference:hv-inference_hv",
     features = [
         "default",
         "pg",
@@ -370,7 +418,7 @@ hv_doc_test(
 hv_unit_test(
     name = "hv-inference_test",
     package = "crates/hv-inference",
-    crate = "//crates/hv-inference:hv-inference",
+    crate = "//crates/hv-inference:hv-inference_hv",
     features = [
         "default",
         "pg",
