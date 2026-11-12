@@ -1,0 +1,1 @@
+{"leases":[{"lease_id":"lease-1","record_id":"secret-1","authority":{"kind":"person","id":"person-1","org":"org-1"},"scope":"workspace","issued_at_unix_ms":1700000000000,"expires_at_unix_ms":1700000600000,"state":"active"}],"next":null}
