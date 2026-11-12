@@ -40,7 +40,7 @@ use hv_contracts::ports::inference::{
 };
 
 use super::catalog::{Entry, Verdict, ROUTE_CONTROLS};
-use crate::reasoning_custody::CustodyKey;
+use crate::reasoning_custody::{CustodyKey, CustodyLookupError};
 
 /// The pool whose native route wave 1 serves.
 pub const NATIVE_POOL: &str = "claude";
@@ -171,12 +171,13 @@ pub fn open_turn(messages: &[PromptMessage]) -> Option<usize> {
 
 /// Validate `request` against the served catalogue `entry` (`None` when the
 /// catalogue does not serve the model) and resolve its reasoning parts
-/// through `lookup` (custody: the stored bytes, or `None`).
+/// through `lookup` (custody: the stored bytes, `None`, or a typed digest
+/// mismatch).
 pub fn plan(
     request: &InferenceRequest,
     env: &Env<'_>,
     entry: Option<&Entry>,
-    lookup: &mut dyn FnMut(&str, &CustodyKey) -> Option<Vec<u8>>,
+    lookup: &mut dyn FnMut(&str, &CustodyKey) -> Result<Option<Vec<u8>>, CustodyLookupError>,
 ) -> Result<Plan, Refusal> {
     if request.model.pool.as_str() != NATIVE_POOL {
         return Err(Refusal {
@@ -398,7 +399,7 @@ fn check_family_options(
 fn resolve_reasoning(
     request: &InferenceRequest,
     env: &Env<'_>,
-    lookup: &mut dyn FnMut(&str, &CustodyKey) -> Option<Vec<u8>>,
+    lookup: &mut dyn FnMut(&str, &CustodyKey) -> Result<Option<Vec<u8>>, CustodyLookupError>,
     plan: &mut Plan,
 ) -> Result<(), Refusal> {
     let open = open_turn(&request.messages);
@@ -428,7 +429,19 @@ fn resolve_reasoning(
                         principal: env.principal.to_owned(),
                         session: session.as_str().to_owned(),
                     };
-                    lookup(block_ref.as_str(), &key)
+                    match lookup(block_ref.as_str(), &key) {
+                        Ok(bytes) => bytes,
+                        Err(CustodyLookupError::DigestMismatch { block_ref }) => {
+                            return Err(Refusal {
+                                refusal: InferenceRefusal::ReasoningBlockUnavailable,
+                                control: None,
+                                part_index: Some(index),
+                                detail: format!(
+                                    "custody_digest_mismatch for block_ref `{block_ref}`"
+                                ),
+                            });
+                        }
+                    }
                 }
                 // No custody session (fail closed), or a reasoning part
                 // outside an assistant message, which no provider replays.
@@ -567,17 +580,61 @@ mod tests {
         let entry = entry_for(request);
         let result = plan(request, &env(), Some(&entry), &mut |block_ref, key| {
             asked.push(key.clone());
-            held.contains(&block_ref)
-                .then(|| block_ref.as_bytes().to_vec())
+            Ok(held
+                .contains(&block_ref)
+                .then(|| block_ref.as_bytes().to_vec()))
         });
         (result, asked)
+    }
+
+    #[test]
+    fn native_inference_validator_names_a_custody_digest_mismatch() {
+        let request = request(vec![
+            text(PromptRole::User, "go"),
+            message(
+                PromptRole::Assistant,
+                vec![Part::Reasoning {
+                    form: hv_contracts::model::ReasoningForm::Opaque,
+                    origin: ReasoningOrigin {
+                        served_model: model("claude", "claude-sonnet-4-6"),
+                        family: name("claude"),
+                        engine: Engine::Native,
+                        response_id: None,
+                    },
+                    scope: None,
+                    block_ref: Id::new("rb_digest_mismatch").unwrap(),
+                    bytes: 1,
+                    artefact: None,
+                }],
+            ),
+            text(PromptRole::User, "next"),
+        ]);
+        let entry = entry_for(&request);
+        let refused = plan(&request, &env(), Some(&entry), &mut |block_ref, _| {
+            Err(CustodyLookupError::DigestMismatch {
+                block_ref: block_ref.to_owned(),
+            })
+        })
+        .unwrap_err();
+        assert_eq!(refused.refusal, InferenceRefusal::ReasoningBlockUnavailable);
+        assert_eq!(refused.part_index, Some(1));
+        assert!(
+            refused.detail.contains("custody_digest_mismatch"),
+            "observed refusal detail: {}",
+            refused.detail
+        );
+        assert!(
+            refused.detail.contains("rb_digest_mismatch"),
+            "observed refusal detail: {}",
+            refused.detail
+        );
     }
 
     #[test]
     fn native_inference_validator_refuses_another_family_and_a_daemon_without_a_native_account() {
         let mut other = request(vec![text(PromptRole::User, "go")]);
         other.model = model("codex", "gpt-6");
-        let refused = plan(&other, &env(), None, &mut |_, _| None).unwrap_err();
+        let refused = plan(&other, &env(), None, &mut |_, _| Ok(None)).unwrap_err();
         assert_eq!(refused.refusal, InferenceRefusal::ReasoningRouteUnavailable);
         let plain = request(vec![text(PromptRole::User, "go")]);
         let entry = entry_for(&plain);
@@ -588,7 +645,7 @@ mod tests {
                 ..env()
             },
             Some(&entry),
-            &mut |_, _| None,
+            &mut |_, _| Ok(None),
         )
         .unwrap_err();
         assert_eq!(refused.refusal, InferenceRefusal::NoAccountConnected);
@@ -606,17 +663,17 @@ mod tests {
                 ..env()
             },
             Some(&entry),
-            &mut |_, _| None,
+            &mut |_, _| Ok(None),
         )
         .unwrap_err();
         assert_eq!(refused.refusal, InferenceRefusal::ControlUnsupportedByModel);
         assert_eq!(refused.control, Some(Control::MaxOutputTokens));
         // A model the catalogue does not serve takes no control.
-        let refused = plan(&stale, &env(), None, &mut |_, _| None).unwrap_err();
+        let refused = plan(&stale, &env(), None, &mut |_, _| Ok(None)).unwrap_err();
         assert_eq!(refused.refusal, InferenceRefusal::ControlUnsupportedByModel);
         // With no control set, neither refuses: the request's model is sent.
         let plain = request(vec![text(PromptRole::User, "go")]);
-        let plan = plan(&plain, &env(), None, &mut |_, _| None).unwrap();
+        let plan = plan(&plain, &env(), None, &mut |_, _| Ok(None)).unwrap();
         assert_eq!(plan.upstream_model, None);
         assert!(plan.forwarded.is_empty());
     }
@@ -710,7 +767,7 @@ mod tests {
             },
         ])
         .unwrap();
-        let plan = plan(&request, &env(), Some(&entry), &mut |_, _| None).unwrap();
+        let plan = plan(&request, &env(), Some(&entry), &mut |_, _| Ok(None)).unwrap();
         assert_eq!(plan.effort, Some(Effort::High));
         assert_eq!(plan.forwarded, vec![Control::Effort]);
         let rendered = super::super::render::render(&request, &plan).unwrap();
@@ -721,7 +778,8 @@ mod tests {
             revision: Err(InferenceRefusal::ControlUnsupportedByModel),
             ..env()
         };
-        let refused = super::plan(&request, &stale, Some(&entry), &mut |_, _| None).unwrap_err();
+        let refused =
+            super::plan(&request, &stale, Some(&entry), &mut |_, _| Ok(None)).unwrap_err();
         assert_eq!(refused.refusal, InferenceRefusal::ControlUnsupportedByModel);
         assert_eq!(refused.control, Some(Control::Effort));
     }
