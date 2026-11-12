@@ -80,7 +80,6 @@ impl RecordingSink {
 pub struct DaemonSpec {
     config_tweak: Option<ConfigTweak>,
     settled_max: Option<usize>,
-    durable_store: bool,
     upstream: String,
 }
 
@@ -89,7 +88,6 @@ impl Default for DaemonSpec {
         Self {
             config_tweak: None,
             settled_max: None,
-            durable_store: false,
             upstream: DEFAULT_UPSTREAM.to_owned(),
         }
     }
@@ -110,12 +108,6 @@ impl DaemonSpec {
     /// Bound the in-memory settled-operation ring.
     pub fn keeping(mut self, settled_max: usize) -> Self {
         self.settled_max = Some(settled_max);
-        self
-    }
-
-    /// Enable the durable-store observation mode used by durability tests.
-    pub fn with_store(mut self, durable: bool) -> Self {
-        self.durable_store = durable;
         self
     }
 
@@ -142,9 +134,6 @@ pub struct DaemonHandle {
     _runtime: Arc<Runtime>,
     operations: Arc<NativeOperations>,
     revision: CatalogRevision,
-    /// Set when the harness starts an operating-system child. The in-process
-    /// composition intentionally has no child, so this is `None` today.
-    child_pid: Option<u32>,
 }
 
 impl DaemonHandle {
@@ -153,12 +142,12 @@ impl DaemonHandle {
         self.home.path()
     }
 
-    /// The control socket path in the harness layout.
+    /// The unbound control socket path reserved in the harness layout.
     pub fn control_socket(&self) -> &Path {
         &self.control_socket
     }
 
-    /// The data socket path in the harness layout.
+    /// The unbound data socket path reserved in the harness layout.
     pub fn data_socket(&self) -> &Path {
         &self.data_socket
     }
@@ -173,9 +162,11 @@ impl DaemonHandle {
         &self.inferenced_endpoint
     }
 
-    /// Return the operating-system child pid, when a composition uses one.
-    pub fn pid(&self) -> Option<u32> {
-        self.child_pid
+    /// Return whether the in-process socket task has finished.
+    pub fn is_finished(&self) -> bool {
+        self.task
+            .as_ref()
+            .is_none_or(tokio::task::JoinHandle::is_finished)
     }
 
     /// This native socket uses peer credentials, so it has no bearer token.
@@ -239,16 +230,16 @@ impl DaemonHandle {
         self.reap().await;
     }
 
-    /// Stop the socket task using the harness's kill path and wait for it to
-    /// finish. An OS child, if one is added later, is reaped by this method.
+    /// Cancel and join the in-process socket task. No OS process is spawned.
     pub async fn kill(&mut self) {
         self.shutdown.cancel();
         self.reap().await;
     }
 
     async fn reap(&mut self) {
-        if let Some(task) = self.task.take() {
+        if let Some(task) = self.task.as_mut() {
             let _ = task.await;
+            self.task = None;
         }
     }
 }
@@ -334,7 +325,6 @@ pub async fn start_daemon(spec: DaemonSpec) -> DaemonHandle {
     let control_socket = run.join("hv-control.sock");
     let data_socket = run.join("hv-data.sock");
     let inferenced_endpoint = inferenced_socket.to_string_lossy().into_owned();
-    let _ = spec.durable_store;
     DaemonHandle {
         home,
         control_socket,
@@ -350,7 +340,6 @@ pub async fn start_daemon(spec: DaemonSpec) -> DaemonHandle {
         _runtime: runtime,
         operations,
         revision: document.revision,
-        child_pid: None,
     }
 }
 
@@ -521,11 +510,30 @@ impl Drop for ScratchHome {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    const DAEMON_IO_TIMEOUT: Duration = Duration::from_secs(3);
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_support_daemon_starts_serves_and_is_killable() {
-        let mut handle = start_daemon(DaemonSpec::new()).await;
-        assert!(handle.inferenced_socket().exists());
+        let mut handle = tokio::time::timeout(DAEMON_IO_TIMEOUT, start_daemon(DaemonSpec::new()))
+            .await
+            .expect("daemon must serve its startup catalog");
+        assert!(!handle.is_finished());
+        let served = tokio::time::timeout(DAEMON_IO_TIMEOUT, catalog(handle.inferenced_socket()))
+            .await
+            .expect("daemon must answer the catalog request over its socket");
+        assert_eq!(served.revision, handle.revision());
+        let mut models: Vec<_> = served
+            .models
+            .iter()
+            .map(|entry| entry.model.model.as_str())
+            .collect();
+        models.sort_unstable();
+        assert_eq!(
+            models,
+            ["claude-haiku-4-5", "claude-opus-4-8", "claude-sonnet-4-6"]
+        );
         let fixture = stored_thinking_block_fixture();
         let reference = seed_thinking_block(&handle, &fixture).await;
         let stored = handle
@@ -533,7 +541,19 @@ mod tests {
             .lookup(reference.as_str(), &fixture.key, crate::state::now_ms_pub())
             .expect("the seeded block is readable");
         assert_eq!(stored, fixture.bytes);
-        handle.kill().await;
-        assert!(handle.pid().is_none());
+        tokio::time::timeout(DAEMON_IO_TIMEOUT, handle.kill())
+            .await
+            .expect("daemon kill must reap the socket task");
+        assert!(handle.is_finished());
+        let connection = tokio::time::timeout(
+            DAEMON_IO_TIMEOUT,
+            tokio::net::UnixStream::connect(handle.inferenced_socket()),
+        )
+        .await
+        .expect("socket refusal must be observable within the stop timeout");
+        assert!(
+            connection.is_err(),
+            "a killed daemon must refuse new socket connections"
+        );
     }
 }
