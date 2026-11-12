@@ -86,6 +86,18 @@ fn initialize_schema_is_optional_and_carries_the_accepted_digest_set() {
 }
 
 #[test]
+fn initialize_schema_rejects_unknown_members() {
+    let fixture = common::fixture_json("response initialize #1");
+    let mut value: serde_json::Value = serde_json::from_str(&fixture).expect("fixture JSON");
+    value["result"]["body"]["schema"]["extra"] = serde_json::json!(true);
+    let bytes = serde_json::to_vec(&value).expect("mutated fixture JSON");
+    assert!(matches!(
+        decode_response(&bytes, BODY_MAX),
+        Err(DecodeError::UnknownField { field, .. }) if field == "extra"
+    ));
+}
+
+#[test]
 fn fixtures_cover_every_method_result_and_event() {
     let mut request_methods = BTreeSet::new();
     let mut result_methods = BTreeSet::new();

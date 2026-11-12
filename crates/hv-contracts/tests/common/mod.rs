@@ -1543,6 +1543,29 @@ pub fn responses() -> Vec<(String, Response)> {
             replayed: 9,
         }),
     ];
+    let current = registration::schema_digest();
+    results.insert(
+        1,
+        ResultBody::Initialize(InitializeResult {
+            protocol: name(PROTOCOL_ID),
+            version: PROTOCOL_VERSION,
+            engine_generation: Generation(1),
+            capabilities: names(&[
+                "threads",
+                "turns",
+                "requests",
+                "events",
+                "pages",
+                CAPABILITY_SCHEMA_DIGESTS,
+            ]),
+            max_body_bytes: BODY_MAX as u64,
+            pages: true,
+            schema: Some(SchemaDigests {
+                accepted: BoundedVec::new(vec![current.clone()]).expect("one accepted digest fits"),
+                current,
+            }),
+        }),
+    );
     results.extend(added_results());
     for (request, body) in server_requests().iter().zip(answers) {
         let n = match request.request.as_str() {
