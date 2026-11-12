@@ -44,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 
 pub mod enrollment;
 pub mod home;
@@ -206,7 +207,9 @@ pub enum InstallationScope {
 
 // ---------------------------------------------------------------- ReleaseSet
 
-/// The immutable, signed release catalog (`hypervibe.release-set/1`). It binds
+/// The immutable release catalog (`hypervibe.release-set/1`). Its signature
+/// is checked only on the signed route; the v1 internal route takes an
+/// unsigned set (`check_unsigned`, decision D1 open). It binds
 /// exact artifact digests, build features, platforms, dependency contracts,
 /// migrations and qualification references. A catalog never requires every
 /// listed role to run on every installation.
@@ -226,6 +229,13 @@ pub struct ReleaseSet {
     pub compatibility: Compatibility,
     #[serde(default)]
     pub peer_contracts: Vec<PeerContract>,
+    /// The exact artifact closure selected for each offered deployment profile.
+    #[serde(default)]
+    pub closures: Vec<Closure>,
+    /// External artifacts are described here before a concrete row is offered.
+    /// The first J13 set keeps this list empty while the GraphLake licence is held.
+    #[serde(default)]
+    pub external_artifacts: Vec<ExternalArtifact>,
     pub artifacts: Vec<Artifact>,
     #[serde(default)]
     pub state_owners: Vec<StateOwner>,
@@ -305,6 +315,33 @@ pub struct PeerContract {
     pub qualification: String,
 }
 
+/// The artifacts a deployment profile stages together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Closure {
+    pub deployment_profile: String,
+    pub artifacts: Vec<String>,
+    pub basis: String,
+}
+
+/// Shape of an external artifact carried by a release set.
+///
+/// J13 records the shape in `/1`; the first set leaves the list empty until
+/// the GraphLake licence and published artifact are available.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalArtifact {
+    pub id: String,
+    pub source_repository: String,
+    pub client: String,
+    pub protocol: String,
+    pub provider: String,
+    pub schema_revision: String,
+    pub projector_revision: String,
+    pub resource_profile: String,
+    pub retention_profile: String,
+}
+
 /// One built unit, identified by its exact digest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -324,6 +361,9 @@ pub struct Artifact {
     pub helper: Option<String>,
     pub target: String,
     pub digest: String,
+    /// The byte length of the artifact, when recorded by a release producer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     pub source_revision: String,
     #[serde(default)]
     pub build_features: Vec<String>,
@@ -413,6 +453,38 @@ impl ReleaseSet {
             publication: None,
             ..self.clone()
         }
+    }
+
+    /// Return the closure selected for `deployment_profile`, if one is
+    /// declared by this set.
+    pub fn closure(&self, deployment_profile: &str) -> Option<&Closure> {
+        self.closures
+            .iter()
+            .find(|closure| closure.deployment_profile == deployment_profile)
+    }
+
+    /// Digest the closure's sorted `<artifact id> <digest>` lines.
+    pub fn closure_digest(&self, deployment_profile: &str) -> Option<String> {
+        let closure = self.closure(deployment_profile)?;
+        let by_id = self
+            .artifacts
+            .iter()
+            .map(|artifact| (artifact.id.as_str(), artifact.digest.as_str()))
+            .collect::<BTreeMap<_, _>>();
+        let mut lines = closure
+            .artifacts
+            .iter()
+            .map(|id| by_id.get(id.as_str()).map(|digest| (id.as_str(), *digest)))
+            .collect::<Option<Vec<_>>>()?;
+        lines.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        let bytes = lines
+            .into_iter()
+            .map(|(id, digest)| format!("{id} {digest}\n"))
+            .collect::<String>();
+        Some(format!(
+            "{SHA256_DIGEST_PREFIX}{}",
+            hex::encode(Sha256::digest(bytes))
+        ))
     }
 
     /// The check for an unsigned release set, which v1 installs only through
@@ -507,6 +579,84 @@ impl Document for ReleaseSet {
             Self::NAME,
             "artifact id",
             self.artifacts.iter().map(|a| a.id.as_str()),
+        )?;
+        unique(
+            Self::NAME,
+            "closure deployment profile",
+            self.closures
+                .iter()
+                .map(|closure| closure.deployment_profile.as_str()),
+        )?;
+        let artifact_ids = self
+            .artifacts
+            .iter()
+            .map(|artifact| artifact.id.as_str())
+            .collect::<BTreeSet<_>>();
+        for closure in &self.closures {
+            if !self
+                .deployment_profiles
+                .iter()
+                .any(|profile| profile == &closure.deployment_profile)
+            {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "closure {} is not for an offered deployment profile",
+                        closure.deployment_profile
+                    ),
+                ));
+            }
+            if closure.artifacts.is_empty() {
+                return Err(invalid(
+                    Self::NAME,
+                    format!("closure {} names no artifact", closure.deployment_profile),
+                ));
+            }
+            unique(
+                Self::NAME,
+                &format!("artifact in closure {}", closure.deployment_profile),
+                closure.artifacts.iter().map(String::as_str),
+            )?;
+            let mut names = BTreeSet::new();
+            for id in &closure.artifacts {
+                if !artifact_ids.contains(id.as_str()) {
+                    return Err(invalid(
+                        Self::NAME,
+                        format!(
+                            "closure {} names artifact {} that is not in the set",
+                            closure.deployment_profile, id
+                        ),
+                    ));
+                }
+                let artifact = self
+                    .artifacts
+                    .iter()
+                    .find(|artifact| artifact.id == *id)
+                    .expect("artifact id checked above");
+                let name = artifact
+                    .public_executable
+                    .as_deref()
+                    .or(artifact.role.as_deref())
+                    .or(artifact.helper.as_deref());
+                if let Some(name) = name
+                    && !names.insert(name)
+                {
+                    return Err(invalid(
+                        Self::NAME,
+                        format!(
+                            "closure {} names more than one artifact for executable {}",
+                            closure.deployment_profile, name
+                        ),
+                    ));
+                }
+            }
+        }
+        unique(
+            Self::NAME,
+            "external artifact id",
+            self.external_artifacts
+                .iter()
+                .map(|artifact| artifact.id.as_str()),
         )?;
         for artifact in &self.artifacts {
             let kinds = [
@@ -1109,6 +1259,22 @@ pub struct ActivationReceipt {
     /// Absent for an unenrolled installation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_id: Option<String>,
+    /// The WorkerHost id. Absent for non-node installs.
+    /// Absent on receipts written before this field. A present null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub worker_host: Option<crate::ident::Id>,
+    /// Machine-team membership evidence. Absent for non-node installs.
+    /// Absent on receipts written before this field. A present null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub machine_team: Option<enrollment::MachineTeamMembership>,
     pub installation_id: String,
     pub installation_scope: InstallationScope,
     pub desired_generation: String,
@@ -1408,6 +1574,12 @@ pub enum SetupResult {
     /// work holds the activation, or a held target is being repaired
     /// forward), and `hyper setup status` reports when it has.
     NotReady,
+    /// `hyper setup status` found no installation record in the root: a
+    /// known state, not an unknown one, and `hyper setup` is the fix. It
+    /// exits 4, the registered `command.setup.status` exit for nothing
+    /// installed; the CLI error kind is `not_installed` (owner Reactor,
+    /// class `profile_unqualified`).
+    NotInstalled,
 }
 
 /// One effect the operation made, so a report never claims "nothing changed"
@@ -1459,7 +1631,9 @@ impl SetupOutcome {
     /// receipt lists what changed; a script stops)."
     ///
     /// A refusal is 3 only when [`changes`](Self::changes) is empty; with any
-    /// recorded change it is 7, never 3 or 5.
+    /// recorded change it is 7, never 3 or 5. [`SetupResult::NotInstalled`]
+    /// exits 4: `command.setup.status` is registered to exit "4 when nothing
+    /// is installed (run hyper setup)".
     pub fn exit_code(&self) -> u8 {
         match self.result {
             SetupResult::Ready => Self::EXIT_READY,
@@ -1469,6 +1643,7 @@ impl SetupOutcome {
             SetupResult::Unknown => Self::EXIT_UNKNOWN,
             SetupResult::NeedsDecision => Self::EXIT_NEEDS_DECISION,
             SetupResult::NotReady => Self::EXIT_NOT_READY,
+            SetupResult::NotInstalled => Self::EXIT_UNKNOWN,
         }
     }
 

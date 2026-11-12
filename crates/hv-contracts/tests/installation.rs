@@ -3,10 +3,10 @@
 
 use hv_contracts::identity::SigningPurpose;
 use hv_contracts::installation::{
-    ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, ContractError, DoctorReport,
-    DoctorState, Document, InstallationPolicy, KeyPurpose, LocalInstallation, NodeBootstrap,
-    Publication, ReadinessResult, ReleaseSet, ReleaseSigning, SetupOutcome, SetupResult,
-    TrustPolicy, UNRESOLVED, UNSIGNED,
+    ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, Closure, ContractError,
+    DoctorReport, DoctorState, Document, ExternalArtifact, InstallationPolicy, KeyPurpose,
+    LocalInstallation, NodeBootstrap, Publication, ReadinessResult, ReleaseSet, ReleaseSigning,
+    SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED,
 };
 use serde::de::DeserializeOwned;
 
@@ -23,10 +23,55 @@ fn a_receipt_without_typed_readiness_round_trips_byte_for_byte() {
     assert_eq!(receipt.schema, "hypervibe.activation-receipt/1");
     assert_eq!(receipt.role_steps.len(), 1);
     assert_eq!(receipt.role_steps[0].readiness_result, None);
+    assert_eq!(receipt.worker_host, None);
+    assert_eq!(receipt.machine_team, None);
     assert_eq!(
         serde_json::to_string(&receipt).unwrap(),
         RECEIPT_BEFORE_READINESS
     );
+}
+
+#[test]
+fn worker_host_and_machine_team_round_trip_on_a_receipt() {
+    let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    value["worker_host"] = serde_json::json!("worker-host-1");
+    value["machine_team"] = serde_json::json!({
+        "machine_team_id": "machine-team-1",
+        "revision": 7
+    });
+    let receipt: ActivationReceipt = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(
+        receipt.worker_host.as_ref().unwrap().as_str(),
+        "worker-host-1"
+    );
+    let membership = receipt.machine_team.as_ref().unwrap();
+    assert_eq!(membership.machine_team_id.as_str(), "machine-team-1");
+    assert_eq!(membership.revision, hv_contracts::ident::Revision(7));
+    assert_eq!(serde_json::to_value(&receipt).unwrap(), value);
+    assert_eq!(
+        serde_json::from_str::<ActivationReceipt>(&serde_json::to_string(&receipt).unwrap())
+            .unwrap(),
+        receipt
+    );
+}
+
+#[test]
+fn present_null_and_unknown_receipt_members_are_refused() {
+    for member in ["worker_host", "machine_team"] {
+        let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+        value[member] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<ActivationReceipt>(value).is_err());
+    }
+    let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    value["unknown_member"] = serde_json::json!("surprise");
+    assert!(serde_json::from_value::<ActivationReceipt>(value).is_err());
+}
+
+#[test]
+fn worker_host_id_is_bounded_in_a_receipt() {
+    let mut value: serde_json::Value = serde_json::from_str(RECEIPT_BEFORE_READINESS).unwrap();
+    value["worker_host"] = serde_json::json!("h".repeat(hv_contracts::ident::ID_MAX_BYTES + 1));
+    assert!(serde_json::from_value::<ActivationReceipt>(value).is_err());
 }
 
 #[test]
@@ -296,6 +341,7 @@ fn an_executable_lists_each_signer_purpose_once() {
         (SigningPurpose::Usage, "usage"),
         (SigningPurpose::PlatformAdmin, "platform-admin"),
         (SigningPurpose::Session, "session"),
+        (SigningPurpose::Worker, "worker"),
     ];
     for (purpose, word) in wire {
         let json = serde_json::to_string(&purpose).expect("serialize");
@@ -305,6 +351,114 @@ fn an_executable_lists_each_signer_purpose_once() {
             purpose
         );
     }
+}
+
+#[test]
+fn release_set_closure_digest_is_order_independent_and_binds_digests() {
+    let mut release: ReleaseSet = parse(&resolve_all(&example("release-set")));
+    release.deployment_profiles = vec!["integrated-local".into()];
+    release.artifacts.truncate(3);
+    release.artifacts[0].id = "artifact:hyper".into();
+    release.artifacts[0].digest = "sha256:".to_owned() + &"a".repeat(64);
+    release.artifacts[1].id = "artifact:agent".into();
+    release.artifacts[1].digest = "sha256:".to_owned() + &"b".repeat(64);
+    release.artifacts[2].id = "artifact:inferenced".into();
+    release.artifacts[2].digest = "sha256:".to_owned() + &"c".repeat(64);
+    release.closures = vec![Closure {
+        deployment_profile: "integrated-local".into(),
+        artifacts: vec![
+            "artifact:inferenced".into(),
+            "artifact:hyper".into(),
+            "artifact:agent".into(),
+        ],
+        basis: "decision:docs/architecture/decisions.md@revision#L7".into(),
+    }];
+    release.check().expect("closure structure");
+    let first = release.closure_digest("integrated-local").expect("digest");
+    release.closures[0].artifacts.reverse();
+    assert_eq!(
+        release.closure_digest("integrated-local"),
+        Some(first.clone())
+    );
+    release.artifacts[1].digest = "sha256:".to_owned() + &"d".repeat(64);
+    assert_ne!(release.closure_digest("integrated-local"), Some(first));
+}
+
+#[test]
+fn release_set_closure_rejects_unknown_artifacts_and_unoffered_profiles() {
+    let mut release: ReleaseSet = parse(&resolve_all(&example("release-set")));
+    release.deployment_profiles = vec!["integrated-local".into()];
+    release.closures = vec![Closure {
+        deployment_profile: "other".into(),
+        artifacts: vec![release.artifacts[0].id.clone()],
+        basis: "decision:test".into(),
+    }];
+    assert!(invalid(release.check()).contains("not for an offered deployment profile"));
+    release.closures[0].deployment_profile = "integrated-local".into();
+    release.closures[0].artifacts = vec!["artifact:missing".into()];
+    assert!(invalid(release.check()).contains("not in the set"));
+}
+
+/// The recipe's `closureDigest` (build/release-set.mjs, CLOSURE_DIGEST_FIXTURE)
+/// digests the same fixture to the same value: one line format, one byte order.
+#[test]
+fn release_set_closure_digest_matches_the_recipe() {
+    let mut release: ReleaseSet = parse(&resolve_all(&example("release-set")));
+    release.deployment_profiles = vec!["integrated-local".into()];
+    release.artifacts.truncate(3);
+    for (artifact, (id, fill)) in release.artifacts.iter_mut().zip([
+        ("artifact:hyper", "a"),
+        ("artifact:agent", "b"),
+        ("artifact:inferenced", "c"),
+    ]) {
+        artifact.id = id.into();
+        artifact.digest = "sha256:".to_owned() + &fill.repeat(64);
+    }
+    release.closures = vec![Closure {
+        deployment_profile: "integrated-local".into(),
+        artifacts: vec![
+            "artifact:inferenced".into(),
+            "artifact:hyper".into(),
+            "artifact:agent".into(),
+        ],
+        basis: "decision:test".into(),
+    }];
+    assert_eq!(
+        release.closure_digest("integrated-local").as_deref(),
+        Some("sha256:056455ae91a7339e95c580002402725028cf7a8e00d705adce126d99f658ae1d")
+    );
+}
+
+#[test]
+fn release_set_closure_rejects_an_empty_or_repeating_closure() {
+    let mut release: ReleaseSet = parse(&resolve_all(&example("release-set")));
+    release.deployment_profiles = vec!["integrated-local".into()];
+    release.closures = vec![Closure {
+        deployment_profile: "integrated-local".into(),
+        artifacts: vec![],
+        basis: "decision:test".into(),
+    }];
+    assert!(invalid(release.check()).contains("names no artifact"));
+    let id = release.artifacts[0].id.clone();
+    release.closures[0].artifacts = vec![id.clone(), id];
+    assert!(
+        release.check().is_err(),
+        "a closure naming one artifact twice is refused"
+    );
+}
+
+#[test]
+fn closure_and_external_artifact_refuse_unknown_fields() {
+    // Each document parses as written, so the refusal below is the extra field's.
+    let closure = r#"{"deployment_profile":"p","artifacts":["a"],"basis":"b""#;
+    serde_json::from_str::<Closure>(&format!("{closure}}}")).expect("a closure parses");
+    assert!(serde_json::from_str::<Closure>(&format!("{closure},\"extra\":1}}")).is_err());
+    let external = r#"{"id":"x","source_repository":"r","client":"c","protocol":"p","provider":"v","schema_revision":"s","projector_revision":"j","resource_profile":"rp","retention_profile":"tp""#;
+    serde_json::from_str::<ExternalArtifact>(&format!("{external}}}"))
+        .expect("an external artifact parses");
+    assert!(
+        serde_json::from_str::<ExternalArtifact>(&format!("{external},\"extra\":1}}")).is_err()
+    );
 }
 
 /// The internal (unsigned) release-set example with its build-time values
@@ -417,9 +571,26 @@ fn an_unsigned_release_set_pins_sha256_digests_and_full_commits() {
 fn artifacts_keep_the_installed_path_state_declaration() {
     use hv_contracts::installation::ArtifactState;
     let (_, mut set) = internal_release_set();
-    assert!(set.artifacts.iter().all(|a| a.state.is_none()));
+    for artifact in &set.artifacts {
+        let expected = if artifact.component == "hyper-cli" {
+            ArtifactState::Stateless
+        } else {
+            ArtifactState::Stateful
+        };
+        assert_eq!(artifact.state, Some(expected), "{}", artifact.id);
+    }
+    // Older manifests omit the declaration; decoding and re-encoding preserves that absence.
+    let mut legacy = serde_json::to_value(&set).expect("encode");
+    for artifact in legacy["artifacts"].as_array_mut().expect("artifacts") {
+        artifact.as_object_mut().expect("artifact").remove("state");
+    }
+    let legacy: ReleaseSet = serde_json::from_value(legacy).expect("decode without state");
+    assert!(legacy.artifacts.iter().all(|a| a.state.is_none()));
+    legacy
+        .check_unsigned()
+        .expect("legacy structure still installs");
     assert!(
-        !serde_json::to_value(&set).expect("encode")["artifacts"][0]
+        !serde_json::to_value(&legacy).expect("encode")["artifacts"][0]
             .as_object()
             .expect("artifact")
             .contains_key("state")
@@ -716,6 +887,8 @@ fn setup_exit_codes_and_what_changed() {
     assert_eq!(outcome(SetupResult::Unknown, vec![]).exit_code(), 4);
     assert_eq!(outcome(SetupResult::NeedsDecision, vec![]).exit_code(), 5);
     assert_eq!(outcome(SetupResult::NotReady, vec![]).exit_code(), 6);
+    // command.setup.status: 4 when nothing is installed (run hyper setup).
+    assert_eq!(outcome(SetupResult::NotInstalled, vec![]).exit_code(), 4);
 }
 
 /// Decision A32's seven exits, one per ending, and the constants that name
@@ -801,6 +974,19 @@ fn a_refusal_after_any_change_is_never_3_or_5() {
         assert_ne!(code, SetupOutcome::EXIT_REFUSED_UNCHANGED);
         assert_ne!(code, SetupOutcome::EXIT_NEEDS_DECISION);
     }
+}
+
+#[test]
+fn not_installed_is_a_kebab_case_word_on_the_wire() {
+    let outcome = SetupOutcome {
+        result: SetupResult::NotInstalled,
+        operation_id: "operation:none".into(),
+        changes: vec![],
+    };
+    let text = serde_json::to_string(&outcome).expect("encode");
+    assert!(text.contains(r#""result":"not-installed""#), "{text}");
+    let back: SetupOutcome = serde_json::from_str(&text).expect("decode");
+    assert_eq!(back, outcome);
 }
 
 #[test]
