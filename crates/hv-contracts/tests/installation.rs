@@ -464,7 +464,7 @@ fn an_unsigned_release_set_pins_sha256_digests_and_full_commits() {
 fn artifacts_keep_the_installed_path_state_declaration() {
     use hv_contracts::installation::ArtifactState;
     let (_, mut set) = internal_release_set();
-    assert!(set.artifacts.iter().all(|a| a.state.is_none()));
+    assert!(set.artifacts.iter().all(|a| a.state.is_some()));
     assert!(
         !serde_json::to_value(&set).expect("encode")["artifacts"][0]
             .as_object()
