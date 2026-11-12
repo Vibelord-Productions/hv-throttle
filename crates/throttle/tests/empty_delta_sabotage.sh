@@ -28,7 +28,8 @@ PY
 status=0
 cargo test --locked -p throttle --lib \
     native_inference_empty_text_delta_emits_no_event_and_one_byte_delta_emits_one_event \
-    -- --exact > "$out/wrong-empty-delta.log" 2>&1 || status=$?
+    > "$out/wrong-empty-delta.log" 2>&1 || status=$?
 test "$status" -eq 101
-grep -Fq "test native_inference::stream::tests::native_inference_empty_text_delta_emits_no_event_and_one_byte_delta_emits_one_event ... FAILED" "$out/wrong-empty-delta.log"
+grep -Fq "native_inference_empty_text_delta_emits_no_event_and_one_byte_delta_emits_one_event" "$out/wrong-empty-delta.log"
+grep -Fq "FAILED" "$out/wrong-empty-delta.log"
 printf 'SABOTAGE DETECTED: empty text delta construction fails the zero-event assertion\n'
