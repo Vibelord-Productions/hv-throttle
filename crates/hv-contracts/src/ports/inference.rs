@@ -1742,10 +1742,8 @@ fn serialize_text_delta<S: Serializer>(text: &Content, serializer: S) -> Result<
     text.serialize(serializer)
 }
 
-fn deserialize_text_delta<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<(Content,), D::Error> {
-    Content::deserialize(deserializer).map(|text| (text,))
+fn deserialize_text_delta<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Content, D::Error> {
+    Content::deserialize(deserializer)
 }
 
 /// The arguments of a model's tool call, as the model gave them: text whose
