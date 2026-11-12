@@ -387,16 +387,16 @@ impl AttemptMachine {
         &mut self,
         reason: RefusalReason,
     ) -> Result<Vec<AttemptAction>, AttemptError> {
-        let refusal = Refusal {
-            reason,
-            waits: Default::default(),
-        };
-        let terminal = match reason {
+        let terminal = match &reason {
             RefusalReason::Deadline => TerminalEvent::Deadline,
             RefusalReason::Cancelled => TerminalEvent::ClientGone,
             RefusalReason::Capacity { .. } | RefusalReason::NoEligibleAccount => {
                 TerminalEvent::UnexpectedEnd
             }
+        };
+        let refusal = Refusal {
+            reason,
+            waits: Default::default(),
         };
         self.active_lease = false;
         self.state = AttemptState::Done;
