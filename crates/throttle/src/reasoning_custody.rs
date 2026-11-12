@@ -399,11 +399,10 @@ mod sqlite {
                 let mut statement = conn
                     .prepare("SELECT block_ref, bytes FROM reasoning_blocks")
                     .map_err(store_error)?;
-                statement
+                let mapped = statement
                     .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-                    .map_err(store_error)?
-                    .collect::<Result<_, _>>()
-                    .map_err(store_error)?
+                    .map_err(store_error)?;
+                mapped.collect::<Result<_, _>>().map_err(store_error)?
             };
             for (block_ref, bytes) in rows {
                 conn.execute(
