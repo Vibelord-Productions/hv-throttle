@@ -1,3 +1,5 @@
+#![deny(clippy::disallowed_methods)]
+#![forbid(unsafe_code)]
 //! Hypervibe inference domain (`hv-inference`).
 //!
 //! First extraction step of the throttle-edge port (port-architecture
@@ -33,8 +35,15 @@
 //! compositions), [`team_budget`] (the `Capacity` refusal it answers) and
 //! [`usage`] (identity, inference usage and run receipt contracts).
 
+//! The runtime refactor seams are declarations only: [`admission::owner`],
+//! [`dispatch`], [`http::facts`], and [`accounts`]. No serving path calls them.
+//! Bodies stay in the I/O shell; these types carry routing and usage facts only.
+
+pub mod accounts;
 pub mod admission;
 pub mod catalog;
+pub mod dispatch;
+pub mod http;
 pub mod store;
 pub mod team_budget;
 pub mod usage;

@@ -52,6 +52,7 @@
 //!
 //! The types are pure: no clock reads, no I/O and no lookup.
 
+pub mod device_grant;
 pub mod introspection;
 
 use std::fmt;
@@ -402,8 +403,8 @@ wire_enum! {
     /// purposes of the `session` and `sign` operations on hv-inferenced's
     /// remote-client socket. The set is closed; an unknown purpose is refused.
     ///
-    /// The five purposes are those of Throttle's team specification,
-    /// revision 6. The signer admits a purpose only for an executable the installed
+    /// The six purposes are those of Throttle's team specification,
+    /// revision 7. The signer admits a purpose only for an executable the installed
     /// ReleaseSet names for it ([`crate::installation::Artifact::signer_purposes`]),
     /// identified by its digest, and only for the route prefixes its route
     /// table gives that purpose. Peer uid alone admits nothing: every process
@@ -424,6 +425,8 @@ wire_enum! {
         /// session, the user, and its authorization and permissions. Only
         /// Throttle's own processes declare it.
         Session = "session",
+        /// Worker node calls admitted by the node signer.
+        Worker = "worker",
     }
 }
 

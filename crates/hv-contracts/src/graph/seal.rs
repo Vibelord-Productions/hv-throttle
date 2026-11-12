@@ -20,14 +20,28 @@
 //! - a **digest** over all of the above ([`ProjectionSeal::compute_digest`]),
 //!   which a read basis names as its `projection_seal_ref`.
 //!
+//! A source the projector has never read has no store instance yet: its
+//! watermark's `store` is `null`, and only `not_started` may say so.
+//!
+//! **Covering a required cut.** A read that requires a source cut needs
+//! each component's cursor to be at or below the seal's. Cursors are
+//! ordered only by their owner ([`FactFeed::cursor_order`]), so
+//! [`ProjectionSeal::cut_coverage`] asks the cut's own feed. An equal
+//! cursor is covered without asking; an order the owner cannot give is
+//! [`CutCoverage::Unknown`], which a seal and a read basis treat as
+//! "coverage unknown", never as covered.
+//!
 //! A purge or an access change after sealing invalidates the seal for new
 //! reads: a reader compares the purge generation and authorization revision
 //! it reads at with the seal's and restarts or refuses on a difference. An
 //! old seal never certifies that its source versions are still visible.
 
+use core::cmp::Ordering;
+
 use serde::{Deserialize, Serialize};
 
-use crate::graph::fact::{AccessDomain, sha256_digest};
+use crate::graph::fact::{AccessDomain, FactSource, sha256_digest};
+use crate::graph::feed::FactFeed;
 use crate::graph::vocab::{Authority, GRAPH_VOCAB_REVISION};
 use crate::ident::{BoundedVec, Digest, Generation, Id, Name, Revision, Token};
 use crate::model::wire_enum;
@@ -107,8 +121,12 @@ impl Completeness {
 pub struct Watermark {
     /// The source's authority.
     pub authority: Authority,
-    /// The source store instance.
-    pub store: StoreIdentity,
+    /// The source store instance; `null` when the projector has never read
+    /// the source, so no incarnation or owner epoch is known. Only a
+    /// `not_started` watermark may have none ([`ProjectionSeal::check`]);
+    /// a placeholder incarnation is never written in its place.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub store: Option<StoreIdentity>,
     /// The cursor coverage reaches: the snapshot's `resume_after` or the
     /// last tail cursor read. `null` when no coverage is claimed.
     #[serde(deserialize_with = "crate::ident::nullable")]
@@ -220,12 +238,47 @@ pub enum SealError {
         partition: Id,
     },
     /// A snapshot-complete, tail-through or gapped watermark has no cursor,
-    /// or one that claims no coverage has one.
-    #[error("projection seal: watermark of store {store_id} contradicts its completeness")]
+    /// one that claims no coverage has one, or one other than `not_started`
+    /// names no store.
+    #[error(
+        "projection seal: the {authority} watermark of store {} contradicts its completeness",
+        .store_id.as_ref().map_or("(none)", StoreId::as_str)
+    )]
     Watermark {
-        /// The store.
-        store_id: StoreId,
+        /// The source's authority.
+        authority: Authority,
+        /// The store, when the watermark names one.
+        store_id: Option<StoreId>,
     },
+}
+
+/// Whether a seal covers one component of a required source cut
+/// ([`ProjectionSeal::cut_coverage`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CutCoverage {
+    /// Every fact up to the cut's cursor is covered: the seal's watermark
+    /// for the cut's store incarnation is `snapshot_complete` or
+    /// `tail_through`, and its cursor is the cut's or the owner orders it
+    /// after the cut's.
+    Covered,
+    /// The seal does not cover the cut: it has no watermark for the cut's
+    /// store incarnation, its watermark claims no complete coverage
+    /// (`gapped`, `snapshot_in_progress`, `not_started` or `unavailable`),
+    /// or the owner orders its cursor before the cut's.
+    NotCovered,
+    /// Coverage unknown: the watermark claims complete coverage, but its
+    /// cursor is not the cut's and the owner cannot order the two
+    /// ([`FactFeed::cursor_order`] answered `None`). It is never read as
+    /// covered; a read that requires the cut reports the source
+    /// `below_required_cut`.
+    Unknown,
+}
+
+impl CutCoverage {
+    /// Whether the cut is covered. Only [`CutCoverage::Covered`] is.
+    pub fn is_covered(self) -> bool {
+        self == CutCoverage::Covered
+    }
 }
 
 impl ProjectionSeal {
@@ -267,10 +320,43 @@ impl ProjectionSeal {
         Ok(bytes)
     }
 
+    /// Whether the seal covers `cut`, one component of a required source
+    /// cut, given `feed`, the feed of the cut's store, for its cursor order
+    /// ([`CutCoverage`]). The seal's watermark for the cut's store and
+    /// incarnation is the one compared; the owner epoch is not, since it
+    /// fences writers and leaves the incarnation's cursor order as it is. An
+    /// equal cursor is covered without asking the feed. The answer is only
+    /// as good as the seal: [`ProjectionSeal::check`] it first.
+    pub fn cut_coverage<F: FactFeed + ?Sized>(&self, cut: &FactSource, feed: &F) -> CutCoverage {
+        let mark = self.watermarks.iter().find(|mark| {
+            mark.store.as_ref().is_some_and(|store| {
+                store.store_id == cut.store.store_id && store.incarnation == cut.store.incarnation
+            })
+        });
+        let Some(mark) = mark else {
+            return CutCoverage::NotCovered;
+        };
+        let Some(cursor) = &mark.cursor else {
+            return CutCoverage::NotCovered;
+        };
+        if !mark.completeness.is_covered() {
+            return CutCoverage::NotCovered;
+        }
+        if *cursor == cut.cursor {
+            return CutCoverage::Covered;
+        }
+        match feed.cursor_order(cursor, &cut.cursor) {
+            Some(Ordering::Greater | Ordering::Equal) => CutCoverage::Covered,
+            Some(Ordering::Less) => CutCoverage::NotCovered,
+            None => CutCoverage::Unknown,
+        }
+    }
+
     /// Refuse a seal whose schema revision is not this vocabulary's, whose
     /// digest is not its content's, that names a store incarnation or a
     /// provider partition twice, or whose watermark contradicts its
-    /// completeness.
+    /// completeness: a cursor where none is claimed or none where one is,
+    /// or no store on a watermark other than `not_started`.
     pub fn check(&self) -> Result<(), SealError> {
         if self.schema_revision != GRAPH_VOCAB_REVISION {
             return Err(SealError::Schema {
@@ -278,17 +364,21 @@ impl ProjectionSeal {
             });
         }
         for (index, mark) in self.watermarks.iter().enumerate() {
-            let twice = self.watermarks[..index].iter().any(|earlier| {
-                earlier.store.store_id == mark.store.store_id
-                    && earlier.store.incarnation == mark.store.incarnation
-            });
-            if twice {
-                return Err(SealError::DuplicateSource {
-                    store_id: mark.store.store_id.clone(),
-                    incarnation: mark.store.incarnation.0,
+            if let Some(store) = &mark.store {
+                let twice = self.watermarks[..index].iter().any(|earlier| {
+                    earlier.store.as_ref().is_some_and(|earlier| {
+                        earlier.store_id == store.store_id
+                            && earlier.incarnation == store.incarnation
+                    })
                 });
+                if twice {
+                    return Err(SealError::DuplicateSource {
+                        store_id: store.store_id.clone(),
+                        incarnation: store.incarnation.0,
+                    });
+                }
             }
-            let consistent = match mark.completeness {
+            let cursor_consistent = match mark.completeness {
                 Completeness::SnapshotComplete
                 | Completeness::TailThrough
                 | Completeness::Gapped => mark.cursor.is_some(),
@@ -297,9 +387,12 @@ impl ProjectionSeal {
                 }
                 Completeness::Unavailable => true,
             };
-            if !consistent {
+            let store_consistent =
+                mark.store.is_some() || mark.completeness == Completeness::NotStarted;
+            if !(cursor_consistent && store_consistent) {
                 return Err(SealError::Watermark {
-                    store_id: mark.store.store_id.clone(),
+                    authority: mark.authority,
+                    store_id: mark.store.as_ref().map(|store| store.store_id.clone()),
                 });
             }
         }
