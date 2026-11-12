@@ -10,12 +10,16 @@ pub mod catalog;
 pub mod credential;
 pub mod credentials;
 pub mod google;
+// Existing libc::flock calls serialize governance updates.
+#[allow(unsafe_code)]
 pub mod governance;
 mod governance_migration;
 pub mod http;
 pub mod import;
 pub mod integration;
 pub mod protocol;
+// Existing libc::flock calls serialize registry updates.
+#[allow(unsafe_code)]
 pub mod registry;
 pub mod runtime;
 pub mod sakio;
