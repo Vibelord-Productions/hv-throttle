@@ -464,9 +464,26 @@ fn an_unsigned_release_set_pins_sha256_digests_and_full_commits() {
 fn artifacts_keep_the_installed_path_state_declaration() {
     use hv_contracts::installation::ArtifactState;
     let (_, mut set) = internal_release_set();
-    assert!(set.artifacts.iter().all(|a| a.state.is_some()));
+    for artifact in &set.artifacts {
+        let expected = if artifact.component == "hyper-cli" {
+            ArtifactState::Stateless
+        } else {
+            ArtifactState::Stateful
+        };
+        assert_eq!(artifact.state, Some(expected), "{}", artifact.id);
+    }
+    // Older manifests omit the declaration; decoding and re-encoding preserves that absence.
+    let mut legacy = serde_json::to_value(&set).expect("encode");
+    for artifact in legacy["artifacts"].as_array_mut().expect("artifacts") {
+        artifact.as_object_mut().expect("artifact").remove("state");
+    }
+    let legacy: ReleaseSet = serde_json::from_value(legacy).expect("decode without state");
+    assert!(legacy.artifacts.iter().all(|a| a.state.is_none()));
+    legacy
+        .check_unsigned()
+        .expect("legacy structure still installs");
     assert!(
-        !serde_json::to_value(&set).expect("encode")["artifacts"][0]
+        !serde_json::to_value(&legacy).expect("encode")["artifacts"][0]
             .as_object()
             .expect("artifact")
             .contains_key("state")
