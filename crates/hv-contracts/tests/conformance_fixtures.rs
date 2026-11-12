@@ -688,9 +688,10 @@ fn card_of(
 /// acceptance"; a result with no verdict reads not checked and says what
 /// blocked it, its cost is still pending, and another client's reject, with
 /// its reason, commits first; an inconclusive result is withdrawn when its
-/// turn is cancelled, with its cost unknown. Neither a pending nor an
-/// unknown cost reads as zero, and neither card without a passing verdict
-/// reads as a pass.
+/// turn is cancelled, with its cost unknown and its receiver unknown (RK2:
+/// the member is null, never invented). Every card names its producer.
+/// Neither a pending nor an unknown cost reads as zero, and neither card
+/// without a passing verdict reads as a pass.
 fn result_cards() -> Built {
     let cost = || ResultCost::Known {
         line: common::label("$0.42 over 2 attempts"),
@@ -701,11 +702,14 @@ fn result_cards() -> Built {
         VerdictSummary::unverified(short("no worker")),
         ResultCost::Pending {},
     );
-    let inconclusive = result_request_of(
+    let mut inconclusive = result_request_of(
         8,
         VerdictSummary::verified(Outcome::Inconclusive, Some(common::digest('a'))),
         ResultCost::Unknown {},
     );
+    if let ServerRequestPayload::Result(result) = &mut inconclusive.payload {
+        result.receiver = None;
+    }
     let open = card_of(13, &waiting, ItemStatus::AwaitingApproval, None);
     let rejected = card_of(
         14,
@@ -763,6 +767,8 @@ fn result_cards() -> Built {
                     "awaiting acceptance",
                     "refs/hyper/select-window",
                     "cost $0.42",
+                    "producer @desk.rocket",
+                    "receiver usr-host",
                 ],
                 &["evidence"],
                 false,
@@ -781,7 +787,7 @@ fn result_cards() -> Built {
             ),
             expect_item(
                 &withdrawn,
-                &["inconclusive", "cost unknown"],
+                &["inconclusive", "cost unknown", "receiver unknown"],
                 &["pass"],
                 false,
             ),
