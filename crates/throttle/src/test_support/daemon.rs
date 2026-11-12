@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use hv_contracts::ident::Id;
@@ -31,6 +32,7 @@ use crate::usage_fact::{UsageFact, UsageFactSink};
 
 const DEFAULT_UPSTREAM: &str = "http://127.0.0.1:9";
 const STORED_THINKING_BLOCK: &[u8] = include_bytes!("fixtures/stored_thinking_block.json");
+const DAEMON_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 type ConfigTweak = Box<dyn FnOnce(&mut Config) + 'static>;
 
 /// The bytes and custody key for the canonical thinking-block cassette.
@@ -142,9 +144,6 @@ pub struct DaemonHandle {
     _runtime: Arc<Runtime>,
     operations: Arc<NativeOperations>,
     revision: CatalogRevision,
-    /// Set when the harness starts an operating-system child. The in-process
-    /// composition intentionally has no child, so this is `None` today.
-    child_pid: Option<u32>,
 }
 
 impl DaemonHandle {
@@ -173,9 +172,11 @@ impl DaemonHandle {
         &self.inferenced_endpoint
     }
 
-    /// Return the operating-system child pid, when a composition uses one.
-    pub fn pid(&self) -> Option<u32> {
-        self.child_pid
+    /// Return whether the in-process socket task has finished.
+    pub fn is_finished(&self) -> bool {
+        self.task
+            .as_ref()
+            .is_none_or(tokio::task::JoinHandle::is_finished)
     }
 
     /// This native socket uses peer credentials, so it has no bearer token.
@@ -275,7 +276,11 @@ pub async fn start_daemon(spec: DaemonSpec) -> DaemonHandle {
         .map(PathBuf::from)
         .map(|root| root.join("state.json"))
         .unwrap_or_else(|| home.path().join("state.json"));
-    let state = StateStore::load(&state_path);
+    let state = if spec.durable_store {
+        StateStore::load(&state_path)
+    } else {
+        StateStore::new_empty()
+    };
     let sink = Arc::new(RecordingSink::default());
     let shared: crate::usage_fact::SharedUsageFactSink = sink.clone();
     let runtime = Arc::new(Runtime::new());
@@ -334,7 +339,6 @@ pub async fn start_daemon(spec: DaemonSpec) -> DaemonHandle {
     let control_socket = run.join("hv-control.sock");
     let data_socket = run.join("hv-data.sock");
     let inferenced_endpoint = inferenced_socket.to_string_lossy().into_owned();
-    let _ = spec.durable_store;
     DaemonHandle {
         home,
         control_socket,
@@ -350,7 +354,6 @@ pub async fn start_daemon(spec: DaemonSpec) -> DaemonHandle {
         _runtime: runtime,
         operations,
         revision: document.revision,
-        child_pid: None,
     }
 }
 
@@ -526,6 +529,12 @@ mod tests {
     async fn test_support_daemon_starts_serves_and_is_killable() {
         let mut handle = start_daemon(DaemonSpec::new()).await;
         assert!(handle.inferenced_socket().exists());
+        let served = catalog(handle.inferenced_socket()).await;
+        assert_eq!(served.revision, handle.revision());
+        assert!(
+            !served.models.is_empty(),
+            "catalog response must include models"
+        );
         let fixture = stored_thinking_block_fixture();
         let reference = seed_thinking_block(&handle, &fixture).await;
         let stored = handle
@@ -533,7 +542,19 @@ mod tests {
             .lookup(reference.as_str(), &fixture.key, crate::state::now_ms_pub())
             .expect("the seeded block is readable");
         assert_eq!(stored, fixture.bytes);
-        handle.kill().await;
-        assert!(handle.pid().is_none());
+        tokio::time::timeout(DAEMON_STOP_TIMEOUT, handle.kill())
+            .await
+            .expect("daemon kill must reap the socket task");
+        assert!(handle.is_finished());
+        let connection = tokio::time::timeout(
+            DAEMON_STOP_TIMEOUT,
+            tokio::net::UnixStream::connect(handle.inferenced_socket()),
+        )
+        .await
+        .expect("socket refusal must be observable within the stop timeout");
+        assert!(
+            connection.is_err(),
+            "a killed daemon must refuse new socket connections"
+        );
     }
 }

@@ -321,7 +321,7 @@ async fn start_daemon() -> Daemon {
 
 /// [`start_daemon`] with `tweak` applied to the daemon's configuration.
 async fn start_daemon_with(tweak: impl FnOnce(&mut Config) + 'static) -> Daemon {
-    start_daemon_full(tweak, Arc::new(NativeOperations::default())).await
+    start_daemon_full(tweak).await
 }
 
 /// [`start_daemon`] whose route keeps at most `settled_max` resolved
@@ -338,16 +338,12 @@ async fn start_daemon_keeping(settled_max: usize) -> Daemon {
     daemon_from_handle(handle, upstream)
 }
 
-async fn start_daemon_full(
-    tweak: impl FnOnce(&mut Config) + 'static,
-    _operations: Arc<NativeOperations>,
-) -> Daemon {
-    start_daemon_with_store(tweak, Arc::new(NativeOperations::default()), false).await
+async fn start_daemon_full(tweak: impl FnOnce(&mut Config) + 'static) -> Daemon {
+    start_daemon_with_store(tweak, false).await
 }
 
 async fn start_daemon_with_store(
     tweak: impl FnOnce(&mut Config) + 'static,
-    _operations: Arc<NativeOperations>,
     durable: bool,
 ) -> Daemon {
     let upstream = Upstream {
@@ -3061,7 +3057,7 @@ fn committed_request_rows(path: &Path) -> Vec<throttle::state::RequestLog> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_request_row_commits_before_dispatch_on_the_local_socket_path() {
-    let daemon = start_daemon_with_store(|_| {}, Arc::new(NativeOperations::default()), true).await;
+    let daemon = start_daemon_with_store(|_| {}, true).await;
     let call = attributed(&daemon, "list files");
     let frame = encode(&call);
     let reply = infer(&daemon.socket, &frame).await;
@@ -3094,7 +3090,7 @@ async fn cp17_process_helper() {
     };
     let root = PathBuf::from(root);
     let mode = std::env::var("HV_CP17_MODE").unwrap();
-    let daemon = start_daemon_with_store(|_| {}, Arc::new(NativeOperations::default()), true).await;
+    let daemon = start_daemon_with_store(|_| {}, true).await;
     let frame_path = root.join("frame.json");
     let frame = if frame_path.exists() {
         std::fs::read(&frame_path).unwrap()
