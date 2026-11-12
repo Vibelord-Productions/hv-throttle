@@ -275,7 +275,7 @@ fn optional_operation_id_still_refuses_malformed_or_noncanonical_facts() {
     assert_eq!(
         noncanonical.validate(),
         quarantined(vec![], QuarantineReason::NotCanonicalId),
-        "a non-canonical usage subject is refused"
+        "a non-canonical subject is refused"
     );
 }
 
