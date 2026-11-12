@@ -42,6 +42,9 @@ use hv_contracts::ports::inference::{
 use super::catalog::{Entry, Verdict, ROUTE_CONTROLS};
 use crate::reasoning_custody::{CustodyKey, CustodyLookupError};
 
+type CustodyLookup<'a> =
+    dyn FnMut(&str, &CustodyKey) -> Result<Option<Vec<u8>>, CustodyLookupError> + 'a;
+
 /// The pool whose native route wave 1 serves.
 pub const NATIVE_POOL: &str = "claude";
 
@@ -177,7 +180,7 @@ pub fn plan(
     request: &InferenceRequest,
     env: &Env<'_>,
     entry: Option<&Entry>,
-    lookup: &mut dyn FnMut(&str, &CustodyKey) -> Result<Option<Vec<u8>>, CustodyLookupError>,
+    lookup: &mut CustodyLookup<'_>,
 ) -> Result<Plan, Refusal> {
     if request.model.pool.as_str() != NATIVE_POOL {
         return Err(Refusal {
@@ -399,7 +402,7 @@ fn check_family_options(
 fn resolve_reasoning(
     request: &InferenceRequest,
     env: &Env<'_>,
-    lookup: &mut dyn FnMut(&str, &CustodyKey) -> Result<Option<Vec<u8>>, CustodyLookupError>,
+    lookup: &mut CustodyLookup<'_>,
     plan: &mut Plan,
 ) -> Result<(), Refusal> {
     let open = open_turn(&request.messages);
