@@ -28,6 +28,7 @@ const EXPECTED_CORPUS_NAMES: &[&str] = &[
     "golden/in_openai_stream_length.sse",
     "golden/in_openai_stream_multitool.sse",
     "golden/in_openai_stream_stop.sse",
+    "golden/synthetic_one_machine_thinking.sse",
 ];
 
 #[derive(Clone, Copy)]
