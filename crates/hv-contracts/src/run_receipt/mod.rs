@@ -928,7 +928,7 @@ pub fn verdict_shown(verdict: Option<Outcome>) -> Shown {
     let (word, glyph, ascii) = match verdict {
         Some(Outcome::Pass) => ("pass", "\u{2713}", "+"),
         Some(Outcome::Fail) => ("fail", "\u{d7}", "x"),
-        Some(Outcome::Inconclusive) => ("inconclusive", "\u{26a0}", "!"),
+        Some(Outcome::Inconclusive) => ("inconclusive", "?", "?"),
         Some(Outcome::Error) => ("error", "\u{26a0}", "!"),
         None => ("not checked", "\u{b7}", "."),
     };
