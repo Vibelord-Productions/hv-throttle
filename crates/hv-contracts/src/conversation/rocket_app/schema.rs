@@ -44,13 +44,13 @@ use super::method::{
     InitializeParams, InitializeResult, InputDispositionView, InputStatusParams, ItemPageParams,
     ItemPageResult, McpStatusResult, MethodName, ModelCapabilitiesParams, ModelListParams,
     ModelListResult, PageDirection, Params, ResultBody, ReviewScope, ReviewStartParams,
-    SkillsListResult, SubscribeParams, SubscribeResult, ThreadArchiveParams, ThreadForkParams,
-    ThreadForkResult, ThreadListParams, ThreadListResult, ThreadPageFromParams, ThreadReadParams,
-    ThreadReadResult, ThreadResult, ThreadResumeParams, ThreadScopeParams, ThreadStartParams,
-    ThreadSummary, ThreadUpdateParams, TurnInterruptParams, TurnQueueResult, TurnResult,
-    TurnStartParams, TurnSteerParams, UsageReadParams, WorkflowListParams, WorkflowListResult,
-    WorkflowResult, WorkflowResumeParams, WorkflowSaveParams, WorkflowSaveResult,
-    WorkflowStartParams, WorkflowStatusParams,
+    SchemaDigests, SkillsListResult, SubscribeParams, SubscribeResult, ThreadArchiveParams,
+    ThreadForkParams, ThreadForkResult, ThreadListParams, ThreadListResult, ThreadPageFromParams,
+    ThreadReadParams, ThreadReadResult, ThreadResult, ThreadResumeParams, ThreadScopeParams,
+    ThreadStartParams, ThreadSummary, ThreadUpdateParams, TurnInterruptParams, TurnQueueResult,
+    TurnResult, TurnStartParams, TurnSteerParams, UsageReadParams, WorkflowListParams,
+    WorkflowListResult, WorkflowResult, WorkflowResumeParams, WorkflowSaveParams,
+    WorkflowSaveResult, WorkflowStartParams, WorkflowStatusParams,
 };
 use super::outcome::TurnOutcome;
 use super::presentation::{KindDeclaration, Presentation, presentation};
@@ -1355,6 +1355,16 @@ impl WireSchema for InitializeResult {
             required::<BoundedVec<Name, LIST_MAX>>("capabilities"),
             required::<u64>("max_body_bytes"),
             required::<bool>("pages"),
+            optional::<SchemaDigests>("schema"),
+        ])
+    }
+}
+
+impl WireSchema for SchemaDigests {
+    fn schema() -> Value {
+        object(vec![
+            required::<Digest>("current"),
+            required::<BoundedVec<Digest, super::method::SCHEMA_DIGESTS_MAX>>("accepted"),
         ])
     }
 }
