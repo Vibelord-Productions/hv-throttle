@@ -1,8 +1,15 @@
-//! Attempt machine vocabulary; no transitions or effects are implemented yet.
+//! The pure attempt machine for one upstream dispatch.
+//!
+//! The driver owns I/O, leases, clocks, and money. This module only turns an
+//! observed [`AttemptEvent`] into actions. INV-07 forbids replay and rotation
+//! after [`AttemptState::Committed`]. INV-02 keeps [`UsageFacts::Unknown`]
+//! unknown in the one [`AttemptAction::Settle`] emitted for each terminal path.
+//! L27 groups money transitions in the driver; this machine emits no money
+//! effect and never emits two settlements.
 
-use crate::admission::owner::core::{Lease, LeaseOutcome, Refusal, Tick};
+use crate::admission::owner::core::{Lease, LeaseOutcome, Refusal, RefusalReason, Tick};
 
-use super::tap::StreamFacts;
+use super::tap::{StreamFacts, TerminalEvent, UsageFacts};
 use super::wire::{ResponseFacts, Verdict};
 
 /// Attempt phases; commitment permits only settlement, and Done accepts no events.
@@ -18,6 +25,17 @@ pub enum AttemptState {
     Committed,
     /// Exactly one settlement was emitted.
     Done,
+}
+
+impl AttemptState {
+    /// Every attempt phase, in declaration order.
+    pub const ALL: [Self; 5] = [
+        Self::Admitted,
+        Self::Sending,
+        Self::AwaitingHeaders,
+        Self::Committed,
+        Self::Done,
+    ];
 }
 
 /// Observed attempt events only; none carries request, response, or credential bytes.
@@ -48,6 +66,64 @@ pub enum AttemptEvent {
     UpstreamError(StreamFacts),
 }
 
+/// The event variants used by the total state/event transition table.
+///
+/// Payloads are deliberately omitted. The driver still supplies the complete
+/// payload through [`AttemptEvent`], while tests can enumerate every pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttemptEventKind {
+    /// [`AttemptEvent::LeaseGranted`].
+    LeaseGranted,
+    /// [`AttemptEvent::SendFailedBeforeBytes`].
+    SendFailedBeforeBytes,
+    /// [`AttemptEvent::RequestSent`].
+    RequestSent,
+    /// [`AttemptEvent::Headers`].
+    Headers,
+    /// [`AttemptEvent::TransportError`].
+    TransportError,
+    /// [`AttemptEvent::Deadline`].
+    Deadline,
+    /// [`AttemptEvent::ClientGone`].
+    ClientGone,
+    /// [`AttemptEvent::StreamEnd`].
+    StreamEnd,
+    /// [`AttemptEvent::UpstreamError`].
+    UpstreamError,
+}
+
+impl AttemptEventKind {
+    /// Every event variant, in declaration order.
+    pub const ALL: [Self; 9] = [
+        Self::LeaseGranted,
+        Self::SendFailedBeforeBytes,
+        Self::RequestSent,
+        Self::Headers,
+        Self::TransportError,
+        Self::Deadline,
+        Self::ClientGone,
+        Self::StreamEnd,
+        Self::UpstreamError,
+    ];
+}
+
+impl AttemptEvent {
+    /// Return the payload-free event kind for table inspection.
+    pub fn kind(&self) -> AttemptEventKind {
+        match self {
+            Self::LeaseGranted(_) => AttemptEventKind::LeaseGranted,
+            Self::SendFailedBeforeBytes => AttemptEventKind::SendFailedBeforeBytes,
+            Self::RequestSent => AttemptEventKind::RequestSent,
+            Self::Headers { .. } => AttemptEventKind::Headers,
+            Self::TransportError => AttemptEventKind::TransportError,
+            Self::Deadline => AttemptEventKind::Deadline,
+            Self::ClientGone => AttemptEventKind::ClientGone,
+            Self::StreamEnd(_) => AttemptEventKind::StreamEnd,
+            Self::UpstreamError(_) => AttemptEventKind::UpstreamError,
+        }
+    }
+}
+
 /// Driver instructions; replay and rotation require pre-commit budget, never a second dispatch in audit mode.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AttemptAction {
@@ -65,4 +141,425 @@ pub enum AttemptAction {
     Refuse(Refusal),
     /// Emit exactly once per terminal path; unknown usage retains reserved liability.
     Settle(StreamFacts),
+}
+
+/// Why a state/event pair cannot be applied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttemptError {
+    /// The event does not belong to the current state.
+    UnexpectedEvent {
+        /// State that rejected the event.
+        state: AttemptState,
+        /// Event kind that was rejected.
+        event: AttemptEventKind,
+    },
+    /// The configured budget must allow at least one upstream attempt.
+    InvalidAttemptBudget,
+    /// A lease was required for a release action but no active lease exists.
+    MissingLease,
+    /// The driver tried to grant a lease after the shared budget was consumed.
+    AttemptBudgetExhausted,
+}
+
+/// The result class for one state/event pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TransitionKind {
+    Lease,
+    SendFailure,
+    RequestSent,
+    Headers,
+    TransportError,
+    Deadline,
+    ClientGone,
+    StreamEnd,
+    UpstreamError,
+    Invalid,
+}
+
+/// Return the total state/event table. Every pair has an explicit arm.
+fn transition_kind(state: AttemptState, event: AttemptEventKind) -> TransitionKind {
+    match state {
+        AttemptState::Admitted => match event {
+            AttemptEventKind::LeaseGranted => TransitionKind::Lease,
+            AttemptEventKind::SendFailedBeforeBytes => TransitionKind::Invalid,
+            AttemptEventKind::RequestSent => TransitionKind::Invalid,
+            AttemptEventKind::Headers => TransitionKind::Invalid,
+            AttemptEventKind::TransportError => TransitionKind::Invalid,
+            AttemptEventKind::Deadline => TransitionKind::Invalid,
+            AttemptEventKind::ClientGone => TransitionKind::Invalid,
+            AttemptEventKind::StreamEnd => TransitionKind::Invalid,
+            AttemptEventKind::UpstreamError => TransitionKind::Invalid,
+        },
+        AttemptState::Sending => match event {
+            AttemptEventKind::LeaseGranted => TransitionKind::Invalid,
+            AttemptEventKind::SendFailedBeforeBytes => TransitionKind::SendFailure,
+            AttemptEventKind::RequestSent => TransitionKind::RequestSent,
+            AttemptEventKind::Headers => TransitionKind::Invalid,
+            AttemptEventKind::TransportError => TransitionKind::Invalid,
+            AttemptEventKind::Deadline => TransitionKind::Deadline,
+            AttemptEventKind::ClientGone => TransitionKind::ClientGone,
+            AttemptEventKind::StreamEnd => TransitionKind::Invalid,
+            AttemptEventKind::UpstreamError => TransitionKind::Invalid,
+        },
+        AttemptState::AwaitingHeaders => match event {
+            AttemptEventKind::LeaseGranted => TransitionKind::Invalid,
+            AttemptEventKind::SendFailedBeforeBytes => TransitionKind::Invalid,
+            AttemptEventKind::RequestSent => TransitionKind::Invalid,
+            AttemptEventKind::Headers => TransitionKind::Headers,
+            AttemptEventKind::TransportError => TransitionKind::TransportError,
+            AttemptEventKind::Deadline => TransitionKind::Deadline,
+            AttemptEventKind::ClientGone => TransitionKind::ClientGone,
+            AttemptEventKind::StreamEnd => TransitionKind::Invalid,
+            AttemptEventKind::UpstreamError => TransitionKind::Invalid,
+        },
+        AttemptState::Committed => match event {
+            AttemptEventKind::LeaseGranted => TransitionKind::Invalid,
+            AttemptEventKind::SendFailedBeforeBytes => TransitionKind::Invalid,
+            AttemptEventKind::RequestSent => TransitionKind::Invalid,
+            AttemptEventKind::Headers => TransitionKind::Invalid,
+            AttemptEventKind::TransportError => TransitionKind::Invalid,
+            AttemptEventKind::Deadline => TransitionKind::Invalid,
+            AttemptEventKind::ClientGone => TransitionKind::ClientGone,
+            AttemptEventKind::StreamEnd => TransitionKind::StreamEnd,
+            AttemptEventKind::UpstreamError => TransitionKind::UpstreamError,
+        },
+        AttemptState::Done => match event {
+            AttemptEventKind::LeaseGranted => TransitionKind::Invalid,
+            AttemptEventKind::SendFailedBeforeBytes => TransitionKind::Invalid,
+            AttemptEventKind::RequestSent => TransitionKind::Invalid,
+            AttemptEventKind::Headers => TransitionKind::Invalid,
+            AttemptEventKind::TransportError => TransitionKind::Invalid,
+            AttemptEventKind::Deadline => TransitionKind::Invalid,
+            AttemptEventKind::ClientGone => TransitionKind::Invalid,
+            AttemptEventKind::StreamEnd => TransitionKind::Invalid,
+            AttemptEventKind::UpstreamError => TransitionKind::Invalid,
+        },
+    }
+}
+
+/// One attempt decision machine. It stores no I/O handle and reads no clock.
+#[derive(Debug)]
+pub struct AttemptMachine {
+    state: AttemptState,
+    max_upstream_attempts: u32,
+    upstream_attempts: u32,
+    active_lease: bool,
+}
+
+impl AttemptMachine {
+    /// Create an admitted machine with the shared upstream attempt budget.
+    pub fn new(max_upstream_attempts: u32) -> Result<Self, AttemptError> {
+        if max_upstream_attempts == 0 {
+            return Err(AttemptError::InvalidAttemptBudget);
+        }
+        Ok(Self {
+            state: AttemptState::Admitted,
+            max_upstream_attempts,
+            upstream_attempts: 0,
+            active_lease: false,
+        })
+    }
+
+    /// Return the current phase.
+    pub fn state(&self) -> AttemptState {
+        self.state
+    }
+
+    /// Return the number of upstream sends already authorized.
+    pub fn upstream_attempts(&self) -> u32 {
+        self.upstream_attempts
+    }
+
+    /// Return the configured shared budget.
+    pub fn max_upstream_attempts(&self) -> u32 {
+        self.max_upstream_attempts
+    }
+
+    /// Apply one observed event and return driver actions.
+    pub fn step(&mut self, event: AttemptEvent) -> Result<Vec<AttemptAction>, AttemptError> {
+        let kind = event.kind();
+        if transition_kind(self.state, kind) == TransitionKind::Invalid {
+            return Err(AttemptError::UnexpectedEvent {
+                state: self.state,
+                event: kind,
+            });
+        }
+
+        match self.state {
+            AttemptState::Admitted => match event {
+                AttemptEvent::LeaseGranted(lease) => {
+                    if self.upstream_attempts >= self.max_upstream_attempts {
+                        return Err(AttemptError::AttemptBudgetExhausted);
+                    }
+                    self.upstream_attempts += 1;
+                    self.active_lease = true;
+                    self.state = AttemptState::Sending;
+                    Ok(vec![AttemptAction::Send(lease)])
+                }
+                _ => Err(AttemptError::UnexpectedEvent {
+                    state: AttemptState::Admitted,
+                    event: kind,
+                }),
+            },
+            AttemptState::Sending => match event {
+                AttemptEvent::SendFailedBeforeBytes => self.retry_or_settle(),
+                AttemptEvent::RequestSent => {
+                    self.state = AttemptState::AwaitingHeaders;
+                    Ok(Vec::new())
+                }
+                AttemptEvent::Deadline => self.refuse_and_settle(RefusalReason::Deadline),
+                AttemptEvent::ClientGone => self.refuse_and_settle(RefusalReason::Cancelled),
+                _ => Err(AttemptError::UnexpectedEvent {
+                    state: AttemptState::Sending,
+                    event: kind,
+                }),
+            },
+            AttemptState::AwaitingHeaders => match event {
+                AttemptEvent::Headers { verdict, .. } => self.headers(verdict),
+                AttemptEvent::TransportError => self.retry_or_settle(),
+                AttemptEvent::Deadline => self.refuse_and_settle(RefusalReason::Deadline),
+                AttemptEvent::ClientGone => self.refuse_and_settle(RefusalReason::Cancelled),
+                _ => Err(AttemptError::UnexpectedEvent {
+                    state: AttemptState::AwaitingHeaders,
+                    event: kind,
+                }),
+            },
+            AttemptState::Committed => match event {
+                AttemptEvent::ClientGone => {
+                    self.settle(unknown_facts(true, TerminalEvent::ClientGone))
+                }
+                AttemptEvent::StreamEnd(facts) | AttemptEvent::UpstreamError(facts) => {
+                    self.settle(facts)
+                }
+                _ => Err(AttemptError::UnexpectedEvent {
+                    state: AttemptState::Committed,
+                    event: kind,
+                }),
+            },
+            AttemptState::Done => Err(AttemptError::UnexpectedEvent {
+                state: AttemptState::Done,
+                event: kind,
+            }),
+        }
+    }
+
+    fn headers(&mut self, verdict: Verdict) -> Result<Vec<AttemptAction>, AttemptError> {
+        match verdict {
+            Verdict::Accepted => {
+                self.state = AttemptState::Committed;
+                Ok(vec![AttemptAction::Commit])
+            }
+            Verdict::RateLimited | Verdict::Overloaded => self.rotate_or_settle(),
+            Verdict::RetryableFailure => self.retry_or_settle(),
+            Verdict::AuthenticationRejected
+            | Verdict::ModelUnavailable
+            | Verdict::RequestRejected
+            | Verdict::BalanceExhausted
+            | Verdict::TerminalFailure => {
+                self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
+            }
+        }
+    }
+
+    fn retry_or_settle(&mut self) -> Result<Vec<AttemptAction>, AttemptError> {
+        if self.upstream_attempts < self.max_upstream_attempts {
+            self.upstream_attempts += 1;
+            Ok(vec![AttemptAction::Replay])
+        } else {
+            self.settle(unknown_facts(false, TerminalEvent::UnexpectedEnd))
+        }
+    }
+
+    fn rotate_or_settle(&mut self) -> Result<Vec<AttemptAction>, AttemptError> {
+        if !self.active_lease {
+            return Err(AttemptError::MissingLease);
+        }
+        if self.upstream_attempts < self.max_upstream_attempts {
+            self.active_lease = false;
+            self.state = AttemptState::Admitted;
+            Ok(vec![AttemptAction::Rotate(LeaseOutcome::Failed)])
+        } else {
+            self.settle(unknown_facts(false, TerminalEvent::UpstreamError))
+        }
+    }
+
+    fn refuse_and_settle(
+        &mut self,
+        reason: RefusalReason,
+    ) -> Result<Vec<AttemptAction>, AttemptError> {
+        let refusal = Refusal {
+            reason,
+            waits: Default::default(),
+        };
+        let terminal = match reason {
+            RefusalReason::Deadline => TerminalEvent::Deadline,
+            RefusalReason::Cancelled => TerminalEvent::ClientGone,
+            RefusalReason::Capacity { .. } | RefusalReason::NoEligibleAccount => {
+                TerminalEvent::UnexpectedEnd
+            }
+        };
+        self.active_lease = false;
+        self.state = AttemptState::Done;
+        Ok(vec![
+            AttemptAction::Refuse(refusal),
+            AttemptAction::Settle(unknown_facts(false, terminal)),
+        ])
+    }
+
+    fn settle(&mut self, facts: StreamFacts) -> Result<Vec<AttemptAction>, AttemptError> {
+        self.active_lease = false;
+        self.state = AttemptState::Done;
+        Ok(vec![AttemptAction::Settle(facts)])
+    }
+}
+
+fn unknown_facts(committed: bool, terminal: TerminalEvent) -> StreamFacts {
+    StreamFacts {
+        forwarded_bytes: 0,
+        committed,
+        usage: UsageFacts::Unknown,
+        terminal: Some(terminal),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::admission::owner::core::{LeaseId, ModelFamily};
+    use crate::admission::trace::WaitTrace;
+    use hv_contracts::account_identity::AccountRef;
+    use hv_contracts::ident::Name;
+
+    fn lease(id: u64) -> Lease {
+        Lease {
+            id: LeaseId(id),
+            account: AccountRef::new("account").unwrap(),
+            family: ModelFamily(Name::new("model").unwrap()),
+            paid: false,
+            waits: WaitTrace::default(),
+        }
+    }
+
+    fn stream(usage: UsageFacts, terminal: TerminalEvent) -> StreamFacts {
+        StreamFacts {
+            forwarded_bytes: 3,
+            committed: true,
+            usage,
+            terminal: Some(terminal),
+        }
+    }
+
+    fn headers(verdict: Verdict) -> AttemptEvent {
+        AttemptEvent::Headers {
+            response: ResponseFacts {
+                status: 200,
+                retry_after_ms: None,
+            },
+            verdict,
+        }
+    }
+
+    #[test]
+    fn state_event_table_is_total() {
+        let mut pairs = 0;
+        for state in AttemptState::ALL {
+            for event in AttemptEventKind::ALL {
+                let _ = transition_kind(state, event);
+                pairs += 1;
+            }
+        }
+        assert_eq!(pairs, 45);
+        println!("observed total state/event pairs: {pairs}");
+    }
+
+    #[test]
+    fn property_random_events_never_retry_after_commit() {
+        let mut checked = 0;
+        for seed in 0..256_u64 {
+            let mut machine = AttemptMachine::new(4).unwrap();
+            let _ = machine.step(AttemptEvent::LeaseGranted(lease(seed)));
+            let mut state = seed;
+            for _ in 0..32 {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let event = match state % 8 {
+                    0 => AttemptEvent::SendFailedBeforeBytes,
+                    1 => AttemptEvent::RequestSent,
+                    2 => headers(Verdict::Accepted),
+                    3 => headers(Verdict::RetryableFailure),
+                    4 => AttemptEvent::TransportError,
+                    5 => AttemptEvent::Deadline,
+                    6 => AttemptEvent::ClientGone,
+                    _ => AttemptEvent::StreamEnd(stream(
+                        UsageFacts::Unknown,
+                        TerminalEvent::Complete,
+                    )),
+                };
+                let was_committed = machine.state() == AttemptState::Committed;
+                if let Ok(actions) = machine.step(event) {
+                    if was_committed {
+                        assert!(actions.iter().all(|action| {
+                            !matches!(action, AttemptAction::Replay | AttemptAction::Rotate(_))
+                        }));
+                    }
+                }
+                checked += 1;
+                if machine.state() == AttemptState::Done {
+                    break;
+                }
+            }
+        }
+        assert!(checked > 0);
+        println!("observed random event steps: {checked}");
+    }
+
+    #[test]
+    fn budget_limits_attempts_and_settles_once() {
+        let mut machine = AttemptMachine::new(2).unwrap();
+        assert!(matches!(
+            machine.step(AttemptEvent::LeaseGranted(lease(1))).unwrap()[0],
+            AttemptAction::Send(_)
+        ));
+        assert_eq!(
+            machine.step(AttemptEvent::SendFailedBeforeBytes).unwrap(),
+            vec![AttemptAction::Replay]
+        );
+        assert_eq!(machine.upstream_attempts(), 2);
+        let actions = machine.step(AttemptEvent::TransportError).unwrap();
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|action| matches!(action, AttemptAction::Settle(_)))
+                .count(),
+            1
+        );
+        assert!(machine.upstream_attempts() <= machine.max_upstream_attempts());
+        println!(
+            "observed attempt budget: {}/{}",
+            machine.upstream_attempts(),
+            machine.max_upstream_attempts()
+        );
+    }
+
+    #[test]
+    fn unknown_usage_remains_unknown_in_settlement() {
+        let mut machine = AttemptMachine::new(1).unwrap();
+        let _ = machine.step(AttemptEvent::LeaseGranted(lease(1))).unwrap();
+        let _ = machine.step(AttemptEvent::RequestSent).unwrap();
+        let _ = machine.step(headers(Verdict::Accepted)).unwrap();
+        let actions = machine
+            .step(AttemptEvent::StreamEnd(stream(
+                UsageFacts::Unknown,
+                TerminalEvent::Complete,
+            )))
+            .unwrap();
+        let settlement = actions
+            .iter()
+            .find_map(|action| match action {
+                AttemptAction::Settle(facts) => Some(facts),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(settlement.usage, UsageFacts::Unknown);
+        println!("observed settlement usage: unknown");
+    }
 }
