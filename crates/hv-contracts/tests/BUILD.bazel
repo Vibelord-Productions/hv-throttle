@@ -1461,6 +1461,7 @@ hv_integration_test(
         "//crates/hv-engine:src/admission.rs",
         "//crates/hv-engine:src/commands.rs",
         "//crates/hv-engine:src/commission.rs",
+        "//crates/hv-engine:src/compaction_hooks.rs",
         "//crates/hv-engine:src/config.rs",
         "//crates/hv-engine:src/context_log.rs",
         "//crates/hv-engine:src/controls.rs",
@@ -1480,6 +1481,7 @@ hv_integration_test(
         "//crates/hv-engine:src/queue.rs",
         "//crates/hv-engine:src/ready.rs",
         "//crates/hv-engine:src/reconcile.rs",
+        "//crates/hv-engine:src/result.rs",
         "//crates/hv-engine:src/session.rs",
         "//crates/hv-engine:src/session_registry.rs",
         "//crates/hv-engine:src/store.rs",
@@ -2272,6 +2274,7 @@ hv_integration_test(
         "ports_work_ext.rs",
     ],
     compile_data = [
+        "//:docs/brand/command-registry.json",
         "fixtures/ports/work/commission/admit_new.json",
         "fixtures/ports/work/commission/admit_null.json",
         "fixtures/ports/work/commission/admit_over_bound.json",
