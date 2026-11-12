@@ -331,11 +331,9 @@ impl ProcessProbe for KernelProbe {
 /// Field 22 (`starttime`) of a `/proc/<pid>/stat` line. The command name
 /// (field 2) is parenthesised and may hold spaces and parentheses, so the
 /// fields are counted after its last `)`.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 fn parse_start_time(stat: &str) -> Option<u64> {
-    let (_, rest) = stat.rsplit_once(')')?;
-    // `rest` starts at field 3 (state); field 22 is the 20th after it.
-    rest.split_whitespace().nth(19)?.parse().ok()
+    crate::process_handle::parse_start_ticks(stat)
 }
 
 /// The `Pid:` value of a pidfd's `/proc/self/fdinfo/<fd>` text: positive for
@@ -395,6 +393,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_start_time_field_is_counted_after_the_last_parenthesis() {
         let stat = "4242 (a (weird) name) S 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 \
                     1 0 987654 1000 10 18446744073709551615";
