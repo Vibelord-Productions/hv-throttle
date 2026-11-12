@@ -68,10 +68,16 @@ fn goldens() -> BTreeMap<String, (RunReceipt, String)> {
 }
 
 fn export() -> BTreeMap<String, String> {
-    BTreeMap::from([(
-        schema::FILE_NAME.to_owned(),
-        schema::render(&schema::document()),
-    )])
+    BTreeMap::from([
+        (
+            schema::FILE_NAME.to_owned(),
+            schema::render(&schema::document()),
+        ),
+        (
+            "run_receipt_arguments.schema.json".to_owned(),
+            schema::render(&schema::arguments_document()),
+        ),
+    ])
 }
 
 fn evidence_export() -> BTreeMap<String, String> {

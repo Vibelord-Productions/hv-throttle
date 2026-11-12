@@ -27,6 +27,7 @@
     "generation": 1,
     "commit": 1
   },
+  "usage_generation": 0,
   "facts_through": 2,
   "coverage": {
     "usage": "complete",

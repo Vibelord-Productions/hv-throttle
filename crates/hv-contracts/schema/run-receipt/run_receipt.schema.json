@@ -1807,6 +1807,10 @@
         }
       ]
     },
+    "usage_generation": {
+      "minimum": 0,
+      "type": "integer"
+    },
     "verdict": {
       "oneOf": [
         {
@@ -1851,6 +1855,7 @@
     "unverified_reason",
     "disposition",
     "work_cut",
+    "usage_generation",
     "facts_through",
     "coverage",
     "attempts",

@@ -404,6 +404,7 @@ pub fn document() -> Value {
         ("unverified_reason", nullable(wire::<UnverifiedReason>())),
         ("disposition", nullable(disposition())),
         ("work_cut", work_cut()),
+        ("usage_generation", unsigned()),
         ("facts_through", unsigned()),
         ("coverage", coverage()),
         ("attempts", array(attempt(), RUN_RECEIPT_ATTEMPTS_MAX)),
@@ -442,4 +443,14 @@ fn sorted(value: &Value) -> Value {
         Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
         other => other.clone(),
     }
+}
+
+/// The argument document for the retained action.cost invocation.
+pub fn arguments_document() -> Value {
+    let mut value = object(vec![("run", id())]);
+    let fields = value.as_object_mut().expect("object schema");
+    fields.insert("$schema".into(), json!(DIALECT));
+    fields.insert("$id".into(), json!("run_receipt_arguments.schema.json"));
+    fields.insert("title".into(), json!("Run receipt arguments"));
+    value
 }

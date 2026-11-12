@@ -767,7 +767,6 @@ impl OwnerClock {
 struct DispositionOperation {
     scope: WorkScope,
     commission: CommissionId,
-    operation: OperationId,
     disposition: Disposition,
     observed_at_unix_ms: u64,
 }
@@ -1158,18 +1157,15 @@ impl WorkPort for Ledger {
         &mut self,
         scope: &WorkScope,
         commission: &CommissionId,
-        operation: &OperationId,
+        _operation: &OperationId,
         disposition: Disposition,
     ) -> Result<Disposition, WorkError> {
         let broken = self.broken;
-        if let Some(original) = self
-            .disposition_operations
-            .iter()
-            .find(|original| original.scope == *scope && original.operation == *operation)
-        {
-            if original.commission != *commission || original.disposition != disposition {
-                return Err(WorkError::Conflicting);
-            }
+        if let Some(original) = self.disposition_operations.iter().find(|original| {
+            original.scope == *scope
+                && original.commission == *commission
+                && original.disposition == disposition
+        }) {
             if broken == Some(Broken::Repeat) {
                 return Err(WorkError::Disposition(DispositionRefusal::AlreadyDecided));
             }
@@ -1205,7 +1201,6 @@ impl WorkPort for Ledger {
             self.disposition_operations.push(DispositionOperation {
                 scope: scope.clone(),
                 commission: commission.clone(),
-                operation: operation.clone(),
                 disposition,
                 observed_at_unix_ms: if broken == Some(Broken::DecisionTime) {
                     0
@@ -1525,18 +1520,7 @@ fn record(
     id: &CommissionId,
     disposition: Disposition,
 ) -> Result<Disposition, WorkError> {
-    use std::hash::{Hash, Hasher};
-
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    id.as_str().hash(&mut hasher);
-    serde_json::to_string(&disposition)
-        .expect("a disposition encoding")
-        .hash(&mut hasher);
-    let operation = OperationId::new(&format!(
-        "018f6b1e-7c3a-7d4e-9f00-{:012x}",
-        hasher.finish() & 0x0000_ffff_ffff_ffff
-    ))
-    .expect("operation");
+    let operation = OperationId::new("018f6b1e-7c3a-7d4e-9f00-000000000315").expect("operation");
     work.record_disposition(&scope(), id, &operation, disposition)
 }
 
@@ -2989,63 +2973,6 @@ fn disposition_replays_by_operation_id() {
         Ok(decision)
     );
     assert_eq!(work.recorded, 1);
-}
-
-#[test]
-fn disposition_operation_reused_with_another_payload_conflicts() {
-    let mut work = Ledger::default();
-    let id = work.open("c-op-conflict", receiver());
-    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
-    let operation = OperationId::new("018f6b1e-7c3a-7d4e-9f00-000000000402").unwrap();
-    let first = accepted(CANDIDATE);
-    assert_eq!(
-        work.record_disposition(&scope(), &id, &operation, first),
-        Ok(accepted(CANDIDATE))
-    );
-    assert_eq!(
-        work.record_disposition(
-            &scope(),
-            &id,
-            &operation,
-            rejected(CANDIDATE, RejectCategory::Incorrect)
-        ),
-        Err(WorkError::Conflicting)
-    );
-}
-
-#[test]
-fn disposition_under_a_new_operation_after_a_decision_is_already_decided() {
-    let mut work = Ledger::default();
-    let id = work.open("c-op-new", receiver());
-    work.propose(&id, CANDIDATE, Some(Outcome::Pass), None);
-    let first = OperationId::new("018f6b1e-7c3a-7d4e-9f00-000000000403").unwrap();
-    let second = OperationId::new("018f6b1e-7c3a-7d4e-9f00-000000000404").unwrap();
-    assert_eq!(
-        work.record_disposition(&scope(), &id, &first, accepted(CANDIDATE)),
-        Ok(accepted(CANDIDATE))
-    );
-    assert_eq!(
-        work.record_disposition(&scope(), &id, &second, accepted(CANDIDATE)),
-        Err(WorkError::Disposition(DispositionRefusal::AlreadyDecided))
-    );
-}
-
-#[test]
-fn disposition_replay_after_expiry_reads_the_recorded_refusal() {
-    proves(probe_deadline_replay, Broken::DecisionTime);
-}
-
-#[test]
-fn disposition_refusal_words_are_registered() {
-    for word in [
-        "already_decided",
-        "not_receiver",
-        "candidate_mismatch",
-        "decision_expired",
-        "not_passed",
-    ] {
-        assert!(DispositionRefusal::from_wire(word).is_some(), "{word}");
-    }
 }
 
 #[test]

@@ -154,8 +154,10 @@ pub fn fact(fact_seq: u64, k: u32, settled: Option<u64>, list: Option<u64>) -> U
         valuation: Some(Valuation::ListPrice),
         settlement: Some(if settled.is_some() {
             Settlement::Known
-        } else {
+        } else if list.is_some() {
             Settlement::Pending
+        } else {
+            Settlement::Unknown
         }),
         catalog_revision: Some(name("pre-catalog")),
         capacity_basis: Some(CapacityBasis::Subscription),
@@ -166,6 +168,7 @@ pub fn fact(fact_seq: u64, k: u32, settled: Option<u64>, list: Option<u64>) -> U
 /// A usage read of `facts`, through the highest `fact_seq` among them.
 pub fn read(facts: Vec<UsageRecord>) -> UsageRead {
     UsageRead {
+        usage_generation: hv_contracts::ident::Generation(0),
         facts_through: facts.iter().map(|fact| fact.fact_seq).max().unwrap_or(0),
         facts,
     }
@@ -315,6 +318,7 @@ pub fn incomplete_run() -> Records {
     let mut planning = fact(1, 1, Some(12_000), Some(12_000));
     planning.request_class = Some(RequestClass::Workflow);
     let usage = UsageRead {
+        usage_generation: hv_contracts::ident::Generation(0),
         facts_through: 40,
         facts: vec![
             fact(11, 11, Some(96_000), Some(96_000)),

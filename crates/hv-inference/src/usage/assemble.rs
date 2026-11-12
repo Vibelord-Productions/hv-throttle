@@ -660,6 +660,7 @@ pub fn usage_read(document: &TeamUsageDocument, member: &MemberUsage) -> UsageRe
         }
     }
     UsageRead {
+        usage_generation: hv_contracts::ident::Generation(0),
         facts_through: document.facts_through,
         facts,
     }

@@ -98,6 +98,8 @@ pub struct JobRef {
 /// the run's operations, and the watermark the reader states it read up to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageRead {
+    /// The usage owner's store generation; a restore starts a new generation.
+    pub usage_generation: crate::ident::Generation,
     /// The `fact_seq` the read reached; every fact is at or below it.
     pub facts_through: u64,
     /// The facts read.
@@ -107,36 +109,48 @@ pub struct UsageRead {
 /// One usage fact as hv-inference's usage store holds it
 /// (DM-HVI-USAGE-FACT, `hv_inference.usage_facts`, A34).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UsageRecord {
     /// The fact's place in its organization's monotonic `fact_seq`: its
     /// identity, and what the watermark counts.
     pub fact_seq: u64,
     /// The call's operation id: the join key.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub operation_id: Option<OperationId>,
     /// Throttle's request id.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub request_id: Option<Id>,
     /// Why the call was made, when the store records it.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub request_class: Option<RequestClass>,
     /// The served model, when known.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub model: Option<Name>,
     /// The tokens the call used; unknown counts stay `None`.
     pub tokens: Usage,
     /// The money engine's settlement (`settled_cost_micros`); `None` when
     /// it did not settle, which is not zero.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub settled_micros: Option<MicroDollars>,
     /// The list-price equivalent of the observed tokens
     /// (`list_cost_micros`); `None` when the price table does not know the
     /// model or no token was observed.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub list_micros: Option<MicroDollars>,
     /// Economic valuation provenance.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub valuation: Option<super::Valuation>,
     /// Settlement provenance.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub settlement: Option<super::Settlement>,
     /// Price catalog revision, or `pre-catalog`.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub catalog_revision: Option<Name>,
     /// Capacity basis provenance.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub capacity_basis: Option<super::CapacityBasis>,
     /// Pool holder provenance.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub holder: Option<Id>,
 }
 
@@ -146,12 +160,18 @@ impl UsageRecord {
     pub fn cost(&self) -> LineCost {
         match (self.settled_micros, self.list_micros) {
             (Some(micros), _) => LineCost::Settled { micros },
-            (None, Some(micros)) => LineCost::Estimated {
-                micros,
-                basis: EstimateBasis::ListPrice,
-            },
-            (None, None) => LineCost::Unknown {
-                reason: UnknownReason::NotPriced,
+            (None, Some(micros)) if self.valuation != Some(super::Valuation::AllocatedFee) => {
+                LineCost::Estimated {
+                    micros,
+                    basis: EstimateBasis::ListPrice,
+                }
+            }
+            _ => LineCost::Unknown {
+                reason: if self.settlement == Some(super::Settlement::Pending) {
+                    UnknownReason::PendingSettlement
+                } else {
+                    UnknownReason::NotPriced
+                },
             },
         }
     }
@@ -160,10 +180,12 @@ impl UsageRecord {
 /// One row of hv-inferenced's client journal on the commissioning machine: a
 /// request it sent, which is what makes a missing fact `pending_fact`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct JournalRecord {
     /// The call's operation id.
     pub operation_id: OperationId,
     /// Throttle's request id, once the outcome echoed it.
+    #[serde(deserialize_with = "crate::ident::nullable")]
     pub request_id: Option<Id>,
     /// The send identity's timestamp component.
     pub started_at_us: i64,
@@ -385,6 +407,7 @@ pub fn assemble(
         mut attempts,
     } = run;
     let UsageRead {
+        usage_generation,
         facts_through,
         mut facts,
     } = usage;
@@ -456,6 +479,7 @@ pub fn assemble(
     }
     let fact_operations: BTreeSet<OperationId> = facts
         .iter()
+        .filter(|fact| fact.request_id.is_some())
         .filter_map(|fact| fact.operation_id.clone())
         .collect();
     let fact_requests: BTreeMap<String, (OperationId, u64)> = facts
@@ -467,6 +491,10 @@ pub fn assemble(
             _ => None,
         })
         .collect();
+    let partial_attribution = facts
+        .iter()
+        .any(|fact| fact.operation_id.is_none() || fact.request_id.is_none());
+    let journal_present = !journal.is_empty();
     let mut claimed_facts = BTreeSet::new();
 
     let mut orphans = Vec::new();
@@ -505,6 +533,7 @@ pub fn assemble(
             },
             None => facts.iter().any(|fact| {
                 fact.operation_id.as_ref() == Some(&row.operation_id)
+                    && fact.request_id.is_some()
                     && claimed_facts.insert(fact.fact_seq)
             }),
         };
@@ -527,10 +556,13 @@ pub fn assemble(
     }
     for fact in facts {
         let cost = fact.cost();
-        let index = fact
-            .operation_id
-            .as_ref()
-            .and_then(|operation| owner.get(operation).copied());
+        let index = if fact.request_id.is_some() {
+            fact.operation_id
+                .as_ref()
+                .and_then(|operation| owner.get(operation).copied())
+        } else {
+            None
+        };
         let line = CostLine::Inference {
             operation_id: fact.operation_id,
             request_id: fact.request_id,
@@ -640,13 +672,16 @@ pub fn assemble(
         });
     }
     orphans.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
-    let totals = CostTotals::of(
+    let mut totals = CostTotals::of(
         costs
             .iter()
             .flat_map(|attempt| attempt.lines.iter())
             .chain(orphans.iter()),
     )?;
 
+    if partial_attribution {
+        totals.complete = false;
+    }
     let receipt = RunReceipt {
         schema: RUN_RECEIPT_SCHEMA.to_owned(),
         run: RunIdentity {
@@ -663,11 +698,16 @@ pub fn assemble(
         verdict,
         disposition,
         work_cut,
+        usage_generation,
         facts_through,
         coverage: super::ReceiptCoverage {
-            usage: super::AttributionCoverage::Complete,
+            usage: if partial_attribution {
+                super::AttributionCoverage::Partial
+            } else {
+                super::AttributionCoverage::Complete
+            },
             hidden_operations: 0,
-            journal: if seen_operations.is_empty() {
+            journal: if !journal_present {
                 super::JournalState::Absent
             } else {
                 super::JournalState::Present

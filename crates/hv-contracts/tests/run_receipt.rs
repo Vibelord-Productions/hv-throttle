@@ -1103,6 +1103,7 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
     let early = assemble(
         records.clone(),
         UsageRead {
+            usage_generation: hv_contracts::ident::Generation(0),
             facts_through: 5,
             facts: vec![fact(5, 1, Some(100), None)],
         },
@@ -1138,6 +1139,7 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
     let later = assemble(
         records.clone(),
         UsageRead {
+            usage_generation: hv_contracts::ident::Generation(0),
             facts_through: 9,
             facts: vec![fact(5, 1, Some(100), None), fact(9, 2, None, Some(40))],
         },
@@ -1192,6 +1194,7 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
         assemble(
             records.clone(),
             UsageRead {
+                usage_generation: hv_contracts::ident::Generation(0),
                 facts_through: 4,
                 facts: vec![fact(5, 1, Some(100), None)],
             },
@@ -2349,6 +2352,12 @@ fn usage_evidence_round_trips_strictly() {
         .unwrap()
         .insert("extra".into(), json!(true));
     assert!(serde_json::from_value::<UsageEvidence>(value).is_err());
+    let mut fact_value = serde_json::to_value(fact(1, 1, None, None)).unwrap();
+    fact_value["extra"] = json!(true);
+    assert!(serde_json::from_value::<UsageRecord>(fact_value).is_err());
+    let mut row_value = serde_json::to_value(sent(1, None, SentOutcome::Unknown)).unwrap();
+    row_value["extra"] = json!(true);
+    assert!(serde_json::from_value::<JournalRecord>(row_value).is_err());
 }
 
 #[test]
@@ -2373,8 +2382,20 @@ fn usage_evidence_pages_share_one_watermark() {
         next: None,
         ..first.clone()
     };
-    assert_eq!(first.usage_generation, second.usage_generation);
-    assert_eq!(first.facts_through, second.facts_through);
+    let cursor = hv_contracts::run_receipt::UsageEvidenceCursor::from_page(&first).unwrap();
+    cursor.check_page(&second).unwrap();
+    let mut changed = second.clone();
+    changed.facts_through += 1;
+    assert!(cursor.check_page(&changed).is_err());
+    changed = second.clone();
+    changed.usage_generation.0 += 1;
+    assert!(cursor.check_page(&changed).is_err());
+    changed = second;
+    changed.facts.push(fact(19, 1, Some(1), None));
+    assert!(matches!(
+        cursor.check_page(&changed),
+        Err(ReceiptError::FactAboveWatermark { .. })
+    ));
 }
 
 #[test]
@@ -2392,7 +2413,8 @@ fn orphan_fact_without_operation_stays_an_orphan_line() {
             ..
         }
     ));
-    assert_eq!(receipt.coverage.usage, AttributionCoverage::Complete);
+    assert_eq!(receipt.coverage.usage, AttributionCoverage::Partial);
+    assert!(!receipt.totals.complete);
 }
 
 #[test]
@@ -2433,8 +2455,7 @@ fn journal_row_without_request_claims_one_fact() {
     let operation = call(1);
     let mut attempt = attempt(1, &[]);
     attempt.operations = vec![operation.clone()];
-    let mut usage_fact = fact(1, 1, Some(9), None);
-    usage_fact.request_id = None;
+    let usage_fact = fact(1, 1, Some(9), None);
     let row = JournalRecord {
         operation_id: operation,
         request_id: None,
@@ -2533,6 +2554,14 @@ fn r5_cost_basis_and_coverage_round_trip() {
     assert!(holder.is_some());
     let bytes = serde_json::to_vec(&receipt).unwrap();
     assert_eq!(decode(&bytes).unwrap(), receipt);
+    let mut pending = fact(1, 1, None, None);
+    pending.settlement = Some(Settlement::Pending);
+    assert_eq!(pending.cost(), unknown(UnknownReason::PendingSettlement));
+    pending.list_micros = Some(MicroDollars(50));
+    pending.valuation = Some(Valuation::AllocatedFee);
+    assert_eq!(pending.cost(), unknown(UnknownReason::PendingSettlement));
+    pending.settlement = Some(Settlement::Unknown);
+    assert_eq!(pending.cost(), unknown(UnknownReason::NotPriced));
 }
 
 #[test]
@@ -2546,6 +2575,26 @@ fn r5_refresh_tracks_each_owner_cut() {
     assert!(matches!(
         behind.supersedes(&later),
         Err(ReceiptError::WorkCutBehind { .. })
+    ));
+    assert!(!first.supersedes(&first).unwrap());
+    let mut changed = first.clone();
+    changed.coverage.journal = JournalState::Unavailable;
+    assert!(changed.supersedes(&first).unwrap());
+    changed = first.clone();
+    changed.verdict = Some(Outcome::Pass);
+    assert!(changed.supersedes(&first).unwrap());
+    changed = first.clone();
+    changed.work_cut.generation.0 += 1;
+    changed.work_cut.commit = hv_contracts::ident::Revision(0);
+    assert!(changed.supersedes(&first).unwrap());
+    assert!(matches!(
+        first.supersedes(&changed),
+        Err(ReceiptError::WorkCutBehind { .. })
+    ));
+    changed.facts_through = 1;
+    assert!(matches!(
+        first.supersedes(&changed),
+        Err(ReceiptError::WatermarkBehind { .. })
     ));
 }
 
@@ -2567,4 +2616,21 @@ fn a_fact_counts_once_whatever_its_settlement() {
     );
     assert_eq!(receipt.totals.estimated_lines, 1);
     assert_eq!(receipt.totals.unknown_lines, 0);
+    let settled_receipt = assembled(
+        run(vec![calls(attempt(1, &[]), [1])]),
+        vec![fact(1, 1, Some(7), Some(5))],
+        Vec::new(),
+    );
+    assert!(settled_receipt.supersedes(&receipt).unwrap());
+    assert_eq!(settled_receipt.totals.settled_lines, 1);
+    assert_eq!(settled_receipt.totals.estimated_lines, 0);
+    assert_eq!(settled_receipt.lines().count(), 1);
+    assert!(matches!(
+        join(
+            run(vec![calls(attempt(1, &[]), [1])]),
+            vec![fact(1, 1, Some(7), None), fact(1, 1, None, Some(5))],
+            Vec::new()
+        ),
+        Err(ReceiptError::DuplicateFact { fact_seq: 1 })
+    ));
 }

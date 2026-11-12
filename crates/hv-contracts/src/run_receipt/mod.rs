@@ -261,6 +261,50 @@ pub struct UsageEvidence {
     pub next: Option<crate::ident::Opaque>,
 }
 
+/// A continuation token paired with the first page's usage cut. The owner
+/// still receives only the opaque token; the reader checks every returned page
+/// against this pin before composing any receipt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageEvidenceCursor {
+    /// The owner's opaque continuation token.
+    pub token: crate::ident::Opaque,
+    /// The generation pinned by the first page.
+    pub usage_generation: Generation,
+    /// The watermark pinned by the first page.
+    pub facts_through: u64,
+}
+
+impl UsageEvidenceCursor {
+    /// Capture the first page's cut when it offers a continuation.
+    pub fn from_page(page: &UsageEvidence) -> Option<Self> {
+        page.next.clone().map(|token| Self {
+            token,
+            usage_generation: page.usage_generation,
+            facts_through: page.facts_through,
+        })
+    }
+
+    /// Refuse a later page from another cut or a fact beyond the pinned cut.
+    pub fn check_page(&self, page: &UsageEvidence) -> Result<(), ReceiptError> {
+        if page.usage_generation != self.usage_generation
+            || page.facts_through != self.facts_through
+        {
+            return Err(invalid("usage evidence page changed the pinned cut"));
+        }
+        if let Some(fact) = page
+            .facts
+            .iter()
+            .find(|fact| fact.fact_seq > self.facts_through)
+        {
+            return Err(ReceiptError::FactAboveWatermark {
+                fact_seq: fact.fact_seq,
+                facts_through: self.facts_through,
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Journal evidence carried with a usage page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -359,6 +403,8 @@ pub struct RunReceipt {
     pub disposition: Option<Disposition>,
     /// The consistent Work-store cut used for this composition.
     pub work_cut: WorkCut,
+    /// The usage owner's store generation, independent of the Work store.
+    pub usage_generation: Generation,
     /// The watermark of the usage read the receipt was assembled from: the
     /// `fact_seq` the reader states it read up to. A receipt at a higher
     /// watermark supersedes one at a lower watermark
@@ -1521,15 +1567,18 @@ impl RunReceipt {
     }
 
     /// Whether this receipt supersedes `previous`, a receipt of the same run
-    /// assembled earlier: `true` when its watermark is higher, `false` when
-    /// it is the same. A watermark lower than the previous one is a store
+    /// assembled earlier: any changed evidence refreshes it, even at the same
+    /// cuts. A watermark lower than the previous one is a store
     /// inconsistency and is refused ([`ReceiptError::WatermarkBehind`]), as
     /// is a receipt of another run.
     pub fn supersedes(&self, previous: &RunReceipt) -> Result<bool, ReceiptError> {
         if self.run != previous.run {
             return Err(ReceiptError::NotTheSameRun);
         }
-        if self.work_cut.generation == previous.work_cut.generation
+        if self.usage_generation < previous.usage_generation {
+            return Err(invalid("usage generation is behind the previous receipt"));
+        }
+        if self.usage_generation == previous.usage_generation
             && self.facts_through < previous.facts_through
         {
             return Err(ReceiptError::WatermarkBehind {
@@ -1546,7 +1595,7 @@ impl RunReceipt {
                 next: self.work_cut,
             });
         }
-        Ok(self.work_cut != previous.work_cut || self.facts_through != previous.facts_through)
+        Ok(self != previous)
     }
 }
 
@@ -1625,7 +1674,7 @@ fn check_lines<'a>(
                                 attempt.attempt
                             )));
                         }
-                        None if listed => {
+                        None if listed && request_id.is_some() => {
                             return Err(invalid(format!(
                                 "an orphan names operation {operation}, which an attempt lists"
                             )));
@@ -1647,15 +1696,12 @@ fn check_lines<'a>(
                                 facts_through,
                             });
                         }
-                        if operation_id.is_none() {
-                            if request_id.is_some() || sent.is_some() || sent_at_us.is_some() {
-                                return Err(invalid(format!(
-                                    "orphan usage fact {fact_seq} carries request or journal data"
-                                )));
-                            }
-                        } else if sent.is_some() || sent_at_us.is_some() {
+                        if ((operation_id.is_none() || request_id.is_none()) && parent.is_some())
+                            || sent.is_some()
+                            || sent_at_us.is_some()
+                        {
                             return Err(invalid(format!(
-                                "usage fact {fact_seq} carries journal outcome"
+                                "usage fact {fact_seq}: nullable identities require an orphan; journal data is forbidden"
                             )));
                         }
                         if matches!(

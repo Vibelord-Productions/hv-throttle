@@ -14,6 +14,7 @@
     "generation": 1,
     "commit": 1
   },
+  "usage_generation": 0,
   "facts_through": 40,
   "coverage": {
     "usage": "complete",
@@ -67,7 +68,7 @@
           "request_class": "main",
           "model": null,
           "valuation": "list_price",
-          "settlement": "pending",
+          "settlement": "unknown",
           "catalog_revision": "pre-catalog",
           "capacity_basis": "subscription",
           "holder": "holder",
