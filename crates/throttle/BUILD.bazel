@@ -1449,6 +1449,7 @@ hv_library(
     ],
     compile_data = [
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
+        "//crates/hv-contracts/tests:fixtures/ports/inference/request.unset_controls.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -1524,6 +1525,7 @@ hv_library(
         "skills/sakio-work/routing-cases.toml",
         "src/context/wordlist.txt",
         "src/model_catalog/metadata.json",
+        "src/test_support/fixtures/stored_thinking_block.json",
     ],
     features = [
         "default",
