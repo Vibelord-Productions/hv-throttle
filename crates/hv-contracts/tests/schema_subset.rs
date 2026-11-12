@@ -71,6 +71,15 @@ fn registered_reason_schema(map: &serde_json::Map<String, Value>) -> bool {
 
 /// Every rule of spec 1.14 (f) that `schema` breaks, with its path.
 fn subset_violations(schema: &Value, path: &str, out: &mut Vec<String>) {
+    subset_violations_with_context(schema, path, false, out);
+}
+
+fn subset_violations_with_context(
+    schema: &Value,
+    path: &str,
+    initialize_result: bool,
+    out: &mut Vec<String>,
+) {
     let Some(map) = schema.as_object() else {
         out.push(format!("{path}: schema is not an object"));
         return;
@@ -99,9 +108,9 @@ fn subset_violations(schema: &Value, path: &str, out: &mut Vec<String>) {
                 .unwrap_or_default();
             if let Some(properties) = map.get("properties").and_then(Value::as_object) {
                 for name in properties.keys() {
-                    let negotiated_schema = path
-                        == "rpc_response/properties/result/oneOf/0/properties/body"
-                        && name == "schema";
+                    // AR-3 permits this one optional member because `schema` is
+                    // emitted only when `schema/digests` is granted.
+                    let negotiated_schema = initialize_result && name == "schema";
                     if !required.contains(name.as_str()) && !negotiated_schema {
                         out.push(format!("{path}: member {name} is not required"));
                     }
@@ -139,15 +148,32 @@ fn subset_violations(schema: &Value, path: &str, out: &mut Vec<String>) {
     }
     if let Some(properties) = map.get("properties").and_then(Value::as_object) {
         for (name, sub) in properties {
-            subset_violations(sub, &format!("{path}/properties/{name}"), out);
+            subset_violations_with_context(
+                sub,
+                &format!("{path}/properties/{name}"),
+                initialize_result && name == "body",
+                out,
+            );
         }
     }
     if let Some(items) = map.get("items") {
-        subset_violations(items, &format!("{path}/items"), out);
+        subset_violations_with_context(items, &format!("{path}/items"), false, out);
     }
     if let Some(options) = map.get("oneOf").and_then(Value::as_array) {
         for (index, option) in options.iter().enumerate() {
-            subset_violations(option, &format!("{path}/oneOf/{index}"), out);
+            let initialize_alternative = option
+                .get("properties")
+                .and_then(Value::as_object)
+                .and_then(|properties| properties.get("method"))
+                .and_then(|method| method.get("const"))
+                .and_then(Value::as_str)
+                == Some("initialize");
+            subset_violations_with_context(
+                option,
+                &format!("{path}/oneOf/{index}"),
+                initialize_alternative,
+                out,
+            );
         }
     }
 }
@@ -198,6 +224,92 @@ fn the_subset_check_catches_planted_violations() {
         );
     }
     assert_eq!(violations.len(), expected.len(), "{violations:?}");
+}
+
+#[test]
+fn the_schema_exception_only_allows_schema_at_the_initialize_result_body() {
+    let planted = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "result": {
+                "oneOf": [{
+                    "type": "object",
+                    "properties": {
+                        "method": { "const": "initialize" },
+                        "body": {
+                            "type": "object",
+                            "properties": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {},
+                                    "required": [],
+                                    "additionalProperties": false
+                                },
+                                "optional_twin": { "const": "planted" }
+                            },
+                            "required": [],
+                            "additionalProperties": false
+                        }
+                    },
+                    "required": ["method", "body"],
+                    "additionalProperties": false
+                }]
+            }
+        },
+        "required": ["result"],
+        "additionalProperties": false
+    });
+    let mut violations = Vec::new();
+    subset_violations(&planted, "rpc_response", &mut violations);
+    assert_eq!(
+        violations,
+        [
+            "rpc_response/properties/result/oneOf/0/properties/body: member optional_twin is not required"
+        ]
+    );
+}
+
+#[test]
+fn the_schema_exception_rejects_schema_at_a_sibling_path() {
+    let planted = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "result": {
+                "oneOf": [{
+                    "type": "object",
+                    "properties": {
+                        "method": { "const": "initialize" },
+                        "body": {
+                            "type": "object",
+                            "properties": {},
+                            "required": [],
+                            "additionalProperties": false
+                        },
+                        "sibling": {
+                            "type": "object",
+                            "properties": {
+                                "schema": { "const": "planted" }
+                            },
+                            "required": [],
+                            "additionalProperties": false
+                        }
+                    },
+                    "required": ["method", "body", "sibling"],
+                    "additionalProperties": false
+                }]
+            }
+        },
+        "required": ["result"],
+        "additionalProperties": false
+    });
+    let mut violations = Vec::new();
+    subset_violations(&planted, "rpc_response", &mut violations);
+    assert_eq!(
+        violations,
+        [
+            "rpc_response/properties/result/oneOf/0/properties/sibling: member schema is not required"
+        ]
+    );
 }
 
 #[test]
