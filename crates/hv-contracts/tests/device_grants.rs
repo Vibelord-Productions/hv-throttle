@@ -61,7 +61,12 @@ fn contract_withheld_reasons(document: &str) -> Result<Vec<&str>, &'static str> 
         .lines()
         .find(|line| line.contains(marker))
         .ok_or("withheld reason vocabulary not found")?;
-    let words = line.split('`').skip(1).step_by(2).collect::<Vec<_>>();
+    let sentence = line
+        .split_once(marker)
+        .and_then(|(_, tail)| tail.split_once("`."))
+        .map(|(vocabulary, _)| vocabulary)
+        .ok_or("withheld reason vocabulary sentence not found")?;
+    let words = sentence.split('`').skip(1).step_by(2).collect::<Vec<_>>();
     if words.is_empty() {
         return Err("withheld reason vocabulary is empty");
     }
