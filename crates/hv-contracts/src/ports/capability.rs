@@ -52,7 +52,7 @@ use crate::tools::result::{
 /// let tool = ToolDescriptor::conservative("mcp.search", "Search the index.");
 /// assert_eq!(tool.effect_class, EffectClass::Unknown);
 /// assert!(!tool.is_pure_read());
-/// assert_eq!(tool.to_tool_spec().name, "mcp.search");
+/// assert_eq!(tool.to_tool_spec().unwrap().name.as_str(), "mcp.search");
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
