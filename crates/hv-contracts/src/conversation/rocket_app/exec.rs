@@ -206,7 +206,10 @@ pub fn exit_code(outcome: &TurnOutcome, reason: Option<ExitReason>) -> i32 {
             | R::PinnedRouteUnavailable
             | R::StreamInterrupted => EXIT_TEMPFAIL,
             // PRD section 5B.17: refusals that need a person.
-            R::BindingRefused | R::ClientNotAdmitted | R::CompositionRefused => EXIT_NO_PERMISSION,
+            R::BindingRefused
+            | R::ClientNotAdmitted
+            | R::CompositionRefused
+            | R::ToolCallTooLarge => EXIT_NO_PERMISSION,
             // `exec.outcome_exits`; RKT-RT-8 puts an unsatisfiable schema
             // under `config_invalid`.
             R::OutputSchemaUnsatisfiable | R::ConfigInvalid | R::RegistryDisabled => EXIT_CONFIG,
@@ -223,11 +226,9 @@ pub fn exit_code(outcome: &TurnOutcome, reason: Option<ExitReason>) -> i32 {
             // Proposed code, owner Rocket! (PRD RKT-OD-38): the same call
             // would write the same arguments, and no person can widen the
             // line, so it exits 1 at once.
-            R::ToolCallTooLarge
-            | R::MessagesTooMany
-            | R::ToolsTooMany
-            | R::ToolSpecTooLarge
-            | R::EventTooLarge => EXIT_VALIDATION_FAILED,
+            R::MessagesTooMany | R::ToolsTooMany | R::ToolSpecTooLarge | R::EventTooLarge => {
+                EXIT_VALIDATION_FAILED
+            }
         },
     }
 }
