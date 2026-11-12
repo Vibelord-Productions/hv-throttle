@@ -82,6 +82,13 @@ fn fixtures_cover_every_method_result_and_event() {
         .copied()
         .filter(|method| *method != MethodName::Event)
         .collect();
+    assert_eq!(ItemKind::ALL.len(), 18, "eighteen item kinds");
+    assert_eq!(event_kinds.len(), 16, "{event_kinds:?}");
+    assert_eq!(
+        MethodName::ALL.len(),
+        43,
+        "36 client methods, 6 server requests, 1 notification"
+    );
     assert_eq!(request_methods, methods);
     assert_eq!(result_methods, methods);
     assert_eq!(

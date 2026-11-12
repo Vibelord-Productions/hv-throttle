@@ -432,6 +432,12 @@ fn every_registry_reason_and_code_has_a_variant() {
         .copied()
         .filter(|word| *word != "cancelled")
         .collect();
+    assert_eq!(reasons.len(), 14, "the registry has fourteen reasons");
+    assert_eq!(
+        outcome_exits.len(),
+        8,
+        "the registry has eight outcome exits"
+    );
     assert_eq!(registry_reasons, expected_registry_reasons);
     assert_eq!(outcome_words, expected_outcome_words);
     let mut sourced = BTreeSet::new();
