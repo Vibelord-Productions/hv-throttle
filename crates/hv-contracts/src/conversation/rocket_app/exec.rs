@@ -19,8 +19,8 @@
 //! A fifth is proposed by Rocket! (PRD RKT-OD-38): `tool_call_too_large`, a
 //! model's tool call whose arguments pass
 //! `ports::inference::TOOL_CALL_ARGUMENTS_MAX_BYTES`, so the stream ends
-//! before the call runs; it fails the execution axis and needs permission,
-//! so it exits 77.
+//! before the call runs; it fails the execution axis and exits 1, because
+//! neither a wait nor a person changes what the model wrote.
 //! One more has its code by ruling: `budget_refused`, a capacity refusal
 //! whose cause is `budget` (`ports::inference::CapacityCause`), exits 77,
 //! while the causes `pool` and `concurrency` stay `pool_refused` at 75
@@ -206,10 +206,7 @@ pub fn exit_code(outcome: &TurnOutcome, reason: Option<ExitReason>) -> i32 {
             | R::PinnedRouteUnavailable
             | R::StreamInterrupted => EXIT_TEMPFAIL,
             // PRD section 5B.17: refusals that need a person.
-            R::BindingRefused
-            | R::ClientNotAdmitted
-            | R::CompositionRefused
-            | R::ToolCallTooLarge => EXIT_NO_PERMISSION,
+            R::BindingRefused | R::ClientNotAdmitted | R::CompositionRefused => EXIT_NO_PERMISSION,
             // `exec.outcome_exits`; RKT-RT-8 puts an unsatisfiable schema
             // under `config_invalid`.
             R::OutputSchemaUnsatisfiable | R::ConfigInvalid | R::RegistryDisabled => EXIT_CONFIG,

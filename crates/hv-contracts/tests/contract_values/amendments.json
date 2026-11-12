@@ -81,7 +81,7 @@
       "after": "inference_refused",
       "add": "tool_call_too_large",
       "owner": "rocket",
-      "authority": "Rocket! PRD RKT-OD-38 and section 5.2, word proposed by Rocket! and recorded by integration (decisions RKT-R7): a model's tool call whose arguments pass ports::inference::TOOL_CALL_ARGUMENTS_MAX_BYTES (INFERENCE_EVENT_LINE_MAX_BYTES less 1,024) ends the stream before the call runs, and rocket exec reports tool_call_too_large at exit 77 on the execution axis because the refusal needs a person's permission.",
+      "authority": "Rocket! PRD RKT-OD-38 and section 5.2, word proposed by Rocket! and recorded by integration (decisions RKT-R7): a model's tool call whose arguments pass ports::inference::TOOL_CALL_ARGUMENTS_MAX_BYTES (INFERENCE_EVENT_LINE_MAX_BYTES less 1,024) ends the stream before the call runs, and rocket exec reports tool_call_too_large at exit 1 on the execution axis.",
       "tracking": "BEY-7766 (consumer BEY-7751)"
     },
     {
