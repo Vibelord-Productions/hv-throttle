@@ -23,6 +23,9 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(feature = "test-support")]
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use hv_contracts::ident::{BoundError, Content, Id, Label, Name, CONTENT_MAX_BYTES};
 use hv_contracts::model::{ModelRef, ReasoningForm};
 use hv_contracts::ports::inference::{
@@ -50,6 +53,60 @@ pub enum Step {
         /// Whether the same call may be retried.
         retryable: bool,
     },
+}
+
+/// Aggregate limits applied while the native route decodes one provider
+/// stream. The byte limit counts provider bytes accepted by the decoder; the
+/// event limit counts decoded steps retained for emission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamLimits {
+    /// The maximum aggregate provider bytes accepted for this stream.
+    pub retained_bytes_max: usize,
+    /// The maximum decoded steps accepted for this stream.
+    pub events_max: usize,
+}
+
+#[cfg(feature = "test-support")]
+static AGGREGATE_CHECK_DISABLED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "test-support")]
+pub(crate) fn aggregate_check_enabled() -> bool {
+    !AGGREGATE_CHECK_DISABLED.load(Ordering::Acquire)
+}
+
+#[cfg(not(feature = "test-support"))]
+#[inline]
+fn aggregate_check_enabled() -> bool {
+    true
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn disable_aggregate_check() {
+    AGGREGATE_CHECK_DISABLED.store(true, Ordering::Release);
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn enable_aggregate_check() {
+    AGGREGATE_CHECK_DISABLED.store(false, Ordering::Release);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RetentionBound {
+    Bytes,
+    Events,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RetentionExceeded {
+    pub bound: RetentionBound,
+    pub observed: usize,
+    pub limit: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct LimitedDecode {
+    pub steps: Vec<Step>,
+    pub exceeded: Option<RetentionExceeded>,
 }
 
 #[derive(Clone, Debug)]
@@ -81,6 +138,8 @@ pub struct SseDecoder {
     stop_reason: Option<String>,
     stopped: bool,
     failed: bool,
+    retained_bytes: usize,
+    events: usize,
 }
 
 /// The longest one-line summary of a tool call.
@@ -100,6 +159,8 @@ impl SseDecoder {
             stop_reason: None,
             stopped: false,
             failed: false,
+            retained_bytes: 0,
+            events: 0,
         }
     }
 
@@ -129,6 +190,97 @@ impl SseDecoder {
             // own `type` does not.
         }
         steps
+    }
+
+    /// Decode one chunk while enforcing the aggregate stream limits. A byte
+    /// refusal happens before the chunk is copied into decoder state.
+    pub(crate) fn push_limited(&mut self, chunk: &[u8], limits: StreamLimits) -> LimitedDecode {
+        if !aggregate_check_enabled() {
+            self.retained_bytes = self.retained_bytes.saturating_add(chunk.len());
+            let steps = self.push(chunk);
+            self.events = self.events.saturating_add(steps.len());
+            return LimitedDecode {
+                steps,
+                exceeded: None,
+            };
+        }
+        let Some(bytes) = self.retained_bytes.checked_add(chunk.len()) else {
+            return LimitedDecode {
+                steps: Vec::new(),
+                exceeded: Some(RetentionExceeded {
+                    bound: RetentionBound::Bytes,
+                    observed: usize::MAX,
+                    limit: limits.retained_bytes_max,
+                }),
+            };
+        };
+        if aggregate_check_enabled() && bytes > limits.retained_bytes_max {
+            return LimitedDecode {
+                steps: Vec::new(),
+                exceeded: Some(RetentionExceeded {
+                    bound: RetentionBound::Bytes,
+                    observed: bytes,
+                    limit: limits.retained_bytes_max,
+                }),
+            };
+        }
+        self.retained_bytes = bytes;
+        let steps = self.push(chunk);
+        let Some(events) = self.events.checked_add(steps.len()) else {
+            return LimitedDecode {
+                steps,
+                exceeded: Some(RetentionExceeded {
+                    bound: RetentionBound::Events,
+                    observed: usize::MAX,
+                    limit: limits.events_max,
+                }),
+            };
+        };
+        self.events = events;
+        LimitedDecode {
+            steps,
+            exceeded: (aggregate_check_enabled() && events > limits.events_max).then_some(
+                RetentionExceeded {
+                    bound: RetentionBound::Events,
+                    observed: events,
+                    limit: limits.events_max,
+                },
+            ),
+        }
+    }
+
+    /// Finish the decoder and enforce the event bound. Provider bytes were
+    /// counted as chunks arrived, so the synthetic terminator adds no bytes.
+    pub(crate) fn finish_limited(&mut self, limits: StreamLimits) -> LimitedDecode {
+        let steps = self.finish();
+        if !aggregate_check_enabled() {
+            self.events = self.events.saturating_add(steps.len());
+            return LimitedDecode {
+                steps,
+                exceeded: None,
+            };
+        }
+        let Some(events) = self.events.checked_add(steps.len()) else {
+            return LimitedDecode {
+                steps,
+                exceeded: Some(RetentionExceeded {
+                    bound: RetentionBound::Events,
+                    observed: usize::MAX,
+                    limit: limits.events_max,
+                }),
+            };
+        };
+        self.events = events;
+        LimitedDecode {
+            steps,
+            exceeded: (aggregate_check_enabled() && events > limits.events_max).then_some(
+                RetentionExceeded {
+                    bound: RetentionBound::Events,
+                    observed: events,
+                    limit: limits.events_max,
+                },
+            ),
+        }
     }
 
     /// Decode what remains when the stream ends without a final blank line.

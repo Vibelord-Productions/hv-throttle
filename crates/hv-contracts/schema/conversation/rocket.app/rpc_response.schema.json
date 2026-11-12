@@ -634,7 +634,8 @@
                                                     "family_options_invalid",
                                                     "request_invalid",
                                                     "operation_conflict",
-                                                    "operation_in_custody"
+                                                    "operation_in_custody",
+                                                    "stream_retention_exceeded"
                                                   ],
                                                   "type": "string"
                                                 }
@@ -1576,7 +1577,8 @@
                                               "family_options_invalid",
                                               "request_invalid",
                                               "operation_conflict",
-                                              "operation_in_custody"
+                                              "operation_in_custody",
+                                              "stream_retention_exceeded"
                                             ],
                                             "type": "string"
                                           }
@@ -6295,7 +6297,8 @@
                                                     "family_options_invalid",
                                                     "request_invalid",
                                                     "operation_conflict",
-                                                    "operation_in_custody"
+                                                    "operation_in_custody",
+                                                    "stream_retention_exceeded"
                                                   ],
                                                   "type": "string"
                                                 }
@@ -7237,7 +7240,8 @@
                                               "family_options_invalid",
                                               "request_invalid",
                                               "operation_conflict",
-                                              "operation_in_custody"
+                                              "operation_in_custody",
+                                              "stream_retention_exceeded"
                                             ],
                                             "type": "string"
                                           }

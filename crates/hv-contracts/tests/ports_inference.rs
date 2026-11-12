@@ -625,6 +625,11 @@ fn request_refused_errors_preserve_the_typed_row_and_detail() {
             InferenceRefusal::OperationInCustody,
             "operation 01932384-7190-7000-8000-000000000001 is still running as request req-running; it is not dispatched again",
         ),
+        (
+            "error.request_refused.stream_retention_exceeded.json",
+            InferenceRefusal::StreamRetentionExceeded,
+            "stream retained bytes exceeded 1048576 for request req-stream",
+        ),
     ] {
         let error: InferenceError = round_trip(file);
         assert_eq!(
@@ -1166,6 +1171,7 @@ fn every_new_wire_enum_has_its_frozen_table() {
             "request_invalid",
             "operation_conflict",
             "operation_in_custody",
+            "stream_retention_exceeded",
         ]
     );
     agrees::<RedeliveredContent>();
@@ -2788,6 +2794,7 @@ fn inference_failure_names_and_refusal_fixtures_fit() {
         "inference_refused",
         "messages_too_many",
         "stream_interrupted",
+        "stream_retention_exceeded",
         "tool_call_invalid",
         "tool_call_too_large",
         "tool_spec_too_large",
