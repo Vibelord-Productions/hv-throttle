@@ -212,7 +212,7 @@ fn is_version(text: &str) -> bool {
 impl WebModuleManifest {
     /// Decode a bounded manifest and then apply its semantic rules.
     pub fn parse(bytes: &[u8]) -> Result<Self, ManifestError> {
-        let manifest = serde_json::from_slice(bytes).map_err(ManifestError::Decode)?;
+        let manifest: Self = serde_json::from_slice(bytes).map_err(ManifestError::Decode)?;
         manifest.validate().map_err(ManifestError::Invalid)?;
         Ok(manifest)
     }

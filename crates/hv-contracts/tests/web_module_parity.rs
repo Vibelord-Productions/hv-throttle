@@ -136,20 +136,22 @@ fn every_lanes_refusal_fixture_has_a_typed_parity_verdict() {
         let bytes =
             fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
         let observed = WebModuleManifest::parse(&bytes);
-        match expected {
-            ExpectedFailure::Decode => {
-                assert!(
-                    matches!(observed, Err(ManifestError::Decode(_))),
-                    "{name}: {observed:?}"
-                );
-                println!("fixture {name} observed=decode");
-            }
-            ExpectedFailure::Invalid(expected) => {
-                let observed = observed.expect_err(name);
-                assert_eq!(observed, ManifestError::Invalid(expected), "{name}");
-                println!("fixture {name} observed={}", expected.code());
-            }
+        let seen = verdict(&observed);
+        println!("fixture {name} observed={seen}");
+        let wanted = match expected {
+            ExpectedFailure::Decode => "decode",
+            ExpectedFailure::Invalid(failure) => failure.code(),
         };
+        assert_eq!(seen, wanted, "{name}: {observed:?}");
+    }
+}
+
+/// The parse outcome as one word: `accepted`, `decode`, or the failure code.
+fn verdict(observed: &Result<WebModuleManifest, ManifestError>) -> &'static str {
+    match observed {
+        Ok(_) => "accepted",
+        Err(ManifestError::Decode(_)) => "decode",
+        Err(ManifestError::Invalid(failure)) => failure.code(),
     }
 }
 
@@ -168,7 +170,7 @@ fn bounds_accept_the_limit_and_refuse_one_past_it() {
         WebModuleManifest::parse(&serde_json::to_vec(&value).unwrap()),
         Err(ManifestError::Decode(_))
     ));
-    println!("Name bound={} at=pass over=refused", NAME_MAX_BYTES);
+    println!("Name bound={NAME_MAX_BYTES} at=pass over=refused");
 
     let path_at_bound = "a".repeat(TEXT_MAX_BYTES);
     let path_over_bound = "a".repeat(TEXT_MAX_BYTES + 1);
@@ -183,7 +185,7 @@ fn bounds_accept_the_limit_and_refuse_one_past_it() {
         WebModuleManifest::parse(&serde_json::to_vec(&value).unwrap()),
         Err(ManifestError::Decode(_))
     ));
-    println!("AssetPath bound={} at=pass over=refused", TEXT_MAX_BYTES);
+    println!("AssetPath bound={TEXT_MAX_BYTES} at=pass over=refused");
 
     let mut value = manifest_value(MODULE_ASSETS_MAX);
     assert!(WebModuleManifest::parse(&serde_json::to_vec(&value).unwrap()).is_ok());
@@ -192,10 +194,7 @@ fn bounds_accept_the_limit_and_refuse_one_past_it() {
         WebModuleManifest::parse(&serde_json::to_vec(&value).unwrap()),
         Err(ManifestError::Decode(_))
     ));
-    println!(
-        "asset list bound={} at=pass over=refused",
-        MODULE_ASSETS_MAX
-    );
+    println!("asset list bound={MODULE_ASSETS_MAX} at=pass over=refused");
 
     value = manifest_value(1);
     value["assets"][0]["bytes"] = Value::from(MODULE_ASSET_BYTES_MAX);
@@ -205,10 +204,7 @@ fn bounds_accept_the_limit_and_refuse_one_past_it() {
         WebModuleManifest::parse(&serde_json::to_vec(&value).unwrap()),
         Err(ManifestError::Decode(_))
     ));
-    println!(
-        "asset bytes bound={} at=pass over=refused",
-        MODULE_ASSET_BYTES_MAX
-    );
+    println!("asset bytes bound={MODULE_ASSET_BYTES_MAX} at=pass over=refused");
 
     for (field, values) in [
         (
@@ -220,7 +216,7 @@ fn bounds_accept_the_limit_and_refuse_one_past_it() {
         (
             "action_ids",
             (0..LIST_MAX)
-                .map(|i| Value::from(format!("command.workspace.{i}")))
+                .map(|i| Value::from(format!("command.workspace.a{i}")))
                 .collect::<Vec<_>>(),
         ),
         (
@@ -244,7 +240,7 @@ fn bounds_accept_the_limit_and_refuse_one_past_it() {
             ),
             "{field} over bound"
         );
-        println!("{field} bound={} at=pass over=refused", LIST_MAX);
+        println!("{field} bound={LIST_MAX} at=pass over=refused");
     }
 }
 
