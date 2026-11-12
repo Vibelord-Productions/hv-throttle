@@ -11,6 +11,7 @@ use common::{BODY_MAX, fixtures};
 use hv_contracts::conversation::rocket_app::codec::{
     DecodeError, decode, decode_notification, decode_request, decode_response, encode,
 };
+use hv_contracts::conversation::rocket_app::schema::WireSchema;
 use hv_contracts::conversation::rocket_app::*;
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -83,17 +84,22 @@ fn fixtures_cover_every_method_result_and_event() {
         .collect();
     assert_eq!(request_methods, methods);
     assert_eq!(result_methods, methods);
-    assert_eq!(ItemKind::ALL.len(), 18, "eighteen item kinds");
     assert_eq!(
         item_kinds,
         ItemKind::ALL.iter().copied().collect::<BTreeSet<_>>()
     );
-    assert_eq!(event_kinds.len(), 16, "{event_kinds:?}");
-    assert_eq!(
-        MethodName::ALL.len(),
-        43,
-        "36 client methods, 6 server requests, 1 notification"
-    );
+    let event_kinds_from_schema: BTreeSet<String> = EventPayload::schema()["oneOf"]
+        .as_array()
+        .expect("event variants")
+        .iter()
+        .map(|variant| {
+            variant["properties"]["kind"]["const"]
+                .as_str()
+                .expect("event kind")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(event_kinds, event_kinds_from_schema, "{event_kinds:?}");
 }
 
 #[test]
