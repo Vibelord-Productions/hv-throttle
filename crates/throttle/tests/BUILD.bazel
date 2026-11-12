@@ -52,6 +52,11 @@ exports_files(
         "fixtures/schema-pins/website-session-future-schema.json",
         "fixtures/schema-pins/website-session-schema-absent.json",
         "fixtures/tool-gateway/protocol-matrix.json",
+        "golden/in_anthropic_stream.sse",
+        "golden/in_openai_stream.sse",
+        "golden/synthetic_one_machine_thinking.block.json",
+        "golden/synthetic_one_machine_thinking.sse",
+        "support/mock_upstream/mod.rs",
         "support/recording_upstream.rs",
     ],
 )
@@ -1281,6 +1286,7 @@ hv_integration_test(
     compile_data = [
         "golden/in_anthropic_stream.sse",
         "golden/in_openai_stream.sse",
+        "golden/synthetic_one_machine_thinking.sse",
     ],
     features = [
         "default",
