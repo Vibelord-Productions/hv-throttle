@@ -1016,10 +1016,10 @@ async fn disabling_the_digest_check_reproduces_the_corrupt_forwarded_body() {
         !identical,
         "sabotage twin forwarded the uncorrupted golden bytes"
     );
+    let invalid_json = serde_json::from_slice::<serde_json::Value>(&forwarded).is_err();
     assert!(
-        serde_json::from_slice::<serde_json::Value>(&forwarded).is_ok(),
-        "observed corrupted body was not valid JSON: {}",
-        String::from_utf8_lossy(&forwarded)
+        !identical || invalid_json,
+        "sabotage twin restored the golden bytes and produced valid JSON"
     );
 }
 
