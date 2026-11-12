@@ -14982,6 +14982,46 @@
                                               {
                                                 "additionalProperties": false,
                                                 "properties": {
+                                                  "dropped_scope_changed": {
+                                                    "additionalProperties": false,
+                                                    "properties": {
+                                                      "artefact": {
+                                                        "maxLength": 512,
+                                                        "minLength": 1,
+                                                        "type": "string",
+                                                        "x-lanes-alphabet": "token",
+                                                        "x-lanes-max-bytes": 512
+                                                      },
+                                                      "artefact_scope": {
+                                                        "oneOf": [
+                                                          {
+                                                            "maxLength": 64,
+                                                            "minLength": 1,
+                                                            "type": "string",
+                                                            "x-lanes-alphabet": "token",
+                                                            "x-lanes-max-bytes": 64
+                                                          },
+                                                          {
+                                                            "type": "null"
+                                                          }
+                                                        ]
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "artefact",
+                                                      "artefact_scope"
+                                                    ],
+                                                    "type": "object"
+                                                  }
+                                                },
+                                                "required": [
+                                                  "dropped_scope_changed"
+                                                ],
+                                                "type": "object"
+                                              },
+                                              {
+                                                "additionalProperties": false,
+                                                "properties": {
                                                   "substituted": {
                                                     "additionalProperties": false,
                                                     "properties": {
