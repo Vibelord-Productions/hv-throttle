@@ -11,8 +11,8 @@ use hv_contracts::web_module::{
 };
 use serde_json::Value;
 
-const EXAMPLE: &str =
-    include_str!("../../../docs/contracts/lanes2/manifests/web-module.example.json");
+/// Pinned copy of Lanes' W1 example (see `tests/fixtures/web_module/README.md`).
+const EXAMPLE: &str = include_str!("fixtures/web_module/web-module.example.json");
 
 #[derive(Clone, Copy)]
 enum ExpectedFailure {
@@ -72,9 +72,13 @@ fn refusal_expectations() -> BTreeMap<&'static str, ExpectedFailure> {
     ])
 }
 
+/// Lanes' W1 fixtures, pinned in this crate until W1 merges onto the re-export.
+fn pinned_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/web_module")
+}
+
 fn refusal_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../lanes-protocol/tests/fixtures/lanes2/refused/web_module")
+    pinned_dir().join("refused")
 }
 
 fn json_files(dir: &Path) -> Vec<PathBuf> {
@@ -337,4 +341,42 @@ fn manifest_value(asset_count: usize) -> Value {
         "action_ids": [],
         "capabilities": [],
     })
+}
+
+/// The pinned copies are byte-identical to Lanes' W1 commit named in the
+/// README. Each file's sha256 is recorded there, so a silent edit to a copy
+/// fails here, and a re-pin is a deliberate change to the README table.
+#[test]
+fn pinned_copies_match_their_recorded_digests() {
+    use sha2::{Digest as _, Sha256};
+    let dir = pinned_dir();
+    let readme = fs::read_to_string(dir.join("README.md")).expect("the provenance README");
+    let rows: Vec<(String, String)> = readme
+        .lines()
+        .filter_map(|line| {
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            let file = cells.get(1)?.strip_prefix('`')?.strip_suffix('`')?;
+            let digest = cells.get(2)?.strip_prefix('`')?.strip_suffix('`')?;
+            (digest.len() == 64).then(|| (file.to_owned(), digest.to_owned()))
+        })
+        .collect();
+    assert_eq!(
+        rows.len(),
+        15,
+        "the README records the example and the 14 refused fixtures"
+    );
+    for (file, recorded) in &rows {
+        let bytes = fs::read(dir.join(file)).unwrap_or_else(|error| panic!("{file}: {error}"));
+        let observed = hex::encode(Sha256::digest(&bytes));
+        println!("pinned copy {file}: recorded {recorded} observed {observed}");
+        assert_eq!(&observed, recorded, "{file} differs from its pinned digest");
+    }
+    let listed: Vec<&str> = rows.iter().map(|(file, _)| file.as_str()).collect();
+    for path in json_files(&refusal_dir()) {
+        let name = format!("refused/{}", path.file_name().unwrap().to_string_lossy());
+        assert!(
+            listed.contains(&name.as_str()),
+            "{name} is not in the README table"
+        );
+    }
 }
