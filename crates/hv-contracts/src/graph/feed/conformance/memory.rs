@@ -6,6 +6,7 @@ use crate::graph::fact::{
     Sequence, Subject, fact_id,
 };
 use crate::graph::feed::{FactFeed, FeedError, SnapshotCursor, SnapshotPage};
+use crate::graph::spelling::principal_spelling;
 use crate::graph::vocab::{FactKind, GRAPH_VOCAB_REVISION, RecordFamily};
 use crate::ident::{BoundedVec, Id};
 use crate::identity::{PrincipalKind, PrincipalRef};
@@ -230,7 +231,11 @@ impl Harness for MemFactFeed {
                 FactIds::default(),
             ),
         };
-        let subject = Subject::new(family, &format!("record-{record}")).expect("fixture subject");
+        let subject_id = ids
+            .principal
+            .as_ref()
+            .map_or_else(|| format!("record-{record}"), principal_spelling);
+        let subject = Subject::new(family, &subject_id).expect("fixture subject");
         GraphFact {
             vocab: GRAPH_VOCAB_REVISION,
             kind,
