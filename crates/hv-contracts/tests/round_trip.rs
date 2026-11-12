@@ -85,9 +85,46 @@ fn initialize_schema_is_optional_and_carries_the_accepted_digest_set() {
     );
 }
 
+fn initialize_schema_response() -> Response {
+    let current = registration::schema_digest();
+    Response::new(
+        1,
+        ResultBody::Initialize(InitializeResult {
+            protocol: common::name(PROTOCOL_ID),
+            version: PROTOCOL_VERSION,
+            engine_generation: Generation(1),
+            capabilities: common::names(&[
+                "threads",
+                "turns",
+                "requests",
+                "events",
+                "pages",
+                CAPABILITY_SCHEMA_DIGESTS,
+            ]),
+            max_body_bytes: BODY_MAX as u64,
+            pages: true,
+            schema: Some(SchemaDigests {
+                current: current.clone(),
+                accepted: BoundedVec::new(vec![current]).expect("one accepted digest fits"),
+            }),
+        }),
+    )
+}
+
+#[test]
+fn initialize_schema_wire_fixture_round_trips() {
+    let response = initialize_schema_response();
+    let bytes = encode(&Message::Response(response.clone()), BODY_MAX).expect("response encodes");
+    assert!(contains(&bytes, br#""schema""#));
+    assert_eq!(
+        decode_response(&bytes, BODY_MAX).expect("response decodes"),
+        response
+    );
+}
+
 #[test]
 fn initialize_schema_rejects_unknown_members() {
-    let fixture = common::fixture_json("response initialize #1");
+    let fixture = serde_json::to_string(&initialize_schema_response()).expect("fixture JSON");
     let mut value: serde_json::Value = serde_json::from_str(&fixture).expect("fixture JSON");
     value["result"]["body"]["schema"]["extra"] = serde_json::json!(true);
     let bytes = serde_json::to_vec(&value).expect("mutated fixture JSON");
