@@ -28,6 +28,7 @@ use super::request::{AdmissionRow, IntrospectionVerdictRow, RequestRow};
 use super::rollup::{
     day_bounds_us, limit_for, GrainCounts, RequestClassDailyRow, RequestClassRead, ROW_PIN,
 };
+use super::sql::insert_sql;
 use super::{now_ms, require_uuid, MigrationRefusal, Refusal, StoreError};
 
 // The team usage read (team wave PR 8): the snapshot, the audit row, the
@@ -937,19 +938,7 @@ async fn insert_facts_in(
     for (offset, fact) in (0_i64..).zip(facts) {
         let fact_seq = next_seq + offset;
         let columns = fact.columns();
-        let mut names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
-        names.push("fact_seq");
-        let mut placeholders: Vec<String> = columns
-            .iter()
-            .enumerate()
-            .map(|(index, (_, value))| placeholder(index + 1, value))
-            .collect();
-        placeholders.push(format!("${}::bigint", columns.len() + 1));
-        let sql = format!(
-            "INSERT INTO hv_inference.usage_facts ({}) VALUES ({})",
-            names.join(", "),
-            placeholders.join(", ")
-        );
+        let sql = fact_insert_sql(&columns)?;
         let owned: Vec<Box<dyn ToSql + Sync + Send + '_>> =
             columns.iter().map(|(_, value)| boxed(*value)).collect();
         let mut params: Vec<&(dyn ToSql + Sync)> = owned
@@ -999,17 +988,7 @@ async fn insert_row(
     table: &str,
     columns: &[(&'static str, Value<'_>)],
 ) -> Result<(), StoreError> {
-    let names: Vec<&str> = columns.iter().map(|(name, _)| *name).collect();
-    let placeholders: Vec<String> = columns
-        .iter()
-        .enumerate()
-        .map(|(index, (_, value))| placeholder(index + 1, value))
-        .collect();
-    let sql = format!(
-        "INSERT INTO {table} ({}) VALUES ({})",
-        names.join(", "),
-        placeholders.join(", ")
-    );
+    let sql = insert_sql(Dialect::Postgres, table, columns)?;
     let owned: Vec<Box<dyn ToSql + Sync + Send + '_>> =
         columns.iter().map(|(_, value)| boxed(*value)).collect();
     let params: Vec<&(dyn ToSql + Sync)> = owned
@@ -1022,6 +1001,7 @@ async fn insert_row(
 
 /// The placeholder for parameter `index`, cast so the bound Rust type is
 /// text, bigint, integer, smallint or boolean whatever the column's type.
+#[cfg(test)]
 fn placeholder(index: usize, value: &Value<'_>) -> String {
     match value {
         Value::Uuid(_) => format!("${index}::text::uuid"),
@@ -1081,4 +1061,102 @@ fn map_err(error: tokio_postgres::Error) -> StoreError {
         return StoreError::Backend(format!("{}: {}", code.code(), db.message()));
     }
     StoreError::Backend(error.to_string())
+}
+
+fn fact_insert_sql(columns: &[(&str, Value<'_>)]) -> Result<String, StoreError> {
+    let mut statement_columns = columns.to_vec();
+    statement_columns.push(("fact_seq", Value::Int64(None)));
+    insert_sql(
+        Dialect::Postgres,
+        "hv_inference.usage_facts",
+        &statement_columns,
+    )
+}
+
+#[cfg(test)]
+mod sql_identifier_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn previous_insert(table: &str, columns: &[(&str, Value<'_>)]) -> String {
+        let names: Vec<_> = columns.iter().map(|(name, _)| *name).collect();
+        let placeholders = columns
+            .iter()
+            .enumerate()
+            .map(|(i, (_, value))| placeholder(i + 1, value))
+            .collect::<Vec<_>>();
+        format!(
+            "INSERT INTO {table} ({}) VALUES ({})",
+            names.join(", "),
+            placeholders.join(", ")
+        )
+    }
+
+    #[test]
+    fn fact_insert_preserves_previous_bytes_except_identifier_quotes() {
+        let fact = FactRow::default();
+        let columns = fact.columns();
+        let mut previous_columns = columns.clone();
+
+        previous_columns.push(("fact_seq", Value::Int64(None)));
+        let actual = fact_insert_sql(&columns).unwrap();
+        assert_eq!(
+            actual.replace('"', ""),
+            previous_insert("hv_inference.usage_facts", &previous_columns)
+        );
+        assert!(actual.starts_with("INSERT INTO \"hv_inference\".\"usage_facts\" ("));
+        assert!(matches!(
+            fact_insert_sql(&[("bad\"name", Value::Text(None))]),
+            Err(StoreError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn row_insert_preserves_previous_bytes_except_identifier_quotes() {
+        let columns = [
+            ("id", Value::Uuid(None)),
+            ("at", Value::Timestamp(0)),
+            ("small", Value::Int16(None)),
+            ("medium", Value::Int32(None)),
+            ("large", Value::Int64(None)),
+            ("label", Value::Text(Some("'); DROP TABLE records; --"))),
+            ("flag", Value::Bool(None)),
+        ];
+        let actual = insert_sql(Dialect::Postgres, "hv_inference.usage_facts", &columns).unwrap();
+        assert_eq!(
+            actual.replace('"', ""),
+            previous_insert("hv_inference.usage_facts", &columns)
+        );
+        assert_eq!(actual, "INSERT INTO \"hv_inference\".\"usage_facts\" (\"id\", \"at\", \"small\", \"medium\", \"large\", \"label\", \"flag\") VALUES ($1::text::uuid, timestamptz 'epoch' + $2::bigint * interval '1 microsecond', $3::smallint, $4::integer, $5::bigint, $6::text, $7::boolean)");
+    }
+
+    #[test]
+    fn refused_identifier_key_set_never_produces_an_executable_insert() {
+        let cases = [
+            ("table_quote", "hv_inference.bad\"", "id"),
+            ("table_empty", "", "id"),
+            ("table_uppercase", "hv_inference.Bad", "id"),
+            ("column_quote", "hv_inference.usage_facts", "id\""),
+            ("column_empty", "hv_inference.usage_facts", ""),
+            ("column_digit", "hv_inference.usage_facts", "1id"),
+        ];
+        let refused: BTreeSet<_> = cases
+            .into_iter()
+            .filter_map(|(key, table, column)| {
+                let result = insert_sql(Dialect::Postgres, table, &[(column, Value::Text(None))]);
+                matches!(result, Err(StoreError::InvalidInput(_))).then_some(key)
+            })
+            .collect();
+        assert_eq!(
+            refused,
+            BTreeSet::from([
+                "column_digit",
+                "column_empty",
+                "column_quote",
+                "table_empty",
+                "table_quote",
+                "table_uppercase",
+            ])
+        );
+    }
 }
