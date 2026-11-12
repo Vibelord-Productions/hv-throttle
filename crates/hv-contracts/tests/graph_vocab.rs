@@ -109,9 +109,33 @@ fn every_row_is_complete() {
             OwnerLane::Lanes => Authority::Lanes,
             OwnerLane::GraphLake => Authority::Graph,
         };
-        assert_eq!(row.authority(), authority, "{kind}: the owner's store");
         let required: BTreeSet<_> = row.required.iter().collect();
         assert_eq!(required.len(), row.required.len(), "{kind}: no repeats");
+        if row.family == RecordFamily::FeedGap {
+            // The feed contract's gap: the GraphLake lane owns the kind, any
+            // store but the projector's journal emits it, and it is coverage
+            // only.
+            assert_eq!(kind, FactKind::FeedGapRecorded);
+            assert_eq!(row.owner, OwnerLane::GraphLake);
+            assert_eq!(row.authority(), None, "{kind}: the emitting store's");
+            for authority in Authority::ALL.iter().copied() {
+                assert_eq!(
+                    row.family.admits(authority),
+                    authority != Authority::Graph,
+                    "{kind} under {authority}"
+                );
+            }
+            assert_eq!(row.node, None, "{kind}: coverage only");
+            assert!(row.edges.is_empty(), "{kind}: coverage only");
+            assert!(row.required.is_empty(), "{kind}");
+            continue;
+        }
+        assert_eq!(
+            row.authority(),
+            Some(authority),
+            "{kind}: the owner's store"
+        );
+        assert!(row.family.admits(authority), "{kind}");
         if row.node.is_none() {
             assert!(!row.edges.is_empty(), "{kind}: a relationship has edges");
             assert!(
@@ -265,6 +289,7 @@ fn each_owner_has_its_agreed_kinds() {
             "graph.seal.recorded",
             "graph.rebuild.started",
             "graph.rebuild.completed",
+            "feed.gap.recorded",
         ]
     );
     assert_eq!(
@@ -378,19 +403,25 @@ fn every_kind_has_a_class_and_maintenance_never_triggers() {
         }
     }
     // Everything a projection or maintenance run emits is maintenance, so
-    // the trigger chain is finite.
+    // the trigger chain is finite. The feed gap is the GraphLake lane's kind
+    // but an owner store's fact, never the projector's: `feed.gap` does not
+    // admit the projector's journal.
+    assert!(!RecordFamily::FeedGap.admits(Authority::Graph));
     for row in FACT_KINDS {
-        let emitted_by_maintenance = row.owner == OwnerLane::GraphLake
+        let emitted_by_maintenance = (row.owner == OwnerLane::GraphLake
+            && row.family != RecordFamily::FeedGap)
             || row.family == RecordFamily::WorkGraphMaintenance
-            || row.authority() == Authority::Graph;
+            || row.authority() == Some(Authority::Graph);
         if emitted_by_maintenance {
             assert_eq!(row.class, FactClass::ProjectionMaintenance, "{}", row.kind);
             assert!(!triggers_projection(row.kind), "{}", row.kind);
         }
     }
     // Ordinary evaluation evidence stays domain evidence, even though an
-    // evaluation also runs as Work.
+    // evaluation also runs as Work. A feed gap is domain evidence too: it
+    // changes coverage, so it triggers a publication.
     for kind in [
+        FactKind::FeedGapRecorded,
         FactKind::EvalRunRecorded,
         FactKind::EvalVerdictRecorded,
         FactKind::WorkVerdictRecorded,
@@ -570,4 +601,32 @@ fn each_family_is_keyed_by_at_most_one_identity() {
         Some(RequiredId::Request)
     );
     assert_eq!(FactKind::GrantIssued.row().subject_key(), None);
+}
+
+#[test]
+fn the_feed_gap_kind_is_agreed_coverage_only_domain_evidence() {
+    let kind = FactKind::parse("feed.gap.recorded").expect("the feed gap kind");
+    assert_eq!(kind, FactKind::FeedGapRecorded);
+    let row = kind.row();
+    assert_eq!(row.owner, OwnerLane::GraphLake);
+    assert_eq!(row.family, RecordFamily::FeedGap);
+    assert_eq!(RecordFamily::FeedGap.wire(), "feed.gap");
+    assert_eq!(row.sequence, SequenceRule::Occurrence);
+    assert_eq!(row.effect, FactEffect::Assert);
+    assert_eq!(row.payload, PayloadShape::FeedGap);
+    assert_eq!(PayloadShape::FeedGap.wire(), "feed_gap");
+    assert_eq!(row.status, KindStatus::Agreed);
+    assert_eq!(row.class, FactClass::Domain);
+    assert!(triggers_projection(kind));
+    assert_eq!(row.node, None);
+    assert!(row.edges.is_empty());
+    assert!(row.required.is_empty());
+    assert_eq!(row.subject_key(), None);
+    // The one family with no authority of its own.
+    let unscoped: Vec<RecordFamily> = RecordFamily::ALL
+        .iter()
+        .copied()
+        .filter(|family| family.authority().is_none())
+        .collect();
+    assert_eq!(unscoped, [RecordFamily::FeedGap]);
 }

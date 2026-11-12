@@ -31,8 +31,8 @@
 //! the engine's contract (Rocket!'s ruling). A manifest's [`HookEvent`] is an
 //! alias table onto it: manifest words that decode to the port's events
 //! through [`HookEvent::port_event`], its one definition. The two compaction
-//! words decode to a pending port event ([`PortEvent::Pending`]), and the port
-//! events no word reaches are [`ENGINE_ONLY_PORT_EVENTS`].
+//! words decode to the port's compaction events, and the port events no word
+//! reaches are [`ENGINE_ONLY_PORT_EVENTS`].
 //!
 //! Compaction hooks (correction X9 of the architecture lock) are a class of
 //! their own: [`HookClass::Compaction`] at [`HookEvent::PreCompaction`] or
@@ -477,13 +477,12 @@ pub enum HookEvent {
     /// record id, item counts by kind, byte totals, the compaction reason
     /// (rocket.app/1 `CompactionReason`: `threshold`, `manual`, or
     /// `context_limit`) and the pinned constraints' ids. It
-    /// never carries span or summary bytes (L17). A pending port event
-    /// ([`PortEvent::Pending`]).
+    /// never carries span or summary bytes (L17). The port's
+    /// `pre_compaction`.
     PreCompaction,
     /// After the validated summary is swapped in (PRD RKT-CM-3). A hook
     /// observes only. Its input carries references and counts, as at
-    /// [`HookEvent::PreCompaction`]. A pending port event
-    /// ([`PortEvent::Pending`]).
+    /// [`HookEvent::PreCompaction`]. The port's `post_compaction`.
     PostCompaction,
     /// On a notification. The port has no notification event, so no hook
     /// runs for this word ([`PortEvent::Unmapped`]).
@@ -515,7 +514,8 @@ impl HookEvent {
             HookEvent::PreTool => PortEvent::Event(PortHookEvent::PreToolUse),
             HookEvent::PostTool => PortEvent::Event(PortHookEvent::PostToolUse),
             HookEvent::Turn => PortEvent::Event(PortHookEvent::Stop),
-            HookEvent::PreCompaction | HookEvent::PostCompaction => PortEvent::Pending,
+            HookEvent::PreCompaction => PortEvent::Event(PortHookEvent::PreCompaction),
+            HookEvent::PostCompaction => PortEvent::Event(PortHookEvent::PostCompaction),
             HookEvent::Session | HookEvent::Notification => PortEvent::Unmapped,
         }
     }
@@ -527,10 +527,9 @@ impl HookEvent {
 pub enum PortEvent {
     /// The port event the word decodes to.
     Event(PortHookEvent),
-    /// A pending port event: the port has no compaction event yet. Rocket!'s
-    /// compaction hook point adds the port's compaction event, its input and
-    /// the steer outcome (RKT-CM-3, correction X9). Only the two compaction
-    /// words decode to it.
+    /// A pending port event: a word whose port event the hook port has not
+    /// added yet. No word decodes to it since Rocket!'s compaction hook point
+    /// added the port's compaction events (RKT-CM-3, correction X9).
     Pending,
     /// No port event, and none pending, so the engine runs no hook for the
     /// word. The word stays so that a manifest naming it still parses, until

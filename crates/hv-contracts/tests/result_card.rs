@@ -5,7 +5,9 @@
 //! unverified reason, an unverified reason beside a verdict, a reject
 //! without its reason category, an option set without `accept` or with
 //! `cancel`, a fallback that accepts, an unknown option id and a diff that
-//! is not a `diff_ref`.
+//! is not a `diff_ref`. The card names its producer and its receiver as
+//! principal references (RK2): both round-trip, an unknown receiver is
+//! `null` and never invented, and only the receiver may answer.
 #![cfg(feature = "conv-rocket-app")]
 
 mod common;
@@ -13,6 +15,7 @@ mod common;
 use hv_contracts::conversation::rocket_app::codec::{DecodeError, decode, encode};
 use hv_contracts::conversation::rocket_app::*;
 use hv_contracts::eval::{Outcome, RejectCategory, RejectReason};
+use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use serde_json::{Value, json};
 
 use common::BODY_MAX;
@@ -513,4 +516,105 @@ fn a_result_item_shows_the_decision_identity_of_its_request() {
         panic!("a result request");
     };
     assert_eq!(&card.result, payload);
+}
+
+#[test]
+fn the_card_names_its_producer_and_its_receiver_and_round_trips() {
+    // Both principals travel with the request, through the codec and as
+    // the card's item, with the identity module's spelling.
+    let request = result_request();
+    let message = Message::Request(Request::new(1, Params::for_server_request(request.clone())));
+    let bytes = encode(&message, BODY_MAX).expect("encode");
+    assert_eq!(decode(&bytes, BODY_MAX).expect("decode"), message);
+    let card = common::result_request(common::pass());
+    let json = serde_json::to_value(&card).expect("card");
+    assert_eq!(
+        json["producer"],
+        json!({"kind": "lane_agent", "id": "@desk.rocket", "org": "org-hyper"})
+    );
+    assert_eq!(
+        json["receiver"],
+        json!({"kind": "person", "id": "usr-host", "org": "org-hyper"})
+    );
+    let back: ResultRequest = serde_json::from_value(json).expect("decode");
+    assert_eq!(back, card);
+    assert_eq!(back.producer, common::producer());
+    assert_eq!(back.receiver, Some(common::receiver()));
+
+    // An unknown receiver is `null`, present like every other member: the
+    // card never invents one, and it round-trips as unknown.
+    let unknown = ResultRequest {
+        receiver: None,
+        ..card.clone()
+    };
+    let json = serde_json::to_value(&unknown).expect("card");
+    assert_eq!(json["receiver"], Value::Null);
+    let back: ResultRequest = serde_json::from_value(json).expect("decode");
+    assert_eq!(back.receiver, None);
+    assert_eq!(back, unknown);
+
+    // Every member is required: a card without its producer, or with the
+    // receiver member left out, is refused; so is a producer of `null`.
+    for member in ["producer", "receiver"] {
+        let mut json = serde_json::to_value(&card).expect("card");
+        json.as_object_mut().expect("object").remove(member);
+        assert!(
+            serde_json::from_value::<ResultRequest>(json).is_err(),
+            "{member} left out"
+        );
+    }
+    let no_producer = with_member(&card, "producer", Value::Null);
+    assert!(serde_json::from_value::<ResultRequest>(no_producer).is_err());
+    // A principal is strict: an unknown member, an unknown kind, an empty
+    // id or a missing organization is refused.
+    let principal = |value: Value| with_member(&card, "receiver", value);
+    for refused in [
+        json!({"kind": "person", "id": "usr-host", "org": "org-hyper", "role": "lead"}),
+        json!({"kind": "team", "id": "usr-host", "org": "org-hyper"}),
+        json!({"kind": "person", "id": "", "org": "org-hyper"}),
+        json!({"kind": "person", "id": "usr-host"}),
+    ] {
+        assert!(
+            serde_json::from_value::<ResultRequest>(principal(refused.clone())).is_err(),
+            "{refused}"
+        );
+    }
+    let device = principal(json!({"kind": "device", "id": "dev-phone", "org": "org-hyper"}));
+    let back: ResultRequest = serde_json::from_value(device).expect("a device receiver");
+    assert_eq!(
+        back.receiver,
+        Some(PrincipalRef::new(PrincipalKind::Device, "dev-phone", "org-hyper").unwrap())
+    );
+
+    // The card's item carries the same principals as its request.
+    let item = common::items_every_kind()
+        .into_iter()
+        .find(|item| item.body.kind() == ItemKind::Result)
+        .expect("a result item");
+    let ItemBody::Result(shown) = &item.body else {
+        panic!("a result body");
+    };
+    assert_eq!(shown.result.producer, common::producer());
+    assert_eq!(shown.result.receiver, Some(common::receiver()));
+}
+
+#[test]
+fn only_the_receiver_may_answer_the_card() {
+    let card = common::result_request(common::pass());
+    let receiver = common::receiver();
+    assert!(card.answerable_by(receiver.id.as_str()));
+    // Not the producer, not another person, not a near miss.
+    assert!(!card.answerable_by(common::producer().id.as_str()));
+    assert!(!card.answerable_by("usr-guest"));
+    assert!(!card.answerable_by("usr-hos"));
+    assert!(!card.answerable_by("usr-host "));
+    assert!(!card.answerable_by(""));
+    // With the receiver unknown nobody may answer, the receiver's id
+    // included: an answer never reaches Work on a guess.
+    let unknown = ResultRequest {
+        receiver: None,
+        ..card
+    };
+    assert!(!unknown.answerable_by(receiver.id.as_str()));
+    assert!(!unknown.answerable_by(""));
 }
