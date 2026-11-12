@@ -3549,17 +3549,19 @@ async fn a_changed_reasoning_scope_drops_old_bytes_and_carries_the_new_token() {
         sonnet(),
         vec![
             text(PromptRole::User, "list files"),
-            message(
-                PromptRole::Assistant,
-                vec![stale_reasoning, tool_use()],
-            ),
+            message(PromptRole::Assistant, vec![stale_reasoning, tool_use()]),
             message(PromptRole::User, vec![tool_result()]),
         ],
         Some("scope-change"),
     );
     replay.reasoning_scope = Some(old_scope.clone());
     let reply = infer(&daemon.socket, &encode(&replay)).await;
-    assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
     let events = decode_events(&reply);
     let outcome = completed(&events);
     let new_scope = outcome
@@ -3584,7 +3586,9 @@ async fn a_changed_reasoning_scope_drops_old_bytes_and_carries_the_new_token() {
     )));
     let sent = daemon.upstream.get(1).body;
     assert!(
-        !sent.windows(old_bytes.len()).any(|window| window == old_bytes),
+        !sent
+            .windows(old_bytes.len())
+            .any(|window| window == old_bytes),
         "old opaque block bytes crossed the changed-scope boundary"
     );
 }
@@ -3605,7 +3609,10 @@ async fn the_same_reasoning_scope_sends_the_block_without_a_disposition() {
         })
         .expect("the first turn mints a scope token");
     let mut held_reasoning = reasoning(block_ref.as_str());
-    if let Part::Reasoning { scope: part_scope, .. } = &mut held_reasoning {
+    if let Part::Reasoning {
+        scope: part_scope, ..
+    } = &mut held_reasoning
+    {
         *part_scope = Some(name(&scope));
     }
     let mut replay = request(
@@ -3620,12 +3627,23 @@ async fn the_same_reasoning_scope_sends_the_block_without_a_disposition() {
     );
     replay.reasoning_scope = Some(scope.clone());
     let reply = infer(&daemon.socket, &encode(&replay)).await;
-    assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
     let outcome = completed(&decode_events(&reply));
-    assert!(outcome.replay.is_empty(), "same-scope replay: {:?}", outcome.replay);
+    assert!(
+        outcome.replay.is_empty(),
+        "same-scope replay: {:?}",
+        outcome.replay
+    );
     let sent = daemon.upstream.get(1).body;
     let fixture = throttle::test_support::daemon::stored_thinking_block_fixture();
-    assert!(sent.windows(fixture.bytes.len()).any(|window| window == fixture.bytes));
+    assert!(sent
+        .windows(fixture.bytes.len())
+        .any(|window| window == fixture.bytes));
     assert_eq!(
         outcome.route.and_then(|route| route.reasoning_scope),
         Some(scope)
@@ -3697,8 +3715,8 @@ fn the_scope_sabotage_twin_rejects_a_pinned_old_token() {
         new_scope,
     );
     assert!(String::from_utf8_lossy(&filtered).contains("redacted_thinking"));
-    assert!(context.replay().iter().any(|disposition| matches!(
-        disposition,
-        ReplayDisposition::DroppedScopeChanged { .. }
-    )));
+    assert!(context
+        .replay()
+        .iter()
+        .any(|disposition| matches!(disposition, ReplayDisposition::DroppedScopeChanged { .. })));
 }
