@@ -183,7 +183,7 @@ fn throttle_rows_pin_the_agreed_custody_shape() {
             "state": "blocked",
             "desired": "hv-inferenced custody",
             "installed": null,
-            "observed": "custody: 2 accounts, 1 stray sources",
+            "observed": "custody: 2 accounts, 2 stray sources",
             "usable": null,
             "evidence": ["ANTHROPIC_API_KEY", "~/.config/openai/auth.json"],
             "required_for_readiness": true,
