@@ -65,11 +65,13 @@ fn initialize_schema_is_optional_and_carries_the_accepted_digest_set() {
         schema: None,
     };
     let without_schema = serde_json::to_value(&result).expect("initialize result encodes");
-    assert!(without_schema
-        .as_object()
-        .expect("initialize result is an object")
-        .get("schema")
-        .is_none());
+    assert!(
+        without_schema
+            .as_object()
+            .expect("initialize result is an object")
+            .get("schema")
+            .is_none()
+    );
 
     let current = registration::schema_digest();
     result.schema = Some(SchemaDigests {

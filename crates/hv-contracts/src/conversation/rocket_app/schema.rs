@@ -1364,7 +1364,7 @@ impl WireSchema for SchemaDigests {
     fn schema() -> Value {
         object(vec![
             required::<Digest>("current"),
-            required::<BoundedVec<Digest, super::method::SCHEMA_DIGESTS_MAX>>("accepted"),
+            required::<BoundedVec<Digest, { super::method::SCHEMA_DIGESTS_MAX }>>("accepted"),
         ])
     }
 }
