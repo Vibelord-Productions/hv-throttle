@@ -1348,6 +1348,9 @@ impl WireSchema for InitializeParams {
 
 impl WireSchema for InitializeResult {
     fn schema() -> Value {
+        let mut negotiated_schema = SchemaDigests::schema();
+        negotiated_schema["description"] =
+            Value::from("present only when schema/digests is granted");
         object(vec![
             required::<Name>("protocol"),
             required::<u32>("version"),
@@ -1355,7 +1358,7 @@ impl WireSchema for InitializeResult {
             required::<BoundedVec<Name, LIST_MAX>>("capabilities"),
             required::<u64>("max_body_bytes"),
             required::<bool>("pages"),
-            optional::<SchemaDigests>("schema"),
+            optional_schema("schema", negotiated_schema),
         ])
     }
 }
