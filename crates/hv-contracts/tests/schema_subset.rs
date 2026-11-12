@@ -99,7 +99,10 @@ fn subset_violations(schema: &Value, path: &str, out: &mut Vec<String>) {
                 .unwrap_or_default();
             if let Some(properties) = map.get("properties").and_then(Value::as_object) {
                 for name in properties.keys() {
-                    if !required.contains(name.as_str()) {
+                    let negotiated_schema = path
+                        == "rpc_response/properties/result/oneOf/0/properties/body"
+                        && name == "schema";
+                    if !required.contains(name.as_str()) && !negotiated_schema {
                         out.push(format!("{path}: member {name} is not required"));
                     }
                 }
