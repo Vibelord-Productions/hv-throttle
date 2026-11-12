@@ -25,6 +25,15 @@
 //! [`RejectReason`] (a closed category and optional bounded text; the C-10
 //! disposition words). The engine records the person's disposition through
 //! Work under the decision's operation; Lanes never writes one.
+//!
+//! The card names two principals, both as [`PrincipalRef`] (RK2, the
+//! coordinator's team-record ruling): the producer, the
+//! agent's principal that produced the candidate, and the receiver who
+//! decides, the one the commission names. The receiver may be unknown: then
+//! the member is `null` and a client reads "receiver unknown", since nothing
+//! invents one. The card's visibility follows its commission's, and only
+//! the receiver acts on it ([`ResultRequest::answerable_by`]): an answer
+//! from anyone else is refused before it reaches Work.
 
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +44,7 @@ use crate::eval::{Outcome, RejectReason};
 use crate::ident::{
     BoundedVec, Digest, Generation, LIST_MAX, Label, Name, OperationId, Revision, ShortText,
 };
+use crate::identity::PrincipalRef;
 use crate::model::{WireEnum, wire_enum};
 use crate::ports::checkout::GitObjectId;
 
@@ -182,9 +192,31 @@ pub struct ResultRequest {
     pub cost: ResultCost,
     /// The candidate's diff against its base, read in pages; a `diff_ref`.
     pub diff: Option<ContentRef>,
+    /// Who produced the candidate: the agent's principal, the one the
+    /// session runs as (RK2).
+    pub producer: PrincipalRef,
+    /// Who decides: the receiver the commission names. `None` is unknown,
+    /// and a client reads "receiver unknown"; nothing invents one. Only the
+    /// receiver acts on the card ([`ResultRequest::answerable_by`]).
+    pub receiver: Option<PrincipalRef>,
 }
 
 impl ResultRequest {
+    /// Whether `principal` may answer this card: only its receiver acts on
+    /// it (RK2). `principal` is the caller's principal as the host asserted
+    /// it, a bare id, compared byte for byte with the receiver's id: the
+    /// comparison Work makes of
+    /// [`WorkScope::principal`](crate::ports::work::WorkScope::principal)
+    /// before it records a disposition
+    /// ([`admit_disposition`](crate::ports::work::admit_disposition)). While
+    /// the receiver is unknown nobody may answer, so an answer never reaches
+    /// Work on a guess.
+    pub fn answerable_by(&self, principal: &str) -> bool {
+        self.receiver
+            .as_ref()
+            .is_some_and(|receiver| receiver.id.as_str() == principal)
+    }
+
     /// The options of a result decision, in order: `accept` (role approve),
     /// then `reject` (role reject).
     pub fn options() -> Vec<DecisionOption> {
@@ -238,6 +270,9 @@ struct ResultRequestWire {
     cost: ResultCost,
     #[serde(deserialize_with = "crate::ident::nullable")]
     diff: Option<ContentRef>,
+    producer: PrincipalRef,
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    receiver: Option<PrincipalRef>,
 }
 
 impl TryFrom<ResultRequestWire> for ResultRequest {
@@ -252,6 +287,8 @@ impl TryFrom<ResultRequestWire> for ResultRequest {
             limitations: wire.limitations,
             cost: wire.cost,
             diff: wire.diff,
+            producer: wire.producer,
+            receiver: wire.receiver,
         };
         request.check()?;
         Ok(request)
