@@ -2306,7 +2306,7 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         args: &[Arg::positional("job", true, false), Arg::option("tail", "lines", false, false)],
         cli: "hyper job explain <job> [--tail <lines>]",
         label: "Explain job state",
-        summary: "Explain why a job ended or is blocked: the class and cause, its phases, the failing step and targets, and the reason first, then the log tail last, read from the status row without a fetch. Under --json, data is BuildCTL's buildctl.explain/1 report. In M1 it is served by hv-node-runtime's BuildCTL adapter behind hyper's m1-build (the transitional edge).",
+        summary: "Explain why a job ended or is blocked: the class and cause, its phases, the failing step and targets, and the reason first, then the log tail last, read from the status row without a fetch. Under --json, data is BuildCTL's buildctl.explain/1 report. In M1 it is served by hv-node-build's BuildCTL adapter behind hyper's m1-build (the transitional edge).",
         family: "job",
         product: "Reactor",
         effect: "Inspect",
