@@ -4,6 +4,8 @@
 //! sidecar is unknown: ignoring a WAL could report a stale schema. Activation
 //! must quiesce the writer before inspecting a checkpointed file. This does
 //! not open the serving adapter, acquire its writer lock, or run recovery.
+//! A valid SQLite file without the store's journal table is unknown because
+//! the inspector did not observe a schema marker.
 
 use std::fs;
 use std::io;
@@ -14,8 +16,8 @@ use rusqlite::{Connection, OpenFlags};
 use crate::store::registration::{StoreRegistration, CLIENT_JOURNAL, INFERENCE_SQLITE};
 
 /// Inspect the current schema, never the build's target schema. Missing files
-/// are schema zero; a valid SQLite file without a marker is schema one.
-/// An unreadable file, sidecar, or malformed marker is unknown.
+/// are schema zero; a file without the journal is unknown. An unreadable file,
+/// sidecar, or malformed marker is also unknown.
 pub fn writer_schema(path: &Path, store: StoreRegistration) -> Option<u64> {
     let (table, schema_query) = match store {
         INFERENCE_SQLITE => (
@@ -67,7 +69,7 @@ pub fn writer_schema(path: &Path, store: StoreRegistration) -> Option<u64> {
         }
         u64::try_from(max).ok()?
     } else {
-        1
+        return None;
     };
     let after = fs::symlink_metadata(path).ok()?;
     if !no_sidecars(path)
