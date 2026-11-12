@@ -4,9 +4,9 @@
 use hv_contracts::identity::SigningPurpose;
 use hv_contracts::installation::{
     ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, Closure, ContractError,
-    DoctorReport, DoctorState, Document, InstallationPolicy, KeyPurpose, LocalInstallation,
-    NodeBootstrap, Publication, ReadinessResult, ReleaseSet, ReleaseSigning, SetupOutcome,
-    SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED,
+    DoctorReport, DoctorState, Document, ExternalArtifact, InstallationPolicy, KeyPurpose,
+    LocalInstallation, NodeBootstrap, Publication, ReadinessResult, ReleaseSet, ReleaseSigning,
+    SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED,
 };
 use serde::de::DeserializeOwned;
 
@@ -397,6 +397,68 @@ fn release_set_closure_rejects_unknown_artifacts_and_unoffered_profiles() {
     release.closures[0].deployment_profile = "integrated-local".into();
     release.closures[0].artifacts = vec!["artifact:missing".into()];
     assert!(invalid(release.check()).contains("not in the set"));
+}
+
+/// The recipe's `closureDigest` (build/release-set.mjs, CLOSURE_DIGEST_FIXTURE)
+/// digests the same fixture to the same value: one line format, one byte order.
+#[test]
+fn release_set_closure_digest_matches_the_recipe() {
+    let mut release: ReleaseSet = parse(&resolve_all(&example("release-set")));
+    release.deployment_profiles = vec!["integrated-local".into()];
+    release.artifacts.truncate(3);
+    for (artifact, (id, fill)) in release.artifacts.iter_mut().zip([
+        ("artifact:hyper", "a"),
+        ("artifact:agent", "b"),
+        ("artifact:inferenced", "c"),
+    ]) {
+        artifact.id = id.into();
+        artifact.digest = "sha256:".to_owned() + &fill.repeat(64);
+    }
+    release.closures = vec![Closure {
+        deployment_profile: "integrated-local".into(),
+        artifacts: vec![
+            "artifact:inferenced".into(),
+            "artifact:hyper".into(),
+            "artifact:agent".into(),
+        ],
+        basis: "decision:test".into(),
+    }];
+    assert_eq!(
+        release.closure_digest("integrated-local").as_deref(),
+        Some("sha256:056455ae91a7339e95c580002402725028cf7a8e00d705adce126d99f658ae1d")
+    );
+}
+
+#[test]
+fn release_set_closure_rejects_an_empty_or_repeating_closure() {
+    let mut release: ReleaseSet = parse(&resolve_all(&example("release-set")));
+    release.deployment_profiles = vec!["integrated-local".into()];
+    release.closures = vec![Closure {
+        deployment_profile: "integrated-local".into(),
+        artifacts: vec![],
+        basis: "decision:test".into(),
+    }];
+    assert!(invalid(release.check()).contains("names no artifact"));
+    let id = release.artifacts[0].id.clone();
+    release.closures[0].artifacts = vec![id.clone(), id];
+    assert!(
+        release.check().is_err(),
+        "a closure naming one artifact twice is refused"
+    );
+}
+
+#[test]
+fn closure_and_external_artifact_refuse_unknown_fields() {
+    // Each document parses as written, so the refusal below is the extra field's.
+    let closure = r#"{"deployment_profile":"p","artifacts":["a"],"basis":"b""#;
+    serde_json::from_str::<Closure>(&format!("{closure}}}")).expect("a closure parses");
+    assert!(serde_json::from_str::<Closure>(&format!("{closure},\"extra\":1}}")).is_err());
+    let external = r#"{"id":"x","source_repository":"r","client":"c","protocol":"p","provider":"v","schema_revision":"s","projector_revision":"j","resource_profile":"rp","retention_profile":"tp""#;
+    serde_json::from_str::<ExternalArtifact>(&format!("{external}}}"))
+        .expect("an external artifact parses");
+    assert!(
+        serde_json::from_str::<ExternalArtifact>(&format!("{external},\"extra\":1}}")).is_err()
+    );
 }
 
 /// The internal (unsigned) release-set example with its build-time values

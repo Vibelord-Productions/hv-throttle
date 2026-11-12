@@ -207,7 +207,9 @@ pub enum InstallationScope {
 
 // ---------------------------------------------------------------- ReleaseSet
 
-/// The immutable, signed release catalog (`hypervibe.release-set/1`). It binds
+/// The immutable release catalog (`hypervibe.release-set/1`). Its signature
+/// is checked only on the signed route; the v1 internal route takes an
+/// unsigned set (`check_unsigned`, decision D1 open). It binds
 /// exact artifact digests, build features, platforms, dependency contracts,
 /// migrations and qualification references. A catalog never requires every
 /// listed role to run on every installation.
