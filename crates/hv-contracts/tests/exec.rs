@@ -128,7 +128,41 @@ fn table_problems(table: &[Row]) -> Vec<String> {
 
 #[test]
 fn every_reason_has_one_row_and_the_row_holds() {
-    assert_eq!(ExitReason::ALL.len(), 23);
+    assert_eq!(
+        ExitReason::ALL
+            .iter()
+            .map(|reason| reason.wire())
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "binding_refused",
+            "budget_refused",
+            "cancelled",
+            "client_not_admitted",
+            "composition_refused",
+            "config_invalid",
+            "durability_failed",
+            "event_too_large",
+            "inference_refused",
+            "messages_too_many",
+            "output_failed",
+            "output_schema_unmet",
+            "output_schema_unsatisfiable",
+            "pinned_route_unavailable",
+            "pool_refused",
+            "registry_disabled",
+            "run_active",
+            "session_live",
+            "session_name_taken",
+            "stream_interrupted",
+            "throttle_unreachable",
+            "tool_call_too_large",
+            "tool_spec_too_large",
+            "tools_too_many",
+            "unresolved_effects",
+            "validation_failed",
+            "writer_fenced",
+        ])
+    );
     assert_eq!(table_problems(TABLE), Vec::<String>::new());
 }
 

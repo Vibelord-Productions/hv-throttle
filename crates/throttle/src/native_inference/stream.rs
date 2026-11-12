@@ -1034,4 +1034,35 @@ mod tests {
             assert!(!decoder.stopped());
         }
     }
+    #[test]
+    fn native_inference_provider_one_over_content_bound_splits_without_loss() {
+        let original = "x".repeat(CONTENT_MAX_BYTES + 1);
+        for field in ["text", "thinking"] {
+            let data = format!(
+                "data: {}\n\ndata: {}\n\n",
+                json!({"type":"content_block_start", "index":0, "content_block":{"type":field}}),
+                json!({"type":"content_block_delta", "index":0, "delta":{"type":format!("{field}_delta"), field:original}})
+            );
+            let (steps, _) = decode_in(&[data.as_bytes()]);
+            assert_eq!(steps.len(), 2);
+            let mut joined = String::new();
+            for (index, step) in steps.iter().enumerate() {
+                let Step::Event(event) = step else {
+                    panic!("a bounded delta")
+                };
+                let text = match event {
+                    InferenceEvent::TextDelta { text } if field == "text" => text,
+                    InferenceEvent::ReasoningDelta { text, .. } if field == "thinking" => text,
+                    _ => panic!("the provider delta kind is preserved"),
+                };
+                assert_eq!(
+                    text.as_str().len(),
+                    if index == 0 { CONTENT_MAX_BYTES } else { 1 }
+                );
+                joined.push_str(text.as_str());
+                assert!(line(event).len() <= INFERENCE_EVENT_LINE_MAX_BYTES);
+            }
+            assert_eq!(joined, original);
+        }
+    }
 }
