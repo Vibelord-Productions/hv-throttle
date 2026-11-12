@@ -907,6 +907,36 @@
       "unit": "none"
     },
     {
+      "default": 250,
+      "key": "lanes.host.hook_read_deadline_ms",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "How long the hook ingress waits for an event line before it closes without an acknowledgement.",
+      "type": {
+        "kind": "integer"
+      },
+      "unit": "milliseconds"
+    },
+    {
+      "default": 250,
+      "key": "lanes.host.hook_commit_deadline_ms",
+      "merge": "replace",
+      "owner": "lanes",
+      "reload": "restart",
+      "scopes": [
+        "machine"
+      ],
+      "summary": "How long a hook ingress commit may take after its event line before it closes without an acknowledgement.",
+      "type": {
+        "kind": "integer"
+      },
+      "unit": "milliseconds"
+    },
+    {
       "default": "warn",
       "key": "lanes.host.site_hook",
       "merge": "replace",
