@@ -15260,6 +15260,16 @@ impl Dialect for AnthropicDialect {
                 let response_bridge =
                     crate::translate::WireBridge::select(client_wire, account_wire);
                 let target_model = resolve_model(&model, account, &s.config.model_mapping);
+                let body_bytes = if let Some(context) = native.as_ref() {
+                    let scope = crate::native_inference::reasoning_scope_token(
+                        &target_model,
+                        hv_contracts::model::Engine::Native,
+                        &account_name,
+                    );
+                    context.prepare_reasoning_body(&body_bytes, scope)
+                } else {
+                    body_bytes.to_vec()
+                };
                 // A malformed body on a translating bridge is a client error: reject
                 // it at the edge (400) instead of forwarding an empty `{}` upstream and
                 // burning a pooled request the account could never answer (arch #6).
@@ -21487,6 +21497,22 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         request.model.pool.as_str(),
         request.model.model.as_str(),
     );
+    let scope_model = entry
+        .as_ref()
+        .map_or_else(|| request.model.model.as_str(), |entry| entry.upstream_model.as_str());
+    if let Some(named_scope) = request.reasoning_scope.as_deref() {
+        let can_serve_scope = s.config.accounts.iter().any(|account| {
+            native::serves_native_route(&account.provider)
+                && native::reasoning_scope_token(
+                    scope_model,
+                    hv_contracts::model::Engine::Native,
+                    &account.name,
+                ) == named_scope
+        });
+        if !can_serve_scope {
+            return native::reasoning_scope_changed_response(request.reasoning_scope.clone());
+        }
+    }
     let capability_epoch =
         crate::model_catalog::catalog_revision(snapshot).map(|revision| revision.0);
     let env = native::Env {
@@ -21537,6 +21563,10 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         capability_epoch,
         identity.clone(),
     ));
+    context.set_reasoning_replay(
+        request.reasoning_scope.clone(),
+        native::held_reasoning(&request, &plan),
+    );
     // Team wave PR 6: a team principal's call passes its team's daily budget
     // here, before any upstream byte; a local person has no team. No gate
     // mounted for a team principal refuses, fail closed.

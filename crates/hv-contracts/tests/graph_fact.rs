@@ -876,6 +876,13 @@ fn a_reasoning_fact_carries_the_replay_word_and_no_custody_handle() {
             "dropped_account_bound",
         ),
         (
+            ReplayDisposition::DroppedScopeChanged {
+                artefact: artefact.clone(),
+                artefact_scope: Some("scope-old".to_owned()),
+            },
+            "dropped_scope_changed",
+        ),
+        (
             ReplayDisposition::RefusedOpenTurn {
                 artefact: artefact.clone(),
             },
@@ -895,6 +902,7 @@ fn a_reasoning_fact_carries_the_replay_word_and_no_custody_handle() {
             "dropped_unreadable",
             "dropped_prefix_changed",
             "dropped_account_bound",
+            "dropped_scope_changed",
             "substituted",
             "refused_open_turn",
         ]

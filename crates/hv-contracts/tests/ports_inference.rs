@@ -2280,6 +2280,7 @@ fn replay_dispositions_round_trip_and_name_their_artefact() {
             "dropped_unreadable",
             "dropped_prefix_changed",
             "dropped_account_bound",
+            "dropped_scope_changed",
             "substituted",
             "refused_open_turn",
         ]
@@ -2292,6 +2293,7 @@ fn replay_dispositions_round_trip_and_name_their_artefact() {
             "art_anth_red_01",
             "art_anth_cmp_01",
             "art_oai_enc_01",
+            "art_scope_changed_01",
             "art_or_rd_01",
             "art_gem_sig_01",
         ]
