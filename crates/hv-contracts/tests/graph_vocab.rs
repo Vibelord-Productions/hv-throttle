@@ -21,6 +21,83 @@ fn assert_unique<E: WireEnum>(what: &str) {
     assert_eq!(unique.len(), all.len(), "{what} spellings are unique");
 }
 
+/// The EdgeKind wire form captured from the commit before the #829 vocabulary
+/// change. The change removed the ambiguous `admitted` edge and kept the
+/// explicit `admitted_for` edge.
+const PRIOR_EDGE_WIRE_FORM: &[&str] = &[
+    "commissioned_by",
+    "commissioned_as",
+    "revises",
+    "attempts",
+    "part_of",
+    "invokes",
+    "executed_by",
+    "made_call",
+    "admitted",
+    "produced_by",
+    "verifies",
+    "decides",
+    "decided_by",
+    "disposition_for",
+    "granted_by",
+    "granted_to",
+    "member",
+    "of_team",
+    "owned_by",
+    "bound_to",
+    "revoked_by",
+    "for_operation",
+    "attributed_to",
+    "called_in",
+    "charged_to",
+    "attempt_of",
+    "usage_of",
+    "observed_on",
+    "reserves_for",
+    "in_session",
+    "referenced_in",
+    "reasoning_from",
+    "sealed_in",
+    "injects",
+    "injected_into",
+    "governed_by",
+    "reported_for",
+    "raised_by",
+    "in_workspace",
+    "hosted_by",
+    "runs_session",
+    "runs_job",
+    "admitted_for",
+    "ran_on",
+    "built_by",
+    "evaluates",
+    "ran_as",
+    "from_run",
+    "realized_on",
+    "seals",
+    "runs_rebuild",
+    "maintenance_as",
+    "hold_for_request",
+    "hold_for_attempt",
+];
+
+#[test]
+fn edge_wire_shape_keeps_the_prior_form_with_the_829_admission_amendment() {
+    let expected: Vec<_> = PRIOR_EDGE_WIRE_FORM
+        .iter()
+        .copied()
+        .filter(|wire| *wire != "admitted")
+        .collect();
+    let observed = wires::<EdgeKind>();
+    println!(
+        "graph vocabulary edge wire shape: prior={} amended={} observed={}",
+        PRIOR_EDGE_WIRE_FORM.len(),
+        expected.len(),
+        observed.len()
+    );
+    assert_eq!(observed, expected);
+}
+
 #[test]
 fn the_table_lists_every_kind_once_in_enum_order() {
     assert_eq!(FACT_KINDS.len(), FactKind::ALL.len());
