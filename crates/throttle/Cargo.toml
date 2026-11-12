@@ -208,7 +208,7 @@ required-features = ["sqlite"]
 # against a mock upstream (BEY-7522 wave 1 PR 3): reasoning custody is SQLite.
 [[test]]
 name = "native_inference_route"
-required-features = ["sqlite"]
+required-features = ["sqlite", "test-support"]
 
 # hv.inference/1 on the team server's remote listener (team wave PR 5): the
 # remote mount, its gate and the request record, with an admission double.

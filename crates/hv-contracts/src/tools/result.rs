@@ -131,6 +131,11 @@ pub struct FileDigest {
     deny_unknown_fields
 )]
 pub enum StructuredResult {
+    /// A verification execution's typed result. Absence means not run.
+    Verification {
+        /// The independent verdict, never the executor's own identity.
+        verdict: Option<Box<crate::eval::Verdict>>,
+    },
     /// A read file.
     Read {
         /// Lines returned.

@@ -362,6 +362,233 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    fn fixed_admission(concurrency: u32) -> AdmissionLimiter {
+        let limiter = AdmissionLimiter::with_limits(concurrency, concurrency, 10, 10);
+        {
+            let mut map = limiter.inner.lock();
+            let entry = limiter.entry(&mut map, "lane");
+            // Keep the initial burst tokens, but disable refill and drift in
+            // these fixtures so wall time cannot affect the assertions.
+            entry.rpm = 0.0;
+            entry.drift_updated = Instant::now() + Duration::from_secs(3_600);
+        }
+        limiter
+    }
+
+    fn assert_admission_limit(limiter: &AdmissionLimiter) {
+        let probe = limiter.admission_probe("lane");
+        assert_eq!(probe.admission_limit, 2.0);
+        assert!(probe.in_flight <= 2, "admission concurrency limit exceeded");
+    }
+
+    #[test]
+    fn admission_concurrency_limit_is_per_account() {
+        let limiter = fixed_admission(2);
+        assert!(limiter.try_acquire("lane"));
+        assert!(limiter.try_acquire("lane"));
+        assert!(!limiter.try_acquire("lane"));
+        assert_admission_limit(&limiter);
+        assert_eq!(limiter.admission_probe("lane").in_flight, 2);
+        assert!(limiter.try_acquire("other"));
+        assert_eq!(limiter.admission_probe("lane").in_flight, 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "admission concurrency limit exceeded")]
+    fn sabotage_an_extra_admission_turns_the_concurrency_limit_assert_red() {
+        let limiter = fixed_admission(2);
+        assert!(limiter.try_acquire("lane"));
+        assert!(limiter.try_acquire("lane"));
+        limiter
+            .inner
+            .lock()
+            .get_mut("lane")
+            .expect("seeded lane")
+            .in_flight += 1;
+        assert_admission_limit(&limiter);
+    }
+
+    fn exhausted_rate_limiter() -> AdmissionLimiter {
+        let limiter = fixed_admission(4);
+        // A 10 RPM account has three burst tokens, independent of its slots.
+        for _ in 0..3 {
+            assert!(limiter.try_acquire("lane"));
+            limiter.release("lane");
+        }
+        limiter
+    }
+
+    fn assert_rate_limit(limiter: &AdmissionLimiter) {
+        assert!(!limiter.try_acquire("lane"), "RPM limit exceeded");
+        let probe = limiter.admission_probe("lane");
+        assert_eq!(probe.in_flight, 0);
+        assert_eq!(probe.concurrency_headroom(), 4.0);
+        assert_eq!(probe.rpm_tokens, 0.0);
+        assert!(!limiter.has_free_slot("lane"));
+    }
+
+    #[test]
+    fn admission_rpm_limit_refuses_with_concurrency_headroom() {
+        assert_rate_limit(&exhausted_rate_limiter());
+    }
+
+    #[test]
+    #[should_panic(expected = "RPM limit exceeded")]
+    fn sabotage_refunding_a_token_turns_the_rpm_limit_assert_red() {
+        let limiter = exhausted_rate_limiter();
+        limiter
+            .inner
+            .lock()
+            .get_mut("lane")
+            .expect("seeded lane")
+            .rpm_tokens += 1.0;
+        assert_rate_limit(&limiter);
+    }
+
+    fn assert_admission_refusal(admitted: bool, before: AdmissionProbe, after: AdmissionProbe) {
+        assert!(!admitted, "admission refusal must be false");
+        assert_eq!(after, before, "a refusal must not reserve capacity");
+    }
+
+    #[test]
+    fn admission_refusal_is_false_without_a_slot_or_token_debit() {
+        let full = fixed_admission(1);
+        assert!(full.try_acquire("lane"));
+        for limiter in [full, exhausted_rate_limiter()] {
+            let before = limiter.admission_probe("lane");
+            let admitted = limiter.try_acquire("lane");
+            assert_admission_refusal(admitted, before, limiter.admission_probe("lane"));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "admission refusal must be false")]
+    fn sabotage_inverting_the_admission_refusal_turns_its_assert_red() {
+        let limiter = exhausted_rate_limiter();
+        let before = limiter.admission_probe("lane");
+        let admitted = limiter.try_acquire("lane");
+        assert_admission_refusal(!admitted, before, limiter.admission_probe("lane"));
+    }
+
+    fn assert_admission_release(limiter: &AdmissionLimiter) {
+        let probe = limiter.admission_probe("lane");
+        assert_eq!(probe.in_flight, 0, "admission release leaked a slot");
+        assert_eq!(probe.rpm_tokens, 1.0, "release must not refund RPM tokens");
+        assert!(limiter.try_acquire("lane"), "released slot must admit");
+        limiter.release("lane");
+        assert_eq!(limiter.admission_probe("lane").in_flight, 0);
+        assert!(
+            !limiter.try_acquire("lane"),
+            "release must not bypass pacing"
+        );
+    }
+
+    #[test]
+    fn admission_release_restores_slots_without_refunding_tokens_or_underflow() {
+        let limiter = fixed_admission(2);
+        assert!(limiter.try_acquire("lane"));
+        assert!(limiter.try_acquire("lane"));
+        assert!(limiter.try_acquire("other"));
+        limiter.release("lane");
+        assert_eq!(limiter.admission_probe("lane").in_flight, 1);
+        limiter.release("lane");
+        limiter.release("lane");
+        limiter.release("unknown");
+        assert!(!limiter.learned().contains_key("unknown"));
+        assert_eq!(limiter.admission_probe("other").in_flight, 1);
+        assert_admission_release(&limiter);
+    }
+
+    #[test]
+    #[should_panic(expected = "admission release leaked a slot")]
+    fn sabotage_omitting_an_admission_release_turns_its_assert_red() {
+        let limiter = fixed_admission(2);
+        assert!(limiter.try_acquire("lane"));
+        assert!(limiter.try_acquire("lane"));
+        limiter.release("lane");
+        assert_admission_release(&limiter);
+    }
+
+    fn assert_paid_limit(limiter: &ConcurrencyLimiter) {
+        let (in_flight, limit) = limiter.snapshot();
+        assert_eq!(limit, 2.0);
+        assert!(in_flight <= 2, "paid concurrency limit exceeded");
+    }
+
+    #[test]
+    fn paid_concurrency_limit_is_shared_by_clones() {
+        let limiter = ConcurrencyLimiter::new(2);
+        let clone = limiter.clone();
+        let _first = limiter.try_acquire().expect("first slot");
+        let _second = clone.try_acquire().expect("second slot");
+        assert!(limiter.try_acquire().is_none());
+        assert!(clone.try_acquire().is_none());
+        assert_paid_limit(&limiter);
+        assert_eq!(limiter.snapshot().0, 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "paid concurrency limit exceeded")]
+    fn sabotage_an_extra_paid_permit_turns_the_limit_assert_red() {
+        let limiter = ConcurrencyLimiter::new(2);
+        let _first = limiter.try_acquire().expect("first slot");
+        let _second = limiter.try_acquire().expect("second slot");
+        limiter.inner.lock().in_flight += 1;
+        assert_paid_limit(&limiter);
+    }
+
+    fn assert_paid_refusal(permit: Option<ConcurrencyPermit>, before: u32, after: u32) {
+        assert!(permit.is_none(), "paid concurrency refusal must be None");
+        assert_eq!(after, before, "a refusal must not reserve a slot");
+    }
+
+    #[test]
+    fn paid_concurrency_refusal_is_none_without_a_slot_debit() {
+        let limiter = ConcurrencyLimiter::new(1);
+        let _permit = limiter.try_acquire().expect("only slot");
+        let before = limiter.snapshot().0;
+        let refused = limiter.try_acquire();
+        assert_paid_refusal(refused, before, limiter.snapshot().0);
+    }
+
+    #[test]
+    #[should_panic(expected = "paid concurrency refusal must be None")]
+    fn sabotage_returning_a_paid_permit_on_refusal_turns_its_assert_red() {
+        let limiter = ConcurrencyLimiter::new(1);
+        let permit = limiter.try_acquire();
+        let before = limiter.snapshot().0;
+        assert!(limiter.try_acquire().is_none());
+        assert_paid_refusal(permit, before, limiter.snapshot().0);
+    }
+
+    fn assert_paid_release(limiter: &ConcurrencyLimiter) {
+        assert_eq!(limiter.snapshot().0, 0, "paid release leaked a slot");
+        let first = limiter.try_acquire().expect("released first slot");
+        let second = limiter.try_acquire().expect("released second slot");
+        assert!(limiter.try_acquire().is_none());
+        drop((first, second));
+        assert_eq!(limiter.snapshot(), (0, 2.0));
+    }
+
+    #[test]
+    fn paid_concurrency_release_restores_capacity_through_a_clone() {
+        let limiter = ConcurrencyLimiter::new(2);
+        let first = limiter.try_acquire().expect("first slot");
+        let second = limiter.clone().try_acquire().expect("second slot");
+        drop(first);
+        assert_eq!(limiter.snapshot().0, 1);
+        drop(second);
+        assert_paid_release(&limiter);
+    }
+
+    #[test]
+    #[should_panic(expected = "paid release leaked a slot")]
+    fn sabotage_retaining_a_paid_permit_turns_the_release_assert_red() {
+        let limiter = ConcurrencyLimiter::new(2);
+        let _retained = limiter.try_acquire().expect("first slot");
+        assert_paid_release(&limiter);
+    }
+
     #[test]
     fn cold_start_allows_initial_concurrency_and_burst() {
         let limiter = AdmissionLimiter::with_limits(2, 16, 10, 60);
