@@ -918,7 +918,7 @@ fn runtime_facts() -> Built {
         },
         ReplayDisposition::DroppedScopeChanged {
             artefact: Opaque::new("art-scope-changed-old").expect("reference"),
-            artefact_scope: Some(name("scope-old")),
+            artefact_scope: Some("scope-old".to_owned()),
         },
         ReplayDisposition::Substituted {
             artefact: Opaque::new("art-substituted").expect("reference"),
