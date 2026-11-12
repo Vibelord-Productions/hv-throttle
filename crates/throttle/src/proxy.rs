@@ -15260,16 +15260,14 @@ impl Dialect for AnthropicDialect {
                 let response_bridge =
                     crate::translate::WireBridge::select(client_wire, account_wire);
                 let target_model = resolve_model(&model, account, &s.config.model_mapping);
-                let mut body_bytes = if let Some(context) = native.as_ref() {
+                if let Some(context) = native.as_ref() {
                     let scope = crate::native_inference::reasoning_scope_token(
                         &target_model,
                         hv_contracts::model::Engine::Native,
                         &account_name,
                     );
-                    Bytes::from(context.prepare_reasoning_body(&body_bytes, scope))
-                } else {
-                    body_bytes.clone()
-                };
+                    body_bytes = Bytes::from(context.prepare_reasoning_body(&body_bytes, scope));
+                }
                 // A malformed body on a translating bridge is a client error: reject
                 // it at the edge (400) instead of forwarding an empty `{}` upstream and
                 // burning a pooled request the account could never answer (arch #6).
