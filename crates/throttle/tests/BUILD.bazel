@@ -1590,6 +1590,34 @@ hv_integration_test(
 )
 
 hv_integration_test(
+    name = "owner_selection_parity",
+    package = "crates/throttle",
+    crate_name = "owner_selection_parity",
+    crate_root = "owner_selection_parity.rs",
+    srcs = ["owner_selection_parity.rs"],
+    features = [
+        "default",
+        "full",
+        "monitor",
+        "swarm",
+        "test-support",
+    ],
+    deps = [
+        "//crates/hv-contracts:hv-contracts_rc",
+        "//crates/hv-inference:hv-inference_throttle",
+        "//crates/throttle-base:throttle-base",
+        "//crates/throttle-providers:throttle-providers",
+        "//crates/throttle:throttle_lib_throttle_test_support",
+    ],
+    data = [
+        "//crates/throttle:package_files",
+        ":all_files",
+    ],
+    build_script = "//crates/throttle:throttle_lib_throttle_test_support_build_script",
+    size = "medium",
+)
+
+hv_integration_test(
     name = "paid_ceiling",
     package = "crates/throttle",
     crate_name = "paid_ceiling",
