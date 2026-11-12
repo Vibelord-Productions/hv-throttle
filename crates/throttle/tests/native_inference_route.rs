@@ -73,7 +73,7 @@ use hv_contracts::ports::inference::{
     InferenceEvent, InferenceOutcome, InferenceRefusal, InferenceRequest, InferenceRequestRefusal,
     NativeCounters, OptionScalar, Part, PromptMessage, PromptRole, Provenance, QuotaMovement,
     QuotaMovements, QuotaWindow, ReasoningDisposition, ReasoningOrigin, RedeliveredContent,
-    StripReason, Usage, INFERENCE_REQUEST_MAX_BYTES,
+    ReplayDisposition, StripReason, Usage, INFERENCE_REQUEST_MAX_BYTES,
 };
 use sha2::Digest as _;
 use throttle::config::Config;
