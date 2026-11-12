@@ -225,6 +225,7 @@ hv_build_script(
         "monitor",
         "sqlite",
         "swarm",
+        "test-support",
     ],
     data = ["Cargo.toml"],
     tags = [
@@ -328,6 +329,7 @@ hv_library(
         "monitor",
         "sqlite",
         "swarm",
+        "test-support",
     ],
     deps = [
         "//crates/hv-contracts:hv-contracts",
@@ -359,6 +361,7 @@ hv_build_script(
         "monitor",
         "sqlite",
         "swarm",
+        "test-support",
     ],
     data = ["Cargo.toml"],
     tags = [
@@ -463,6 +466,7 @@ hv_library(
         "monitor",
         "sqlite",
         "swarm",
+        "test-support",
     ],
     deps = [
         "//crates/hv-contracts:hv-contracts_hv_all",
@@ -1656,6 +1660,7 @@ hv_unit_test(
     ],
     compile_data = [
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
+        "//crates/hv-contracts/tests:fixtures/ports/inference/request.unset_controls.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
