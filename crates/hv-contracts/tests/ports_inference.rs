@@ -2684,9 +2684,9 @@ fn tool_spec_members_max_fill_and_one_over() {
     ] {
         let expected = BoundError::TooLong { max, len: max + 1 };
         let built = match field {
-            "name" => ToolSpec::new(&over, "", None),
+            "name" => ToolSpec::new(&over, "description", None),
             "description" => ToolSpec::new("shell", &over, None),
-            _ => ToolSpec::new("shell", "", Some(over.clone())),
+            _ => ToolSpec::new("shell", "description", Some(over.clone())),
         };
         assert_eq!(built, Err(expected.clone()));
         let mut wire = serde_json::to_value(&tool).unwrap();

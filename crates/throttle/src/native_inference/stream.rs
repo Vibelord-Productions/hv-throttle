@@ -639,7 +639,8 @@ fn split_text(
     max: usize,
     make: &dyn Fn(&str) -> InferenceEvent,
 ) -> Option<Vec<Vec<u8>>> {
-    let frame = line(&make("")).len();
+    // Content is nonempty. Subtract one unescaped byte from a valid probe.
+    let frame = line(&make("x")).len().checked_sub(1)?;
     let room = max.checked_sub(frame)?;
     if room < ESCAPED_CHAR_MAX {
         return None;
