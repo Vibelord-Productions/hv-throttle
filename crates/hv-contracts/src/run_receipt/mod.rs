@@ -1647,13 +1647,15 @@ fn check_lines<'a>(
                                 facts_through,
                             });
                         }
-                        if operation_id.is_none()
-                            || request_id.is_none()
-                            || sent.is_some()
-                            || sent_at_us.is_some()
-                        {
+                        if operation_id.is_none() {
+                            if request_id.is_some() || sent.is_some() || sent_at_us.is_some() {
+                                return Err(invalid(format!(
+                                    "orphan usage fact {fact_seq} carries request or journal data"
+                                )));
+                            }
+                        } else if sent.is_some() || sent_at_us.is_some() {
                             return Err(invalid(format!(
-                                "usage fact {fact_seq} must name its operation and request, and no journal outcome"
+                                "usage fact {fact_seq} carries journal outcome"
                             )));
                         }
                         if matches!(

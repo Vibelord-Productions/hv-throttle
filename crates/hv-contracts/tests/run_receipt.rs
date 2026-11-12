@@ -1161,7 +1161,9 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
 
     // A retry of call 1 with its own request id has no fact yet.
     let mut retried = journal.clone();
-    retried.push(sent(1, Some("req-retry"), SentOutcome::Completed));
+    let mut retry = sent(1, Some("req-retry"), SentOutcome::Completed);
+    retry.started_at_us = 3;
+    retried.push(retry);
     let receipt = assemble(
         records.clone(),
         read(vec![fact(5, 1, Some(100), None)]),

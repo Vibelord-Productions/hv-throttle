@@ -1525,7 +1525,18 @@ fn record(
     id: &CommissionId,
     disposition: Disposition,
 ) -> Result<Disposition, WorkError> {
-    let operation = OperationId::new("018f6b1e-7c3a-7d4e-9f00-000000000315").expect("operation");
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    id.as_str().hash(&mut hasher);
+    serde_json::to_string(&disposition)
+        .expect("a disposition encoding")
+        .hash(&mut hasher);
+    let operation = OperationId::new(&format!(
+        "018f6b1e-7c3a-7d4e-9f00-{:012x}",
+        hasher.finish() & 0x0000_ffff_ffff_ffff
+    ))
+    .expect("operation");
     work.record_disposition(&scope(), id, &operation, disposition)
 }
 
