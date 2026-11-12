@@ -89,6 +89,7 @@ hv_library(
     ],
     compile_data = [
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
+        "//crates/hv-contracts/tests:fixtures/ports/inference/request.unset_controls.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -242,6 +243,7 @@ hv_library(
     ],
     compile_data = [
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
+        "//crates/hv-contracts/tests:fixtures/ports/inference/request.unset_controls.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -374,6 +376,7 @@ hv_library(
     ],
     compile_data = [
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
+        "//crates/hv-contracts/tests:fixtures/ports/inference/request.unset_controls.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -507,6 +510,7 @@ hv_library(
     ],
     compile_data = [
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
+        "//crates/hv-contracts/tests:fixtures/ports/inference/request.unset_controls.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -640,6 +644,7 @@ hv_library(
     ],
     compile_data = [
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
+        "//crates/hv-contracts/tests:fixtures/ports/inference/request.unset_controls.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -771,6 +776,7 @@ hv_library(
     ],
     compile_data = [
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
+        "//crates/hv-contracts/tests:fixtures/ports/inference/request.unset_controls.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -902,6 +908,7 @@ hv_library(
     ],
     compile_data = [
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
+        "//crates/hv-contracts/tests:fixtures/ports/inference/request.unset_controls.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -1034,6 +1041,7 @@ hv_library(
     ],
     compile_data = [
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
+        "//crates/hv-contracts/tests:fixtures/ports/inference/request.unset_controls.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -1165,6 +1173,7 @@ hv_library(
     ],
     compile_data = [
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
+        "//crates/hv-contracts/tests:fixtures/ports/inference/request.unset_controls.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -1297,6 +1306,7 @@ hv_library(
     ],
     compile_data = [
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
+        "//crates/hv-contracts/tests:fixtures/ports/inference/request.unset_controls.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",
@@ -1468,6 +1478,7 @@ hv_unit_test(
     ],
     compile_data = [
         "//crates/hv-contracts/tests:fixtures/ports/inference/catalog.capabilities.json",
+        "//crates/hv-contracts/tests:fixtures/ports/inference/request.unset_controls.json",
         "//crates/hv-contracts:src/money.rs",
         "//crates/throttle/tests:fixtures/decision-envelopes-neutral.json",
         "//crates/throttle/tests:fixtures/donor/apps/throttle-rc/src/main.rs",

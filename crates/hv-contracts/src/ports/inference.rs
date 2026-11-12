@@ -3212,24 +3212,62 @@ pub struct AccountConnectFinish {
 pub enum AccountConnectMessage {
     /// Begin a flow.
     Start(AccountConnectStart),
+    /// Begin the separately registered paid-key flow.
+    StartApiKey(AccountConnectStart),
+    /// Read the outcome of the same operation without repeating its effect.
+    Lookup(OperationId),
     /// Confirm presence separately from the secret.
     Confirm(PersonPresentConfirmation),
     /// Complete the confirmed flow.
     Finish(AccountConnectFinish),
 }
 
-/// Public result of durable custody. The email and credentials stay in custody.
+/// The custody owner's redacted account projection, shared with account list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectedAccount {
+    /// Opaque install-local account reference.
+    pub account_ref: crate::account_identity::AccountRef,
+    /// Provider-observed email, absent when unavailable.
+    pub email: Option<ShortText>,
+    /// Revision used by account disconnect.
+    pub revision: u64,
+    /// Only a provider-observed plan is reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<ShortText>,
+}
+
+impl ConnectedAccount {
+    /// Registered disconnect command for this opaque reference and revision.
+    pub fn disconnect_command(&self) -> Option<String> {
+        let reference = self.account_ref.as_str();
+        if !reference
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return None;
+        }
+        Some(format!(
+            "hyper inference account disconnect {reference} --expected-revision {}",
+            self.revision
+        ))
+    }
+}
+
+/// Public result of durable custody. Credentials never appear here.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountConnectReceipt {
-    /// The connected provider.
-    pub provider: ConnectProvider,
-    /// Install-local opaque account identity.
-    pub account_id: crate::ident::Name,
-    /// Whether the provider reported an email.
-    pub email_present: bool,
-    /// Daemon-observed Unix milliseconds.
-    pub connected_unix_ms: u64,
+    /// Receipt schema identifier.
+    pub schema: ShortText,
+    /// Identity retained across an uncertain outcome and its lookup.
+    pub operation_id: OperationId,
+    /// The same redacted account projection used by account list.
+    pub account: ConnectedAccount,
+    /// Account connection does not measure provider capacity.
+    pub availability: ShortText,
+    /// The credential custodian's statement.
+    pub custody: ShortText,
 }
 
 wire_enum! {
@@ -3269,3 +3307,6 @@ pub enum AccountConnectResponse {
     /// The operation did not complete; the row includes its native status.
     Refused(AccountConnectRefusal),
 }
+
+/// Operation identity re-exported for account presentation clients.
+pub type AccountOperationId = OperationId;
