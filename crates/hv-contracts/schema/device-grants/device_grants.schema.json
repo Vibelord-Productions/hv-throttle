@@ -1,0 +1,114 @@
+{
+  "$id": "device_grants.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "connection": {
+      "additionalProperties": false,
+      "properties": {
+        "connection_id": {
+          "description": "Canonical lowercase UUID; the decoder checks hex groups and hyphen positions.",
+          "maxLength": 36,
+          "minLength": 36,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 36
+        },
+        "deployment_id": {
+          "description": "Canonical lowercase UUID; the decoder checks hex groups and hyphen positions.",
+          "maxLength": 36,
+          "minLength": 36,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 36
+        },
+        "organization_id": {
+          "description": "Canonical lowercase UUID; the decoder checks hex groups and hyphen positions.",
+          "maxLength": 36,
+          "minLength": 36,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 36
+        }
+      },
+      "required": [
+        "deployment_id",
+        "organization_id",
+        "connection_id"
+      ],
+      "type": "object"
+    },
+    "grants": {
+      "items": {
+        "enum": [
+          "device:interactive"
+        ],
+        "maxLength": 18,
+        "minLength": 1,
+        "type": "string",
+        "x-lanes-alphabet": "token",
+        "x-lanes-max-bytes": 18
+      },
+      "maxItems": 1,
+      "type": "array"
+    },
+    "revision": {
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "schema": {
+      "const": "hypervibe.device-grants/1",
+      "maxLength": 25,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 25
+    },
+    "withheld": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "grant": {
+            "enum": [
+              "device:interactive"
+            ],
+            "maxLength": 18,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 18
+          },
+          "reason": {
+            "enum": [
+              "not_granted_at_pairing",
+              "team_policy",
+              "revoked"
+            ],
+            "maxLength": 22,
+            "minLength": 1,
+            "type": "string",
+            "x-lanes-alphabet": "token",
+            "x-lanes-max-bytes": 22
+          }
+        },
+        "required": [
+          "grant",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "maxItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema",
+    "connection",
+    "revision",
+    "grants",
+    "withheld"
+  ],
+  "title": "Device grant record hypervibe.device-grants/1",
+  "type": "object"
+}

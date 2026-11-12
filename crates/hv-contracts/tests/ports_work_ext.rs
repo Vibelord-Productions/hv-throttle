@@ -990,6 +990,15 @@ impl Ledger {
 }
 
 impl WorkPort for Ledger {
+    fn propose(
+        &mut self,
+        _scope: &WorkScope,
+        _commission: &hv_contracts::ports::work::CommissionId,
+        _candidate: hv_contracts::ports::work::CandidateRef,
+    ) -> Result<hv_contracts::ports::work::Proposed, WorkError> {
+        Err(WorkError::Unavailable)
+    }
+
     fn admit(
         &mut self,
         scope: &WorkScope,
@@ -1066,6 +1075,7 @@ impl WorkPort for Ledger {
         let receipt = AttemptReceipt {
             arguments_digest: spec.arguments_digest.clone(),
             effect_digest: spec.effect_digest.clone(),
+            descriptor: spec.descriptor.clone(),
             isolation: spec
                 .context
                 .as_ref()
@@ -1379,6 +1389,7 @@ fn lookup_outcomes_and_the_receipt_round_trip() {
             receipt: AttemptReceipt {
                 arguments_digest: Some(text_digest("{}")),
                 effect_digest: None,
+                descriptor: None,
                 isolation: IsolationMechanism::None,
                 env_refs: Vec::new(),
                 credential_refs: vec![
@@ -2980,4 +2991,43 @@ fn work_error_job_listed_round_trips() {
     let error = WorkError::Job(hv_contracts::ports::work::JobRefusal::Listed);
     let bytes = serde_json::to_vec(&error).unwrap();
     assert_eq!(serde_json::from_slice::<WorkError>(&bytes).unwrap(), error);
+}
+
+#[test]
+fn proposal_details_match_the_scoped_registry_without_refusal_codes() {
+    use hv_contracts::ports::work::UnverifiableReason;
+    let registry: serde_json::Value =
+        serde_json::from_str(include_str!("../../../docs/brand/command-registry.json")).unwrap();
+    let vocabulary = registry["scopedDetailVocabularies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == "work.proposed.unverifiable")
+        .unwrap();
+    assert_eq!(vocabulary["owner"], "hypervibe-service");
+    assert_eq!(vocabulary["field"], "Proposed::Unverifiable.reason");
+    let words: Vec<_> = UnverifiableReason::ALL
+        .iter()
+        .map(|reason| reason.wire())
+        .collect();
+    let registered_words: Vec<_> = vocabulary["words"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            assert!(!entry["meaning"].as_str().unwrap().trim().is_empty());
+            entry["word"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(registered_words, words);
+    for word in words {
+        assert!(
+            registry["refusalCodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|code| code["code"] != word)
+        );
+    }
+    assert!(serde_json::from_str::<UnverifiableReason>("\"unknown\"").is_err());
 }
