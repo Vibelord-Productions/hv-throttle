@@ -3515,3 +3515,190 @@ async fn the_fallback_never_reads_the_memory_ring() {
     assert_eq!(reply.status, 200);
     assert_eq!(daemon.upstream.len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_reasoning_scope_drops_old_bytes_and_carries_the_new_token() {
+    let daemon = start_daemon_with(|config| {
+        let mut second = config.accounts[0].clone();
+        second.name = "acct-2".into();
+        config.accounts.push(second);
+    })
+    .await;
+    daemon.state.set_pinned(Some("acct-1".to_owned()));
+    let first_events = first_turn(&daemon, Some("scope-change")).await;
+    let block_ref = block_ref_of(&first_events).expect("the first turn stores an opaque block");
+    let old_scope = first_events
+        .iter()
+        .find_map(|event| match event {
+            InferenceEvent::OpaqueReasoning {
+                reasoning_scope: Some(scope),
+                ..
+            } => Some(scope.clone()),
+            _ => None,
+        })
+        .expect("the first turn mints a scope token");
+    let old_bytes = throttle::test_support::daemon::stored_thinking_block_fixture().bytes;
+
+    daemon.state.set_pinned(Some("acct-2".to_owned()));
+    let mut stale_reasoning = reasoning(block_ref.as_str());
+    if let Part::Reasoning { scope, .. } = &mut stale_reasoning {
+        *scope = Some(name(&old_scope));
+    }
+    let mut replay = request(
+        daemon.revision,
+        sonnet(),
+        vec![
+            text(PromptRole::User, "list files"),
+            message(
+                PromptRole::Assistant,
+                vec![stale_reasoning, tool_use()],
+            ),
+            message(PromptRole::User, vec![tool_result()]),
+        ],
+        Some("scope-change"),
+    );
+    replay.reasoning_scope = Some(old_scope.clone());
+    let reply = infer(&daemon.socket, &encode(&replay)).await;
+    assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+    let events = decode_events(&reply);
+    let outcome = completed(&events);
+    let new_scope = outcome
+        .route
+        .as_ref()
+        .and_then(|route| route.reasoning_scope.clone())
+        .expect("the changed placement reports its current scope");
+    assert_ne!(new_scope, old_scope, "observed scope token did not change");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        InferenceEvent::OpaqueReasoning {
+            reasoning_scope: Some(scope),
+            ..
+        } if scope == &new_scope
+    )));
+    assert!(outcome.replay.iter().any(|disposition| matches!(
+        disposition,
+        ReplayDisposition::DroppedScopeChanged {
+            artefact_scope: Some(scope),
+            ..
+        } if scope == &old_scope
+    )));
+    let sent = daemon.upstream.get(1).body;
+    assert!(
+        !sent.windows(old_bytes.len()).any(|window| window == old_bytes),
+        "old opaque block bytes crossed the changed-scope boundary"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_same_reasoning_scope_sends_the_block_without_a_disposition() {
+    let daemon = start_daemon().await;
+    let first_events = first_turn(&daemon, Some("same-scope")).await;
+    let block_ref = block_ref_of(&first_events).expect("the first turn stores an opaque block");
+    let scope = first_events
+        .iter()
+        .find_map(|event| match event {
+            InferenceEvent::OpaqueReasoning {
+                reasoning_scope: Some(scope),
+                ..
+            } => Some(scope.clone()),
+            _ => None,
+        })
+        .expect("the first turn mints a scope token");
+    let mut held_reasoning = reasoning(block_ref.as_str());
+    if let Part::Reasoning { scope: part_scope, .. } = &mut held_reasoning {
+        *part_scope = Some(name(&scope));
+    }
+    let mut replay = request(
+        daemon.revision,
+        sonnet(),
+        vec![
+            text(PromptRole::User, "list files"),
+            message(PromptRole::Assistant, vec![held_reasoning, tool_use()]),
+            message(PromptRole::User, vec![tool_result()]),
+        ],
+        Some("same-scope"),
+    );
+    replay.reasoning_scope = Some(scope.clone());
+    let reply = infer(&daemon.socket, &encode(&replay)).await;
+    assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+    let outcome = completed(&decode_events(&reply));
+    assert!(outcome.replay.is_empty(), "same-scope replay: {:?}", outcome.replay);
+    let sent = daemon.upstream.get(1).body;
+    let fixture = throttle::test_support::daemon::stored_thinking_block_fixture();
+    assert!(sent.windows(fixture.bytes.len()).any(|window| window == fixture.bytes));
+    assert_eq!(
+        outcome.route.and_then(|route| route.reasoning_scope),
+        Some(scope)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unservable_reasoning_scope_refuses_before_dispatch() {
+    let daemon = start_daemon().await;
+    let mut request = request(
+        daemon.revision,
+        sonnet(),
+        vec![text(PromptRole::User, "no placement")],
+        Some("unservable-scope"),
+    );
+    request.reasoning_scope = Some("rs_unservable_scope".to_owned());
+    let reply = infer(&daemon.socket, &encode(&request)).await;
+    assert_eq!(reply.status, 422);
+    let error: InferenceError = serde_json::from_slice(&reply.body).unwrap();
+    assert!(matches!(
+        error,
+        InferenceError::ReasoningScopeChanged {
+            reasoning_scope: Some(scope)
+        } if scope == "rs_unservable_scope"
+    ));
+    assert_eq!(daemon.upstream.len(), 0, "the refusal dispatched upstream");
+}
+
+#[test]
+fn the_scope_sabotage_twin_rejects_a_pinned_old_token() {
+    let old_scope = throttle::native_inference::reasoning_scope_token(
+        "claude-sonnet-4-6",
+        Engine::Native,
+        "acct-1",
+    );
+    let new_scope = throttle::native_inference::reasoning_scope_token(
+        "claude-sonnet-4-6",
+        Engine::Native,
+        "acct-2",
+    );
+    assert_ne!(old_scope, new_scope, "sabotage twin pinned the old token");
+    let identity = throttle::native_inference::NativeIdentity::of(
+        &request(
+            CatalogRevision(0),
+            sonnet(),
+            vec![text(PromptRole::User, "sabotage")],
+            Some("sabotage"),
+        ),
+        &NativePrincipal::local_person(1000),
+        "sabotage-request".to_owned(),
+        "sabotage-digest".to_owned(),
+    );
+    let context = throttle::native_inference::NativeRouteContext::new(
+        Default::default(),
+        Default::default(),
+        None,
+        identity,
+    );
+    context.set_reasoning_replay(
+        Some(old_scope.clone()),
+        vec![throttle::native_inference::HeldReasoning {
+            block_ref: Id::new("sabotage-block").unwrap(),
+            scope: Some(old_scope),
+            bytes: br#"{\"type\":\"redacted_thinking\"}"#.to_vec(),
+        }],
+    );
+    let filtered = context.prepare_reasoning_body(
+        br#"{\"thinking\":{\"type\":\"redacted_thinking\"}}"#,
+        new_scope,
+    );
+    assert!(String::from_utf8_lossy(&filtered).contains("redacted_thinking"));
+    assert!(context.replay().iter().any(|disposition| matches!(
+        disposition,
+        ReplayDisposition::DroppedScopeChanged { .. }
+    )));
+}

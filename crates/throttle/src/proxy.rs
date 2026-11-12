@@ -15260,7 +15260,7 @@ impl Dialect for AnthropicDialect {
                 let response_bridge =
                     crate::translate::WireBridge::select(client_wire, account_wire);
                 let target_model = resolve_model(&model, account, &s.config.model_mapping);
-                let body_bytes = if let Some(context) = native.as_ref() {
+                let mut body_bytes = if let Some(context) = native.as_ref() {
                     let scope = crate::native_inference::reasoning_scope_token(
                         &target_model,
                         hv_contracts::model::Engine::Native,
