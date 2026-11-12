@@ -217,7 +217,12 @@ impl ReasoningCustody {
                 .created_ms
                 .checked_add(self.limits.retention_ms)
                 .is_none_or(|expires| expires >= now_ms);
-            (fresh && row.key == *key).then_some(row.bytes)
+            let same_identity = row.key.served_model == key.served_model
+                && row.key.engine == key.engine
+                && row.key.principal == key.principal
+                && row.key.session == key.session;
+            let same_scope = key.scope.is_empty() || row.key.scope == key.scope;
+            (fresh && same_identity && same_scope).then_some(row.bytes)
         }
         #[cfg(not(feature = "sqlite"))]
         {

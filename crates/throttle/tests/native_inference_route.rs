@@ -3707,13 +3707,11 @@ fn the_scope_sabotage_twin_rejects_a_pinned_old_token() {
         vec![throttle::native_inference::HeldReasoning {
             block_ref: Id::new("sabotage-block").unwrap(),
             scope: Some(old_scope),
-            bytes: br#"{\"type\":\"redacted_thinking\"}"#.to_vec(),
+            bytes: br#"{"type":"redacted_thinking"}"#.to_vec(),
         }],
     );
-    let filtered = context.prepare_reasoning_body(
-        br#"{\"thinking\":{\"type\":\"redacted_thinking\"}}"#,
-        new_scope,
-    );
+    let filtered =
+        context.prepare_reasoning_body(br#"{"thinking":{"type":"redacted_thinking"}}"#, new_scope);
     assert!(String::from_utf8_lossy(&filtered).contains("redacted_thinking"));
     assert!(context
         .replay()

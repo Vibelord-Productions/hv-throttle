@@ -1118,7 +1118,10 @@ pub fn reasoning_scope_token(served_model: &str, engine: Engine, placement_scope
     digest.update(hv_contracts::model::WireEnum::wire(engine).as_bytes());
     digest.update([0]);
     digest.update(placement_scope.as_bytes());
-    format!("rs_{}", hex::encode(digest.finalize()))
+    let digest = hex::encode(digest.finalize());
+    // `Part::Reasoning.scope` is a bounded `Name`; keep the opaque token
+    // below that contract's 64-byte ceiling while retaining 240 bits.
+    format!("rs_{}", &digest[..60])
 }
 
 impl NativeRouteContext {
@@ -1168,7 +1171,11 @@ impl NativeRouteContext {
         let stale: Vec<HeldReasoning> = state
             .held
             .iter()
-            .filter(|held| held.scope.as_deref() != Some(scope.as_str()))
+            .filter(|held| {
+                held.scope
+                    .as_deref()
+                    .is_some_and(|held_scope| held_scope != scope.as_str())
+            })
             .cloned()
             .collect();
         if stale.is_empty() {
