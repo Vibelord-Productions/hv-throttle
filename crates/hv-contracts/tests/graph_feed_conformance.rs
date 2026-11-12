@@ -24,6 +24,9 @@ fn reference_passes_in_frozen_case_order() {
             "bounds-refused",
         ]
     );
+    for case in &report.cases {
+        println!("c3 {} {:?}", case.name, case.outcome);
+    }
     assert!(report.passed(), "{report:#?}");
 }
 
@@ -80,6 +83,12 @@ fn sabotage_detects_a_gap_in_otherwise_valid_pages() {
     assert_eq!(
         paging.detail.as_ref().unwrap().as_str(),
         "paging lost, reordered, or changed a committed fact"
+    );
+    println!(
+        "c3 sabotage {} {:?}: {}",
+        paging.name,
+        paging.outcome,
+        paging.detail.as_ref().unwrap()
     );
     assert_eq!(
         report.cases[8].outcome,
