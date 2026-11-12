@@ -12,6 +12,7 @@
 
 use hv_contracts::ident::{ID_MAX_BYTES, Token};
 use hv_contracts::model::WireEnum;
+use hv_contracts::ports::capability::DescriptorRef;
 use hv_contracts::ports::work::{AttemptReceipt, AttemptSpec};
 use hv_contracts::tools::effect::IsolationMechanism;
 use hv_contracts::tools::native::text_digest;
@@ -19,6 +20,7 @@ use hv_contracts::tools::secret::{
     LeaseId, SECRET_NAME_MAX_BYTES, SECRET_WORD_MAX_BYTES, SecretName, SecretNameError, SecretRef,
     SecretRefError, SecretScope,
 };
+use serde::Serialize;
 use serde_json::json;
 
 /// The fixture workspace (the service's workspace id).
@@ -276,6 +278,7 @@ fn the_receipt_records_the_references_and_the_lease_id_only() {
     let receipt = AttemptReceipt {
         arguments_digest: Some(text_digest("{}")),
         effect_digest: None,
+        descriptor: None,
         isolation: IsolationMechanism::None,
         env_refs: vec![reference(SecretScope::Workspace, "cargo.registry")],
         credential_refs: Vec::new(),
@@ -307,4 +310,61 @@ fn the_receipt_records_the_references_and_the_lease_id_only() {
     // A lease id is bounded.
     let long = "a".repeat(ID_MAX_BYTES + 1);
     assert!(serde_json::from_value::<LeaseId>(json!(long)).is_err());
+}
+
+#[test]
+fn attempt_receipt_without_the_descriptor_member_decodes() {
+    let receipt: AttemptReceipt = serde_json::from_value(json!({
+        "arguments_digest": null,
+        "effect_digest": null,
+        "isolation": "none",
+    }))
+    .expect("a receipt written before descriptors decodes");
+    assert_eq!(receipt.descriptor, None);
+}
+
+#[test]
+fn attempt_receipt_wire_round_trip_is_exact() {
+    #[derive(Serialize)]
+    struct PriorReceipt {
+        arguments_digest: Option<String>,
+        effect_digest: Option<String>,
+        isolation: IsolationMechanism,
+        env_refs: Vec<SecretRef>,
+        credential_refs: Vec<SecretRef>,
+        lease_id: Option<LeaseId>,
+    }
+
+    let receipt = AttemptReceipt {
+        arguments_digest: Some(text_digest("{}")),
+        effect_digest: None,
+        descriptor: Some(DescriptorRef {
+            name: "deploy".to_owned(),
+            version: 7,
+        }),
+        isolation: IsolationMechanism::None,
+        env_refs: Vec::new(),
+        credential_refs: Vec::new(),
+        lease_id: None,
+    };
+    let bytes = serde_json::to_vec(&receipt).expect("receipt encodes");
+    let decoded: AttemptReceipt = serde_json::from_slice(&bytes).expect("receipt decodes");
+    assert_eq!(decoded, receipt);
+    assert_eq!(
+        serde_json::to_vec(&decoded).expect("receipt re-encodes"),
+        bytes
+    );
+    let value: serde_json::Value = serde_json::from_slice(&bytes).expect("receipt is JSON");
+    assert_eq!(value["descriptor"]["version"], 7);
+
+    let prior = PriorReceipt {
+        arguments_digest: receipt.arguments_digest.clone(),
+        effect_digest: receipt.effect_digest.clone(),
+        isolation: receipt.isolation,
+        env_refs: receipt.env_refs.clone(),
+        credential_refs: receipt.credential_refs.clone(),
+        lease_id: receipt.lease_id.clone(),
+    };
+    let without_descriptor = serde_json::to_vec(&prior).expect("the prior receipt encodes");
+    assert_ne!(without_descriptor, bytes);
 }

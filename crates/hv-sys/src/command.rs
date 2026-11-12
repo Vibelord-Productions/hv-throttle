@@ -347,12 +347,32 @@ mod tests {
     const SENTINEL: &str = "HV_SYS_COMMAND_SENTINEL";
     const CANARY: &str = "reserved-child-canary";
     const PROBE_TEST: &str = "command::tests::environment_probe";
+    const CHILD_OBSERVATION: &str =
+        "HV_SYS_PROBE_OBSERVED kind=child sentinel=present reserved=absent";
+    const STD_PARENT_OBSERVATION: &str =
+        "HV_SYS_PROBE_OBSERVED kind=std-parent sentinel=present reserved=present";
+    const TOKIO_PARENT_OBSERVATION: &str =
+        "HV_SYS_PROBE_OBSERVED kind=tokio-parent sentinel=present reserved=present";
 
-    fn assert_probe_passed(output: std::process::Output) {
+    fn assert_test_passed(output: &std::process::Output) {
         assert!(output.status.success(), "probe failed: {output:?}");
         assert!(
             String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
             "probe must execute exactly one test: {output:?}"
+        );
+    }
+
+    fn assert_probe_passed(output: std::process::Output, expected_observation: &str) {
+        assert_test_passed(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let observations: Vec<_> = stdout
+            .lines()
+            .filter(|line| *line == expected_observation)
+            .collect();
+        assert_eq!(
+            observations,
+            vec![expected_observation],
+            "probe must print exactly the expected observation: {output:?}"
         );
     }
 
@@ -378,14 +398,19 @@ mod tests {
 
     fn run_parent_probe(kind: &str) {
         let output = child_command(std::env::current_exe().expect("test executable"))
-            .args(["--exact", PROBE_TEST])
+            .args(["--nocapture", "--exact", PROBE_TEST])
             .env_clear()
             .envs(RESERVED_PROVIDER_ENV.map(|name| (name, CANARY)))
             .env(SENTINEL, "present")
             .env(PROBE, kind)
             .output()
             .expect("start parent probe with a synthetic environment");
-        assert_probe_passed(output);
+        let expected_observation = match kind {
+            "std-parent" => STD_PARENT_OBSERVATION,
+            "tokio-parent" => TOKIO_PARENT_OBSERVATION,
+            _ => panic!("invalid probe kind"),
+        };
+        assert_probe_passed(output, expected_observation);
     }
 
     #[test]
@@ -396,22 +421,32 @@ mod tests {
     #[test]
     fn a_reserved_name_added_after_construction_never_reaches_the_child() {
         let mut command = ordinary_child_command(std::env::current_exe().expect("test executable"));
-        command.args(["--exact", PROBE_TEST]).env_clear();
+        command
+            .args(["--nocapture", "--exact", PROBE_TEST])
+            .env_clear();
         for name in RESERVED_PROVIDER_ENV {
             command.env(name, CANARY);
         }
         command.env(SENTINEL, "present").env(PROBE, "child");
-        assert_probe_passed(command.output().expect("start ordinary child probe"));
+        assert_probe_passed(
+            command.output().expect("start ordinary child probe"),
+            CHILD_OBSERVATION,
+        );
     }
 
     #[test]
     fn a_bulk_envs_after_construction_is_scrubbed_at_launch() {
         let mut command = ordinary_child_command(std::env::current_exe().expect("test executable"));
-        command.args(["--exact", PROBE_TEST]).env_clear();
+        command
+            .args(["--nocapture", "--exact", PROBE_TEST])
+            .env_clear();
         let mut environment = RESERVED_PROVIDER_ENV.map(|name| (name, CANARY)).to_vec();
         environment.extend([(SENTINEL, "present"), (PROBE, "child")]);
         command.envs(environment);
-        assert_probe_passed(command.output().expect("start ordinary bulk-env probe"));
+        assert_probe_passed(
+            command.output().expect("start ordinary bulk-env probe"),
+            CHILD_OBSERVATION,
+        );
     }
 
     #[cfg(feature = "tokio")]
@@ -430,21 +465,41 @@ mod tests {
             .block_on(async {
                 let mut command =
                     ordinary_tokio_child_command(std::env::current_exe().expect("test executable"));
-                command.args(["--exact", PROBE_TEST]).env_clear();
+                command
+                    .args(["--nocapture", "--exact", PROBE_TEST])
+                    .env_clear();
                 for name in RESERVED_PROVIDER_ENV {
                     command.env(name, CANARY);
                 }
                 command.env(SENTINEL, "present").env(PROBE, "child");
                 let output = command.output().await.expect("start Tokio child probe");
-                assert_probe_passed(output);
+                assert_probe_passed(output, CHILD_OBSERVATION);
             });
     }
 
     #[test]
     fn environment_probe() {
         let Some(kind) = std::env::var_os(PROBE) else {
+            // The plain test harness entry has no probe environment and may return early.
             return;
         };
+        let sentinel = if std::env::var_os(SENTINEL).as_deref() == Some(OsStr::new("present")) {
+            "present"
+        } else {
+            "absent"
+        };
+        let reserved = if RESERVED_PROVIDER_ENV
+            .iter()
+            .all(|name| std::env::var_os(name).is_none())
+        {
+            "absent"
+        } else {
+            "present"
+        };
+        println!(
+            "HV_SYS_PROBE_OBSERVED kind={} sentinel={sentinel} reserved={reserved}",
+            kind.to_string_lossy()
+        );
         assert!(std::env::var_os(SENTINEL).as_deref() == Some(OsStr::new("present")));
         if kind == "child" {
             assert!(RESERVED_PROVIDER_ENV
@@ -460,7 +515,7 @@ mod tests {
         let executable = std::env::current_exe().expect("test executable");
         let output = match kind.to_str() {
             Some("std-parent") => child_command(executable)
-                .args(["--exact", PROBE_TEST])
+                .args(["--nocapture", "--exact", PROBE_TEST])
                 .env(PROBE, "child")
                 .output()
                 .expect("start scrubbed child probe"),
@@ -471,7 +526,7 @@ mod tests {
                 .expect("test runtime")
                 .block_on(async {
                     tokio_child_command(executable)
-                        .args(["--exact", PROBE_TEST])
+                        .args(["--nocapture", "--exact", PROBE_TEST])
                         .env(PROBE, "child")
                         .output()
                         .await
@@ -479,7 +534,7 @@ mod tests {
                 }),
             _ => panic!("invalid probe kind"),
         };
-        assert_probe_passed(output);
+        assert_probe_passed(output, CHILD_OBSERVATION);
     }
 
     #[cfg(target_os = "linux")]
@@ -500,12 +555,20 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn descriptor_probe() {
+        // The plain test harness entry has no lock path and may return early;
+        // the parent asserts the observation line, so a launch that drops the
+        // path fails there.
         let Some(path) = std::env::var_os("HV_SYS_COMMAND_LOCK_PATH") else {
             return;
         };
         let path = std::path::PathBuf::from(path);
+        let inherited = descriptor_targets().contains(&path);
+        println!(
+            "HV_SYS_DESCRIPTOR_PROBE_OBSERVED inherited={}",
+            if inherited { "yes" } else { "no" }
+        );
         assert!(
-            !descriptor_targets().contains(&path),
+            !inherited,
             "child inherited a close-on-exec lock descriptor"
         );
     }
@@ -536,13 +599,13 @@ mod tests {
         assert!(descriptor_targets().contains(&path));
 
         let output = child_command(std::env::current_exe().expect("test executable"))
-            .args(["--exact", "command::tests::descriptor_probe"])
+            .args(["--nocapture", "--exact", "command::tests::descriptor_probe"])
             .env_clear()
             .env("HV_SYS_COMMAND_LOCK_PATH", &path)
             .output()
             .expect("start descriptor probe");
         drop(file);
         std::fs::remove_file(path).expect("remove test lock file");
-        assert_probe_passed(output);
+        assert_probe_passed(output, "HV_SYS_DESCRIPTOR_PROBE_OBSERVED inherited=no");
     }
 }

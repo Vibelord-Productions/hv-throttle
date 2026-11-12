@@ -204,7 +204,9 @@ pub mod telemetry;
 #[allow(unsafe_code)]
 pub mod term;
 /// Support shared by the unit-test modules (one test install identity).
-#[cfg(test)]
+#[cfg(feature = "test-support")]
+pub mod test_support;
+#[cfg(all(not(feature = "test-support"), test))]
 pub(crate) mod test_support;
 pub mod throughput;
 /// Shared read-mostly tmux topology surface (plan §7.3): monitor pane
