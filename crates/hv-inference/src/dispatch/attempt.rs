@@ -476,13 +476,18 @@ mod tests {
     #[test]
     fn property_random_events_never_retry_after_commit() {
         let mut checked = 0;
+        // Steps taken from `Committed`: the property is vacuous unless the walk
+        // reaches the committed state and keeps stepping, so count them.
+        let mut committed_checked = 0;
         for seed in 0..256_u64 {
             let mut machine = AttemptMachine::new(4).unwrap();
             let _ = machine.step(AttemptEvent::LeaseGranted(lease(seed)));
             let mut state = seed;
             for _ in 0..32 {
                 state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-                let event = match state % 8 {
+                // High bits: the low bits of an LCG cycle with period 8, which
+                // would make every seed walk the same event sequence.
+                let event = match (state >> 33) % 8 {
                     0 => AttemptEvent::SendFailedBeforeBytes,
                     1 => AttemptEvent::RequestSent,
                     2 => headers(Verdict::Accepted),
@@ -498,9 +503,13 @@ mod tests {
                 let was_committed = machine.state() == AttemptState::Committed;
                 if let Ok(actions) = machine.step(event) {
                     if was_committed {
-                        assert!(actions.iter().all(|action| {
-                            !matches!(action, AttemptAction::Replay | AttemptAction::Rotate(_))
-                        }));
+                        committed_checked += 1;
+                        assert!(
+                            actions.iter().all(|action| {
+                                !matches!(action, AttemptAction::Replay | AttemptAction::Rotate(_))
+                            }),
+                            "INV-07: a committed attempt must never replay or rotate: {actions:?}"
+                        );
                     }
                 }
                 checked += 1;
@@ -510,7 +519,35 @@ mod tests {
             }
         }
         assert!(checked > 0);
-        println!("observed random event steps: {checked}");
+        assert!(
+            committed_checked > 0,
+            "the random walk must step from Committed at least once"
+        );
+        println!("observed random event steps: {checked}, from Committed: {committed_checked}");
+    }
+
+    #[test]
+    fn committed_client_gone_settles_once_without_replay() {
+        let mut machine = AttemptMachine::new(4).unwrap();
+        machine.step(AttemptEvent::LeaseGranted(lease(1))).unwrap();
+        machine.step(AttemptEvent::RequestSent).unwrap();
+        machine.step(headers(Verdict::Accepted)).unwrap();
+        assert_eq!(machine.state(), AttemptState::Committed);
+        let actions = machine.step(AttemptEvent::ClientGone).unwrap();
+        assert!(
+            actions
+                .iter()
+                .all(|action| !matches!(action, AttemptAction::Replay | AttemptAction::Rotate(_))),
+            "INV-07: a committed attempt must never replay or rotate on ClientGone: {actions:?}"
+        );
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|action| matches!(action, AttemptAction::Settle(_)))
+                .count(),
+            1
+        );
+        assert_eq!(machine.state(), AttemptState::Done);
     }
 
     #[test]
