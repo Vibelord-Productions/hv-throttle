@@ -15266,9 +15266,9 @@ impl Dialect for AnthropicDialect {
                         hv_contracts::model::Engine::Native,
                         &account_name,
                     );
-                    context.prepare_reasoning_body(&body_bytes, scope)
+                    Bytes::from(context.prepare_reasoning_body(&body_bytes, scope))
                 } else {
-                    body_bytes.to_vec()
+                    body_bytes.clone()
                 };
                 // A malformed body on a translating bridge is a client error: reject
                 // it at the edge (400) instead of forwarding an empty `{}` upstream and

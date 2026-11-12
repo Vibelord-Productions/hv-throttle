@@ -1178,7 +1178,8 @@ impl NativeRouteContext {
             let key = held.block_ref.as_str().to_owned();
             if state.dropped.insert(key) {
                 state.replay.push(ReplayDisposition::DroppedScopeChanged {
-                    artefact: held.block_ref.clone(),
+                    artefact: hv_contracts::ident::Opaque::new(held.block_ref.as_str())
+                        .expect("an id always fits the opaque artefact bound"),
                     artefact_scope: held.scope.clone(),
                 });
             }
