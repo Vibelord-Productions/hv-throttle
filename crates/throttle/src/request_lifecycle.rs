@@ -479,6 +479,7 @@ impl AsyncWrite for CancellableIo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::StreamExt;
 
     /// Read from `socket` until `done` holds for the bytes so far, EOF, or
     /// `wait` passes; returns the bytes and whether EOF was seen.
@@ -533,7 +534,9 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
-        let client = tokio::spawn(tokio::net::UnixStream::connect(&path));
+        let client_path = path.clone();
+        let client =
+            tokio::spawn(async move { tokio::net::UnixStream::connect(client_path).await });
         let (socket, _) = listener.accept().await.unwrap();
         configure_accepted_socket(&socket).unwrap();
         client.await.unwrap().unwrap();
