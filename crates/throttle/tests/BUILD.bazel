@@ -1552,24 +1552,22 @@ hv_integration_test(
         "default",
         "full",
         "monitor",
-        "sqlite",
         "swarm",
         "test-support",
     ],
     deps = [
         "//crates/hv-contracts:hv-contracts_rc",
-        "//crates/hv-inference:hv-inference_rc",
+        "//crates/hv-inference:hv-inference_throttle",
         "//crates/throttle-base:throttle-base",
         "//crates/throttle-providers:throttle-providers",
-        "//crates/throttle:throttle_lib_throttle_sqlite_durability",
+        "//crates/throttle:throttle_lib_throttle_test_support",
     ],
     data = [
         "//crates/throttle:package_files",
         ":all_files",
     ],
-    build_script = "//crates/throttle:throttle_lib_throttle_sqlite_durability_build_script",
-    tags = ["manual"],
-    size = "large",
+    build_script = "//crates/throttle:throttle_lib_throttle_test_support_build_script",
+    size = "medium",
 )
 
 hv_integration_test(
