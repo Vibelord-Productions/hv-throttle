@@ -948,6 +948,22 @@ impl RequiredId {
     }
 }
 
+impl RecordFamily {
+    /// The identity whose records this family holds: the one
+    /// [`RequiredId`] whose [`RequiredId::family`] is this family, or `None`
+    /// for a family no identity names. Each family is named by at most one
+    /// identity, so this is the inverse of [`RequiredId::family`]. A record
+    /// of the family is keyed by that identity's canonical spelling
+    /// (`crate::graph::spelling`): the subject id of its facts, and the
+    /// target id of every edge that reaches it through the identity.
+    pub fn keyed_by(self) -> Option<RequiredId> {
+        RequiredId::ALL
+            .iter()
+            .copied()
+            .find(|id| id.family() == Some(self))
+    }
+}
+
 wire_enum! {
     /// The payload shape a fact kind carries
     /// (`fact::FactPayload::shape`).
@@ -1075,6 +1091,15 @@ impl FactKindRow {
     /// The authority of the kind's subject.
     pub fn authority(&self) -> Authority {
         self.family.authority()
+    }
+
+    /// The identity the kind's subject is keyed by: the
+    /// [`RecordFamily::keyed_by`] of its family. When a fact carries that
+    /// identity, its subject id is the identity's canonical spelling
+    /// (`crate::graph::spelling`), so an edge that reaches the subject
+    /// through the identity meets the node the subject upserts.
+    pub fn subject_key(&self) -> Option<RequiredId> {
+        self.family.keyed_by()
     }
 }
 

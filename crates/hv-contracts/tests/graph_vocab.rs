@@ -541,3 +541,33 @@ fn the_turn_is_typed_and_no_longer_a_pending_home() {
     assert!(!RequiredId::Session.is_pending_home());
     assert_eq!(RequiredId::Turn.node(), Some(NodeKind::Turn));
 }
+
+#[test]
+fn each_family_is_keyed_by_at_most_one_identity() {
+    // `keyed_by` is the inverse of `RequiredId::family`: no two identities
+    // name one family, so a subject has one spelling to meet.
+    for id in RequiredId::ALL.iter().copied() {
+        match id.family() {
+            Some(family) => assert_eq!(family.keyed_by(), Some(id), "{id}"),
+            None => assert_eq!(id, RequiredId::CatalogRevision),
+        }
+    }
+    let keyed: Vec<_> = RecordFamily::ALL
+        .iter()
+        .copied()
+        .filter(|family| family.keyed_by().is_some())
+        .collect();
+    assert_eq!(keyed.len(), RequiredId::ALL.len() - 1);
+    for row in FACT_KINDS {
+        assert_eq!(row.subject_key(), row.family.keyed_by(), "{}", row.kind);
+    }
+    assert_eq!(
+        FactKind::PrincipalCreated.row().subject_key(),
+        Some(RequiredId::Principal)
+    );
+    assert_eq!(
+        FactKind::InferenceRequestRefused.row().subject_key(),
+        Some(RequiredId::Request)
+    );
+    assert_eq!(FactKind::GrantIssued.row().subject_key(), None);
+}
