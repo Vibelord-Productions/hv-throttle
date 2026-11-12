@@ -382,6 +382,115 @@ impl AdmissionCore {
         }
     }
 
+    /// HV-TRR-37 atomically completes fair turns under the adapter's shared row lock.
+    ///
+    /// Use this entry point exclusively for a composed owner. `reserve` must
+    /// return `Some` only after reserving every required row, and must leave no
+    /// reservation on `None`. The caller releases those rows before passing a
+    /// cancelled ticket or released lease. No callback runs for an expired turn.
+    /// This function reads no clock and never invokes the pool-only selector.
+    #[must_use]
+    pub fn complete_feasible(
+        &mut self,
+        now: Tick,
+        request: Option<AcquireRequest>,
+        cancel: Option<Ticket>,
+        release: Option<LeaseId>,
+        view: Option<Arc<AccountsView>>,
+        mut reserve: impl FnMut(Ticket, &AcquireRequest) -> Option<(AccountRef, bool)>,
+    ) -> (Option<Decision>, Step) {
+        if let Some(view) = view {
+            self.view = view;
+        }
+        if let Some(ticket) = cancel {
+            self.queue.remove(ticket);
+            self.leases.remove(&LeaseId(ticket.0));
+        }
+        if let Some(lease) = release {
+            self.leases.remove(&lease);
+        }
+        let expired: Vec<_> = self
+            .queue
+            .iter()
+            .filter(|waiting| waiting.request.deadline <= now)
+            .map(|waiting| waiting.ticket)
+            .collect();
+        for ticket in &expired {
+            self.queue.remove(*ticket);
+        }
+        // Enqueue before draining: FairQueue retains older turns and skips only
+        // infeasible turns. No row is reserved merely to enter the queue.
+        let mut decision = request.map(|request| {
+            if request.deadline <= now {
+                return Decision::Refused(refusal(RefusalReason::Deadline));
+            }
+            if self.leases.len() + self.queue.len() >= self.pool.bound() {
+                return Decision::Refused(refusal(RefusalReason::Capacity {
+                    cause: CapacityCause::Concurrency,
+                    scope: self.scope,
+                    retry_after_ms: None,
+                }));
+            }
+            let Some(sequence) = self.sequence.checked_add(1) else {
+                return Decision::Refused(refusal(RefusalReason::Capacity {
+                    cause: CapacityCause::Concurrency,
+                    scope: self.scope,
+                    retry_after_ms: None,
+                }));
+            };
+            self.sequence = sequence;
+            let ticket = Ticket(self.sequence);
+            self.queue.push(Waiting { ticket, request });
+            Decision::Parked(ticket)
+        });
+        let mut grants = Vec::new();
+        while self.leases.len() < self.pool.max_in_flight {
+            let selected = self.queue.iter().find_map(|waiting| {
+                reserve(waiting.ticket, &waiting.request)
+                    .map(|value| (&waiting.request as *const AcquireRequest, value))
+            });
+            let Some((selected, (account, paid))) = selected else {
+                break;
+            };
+            // Pointer equality identifies the exact turn, including identical
+            // request metadata from different principals. No pointer is dereferenced.
+            let Some((waiting, ())) = self
+                .queue
+                .take(|request| std::ptr::eq(request, selected).then_some(()))
+            else {
+                break;
+            };
+            let id = LeaseId(waiting.ticket.0);
+            self.leases.insert(id, waiting.ticket);
+            let lease = Lease {
+                id,
+                account,
+                family: waiting.request.family,
+                paid,
+                waits: WaitTrace::default(),
+            };
+            if decision == Some(Decision::Parked(waiting.ticket)) {
+                decision = Some(Decision::Granted(lease));
+            } else {
+                grants.push(Grant {
+                    ticket: waiting.ticket,
+                    lease,
+                });
+            }
+        }
+        (
+            decision,
+            Step {
+                grants,
+                expired: expired
+                    .into_iter()
+                    .map(|ticket| (ticket, refusal(RefusalReason::Deadline)))
+                    .collect(),
+                next_wake: self.next_wake(now),
+            },
+        )
+    }
+
     fn next_wake(&self, now: Tick) -> Option<Tick> {
         if self.queue.len() == 0 {
             return None;
@@ -706,6 +815,35 @@ mod tests {
         assert_eq!(
             grant_tickets(&owner.release(Tick(0), held, LeaseOutcome::Success)),
             vec![waiting]
+        );
+    }
+
+    #[test]
+    fn complete_feasible_inv13_reserves_only_the_selected_fair_turn() {
+        let mut owner = core(2, 4);
+        let (first, _) =
+            owner.complete_feasible(Tick(0), Some(request(1)), None, None, None, |_, _| None);
+        let Some(Decision::Parked(first)) = first else {
+            panic!("parked")
+        };
+        let (second, step) =
+            owner.complete_feasible(Tick(0), Some(request(2)), None, None, None, |_, r| {
+                (r.fairness == FairnessKey(2)).then(|| (account("b"), true))
+            });
+        assert!(step.grants.is_empty());
+        let Some(Decision::Granted(second)) = second else {
+            panic!("complete grant")
+        };
+        assert!(second.paid);
+        let (_, step) =
+            owner.complete_feasible(Tick(0), None, None, Some(second.id), None, |ticket, _| {
+                assert_eq!(ticket, first);
+                Some((account("a"), false))
+            });
+        assert_eq!(grant_tickets(&step), vec![first]);
+        assert_eq!(
+            owner.leases.keys().copied().collect::<BTreeSet<_>>(),
+            BTreeSet::from([LeaseId(first.0)])
         );
     }
 

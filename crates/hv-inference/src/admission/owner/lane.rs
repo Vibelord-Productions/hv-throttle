@@ -67,7 +67,8 @@ pub struct LaneSnapshot {
 
 impl LaneRow {
     /// Create a cold lane at the configured initial concurrency and RPM.
-    pub(crate) fn new(initial_limit: f64, initial_rpm: f64) -> Self {
+    /// HV-TRR-37 calls this method while holding the shared admission lock.
+    pub fn new(initial_limit: f64, initial_rpm: f64) -> Self {
         let now = Instant::now();
         Self {
             limit: initial_limit,
@@ -134,7 +135,8 @@ impl LaneRow {
     }
 
     /// Reserve one concurrency slot and one RPM token when both are free.
-    pub(crate) fn try_acquire(&mut self, max_limit: f64, max_rpm: f64) -> bool {
+    /// HV-TRR-37 calls this method while holding the shared admission lock.
+    pub fn try_acquire(&mut self, max_limit: f64, max_rpm: f64) -> bool {
         let effective_max = self.effective_max_limit(max_limit);
         self.drift(effective_max, max_rpm);
         self.refill_rpm();
@@ -148,7 +150,8 @@ impl LaneRow {
     }
 
     /// Apply admission-time recovery and refill, then report slot availability.
-    pub(crate) fn has_free_slot(&mut self, max_limit: f64, max_rpm: f64) -> bool {
+    /// HV-TRR-37 calls this method while holding the shared admission lock.
+    pub fn has_free_slot(&mut self, max_limit: f64, max_rpm: f64) -> bool {
         let effective_max = self.effective_max_limit(max_limit);
         self.drift(effective_max, max_rpm);
         self.refill_rpm();
@@ -156,7 +159,8 @@ impl LaneRow {
     }
 
     /// Release one in-flight request without changing learned capacity.
-    pub(crate) fn release(&mut self) {
+    /// HV-TRR-37 calls this method while holding the shared admission lock.
+    pub fn release(&mut self) {
         self.in_flight = self.in_flight.saturating_sub(1);
     }
 
@@ -236,7 +240,8 @@ impl LaneRow {
     }
 
     /// Return the stored counters without applying another time update.
-    pub(crate) fn current_snapshot(&self) -> LaneSnapshot {
+    /// HV-TRR-37 calls this method while holding the shared admission lock.
+    pub fn current_snapshot(&self) -> LaneSnapshot {
         LaneSnapshot {
             in_flight: self.in_flight,
             limit: self.limit,
