@@ -34,10 +34,97 @@ pub enum OnViolation {
     Errno(i32),
 }
 
+/// Named syscall numbers for a [`SelfSandbox`] allowlist, so a caller builds
+/// its policy without reaching libc. Each constant is one syscall a sandboxed
+/// host names today; add one only when a caller's allowlist needs it.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub mod syscalls {
+    /// One syscall number, as the seccomp filter compares it.
+    pub type Syscall = libc::c_long;
+    /// `read(2)`.
+    pub const READ: Syscall = libc::SYS_read;
+    /// `write(2)`.
+    pub const WRITE: Syscall = libc::SYS_write;
+    /// `close(2)`.
+    pub const CLOSE: Syscall = libc::SYS_close;
+    /// `recvmsg(2)`.
+    pub const RECVMSG: Syscall = libc::SYS_recvmsg;
+    /// `fcntl(2)`.
+    pub const FCNTL: Syscall = libc::SYS_fcntl;
+    /// `fstat(2)`.
+    pub const FSTAT: Syscall = libc::SYS_fstat;
+    /// `pread64(2)`.
+    pub const PREAD64: Syscall = libc::SYS_pread64;
+    /// `lseek(2)`.
+    pub const LSEEK: Syscall = libc::SYS_lseek;
+    /// `eventfd2(2)`.
+    pub const EVENTFD2: Syscall = libc::SYS_eventfd2;
+    /// `mmap(2)`.
+    pub const MMAP: Syscall = libc::SYS_mmap;
+    /// `munmap(2)`.
+    pub const MUNMAP: Syscall = libc::SYS_munmap;
+    /// `mprotect(2)`.
+    pub const MPROTECT: Syscall = libc::SYS_mprotect;
+    /// `madvise(2)`.
+    pub const MADVISE: Syscall = libc::SYS_madvise;
+    /// `brk(2)`.
+    pub const BRK: Syscall = libc::SYS_brk;
+    /// `mremap(2)`.
+    pub const MREMAP: Syscall = libc::SYS_mremap;
+    /// `futex(2)`.
+    pub const FUTEX: Syscall = libc::SYS_futex;
+    /// `set_robust_list(2)`.
+    pub const SET_ROBUST_LIST: Syscall = libc::SYS_set_robust_list;
+    /// `set_tid_address(2)`.
+    pub const SET_TID_ADDRESS: Syscall = libc::SYS_set_tid_address;
+    /// `rseq(2)`.
+    pub const RSEQ: Syscall = libc::SYS_rseq;
+    /// `sched_getaffinity(2)`.
+    pub const SCHED_GETAFFINITY: Syscall = libc::SYS_sched_getaffinity;
+    /// `sched_yield(2)`.
+    pub const SCHED_YIELD: Syscall = libc::SYS_sched_yield;
+    /// `gettid(2)`.
+    pub const GETTID: Syscall = libc::SYS_gettid;
+    /// `getpid(2)`.
+    pub const GETPID: Syscall = libc::SYS_getpid;
+    /// `prctl(2)`.
+    pub const PRCTL: Syscall = libc::SYS_prctl;
+    /// `clock_gettime(2)`.
+    pub const CLOCK_GETTIME: Syscall = libc::SYS_clock_gettime;
+    /// `getrandom(2)`.
+    pub const GETRANDOM: Syscall = libc::SYS_getrandom;
+    /// `rt_sigaction(2)`.
+    pub const RT_SIGACTION: Syscall = libc::SYS_rt_sigaction;
+    /// `rt_sigprocmask(2)`.
+    pub const RT_SIGPROCMASK: Syscall = libc::SYS_rt_sigprocmask;
+    /// `rt_sigreturn(2)`.
+    pub const RT_SIGRETURN: Syscall = libc::SYS_rt_sigreturn;
+    /// `sigaltstack(2)`.
+    pub const SIGALTSTACK: Syscall = libc::SYS_sigaltstack;
+    /// `exit(2)`, one thread.
+    pub const EXIT: Syscall = libc::SYS_exit;
+    /// `exit_group(2)`, the whole process.
+    pub const EXIT_GROUP: Syscall = libc::SYS_exit_group;
+    /// `poll(2)`. aarch64 has no `poll`; its libc and std use `ppoll`.
+    #[cfg(target_arch = "x86_64")]
+    pub const POLL: Syscall = libc::SYS_poll;
+    /// `ppoll(2)`, which std's `poll` uses on aarch64.
+    #[cfg(target_arch = "aarch64")]
+    pub const POLL: Syscall = libc::SYS_ppoll;
+}
+
+/// Syscall numbers on a target the filter does not support: the type only,
+/// so callers compile; [`enter_self`] refuses `UnsupportedArch` there.
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub mod syscalls {
+    /// One syscall number, as the seccomp filter compares it.
+    pub type Syscall = libc::c_long;
+}
+
 /// The caller's syscall policy. No syscalls are added implicitly.
 #[derive(Debug)]
 pub struct SelfSandbox<'a> {
-    pub allow: &'a [libc::c_long],
+    pub allow: &'a [syscalls::Syscall],
     pub on_violation: OnViolation,
     /// Allow `clone` only for threads: `CLONE_THREAD` and `CLONE_VM` both
     /// set in its flags argument (the low word of `seccomp_data.args[0]`,
