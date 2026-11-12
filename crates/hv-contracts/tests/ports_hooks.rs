@@ -14,8 +14,8 @@ use contract_values::{list, variant_name};
 use hv_contracts::ident::OperationId;
 use hv_contracts::model::WireEnum;
 use hv_contracts::ports::hooks::{
-    HookClass, HookError, HookEvent, HookHandle, HookInput, HookOutcome, HookPort, HookRecord,
-    HookRun,
+    CompactionInput, CompactionReason, HookClass, HookError, HookEvent, HookHandle, HookInput,
+    HookOutcome, HookPort, HookRecord, HookRun,
 };
 use hv_contracts::ports::policy::Layer;
 
@@ -88,7 +88,9 @@ fn class_and_event_words() {
             "pre_tool_use",
             "post_tool_use",
             "user_prompt_submit",
-            "stop"
+            "stop",
+            "pre_compaction",
+            "post_compaction"
         ]
     );
 }
@@ -124,7 +126,10 @@ fn a_record_and_a_run_round_trip_and_a_runs_event_is_its_inputs() {
             turn: "turn-1".to_owned(),
             stop_count: 2,
         },
+        HookInput::PreCompaction(compaction_input()),
+        HookInput::PostCompaction(compaction_input()),
     ];
+    assert_eq!(inputs.len(), HookEvent::ALL.len());
     for (input, event) in inputs.into_iter().zip(HookEvent::ALL) {
         let run = run(input);
         assert_eq!(run.event(), *event);
@@ -157,6 +162,9 @@ fn every_outcome_round_trips_with_its_word() {
             reason: "exit 1".to_owned(),
         },
         HookOutcome::TimedOut,
+        HookOutcome::Steer {
+            instructions: hv_contracts::ident::ShortText::new("Keep the constraints").unwrap(),
+        },
     ];
     let words: Vec<String> = outcomes.iter().map(variant_name).collect();
     assert_eq!(
@@ -169,12 +177,64 @@ fn every_outcome_round_trips_with_its_word() {
             "block",
             "warn",
             "failed",
-            "timed_out"
+            "timed_out",
+            "steer"
         ]
     );
     for outcome in outcomes {
         let text = serde_json::to_string(&outcome).unwrap();
         assert_eq!(serde_json::from_str::<HookOutcome>(&text).unwrap(), outcome);
+    }
+}
+
+fn compaction_input() -> CompactionInput {
+    CompactionInput {
+        reason: CompactionReason::ContextLimit,
+        thread: hv_contracts::ident::Id::new("t-1").unwrap(),
+        pre_compaction_head: hv_contracts::ident::Id::new("head-1").unwrap(),
+        item_count: 30,
+        byte_count: 80_000,
+        pinned_constraints: hv_contracts::ident::BoundedVec::new(vec![
+            hv_contracts::ident::Id::new("constraint-1").unwrap(),
+        ])
+        .unwrap(),
+    }
+}
+
+#[test]
+fn compaction_metadata_is_bounded_and_carries_no_span_or_summary_text() {
+    use hv_contracts::ident::{BoundedVec, ID_MAX_BYTES, Id, LIST_MAX};
+    let mut input = compaction_input();
+    input.thread = Id::new(&"t".repeat(ID_MAX_BYTES)).unwrap();
+    input.pre_compaction_head = Id::new(&"h".repeat(ID_MAX_BYTES)).unwrap();
+    input.pinned_constraints =
+        BoundedVec::new(vec![Id::new(&"p".repeat(ID_MAX_BYTES)).unwrap(); LIST_MAX]).unwrap();
+    let value = serde_json::to_value(&input).unwrap();
+    assert_eq!(
+        serde_json::from_value::<CompactionInput>(value.clone()).unwrap(),
+        input
+    );
+    for field in ["span", "summary", "text", "payload"] {
+        let mut invalid = value.clone();
+        invalid[field] = serde_json::json!("private content");
+        assert!(serde_json::from_value::<CompactionInput>(invalid).is_err());
+    }
+    let mut invalid = value.clone();
+    invalid["pinned_constraints"] = serde_json::json!(vec!["p"; LIST_MAX + 1]);
+    assert!(serde_json::from_value::<CompactionInput>(invalid).is_err());
+    for word in ["auto", "resume", "overflow"] {
+        let mut invalid = value.clone();
+        invalid["reason"] = serde_json::json!(word);
+        assert!(serde_json::from_value::<CompactionInput>(invalid).is_err());
+    }
+    for reason in CompactionReason::ALL {
+        let mut input = compaction_input();
+        input.reason = *reason;
+        let bytes = serde_json::to_vec(&input).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<CompactionInput>(&bytes).unwrap(),
+            input
+        );
     }
 }
 

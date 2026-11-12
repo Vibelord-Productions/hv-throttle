@@ -3972,6 +3972,81 @@
                                                       "maxItems": 64,
                                                       "type": "array"
                                                     },
+                                                    "producer": {
+                                                      "additionalProperties": false,
+                                                      "properties": {
+                                                        "id": {
+                                                          "maxLength": 128,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "token",
+                                                          "x-lanes-max-bytes": 128
+                                                        },
+                                                        "kind": {
+                                                          "enum": [
+                                                            "person",
+                                                            "device",
+                                                            "machine",
+                                                            "lane_agent"
+                                                          ],
+                                                          "type": "string"
+                                                        },
+                                                        "org": {
+                                                          "maxLength": 128,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "token",
+                                                          "x-lanes-max-bytes": 128
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "kind",
+                                                        "id",
+                                                        "org"
+                                                      ],
+                                                      "type": "object"
+                                                    },
+                                                    "receiver": {
+                                                      "oneOf": [
+                                                        {
+                                                          "additionalProperties": false,
+                                                          "properties": {
+                                                            "id": {
+                                                              "maxLength": 128,
+                                                              "minLength": 1,
+                                                              "type": "string",
+                                                              "x-lanes-alphabet": "token",
+                                                              "x-lanes-max-bytes": 128
+                                                            },
+                                                            "kind": {
+                                                              "enum": [
+                                                                "person",
+                                                                "device",
+                                                                "machine",
+                                                                "lane_agent"
+                                                              ],
+                                                              "type": "string"
+                                                            },
+                                                            "org": {
+                                                              "maxLength": 128,
+                                                              "minLength": 1,
+                                                              "type": "string",
+                                                              "x-lanes-alphabet": "token",
+                                                              "x-lanes-max-bytes": 128
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "kind",
+                                                            "id",
+                                                            "org"
+                                                          ],
+                                                          "type": "object"
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    },
                                                     "verdict": {
                                                       "additionalProperties": false,
                                                       "properties": {
@@ -4042,7 +4117,9 @@
                                                     "evidence",
                                                     "limitations",
                                                     "cost",
-                                                    "diff"
+                                                    "diff",
+                                                    "producer",
+                                                    "receiver"
                                                   ],
                                                   "type": "object"
                                                 },
@@ -7927,6 +8004,81 @@
                                                       "maxItems": 64,
                                                       "type": "array"
                                                     },
+                                                    "producer": {
+                                                      "additionalProperties": false,
+                                                      "properties": {
+                                                        "id": {
+                                                          "maxLength": 128,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "token",
+                                                          "x-lanes-max-bytes": 128
+                                                        },
+                                                        "kind": {
+                                                          "enum": [
+                                                            "person",
+                                                            "device",
+                                                            "machine",
+                                                            "lane_agent"
+                                                          ],
+                                                          "type": "string"
+                                                        },
+                                                        "org": {
+                                                          "maxLength": 128,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "token",
+                                                          "x-lanes-max-bytes": 128
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "kind",
+                                                        "id",
+                                                        "org"
+                                                      ],
+                                                      "type": "object"
+                                                    },
+                                                    "receiver": {
+                                                      "oneOf": [
+                                                        {
+                                                          "additionalProperties": false,
+                                                          "properties": {
+                                                            "id": {
+                                                              "maxLength": 128,
+                                                              "minLength": 1,
+                                                              "type": "string",
+                                                              "x-lanes-alphabet": "token",
+                                                              "x-lanes-max-bytes": 128
+                                                            },
+                                                            "kind": {
+                                                              "enum": [
+                                                                "person",
+                                                                "device",
+                                                                "machine",
+                                                                "lane_agent"
+                                                              ],
+                                                              "type": "string"
+                                                            },
+                                                            "org": {
+                                                              "maxLength": 128,
+                                                              "minLength": 1,
+                                                              "type": "string",
+                                                              "x-lanes-alphabet": "token",
+                                                              "x-lanes-max-bytes": 128
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "kind",
+                                                            "id",
+                                                            "org"
+                                                          ],
+                                                          "type": "object"
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    },
                                                     "verdict": {
                                                       "additionalProperties": false,
                                                       "properties": {
@@ -7997,7 +8149,9 @@
                                                     "evidence",
                                                     "limitations",
                                                     "cost",
-                                                    "diff"
+                                                    "diff",
+                                                    "producer",
+                                                    "receiver"
                                                   ],
                                                   "type": "object"
                                                 },
@@ -11830,6 +11984,81 @@
                                                       "maxItems": 64,
                                                       "type": "array"
                                                     },
+                                                    "producer": {
+                                                      "additionalProperties": false,
+                                                      "properties": {
+                                                        "id": {
+                                                          "maxLength": 128,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "token",
+                                                          "x-lanes-max-bytes": 128
+                                                        },
+                                                        "kind": {
+                                                          "enum": [
+                                                            "person",
+                                                            "device",
+                                                            "machine",
+                                                            "lane_agent"
+                                                          ],
+                                                          "type": "string"
+                                                        },
+                                                        "org": {
+                                                          "maxLength": 128,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "token",
+                                                          "x-lanes-max-bytes": 128
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "kind",
+                                                        "id",
+                                                        "org"
+                                                      ],
+                                                      "type": "object"
+                                                    },
+                                                    "receiver": {
+                                                      "oneOf": [
+                                                        {
+                                                          "additionalProperties": false,
+                                                          "properties": {
+                                                            "id": {
+                                                              "maxLength": 128,
+                                                              "minLength": 1,
+                                                              "type": "string",
+                                                              "x-lanes-alphabet": "token",
+                                                              "x-lanes-max-bytes": 128
+                                                            },
+                                                            "kind": {
+                                                              "enum": [
+                                                                "person",
+                                                                "device",
+                                                                "machine",
+                                                                "lane_agent"
+                                                              ],
+                                                              "type": "string"
+                                                            },
+                                                            "org": {
+                                                              "maxLength": 128,
+                                                              "minLength": 1,
+                                                              "type": "string",
+                                                              "x-lanes-alphabet": "token",
+                                                              "x-lanes-max-bytes": 128
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "kind",
+                                                            "id",
+                                                            "org"
+                                                          ],
+                                                          "type": "object"
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    },
                                                     "verdict": {
                                                       "additionalProperties": false,
                                                       "properties": {
@@ -11900,7 +12129,9 @@
                                                     "evidence",
                                                     "limitations",
                                                     "cost",
-                                                    "diff"
+                                                    "diff",
+                                                    "producer",
+                                                    "receiver"
                                                   ],
                                                   "type": "object"
                                                 },
@@ -12945,6 +13176,81 @@
                                                   "maxItems": 64,
                                                   "type": "array"
                                                 },
+                                                "producer": {
+                                                  "additionalProperties": false,
+                                                  "properties": {
+                                                    "id": {
+                                                      "maxLength": 128,
+                                                      "minLength": 1,
+                                                      "type": "string",
+                                                      "x-lanes-alphabet": "token",
+                                                      "x-lanes-max-bytes": 128
+                                                    },
+                                                    "kind": {
+                                                      "enum": [
+                                                        "person",
+                                                        "device",
+                                                        "machine",
+                                                        "lane_agent"
+                                                      ],
+                                                      "type": "string"
+                                                    },
+                                                    "org": {
+                                                      "maxLength": 128,
+                                                      "minLength": 1,
+                                                      "type": "string",
+                                                      "x-lanes-alphabet": "token",
+                                                      "x-lanes-max-bytes": 128
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "kind",
+                                                    "id",
+                                                    "org"
+                                                  ],
+                                                  "type": "object"
+                                                },
+                                                "receiver": {
+                                                  "oneOf": [
+                                                    {
+                                                      "additionalProperties": false,
+                                                      "properties": {
+                                                        "id": {
+                                                          "maxLength": 128,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "token",
+                                                          "x-lanes-max-bytes": 128
+                                                        },
+                                                        "kind": {
+                                                          "enum": [
+                                                            "person",
+                                                            "device",
+                                                            "machine",
+                                                            "lane_agent"
+                                                          ],
+                                                          "type": "string"
+                                                        },
+                                                        "org": {
+                                                          "maxLength": 128,
+                                                          "minLength": 1,
+                                                          "type": "string",
+                                                          "x-lanes-alphabet": "token",
+                                                          "x-lanes-max-bytes": 128
+                                                        }
+                                                      },
+                                                      "required": [
+                                                        "kind",
+                                                        "id",
+                                                        "org"
+                                                      ],
+                                                      "type": "object"
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
+                                                },
                                                 "verdict": {
                                                   "additionalProperties": false,
                                                   "properties": {
@@ -13015,7 +13321,9 @@
                                                 "evidence",
                                                 "limitations",
                                                 "cost",
-                                                "diff"
+                                                "diff",
+                                                "producer",
+                                                "receiver"
                                               ],
                                               "type": "object"
                                             },
@@ -15544,6 +15852,81 @@
                                   "maxItems": 64,
                                   "type": "array"
                                 },
+                                "producer": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "id": {
+                                      "maxLength": 128,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 128
+                                    },
+                                    "kind": {
+                                      "enum": [
+                                        "person",
+                                        "device",
+                                        "machine",
+                                        "lane_agent"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "org": {
+                                      "maxLength": 128,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "x-lanes-alphabet": "token",
+                                      "x-lanes-max-bytes": 128
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "id",
+                                    "org"
+                                  ],
+                                  "type": "object"
+                                },
+                                "receiver": {
+                                  "oneOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "maxLength": 128,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 128
+                                        },
+                                        "kind": {
+                                          "enum": [
+                                            "person",
+                                            "device",
+                                            "machine",
+                                            "lane_agent"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "org": {
+                                          "maxLength": 128,
+                                          "minLength": 1,
+                                          "type": "string",
+                                          "x-lanes-alphabet": "token",
+                                          "x-lanes-max-bytes": 128
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "id",
+                                        "org"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
                                 "verdict": {
                                   "additionalProperties": false,
                                   "properties": {
@@ -15614,7 +15997,9 @@
                                 "evidence",
                                 "limitations",
                                 "cost",
-                                "diff"
+                                "diff",
+                                "producer",
+                                "receiver"
                               ],
                               "type": "object"
                             },
