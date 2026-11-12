@@ -1789,6 +1789,7 @@ hv_unit_test(
         "//crates/hv-inference:src/store/sql.rs",
         "//crates/hv-inference:src/store/sqlite.rs",
         "//crates/hv-inference:src/store/sqlite/client_journal.rs",
+        "//crates/hv-inference:src/store/sqlite/peek.rs",
         "//crates/hv-inference:src/store/sqlite/team_budget.rs",
         "//crates/hv-inference:src/store/sqlite/team_usage.rs",
         "//crates/hv-inference:src/store/usage_rows.rs",
