@@ -11,10 +11,41 @@
 //!
 //! `pool` is not forbidden: a model reference names a Throttle pool by
 //! design (PRD RKT-RT-6), and that names a route, not a pool surface.
+//!
+//! One value is admitted by ruling, and only in one shape: `lane_agent` as
+//! a principal kind. The Result card names its producer and its receiver as
+//! [`PrincipalRef`](hv_contracts::identity::PrincipalRef) (RK2, the
+//! coordinator's team-record ruling), and `lane_agent` is one of that
+//! type's four kinds: it says who produced a candidate, an identity, not a
+//! lane surface. The admission holds only for an object whose members are
+//! exactly `kind`, `id` and `org` and whose `kind` is exactly the four
+//! principal kinds in wire order ([`PRINCIPAL_KINDS`], pinned here against
+//! [`PrincipalKind::ALL`]). A fifth kind, another member, another member
+//! name or a partial set is caught as before; the sabotage cases prove it.
 #![cfg(feature = "conv-rocket-app")]
 
 use hv_contracts::conversation::rocket_app::schema;
-use serde_json::{Value, json};
+use hv_contracts::identity::PrincipalKind;
+use serde_json::{Map, Value, json};
+
+/// The principal kinds of [`PrincipalKind`], in wire order, as the
+/// boundary admits them. Pinned as text, so a new kind changes this gate
+/// on purpose and never slips through it
+/// ([`the_admitted_principal_kinds_are_exactly_the_identity_kinds`]).
+const PRINCIPAL_KINDS: [&str; 4] = ["person", "device", "machine", "lane_agent"];
+
+/// Whether `map` is a principal reference, exactly: its members are `kind`,
+/// `id` and `org`, and its `kind` is the string enum of [`PRINCIPAL_KINDS`]
+/// and nothing else.
+fn is_principal_reference(map: &Map<String, Value>) -> bool {
+    let Some(Value::Object(properties)) = map.get("properties") else {
+        return false;
+    };
+    let mut names: Vec<&str> = properties.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    names == ["id", "kind", "org"]
+        && properties.get("kind") == Some(&json!({ "type": "string", "enum": PRINCIPAL_KINDS }))
+}
 
 /// Words that never name a member or a value of the protocol.
 const FORBIDDEN: &[&str] = &[
@@ -50,10 +81,16 @@ fn forbidden_words(name: &str) -> Vec<&'static str> {
 fn hits(schema: &Value, path: &str, out: &mut Vec<String>) {
     match schema {
         Value::Object(map) => {
+            let principal = is_principal_reference(map);
             if let Some(Value::Object(properties)) = map.get("properties") {
                 for (name, sub) in properties {
                     for word in forbidden_words(name) {
                         out.push(format!("{path}: member {name} names {word}"));
+                    }
+                    // A principal reference's `kind` is exactly the four
+                    // principal kinds (checked above): admitted by ruling.
+                    if principal && name == "kind" {
+                        continue;
                     }
                     hits(sub, &format!("{path}/properties/{name}"), out);
                 }
@@ -123,6 +160,124 @@ fn the_detector_catches_a_planted_schema() {
         "planted/properties/body/oneOf/0: constant lane/attach names lane",
         "planted: member pool_headroom names headroom",
         "planted/properties/view: value sidebar names sidebar",
+    ];
+    expected.sort_unstable();
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn the_admitted_principal_kinds_are_exactly_the_identity_kinds() {
+    let kinds: Vec<&str> = PrincipalKind::ALL
+        .iter()
+        .map(|kind| kind.as_str())
+        .collect();
+    assert_eq!(kinds, PRINCIPAL_KINDS);
+}
+
+/// The path of every principal reference in `schema`.
+fn principal_paths(schema: &Value, path: &str, out: &mut Vec<String>) {
+    match schema {
+        Value::Object(map) => {
+            if is_principal_reference(map) {
+                out.push(path.to_owned());
+            }
+            if let Some(Value::Object(properties)) = map.get("properties") {
+                for (name, sub) in properties {
+                    principal_paths(sub, &format!("{path}/properties/{name}"), out);
+                }
+            }
+            if let Some(items) = map.get("items") {
+                principal_paths(items, &format!("{path}/items"), out);
+            }
+            if let Some(Value::Array(options)) = map.get("oneOf") {
+                for (index, option) in options.iter().enumerate() {
+                    principal_paths(option, &format!("{path}/oneOf/{index}"), out);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                principal_paths(item, &format!("{path}/{index}"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn the_admission_is_reached_only_at_the_result_cards_principals() {
+    let mut found = Vec::new();
+    for (name, document) in schema::documents() {
+        principal_paths(&document, &name, &mut found);
+    }
+    // The card carries both principals, so the admission is not vacuous.
+    assert!(
+        found
+            .iter()
+            .any(|path| path.ends_with("/properties/producer")),
+        "no producer reference in {found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|path| path.ends_with("/properties/receiver/oneOf/0")),
+        "no receiver reference in {found:?}"
+    );
+    // Any other place a principal reference appears must revisit this gate.
+    let elsewhere: Vec<&String> = found
+        .iter()
+        .filter(|path| {
+            !path.ends_with("/properties/producer")
+                && !path.ends_with("/properties/receiver/oneOf/0")
+        })
+        .collect();
+    assert!(elsewhere.is_empty(), "{elsewhere:?}");
+}
+
+#[test]
+fn only_an_exact_principal_reference_carries_lane_agent() {
+    let kinds = json!({ "type": "string", "enum": PRINCIPAL_KINDS });
+    let token = json!({ "type": "string" });
+    let principal = |kind: &Value| {
+        json!({
+            "type": "object",
+            "properties": { "kind": kind, "id": token, "org": token },
+            "required": ["kind", "id", "org"],
+            "additionalProperties": false
+        })
+    };
+    let fifth = json!({
+        "type": "string",
+        "enum": ["person", "device", "machine", "lane_agent", "lane_picker"]
+    });
+    let partial = json!({ "type": "string", "enum": ["person", "lane_agent"] });
+    let planted = json!({
+        "type": "object",
+        "properties": {
+            "producer": principal(&kinds),
+            "receiver": { "oneOf": [principal(&kinds), { "type": "null" }] },
+            "fifth": principal(&fifth),
+            "partial": principal(&partial),
+            "role": {
+                "type": "object",
+                "properties": { "role": kinds, "id": token, "org": token }
+            },
+            "wider": {
+                "type": "object",
+                "properties": { "kind": kinds, "id": token, "org": token, "board": token }
+            }
+        }
+    });
+    let mut found = Vec::new();
+    hits(&planted, "planted", &mut found);
+    found.sort();
+    let mut expected = [
+        "planted/properties/fifth/properties/kind: value lane_agent names lane",
+        "planted/properties/fifth/properties/kind: value lane_picker names lane",
+        "planted/properties/partial/properties/kind: value lane_agent names lane",
+        "planted/properties/role/properties/role: value lane_agent names lane",
+        "planted/properties/wider: member board names board",
+        "planted/properties/wider/properties/kind: value lane_agent names lane",
     ];
     expected.sort_unstable();
     assert_eq!(found, expected);
