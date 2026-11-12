@@ -223,6 +223,7 @@ pub fn exit_code(outcome: &TurnOutcome, reason: Option<ExitReason>) -> i32 {
             // Proposed code, owner Rocket! (PRD RKT-OD-38): the same call
             // would write the same arguments, and no person can widen the
             // line, so it exits 1 at once.
+            R::ToolCallTooLarge => EXIT_VALIDATION_FAILED,
             R::MessagesTooMany | R::ToolsTooMany | R::ToolSpecTooLarge | R::EventTooLarge => {
                 EXIT_VALIDATION_FAILED
             }
