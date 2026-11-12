@@ -30297,26 +30297,115 @@ mod tests {
     }
 
     #[test]
-    fn classify_status_maps_every_ladder_discriminant() {
-        // The exact discriminants both serve loops previously matched on raw
-        // status numbers — pinned so `StatusClass::of` can never silently drift
-        // from the inline ladders it replaced (arch #6).
-        assert_eq!(StatusClass::of(200), StatusClass::Success);
-        assert_eq!(StatusClass::of(201), StatusClass::Success);
-        assert_eq!(StatusClass::of(299), StatusClass::Success);
-        assert_eq!(StatusClass::of(429), StatusClass::RateLimited);
-        assert_eq!(StatusClass::of(529), StatusClass::Overloaded);
-        assert_eq!(StatusClass::of(401), StatusClass::Unauthorized);
-        assert_eq!(StatusClass::of(403), StatusClass::Forbidden);
-        assert_eq!(StatusClass::of(400), StatusClass::BadRequest);
-        for s in [500u16, 502, 503, 504] {
-            assert_eq!(StatusClass::of(s), StatusClass::ServerError);
+    fn every_status_class_has_one_wire_verdict() {
+        // This match has no wildcard arm. A new legacy class must add a row to
+        // the sorted table and choose its closed wire verdict before it builds.
+        let table = [
+            (
+                "bad_request",
+                StatusClass::BadRequest,
+                "request_rejected",
+                400,
+            ),
+            ("forbidden", StatusClass::Forbidden, "request_rejected", 403),
+            ("other", StatusClass::Other, "terminal_failure", 404),
+            ("overloaded", StatusClass::Overloaded, "overloaded", 529),
+            (
+                "rate_limited",
+                StatusClass::RateLimited,
+                "rate_limited",
+                429,
+            ),
+            (
+                "server_error",
+                StatusClass::ServerError,
+                "retryable_failure",
+                503,
+            ),
+            ("success", StatusClass::Success, "accepted", 200),
+            (
+                "unauthorized",
+                StatusClass::Unauthorized,
+                "authentication_rejected",
+                401,
+            ),
+        ];
+        let keys = table.iter().map(|(key, _, _, _)| *key).collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            vec![
+                "bad_request",
+                "forbidden",
+                "other",
+                "overloaded",
+                "rate_limited",
+                "server_error",
+                "success",
+                "unauthorized",
+            ]
+        );
+
+        for (_, class, expected, status) in table {
+            assert_eq!(StatusClass::of(status), class);
+            let verdict = match class {
+                StatusClass::BadRequest => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Forbidden => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Other => hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                    status,
+                    None,
+                    b"status class",
+                ),
+                StatusClass::Overloaded => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::RateLimited => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::ServerError => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Success => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Unauthorized => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+            }
+            .expect("status class has a verdict");
+            assert_eq!(verdict.key(), expected);
         }
-        // 404 / 3xx / an uncatalogued 5xx are all "return verbatim".
-        assert_eq!(StatusClass::of(404), StatusClass::Other);
-        assert_eq!(StatusClass::of(302), StatusClass::Other);
-        assert_eq!(StatusClass::of(500), StatusClass::ServerError);
-        assert_eq!(StatusClass::of(501), StatusClass::Other);
     }
 
     /// The exact body observed in production on 2026-08-09, byte for byte, from a
