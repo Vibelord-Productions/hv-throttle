@@ -35,12 +35,12 @@ fn assert_custody_evidence_count(row: &ProbeRow) {
     accounts
         .parse::<usize>()
         .unwrap_or_else(|_| panic!("custody observation has an invalid account count: {observed}"));
-    let stray = stray
-        .strip_suffix(" stray sources")
-        .unwrap_or_else(|| panic!("custody observation must include a stray-source count: {observed}"));
-    let stray_count = stray
-        .parse::<usize>()
-        .unwrap_or_else(|_| panic!("custody observation has an invalid stray-source count: {observed}"));
+    let stray = stray.strip_suffix(" stray sources").unwrap_or_else(|| {
+        panic!("custody observation must include a stray-source count: {observed}")
+    });
+    let stray_count = stray.parse::<usize>().unwrap_or_else(|_| {
+        panic!("custody observation has an invalid stray-source count: {observed}")
+    });
     assert_eq!(
         stray_count,
         row.evidence.len(),
@@ -227,13 +227,17 @@ fn sabotage_custody_count_mismatch_is_rejected() {
         })
         .expect("fixture has a blocked custody row");
     blocked["observed"] = serde_json::Value::String("custody: 2 accounts, 1 stray sources".into());
-    let sabotaged: Vec<ProbeRow> = serde_json::from_value(fixture).expect("sabotaged fixture decodes");
+    let sabotaged: Vec<ProbeRow> =
+        serde_json::from_value(fixture).expect("sabotaged fixture decodes");
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         for row in &sabotaged {
             assert_custody_evidence_count(row);
         }
     }));
-    assert!(result.is_err(), "the count assertion must reject a mismatched custody row");
+    assert!(
+        result.is_err(),
+        "the count assertion must reject a mismatched custody row"
+    );
 }
 
 /// These are the value prefixes used by the existing Lanes credential census
