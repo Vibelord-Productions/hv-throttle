@@ -83,7 +83,7 @@ hv_integration_test(
         "test-support",
     ],
     deps = [
-        "//crates/hv-contracts:hv-contracts",
+        "//crates/hv-contracts:hv-contracts_hv_all",
         "//crates/hv-inference:hv-inference_hv_all",
     ],
     data = [
