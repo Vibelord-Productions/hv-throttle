@@ -255,8 +255,8 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     const RECORDED_CORPUS: &[&[u8]] = &[
-        br#"{"model":"claude-fixture","messages":[{"role":"user","content":"hello"}]}"#,
-        br#"{"model":"claude-fixture","tools":[{"name":"lookup","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"find it"}]}"#,
+        br#"{"model":"claude-sonnet-4-6","max_tokens":8,"messages":[{"role":"user","content":"Hello"}]}"#,
+        br#"{"model":"claude-sonnet-4-6","max_tokens":8,"tools":[{"name":"lookup","description":"fixture","input_schema":{"type":"object","properties":{"name":{"type":"string"}}}}],"tool_choice":{"type":"tool","name":"lookup"},"messages":[{"role":"user","content":"Hello"},{"role":"assistant","content":[{"type":"tool_use","id":"stable-call-id","name":"lookup","input":{"name":"lookup"}},{"type":"tool_use","id":"history-call-id","name":"retired_lookup","input":{"name":"retired-data"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"stable-call-id","content":[{"type":"text","text":"unchanged result"}],"name":"lookup"},{"type":"tool_result","tool_use_id":"history-call-id","content":"old result"}]}]}"#,
     ];
 
     fn oauth() -> Credential {
