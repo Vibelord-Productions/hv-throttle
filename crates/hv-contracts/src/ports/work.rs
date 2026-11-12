@@ -809,6 +809,11 @@ pub struct AttemptReceipt {
     pub arguments_digest: Option<String>,
     /// The effect digest the attempt carried, when it carried one.
     pub effect_digest: Option<String>,
+    /// The tool descriptor revision that admitted the attempt, as recorded on
+    /// its [`AttemptSpec`], so the engine compares it on replay (A11, WP-10).
+    /// Absent when the attempt carried no descriptor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descriptor: Option<DescriptorRef>,
     /// The isolation mechanism the executor ran the attempt under: the same
     /// word as the declared [`ExecutionContext::isolation`] (`none` in
     /// wave 1: no OS boundary).
