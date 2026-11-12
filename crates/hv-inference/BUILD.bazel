@@ -58,6 +58,7 @@ exports_files(
         "src/store/registration.rs",
         "src/store/request.rs",
         "src/store/rollup.rs",
+        "src/store/sql.rs",
         "src/store/sqlite.rs",
         "src/store/sqlite/client_journal.rs",
         "src/store/sqlite/team_budget.rs",
