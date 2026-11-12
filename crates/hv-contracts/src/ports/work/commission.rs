@@ -26,6 +26,13 @@ use super::admission::AdmissionPlan;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcceptanceContract {
+    /// The resolved check sealed at task creation. Absence means not sealed.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub check: Option<crate::eval::CheckSpec>,
     /// The acceptance criteria, each a stable id or a sentence. At least one.
     pub criteria: Vec<String>,
     /// The independent verifier. It may not be the candidate's producer.
@@ -44,6 +51,20 @@ pub struct AcceptanceContract {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskSpec {
+    /// The inventory repository sealed at task creation.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub repository: Option<crate::ident::Id>,
+    /// The base commit sealed at task creation.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub base: Option<crate::ports::checkout::GitObjectId>,
     /// The required outcome. Not empty.
     pub outcome: String,
     /// The description.
@@ -94,4 +115,24 @@ pub struct CommissionView {
     pub spec: TaskSpec,
     /// The state derived from the commission record.
     pub state: CommissionState,
+}
+
+/// Admit a new sealed commission, optionally revising an open commission.
+/// A revision always receives a new id and preserves the prior record.
+/// Retrying the same operation and payload returns the same id; another
+/// payload under that operation is refused as `WorkError::Conflicting`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommissionAdmission {
+    /// The identity preserved across retries of this admission.
+    pub operation_id: crate::ident::OperationId,
+    /// The TaskSpec to seal into the new commission.
+    pub spec: TaskSpec,
+    /// The open commission to revise. Absent means new work; null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub revision_of: Option<super::CommissionId>,
 }

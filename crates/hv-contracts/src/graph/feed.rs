@@ -24,6 +24,14 @@
 //! yet: hv-inference has no outbox and no incarnation, so nothing here
 //! claims Throttle coverage until it has both.
 //!
+//! **Cursor order.** The order is the owner's, never a number's or a
+//! string's, so only the owner's feed can compare two cursors:
+//! [`FactFeed::cursor_order`]. Its default answers `None`, incomparable,
+//! for every pair. Seals and read bases treat `None` as "coverage unknown",
+//! never as covered: a seal whose cursor is not equal to a required cut, and
+//! that the owner cannot order against it, does not cover the cut
+//! ([`crate::graph::seal::ProjectionSeal::cut_coverage`]).
+//!
 //! **The tail.** [`FactFeed::read`] returns at most `limit` facts after a
 //! cursor, as one [`OutboxPage`]: the facts, the cursor to read after next,
 //! the store's head and the store's identity. Coverage is stated by cursor,
@@ -55,6 +63,8 @@
 //! The port is synchronous and transport-free, as every port in
 //! [`crate::ports`] is: an adapter may sit on SQLite, PostgreSQL or a
 //! remote feed, and none of that enters this crate.
+
+use core::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 
@@ -218,4 +228,22 @@ pub trait FactFeed {
         after: Option<&SnapshotCursor>,
         limit: u32,
     ) -> Result<SnapshotPage, FeedError>;
+
+    /// The owner's order of two tail cursors of the store's current
+    /// incarnation: `Some(Less)` when `a` was committed before `b`,
+    /// `Some(Equal)` when they are one position, `Some(Greater)` when after.
+    /// `None` means incomparable: the owner defines no order, or cannot
+    /// compare these two (for example a cursor it does not recognize, or
+    /// one of another incarnation). The default answers `None` for every
+    /// pair.
+    ///
+    /// An owner that answers must answer as its commit order does, and
+    /// consistently: `Equal` exactly for equal cursors, and the reverse
+    /// order for the reversed pair. A seal or a read basis treats `None` as
+    /// "coverage unknown", never as covered
+    /// ([`crate::graph::seal::CutCoverage::Unknown`]).
+    fn cursor_order(&self, a: &OutboxCursor, b: &OutboxCursor) -> Option<Ordering> {
+        let _ = (a, b);
+        None
+    }
 }
