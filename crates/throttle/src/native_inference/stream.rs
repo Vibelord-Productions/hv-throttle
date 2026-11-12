@@ -742,6 +742,17 @@ mod tests {
     }
 
     #[test]
+    fn native_inference_empty_text_delta_emits_no_event_and_one_byte_delta_emits_one_event() {
+        assert!(delta_steps("", None).is_empty());
+        let steps = delta_steps("x", None);
+        assert_eq!(steps.len(), 1);
+        assert!(matches!(
+            &steps[0],
+            Step::Event(InferenceEvent::TextDelta { text }) if text.as_str() == "x"
+        ));
+    }
+
+    #[test]
     fn native_inference_sse_tap_emits_events_in_stream_order() {
         let (steps, decoder) = decode_in(&[EXCHANGE.as_bytes()]);
         let expected_block =
