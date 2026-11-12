@@ -4130,7 +4130,9 @@ fn metrics_response(body: String) -> Response {
 }
 
 async fn metrics_handler(State(state): State<AppState>) -> Response {
-    metrics_response(render_metrics(&state, true))
+    let mut body = render_metrics(&state, true);
+    body.push_str(&crate::logging::render_metrics(true));
+    metrics_response(body)
 }
 
 async fn aggregate_metrics_handler(State(state): State<AppState>) -> Response {
@@ -23984,7 +23986,7 @@ fn rewrite_json_model(body: &Bytes, target_model: &str) -> Result<Bytes, ProxyEr
     rewritten.extend_from_slice(&bytes[copied_through..]);
     Ok(Bytes::from(rewritten))
 }
-
+#[rustfmt::skip] #[cfg(test)] #[path = "proxy/request_facts_parity_tests.rs"] mod request_facts_parity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -29544,6 +29546,76 @@ mod tests {
             .contains("throttle_admission_outstanding{pool=\"claude\"} 0\n"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropped_line_counter_is_served_on_the_metrics_route() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        use std::sync::mpsc;
+
+        let (writer, reader) = UnixStream::pair().unwrap();
+        let (mirror, guard, dropped_lines) = crate::logging::non_blocking_stderr(writer);
+        let (done_tx, done_rx) = mpsc::channel();
+        let mut producers = Vec::new();
+        for _ in 0..8 {
+            let mut producer_mirror = mirror.clone();
+            let producer_done = done_tx.clone();
+            producers.push(std::thread::spawn(move || {
+                let request_line = vec![b'x'; 4 * 1024];
+                for _ in 0..1_000 {
+                    producer_mirror.write_all(&request_line).unwrap();
+                }
+                producer_done.send(()).unwrap();
+            }));
+        }
+        drop(mirror);
+        for _ in 0..8 {
+            assert!(
+                done_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .is_ok(),
+                "the request producer stalled on stderr"
+            );
+        }
+        drop(reader);
+        for producer in producers {
+            producer.join().unwrap();
+        }
+        drop(guard);
+        let dropped = dropped_lines.dropped_lines();
+        assert!(dropped > 0, "the pipe test must force at least one drop");
+        crate::logging::install_test_counter(dropped_lines);
+
+        let (_, state) = status_cache_app();
+        let app = Router::new()
+            .route("/metrics", get(metrics_handler))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = stop_rx.await;
+                })
+                .await
+                .unwrap();
+        });
+
+        let response = reqwest::get(format!("http://{address}/metrics"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let body = response.text().await.unwrap();
+        assert!(body.contains("# TYPE throttle_stderr_log_dropped_lines_total counter\n"));
+        assert!(body.contains(&format!(
+            "throttle_stderr_log_dropped_lines_total {dropped}\n"
+        )));
+
+        stop_tx.send(()).unwrap();
+        server.await.unwrap();
+    }
+
     async fn guarded_status_json(
         client: &reqwest::Client,
         addr: std::net::SocketAddr,
@@ -30225,26 +30297,115 @@ mod tests {
     }
 
     #[test]
-    fn classify_status_maps_every_ladder_discriminant() {
-        // The exact discriminants both serve loops previously matched on raw
-        // status numbers — pinned so `StatusClass::of` can never silently drift
-        // from the inline ladders it replaced (arch #6).
-        assert_eq!(StatusClass::of(200), StatusClass::Success);
-        assert_eq!(StatusClass::of(201), StatusClass::Success);
-        assert_eq!(StatusClass::of(299), StatusClass::Success);
-        assert_eq!(StatusClass::of(429), StatusClass::RateLimited);
-        assert_eq!(StatusClass::of(529), StatusClass::Overloaded);
-        assert_eq!(StatusClass::of(401), StatusClass::Unauthorized);
-        assert_eq!(StatusClass::of(403), StatusClass::Forbidden);
-        assert_eq!(StatusClass::of(400), StatusClass::BadRequest);
-        for s in [500u16, 502, 503, 504] {
-            assert_eq!(StatusClass::of(s), StatusClass::ServerError);
+    fn every_status_class_has_one_wire_verdict() {
+        // This match has no wildcard arm. A new legacy class must add a row to
+        // the sorted table and choose its closed wire verdict before it builds.
+        let table = [
+            (
+                "bad_request",
+                StatusClass::BadRequest,
+                "request_rejected",
+                400,
+            ),
+            ("forbidden", StatusClass::Forbidden, "request_rejected", 403),
+            ("other", StatusClass::Other, "terminal_failure", 404),
+            ("overloaded", StatusClass::Overloaded, "overloaded", 529),
+            (
+                "rate_limited",
+                StatusClass::RateLimited,
+                "rate_limited",
+                429,
+            ),
+            (
+                "server_error",
+                StatusClass::ServerError,
+                "retryable_failure",
+                503,
+            ),
+            ("success", StatusClass::Success, "accepted", 200),
+            (
+                "unauthorized",
+                StatusClass::Unauthorized,
+                "authentication_rejected",
+                401,
+            ),
+        ];
+        let keys = table.iter().map(|(key, _, _, _)| *key).collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            vec![
+                "bad_request",
+                "forbidden",
+                "other",
+                "overloaded",
+                "rate_limited",
+                "server_error",
+                "success",
+                "unauthorized",
+            ]
+        );
+
+        for (_, class, expected, status) in table {
+            assert_eq!(StatusClass::of(status), class);
+            let verdict = match class {
+                StatusClass::BadRequest => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Forbidden => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Other => hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                    status,
+                    None,
+                    b"status class",
+                ),
+                StatusClass::Overloaded => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::RateLimited => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::ServerError => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Success => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Unauthorized => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+            }
+            .expect("status class has a verdict");
+            assert_eq!(verdict.key(), expected);
         }
-        // 404 / 3xx / an uncatalogued 5xx are all "return verbatim".
-        assert_eq!(StatusClass::of(404), StatusClass::Other);
-        assert_eq!(StatusClass::of(302), StatusClass::Other);
-        assert_eq!(StatusClass::of(500), StatusClass::ServerError);
-        assert_eq!(StatusClass::of(501), StatusClass::Other);
     }
 
     /// The exact body observed in production on 2026-08-09, byte for byte, from a

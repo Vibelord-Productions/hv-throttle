@@ -1,8 +1,10 @@
 use anyhow::Result;
 use std::ffi::OsStr;
+use std::io::Write;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
-use tracing_appender::non_blocking::WorkerGuard;
+use tracing_appender::non_blocking::{ErrorCounter, NonBlocking, NonBlockingBuilder, WorkerGuard};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
@@ -21,13 +23,33 @@ const LIVE_LOG_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// How often the live-log bounding thread re-checks day-roll and size.
 const LIVE_LOG_CHECK_SECS: u64 = 60;
 
+/// Maximum number of stderr lines held before the mirror drops new lines.
+const STDERR_BUFFERED_LINES_LIMIT: usize = 1024;
+
+/// Prometheus series for lines that the stderr mirror dropped at capacity.
+const STDERR_DROPPED_LINES_METRIC: &str = "throttle_stderr_log_dropped_lines_total";
+
+/// The stderr mirror's dropped-line counter, installed by [`setup`].
+static STDERR_DROPPED_LINES: OnceLock<ErrorCounter> = OnceLock::new();
+
+/// Guards both background log workers for the lifetime of a logging setup.
+///
+/// The file and stderr workers are bounded, lossy producers. Dropping this
+/// value sends shutdown to both workers, which flushes each worker's queue
+/// before its thread exits.
+#[must_use]
+pub struct LogGuard {
+    _file: WorkerGuard,
+    _stderr: WorkerGuard,
+}
+
 /// Initialise logging: structured JSON lines to a daily-rotated file plus a
 /// human-readable mirror on stderr.
 ///
-/// The returned [`WorkerGuard`] owns the background writer thread; it must be
-/// held for the lifetime of the process, because dropping it flushes and
-/// closes the file appender.
-pub fn setup(log_file: &Path, level: &str) -> Result<WorkerGuard> {
+/// The returned [`LogGuard`] owns both background writer threads. It must be
+/// held for the lifetime of the process because dropping it flushes and closes
+/// both appenders.
+pub fn setup(log_file: &Path, level: &str) -> Result<LogGuard> {
     // The daily appender needs its directory to already exist.
     let dir = log_file.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)?;
@@ -35,8 +57,13 @@ pub fn setup(log_file: &Path, level: &str) -> Result<WorkerGuard> {
     let basename = log_file
         .file_name()
         .unwrap_or_else(|| OsStr::new(DEFAULT_LOG_NAME));
-    let (writer, guard) =
+    let (writer, file_guard) =
         tracing_appender::non_blocking(tracing_appender::rolling::daily(dir, basename));
+
+    // Keep stderr off the request path. The lossy policy is deliberate: a
+    // blocked diagnostic sink must not apply back-pressure to requests.
+    let (stderr_writer, stderr_guard, dropped_lines) = non_blocking_stderr(std::io::stderr());
+    let _ = STDERR_DROPPED_LINES.set(dropped_lines);
 
     // Honour RUST_LOG when present, otherwise fall back to the caller's level.
     let env_filter = || EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(level));
@@ -46,6 +73,7 @@ pub fn setup(log_file: &Path, level: &str) -> Result<WorkerGuard> {
         .with_writer(writer)
         .with_filter(env_filter());
     let stderr_layer = tracing_subscriber::fmt::layer()
+        .with_writer(stderr_writer)
         .with_target(false)
         .with_filter(env_filter());
 
@@ -72,7 +100,53 @@ pub fn setup(log_file: &Path, level: &str) -> Result<WorkerGuard> {
         spawn_live_log_bound(log_file.to_owned());
     }
 
-    Ok(guard)
+    Ok(LogGuard {
+        _file: file_guard,
+        _stderr: stderr_guard,
+    })
+}
+
+/// Build the bounded, lossy writer used for the stderr mirror.
+///
+/// The returned counter records each line rejected when the bounded queue is
+/// full. The worker guard must stay alive until shutdown so queued lines flush.
+pub(crate) fn non_blocking_stderr<W>(writer: W) -> (NonBlocking, WorkerGuard, ErrorCounter)
+where
+    W: Write + Send + 'static,
+{
+    let (writer, guard) = NonBlockingBuilder::default()
+        .buffered_lines_limit(STDERR_BUFFERED_LINES_LIMIT)
+        .lossy(true)
+        .thread_name("throttle-stderr")
+        .finish(writer);
+    let dropped_lines = writer.error_counter();
+    (writer, guard, dropped_lines)
+}
+
+#[cfg(test)]
+pub(crate) fn install_test_counter(counter: ErrorCounter) {
+    let _ = STDERR_DROPPED_LINES.set(counter);
+}
+
+/// Render the process-wide stderr-mirror counter for the aggregate `/metrics`
+/// response.
+///
+/// The fragment contains one fixed, label-free counter. It reads the atomic
+/// drop count only and never touches the request path, a store, or a clock.
+pub fn render_metrics(include_help: bool) -> String {
+    let dropped_lines = STDERR_DROPPED_LINES
+        .get()
+        .map(ErrorCounter::dropped_lines)
+        .unwrap_or(0);
+    let mut output = String::new();
+    if include_help {
+        output.push_str(
+            "# HELP throttle_stderr_log_dropped_lines_total stderr log lines dropped because the bounded mirror queue was full\n# TYPE throttle_stderr_log_dropped_lines_total counter\n",
+        );
+    }
+    use std::fmt::Write as _;
+    let _ = writeln!(output, "{STDERR_DROPPED_LINES_METRIC} {dropped_lines}");
+    output
 }
 
 /// True when this process's stderr is `log_file` itself (same device + inode) —
@@ -354,5 +428,95 @@ mod tests {
             "post-truncate writes start at offset 0 — no sparse hole, no stale bytes"
         );
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A pipe whose reader never drains cannot stall the producer: the
+    /// bounded mirror accepts all 1,000 request lines and drops only when its
+    /// queue reaches capacity.
+    #[cfg(unix)]
+    #[test]
+    fn blocked_stderr_pipe_accepts_1000_request_lines() {
+        use std::os::unix::net::UnixStream;
+        use std::sync::mpsc;
+
+        let (writer, reader) = UnixStream::pair().unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+        let producer = std::thread::spawn(move || {
+            let (mut mirror, guard, _dropped_lines) = non_blocking_stderr(writer);
+            let request_line = vec![b'x'; 4 * 1024];
+            for _ in 0..1_000 {
+                mirror.write_all(&request_line).unwrap();
+            }
+            done_tx.send(()).unwrap();
+            drop(mirror);
+            drop(guard);
+        });
+        let completed = done_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+
+        // Closing the reader lets the worker finish if the socket filled while
+        // the test submitted its lines. The guard then flushes and shuts it
+        // down without keeping a blocked test thread alive.
+        drop(reader);
+        producer.join().unwrap();
+        assert!(completed, "the request producer stalled on stderr");
+    }
+
+    struct BlockingWriter {
+        release: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Write for BlockingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            while !self.release.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A full queue increments the lossy writer's dropped-line counter instead
+    /// of applying back-pressure to the request producer.
+    #[test]
+    fn bounded_stderr_writer_counts_dropped_lines() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let release = Arc::new(AtomicBool::new(false));
+        let (mut mirror, guard) = NonBlockingBuilder::default()
+            .buffered_lines_limit(8)
+            .lossy(true)
+            .thread_name("throttle-stderr-test")
+            .finish(BlockingWriter {
+                release: Arc::clone(&release),
+            });
+        let dropped_lines = mirror.error_counter();
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let producer = std::thread::spawn(move || {
+            for _ in 0..1_000 {
+                mirror.write_all(b"request\n").unwrap();
+            }
+            done_tx.send(()).unwrap();
+            drop(mirror);
+            drop(guard);
+        });
+        let completed = done_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+        assert!(completed, "the lossy writer applied back-pressure");
+        assert!(dropped_lines.dropped_lines() > 0);
+
+        release.store(true, Ordering::Release);
+        producer.join().unwrap();
+    }
+
+    #[test]
+    fn metrics_fragment_names_the_stderr_drop_counter() {
+        let metrics = render_metrics(false);
+        assert!(metrics.starts_with("throttle_stderr_log_dropped_lines_total "));
+        assert!(render_metrics(true)
+            .contains("# TYPE throttle_stderr_log_dropped_lines_total counter\n"));
     }
 }
