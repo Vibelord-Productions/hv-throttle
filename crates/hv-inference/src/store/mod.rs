@@ -199,6 +199,9 @@ pub mod rollup;
 pub mod usage_rows;
 pub mod vocab;
 
+#[cfg(any(test, feature = "sqlite", feature = "pg"))]
+mod sql;
+
 #[cfg(any(test, feature = "sqlite"))]
 pub mod sqlite;
 
