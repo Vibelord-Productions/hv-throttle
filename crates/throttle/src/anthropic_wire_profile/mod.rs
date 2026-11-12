@@ -54,7 +54,7 @@ struct FormatterPool {
 
 impl FormatterPool {
     fn new(size: usize) -> Result<Self, ProfileError> {
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::channel::<FormatterJob>();
         let receiver = Arc::new(Mutex::new(receiver));
         for _ in 0..size {
             let receiver = Arc::clone(&receiver);
