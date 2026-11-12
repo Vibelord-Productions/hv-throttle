@@ -17,6 +17,7 @@ exports_files(
         "fixtures/decision/accepted/index-row-host-open.json",
         "fixtures/lanes.settings.json",
         "fixtures/ports/inference/catalog.capabilities.json",
+        "fixtures/ports/inference/request.unset_controls.json",
         "fixtures/ports/work/commission/admit_new.json",
         "fixtures/ports/work/commission/with_plan.json",
         "fixtures/ports/work/commission/without_plan.json",
