@@ -1752,6 +1752,9 @@ impl Cache {
 }
 
 #[cfg(unix)]
+// Existing libc::geteuid/openat/fchmod/renameat/unlinkat and File::from_raw_fd calls
+// preserve private cache ownership and descriptor access.
+#[allow(unsafe_code)]
 mod private_cache {
     use super::{Cache, MAX_CACHE_BYTES};
     use anyhow::{bail, Context, Result};
@@ -1948,6 +1951,8 @@ fn write_cache(path: &Path, cache: &Cache) -> Result<()> {
 }
 
 #[cfg(test)]
+// Existing libc::geteuid calls select a foreign-owner test case.
+#[allow(unsafe_code)]
 mod tests {
     use super::*;
     use futures_util::stream;
