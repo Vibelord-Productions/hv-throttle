@@ -45,7 +45,7 @@ wire_enum! {
 ///
 /// `InvalidRecord` keeps the closed `invalid_record` wire spelling and adds a
 /// short local detail for logs and tests. The detail never crosses the wire.
-#[derive(Clone, Copy, Debug, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialOrd, Ord)]
 pub enum DeviceGrantReadError {
     /// No record exists for this connection, or the connection is invisible.
     NotRecorded,
