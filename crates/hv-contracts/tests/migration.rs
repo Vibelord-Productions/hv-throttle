@@ -206,6 +206,7 @@ fn status() -> StoreStatus {
         store: store(),
         writer_schema: Some(5),
         owner_epoch: None,
+        content_digest: None,
         last_step: Some(step_result(
             "control-sqlite@5",
             StepOutcome::Applied { writer_schema: 5 },
@@ -290,6 +291,10 @@ fn op_cases() -> Vec<(Value, &'static [&'static str])> {
         (
             json!({"kind": "backup", "plan_digest": DIGEST}),
             &["plan_digest"],
+        ),
+        (
+            json!({"kind": "restore", "plan_digest": DIGEST, "backup": "backup:control-sqlite/x"}),
+            &["plan_digest", "backup"],
         ),
         (
             json!({"kind": "apply", "plan_digest": DIGEST, "step_id": "control-sqlite@5",
@@ -769,6 +774,66 @@ fn a_step_result_names_its_target() {
     );
 }
 
+#[test]
+fn a_restore_result_matches_its_backup_and_rejects_each_mismatch() {
+    let plan = three_step_plan();
+    let backup = backup(&plan);
+    let applied = step_result(
+        "control-sqlite@restore",
+        StepOutcome::Applied { writer_schema: 5 },
+    );
+    applied
+        .check_restore(&backup)
+        .expect("an applied restore at the observed schema");
+    assert!(
+        step_result(
+            "control-sqlite@restore",
+            StepOutcome::Refused {
+                reason: RefusalReason::OwnerError,
+                detail: short("restore refused"),
+            }
+        )
+        .check_restore(&backup)
+        .is_ok()
+    );
+    assert!(
+        step_result(
+            "control-sqlite@restore",
+            StepOutcome::Unknown {
+                detail: short("restore outcome unknown"),
+            }
+        )
+        .check_restore(&backup)
+        .is_ok()
+    );
+
+    let mut other_operation = applied.clone();
+    other_operation.operation_id = OperationId::new(OTHER_OP).expect("operation id");
+    assert!(other_operation.check_restore(&backup).is_err());
+    let mut other_store = applied.clone();
+    other_store.store = id("other-store");
+    assert!(other_store.check_restore(&backup).is_err());
+    let wrong_step = step_result("control-sqlite@5", applied.outcome.clone());
+    assert!(wrong_step.check_restore(&backup).is_err());
+    let applied_mismatch = step_result(
+        "control-sqlite@restore",
+        StepOutcome::Applied { writer_schema: 4 },
+    );
+    assert!(applied_mismatch.check_restore(&backup).is_err());
+    let already_mismatch = step_result(
+        "control-sqlite@restore",
+        StepOutcome::AlreadyApplied { writer_schema: 4 },
+    );
+    assert!(already_mismatch.check_restore(&backup).is_err());
+    let needs_decision = step_result(
+        "control-sqlite@restore",
+        StepOutcome::NeedsDecision {
+            decision: decision(2),
+        },
+    );
+    assert!(needs_decision.check_restore(&backup).is_err());
+}
+
 /// A38 keeps the migration exits at A32's 0, 2, 3, 4 and 5: a step is atomic,
 /// so an owner never answers "refused after a change" (7) or "accepted and
 /// still finishing" (6). Those belong to the setup operation around the
@@ -1085,6 +1150,25 @@ fn status_belongs_to_its_operation() {
     locked.check().expect("a store whose schema cannot be read");
 }
 
+#[test]
+fn content_digest_is_optional_but_present_values_are_checked() {
+    let absent = status();
+    let encoded = round_trip(&absent);
+    assert!(encoded.get("content_digest").is_none());
+    assert_eq!(absent.content_digest, None);
+
+    let mut measured = status();
+    measured.content_digest = Some(Digest::new(DIGEST).expect("digest"));
+    let encoded = round_trip(&measured);
+    assert_eq!(encoded["content_digest"], json!(DIGEST));
+    let decoded: StoreStatus = serde_json::from_value(encoded).expect("content digest");
+    assert_eq!(decoded.content_digest, measured.content_digest);
+
+    let mut null = round_trip(&status());
+    null["content_digest"] = Value::Null;
+    assert!(decode_result::<StoreStatus>(&serde_json::to_vec(&null).expect("encode")).is_err());
+}
+
 // ------------------------------------------------------------------ probes
 
 #[test]
@@ -1227,6 +1311,7 @@ fn every_document_fits_its_bound_at_its_worst() {
         store: long_id.clone(),
         writer_schema: Some(u64::MAX),
         owner_epoch: Some(hv_contracts::ports::store::OwnerEpoch(u64::MAX)),
+        content_digest: Some(Digest::new(DIGEST).expect("digest")),
         last_step: Some(full_step.clone()),
         pending: full(token),
         restore_check: Some(full_restore_check()),
@@ -1312,7 +1397,18 @@ fn every_document_fits_its_bound_at_its_worst() {
         },
         ..apply.clone()
     };
-    for (name, request) in [("apply", &apply), ("status", &status_request)] {
+    let restore_request = MigrationRequest {
+        op: MigrationOp::Restore {
+            plan_digest: Digest::new(DIGEST).expect("digest"),
+            backup: token::<OPAQUE_MAX_BYTES>(0),
+        },
+        ..apply.clone()
+    };
+    for (name, request) in [
+        ("apply", &apply),
+        ("status", &status_request),
+        ("restore", &restore_request),
+    ] {
         let bytes = size(request);
         eprintln!("worst-case {name} request: {bytes} bytes");
         assert!(
