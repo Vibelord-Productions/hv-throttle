@@ -7,8 +7,6 @@ use crate::graph::fact::{
 };
 use crate::graph::feed::{FactFeed, FeedError, SnapshotCursor, SnapshotPage};
 use crate::graph::spelling::CanonicalSubject;
-=======
-use crate::graph::spelling::principal_spelling;
 use crate::graph::vocab::{FactKind, GRAPH_VOCAB_REVISION, RecordFamily};
 use crate::ident::{BoundedVec, Id};
 use crate::identity::{PrincipalKind, PrincipalRef};
