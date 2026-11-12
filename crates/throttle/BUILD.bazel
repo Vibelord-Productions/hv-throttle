@@ -585,6 +585,7 @@ hv_library(
         "skills/sakio-work/routing-cases.toml",
         "src/context/wordlist.txt",
         "src/model_catalog/metadata.json",
+        "src/test_support/fixtures/stored_thinking_block.json",
     ],
     features = [
         "calibration",
@@ -1772,6 +1773,7 @@ hv_unit_test(
         "//crates/hv-inference:src/store/registration.rs",
         "//crates/hv-inference:src/store/request.rs",
         "//crates/hv-inference:src/store/rollup.rs",
+        "//crates/hv-inference:src/store/sql.rs",
         "//crates/hv-inference:src/store/sqlite.rs",
         "//crates/hv-inference:src/store/sqlite/client_journal.rs",
         "//crates/hv-inference:src/store/sqlite/team_budget.rs",
