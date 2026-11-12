@@ -397,6 +397,24 @@ impl EdgeBoot {
     }
 }
 
+/// Build the proxy application used by the feature-gated daemon harness.
+///
+/// The harness must use the same composition owner as the installed daemon.
+/// Keep this seam behind `test-support` so release builds have no new path.
+#[cfg(feature = "test-support")]
+pub fn test_support_app(
+    config: crate::config::Config,
+    state: crate::state::StateStore,
+    runtime: &std::sync::Arc<crate::proxy::Runtime>,
+    tokens: &throttle_base::ManagedLocalClientTokens,
+    usage_sink: Option<crate::usage_fact::SharedUsageFactSink>,
+) -> anyhow::Result<axum::Router> {
+    let (app, _) = crate::proxy::create_proxy_app_with_telemetry_and_tokens(
+        config, state, None, None, None, runtime, tokens, usage_sink, None,
+    )?;
+    Ok(app)
+}
+
 /// Compose and run the daemon described by `boot` until shutdown.
 ///
 /// This body is `cli::serve_all_providers` moved verbatim except for the four

@@ -7,6 +7,54 @@ use hv_contracts::ports::inference::ReplaySubstitute;
 use serde_json::json;
 
 #[test]
+fn thread_list_attention_is_required_closed_and_independent_of_request_count() {
+    let summary = common::added_results()
+        .into_iter()
+        .find_map(|result| match result {
+            ResultBody::ThreadList(page) => page.threads.into_iter().next(),
+            _ => None,
+        })
+        .expect("thread/list fixture");
+    for (attention, word) in [
+        (ThreadAttention::NeedsApproval, "needs_approval"),
+        (ThreadAttention::NeedsInput, "needs_input"),
+        (ThreadAttention::None, "none"),
+    ] {
+        let row = ThreadSummary {
+            attention,
+            ..summary.clone()
+        };
+        let value = serde_json::to_value(&row).unwrap();
+        assert_eq!(value["attention"], word);
+        assert_eq!(
+            serde_json::from_value::<ThreadSummary>(value.clone()).unwrap(),
+            row
+        );
+        let response = Message::Response(Response::new(
+            1,
+            ResultBody::ThreadList(ThreadListResult {
+                threads: BoundedVec::new(vec![row]).unwrap(),
+                next: None,
+            }),
+        ));
+        let bytes = encode(&response, common::BODY_MAX).unwrap();
+        assert_eq!(decode(&bytes, common::BODY_MAX).unwrap(), response);
+    }
+    let value = serde_json::to_value(&summary).unwrap();
+    let mut absent = value.clone();
+    absent.as_object_mut().unwrap().remove("attention");
+    assert!(serde_json::from_value::<ThreadSummary>(absent).is_err());
+    for invalid in [json!(null), json!("working"), json!({"needs_input": {}})] {
+        let mut planted = value.clone();
+        planted["attention"] = invalid;
+        assert!(serde_json::from_value::<ThreadSummary>(planted).is_err());
+    }
+    let mut extra = value;
+    extra["guessed_attention"] = json!("needs_input");
+    assert!(serde_json::from_value::<ThreadSummary>(extra).is_err());
+}
+
+#[test]
 fn retired_input_methods_are_unknown_on_every_frame_surface() {
     for word in ["input/acquire", "input/release", "input/transfer"] {
         assert!(MethodName::from_wire(word).is_none());

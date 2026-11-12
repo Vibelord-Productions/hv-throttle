@@ -634,7 +634,8 @@
                                                     "family_options_invalid",
                                                     "request_invalid",
                                                     "operation_conflict",
-                                                    "operation_in_custody"
+                                                    "operation_in_custody",
+                                                    "stream_retention_exceeded"
                                                   ],
                                                   "type": "string"
                                                 }
@@ -1576,7 +1577,8 @@
                                               "family_options_invalid",
                                               "request_invalid",
                                               "operation_conflict",
-                                              "operation_in_custody"
+                                              "operation_in_custody",
+                                              "stream_retention_exceeded"
                                             ],
                                             "type": "string"
                                           }
@@ -3977,6 +3979,81 @@
                                         "maxItems": 64,
                                         "type": "array"
                                       },
+                                      "producer": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "id": {
+                                            "maxLength": 128,
+                                            "minLength": 1,
+                                            "type": "string",
+                                            "x-lanes-alphabet": "token",
+                                            "x-lanes-max-bytes": 128
+                                          },
+                                          "kind": {
+                                            "enum": [
+                                              "person",
+                                              "device",
+                                              "machine",
+                                              "lane_agent"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "org": {
+                                            "maxLength": 128,
+                                            "minLength": 1,
+                                            "type": "string",
+                                            "x-lanes-alphabet": "token",
+                                            "x-lanes-max-bytes": 128
+                                          }
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "id",
+                                          "org"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      "receiver": {
+                                        "oneOf": [
+                                          {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "id": {
+                                                "maxLength": 128,
+                                                "minLength": 1,
+                                                "type": "string",
+                                                "x-lanes-alphabet": "token",
+                                                "x-lanes-max-bytes": 128
+                                              },
+                                              "kind": {
+                                                "enum": [
+                                                  "person",
+                                                  "device",
+                                                  "machine",
+                                                  "lane_agent"
+                                                ],
+                                                "type": "string"
+                                              },
+                                              "org": {
+                                                "maxLength": 128,
+                                                "minLength": 1,
+                                                "type": "string",
+                                                "x-lanes-alphabet": "token",
+                                                "x-lanes-max-bytes": 128
+                                              }
+                                            },
+                                            "required": [
+                                              "kind",
+                                              "id",
+                                              "org"
+                                            ],
+                                            "type": "object"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
                                       "verdict": {
                                         "additionalProperties": false,
                                         "properties": {
@@ -4047,7 +4124,9 @@
                                       "evidence",
                                       "limitations",
                                       "cost",
-                                      "diff"
+                                      "diff",
+                                      "producer",
+                                      "receiver"
                                     ],
                                     "type": "object"
                                   },
@@ -5610,6 +5689,14 @@
                   "items": {
                     "additionalProperties": false,
                     "properties": {
+                      "attention": {
+                        "enum": [
+                          "needs_approval",
+                          "needs_input",
+                          "none"
+                        ],
+                        "type": "string"
+                      },
                       "item_count": {
                         "minimum": 0,
                         "type": "integer"
@@ -5848,6 +5935,7 @@
                       "item_count",
                       "last_activity_unix_ms",
                       "open_requests",
+                      "attention",
                       "owner_state"
                     ],
                     "type": "object"
@@ -6209,7 +6297,8 @@
                                                     "family_options_invalid",
                                                     "request_invalid",
                                                     "operation_conflict",
-                                                    "operation_in_custody"
+                                                    "operation_in_custody",
+                                                    "stream_retention_exceeded"
                                                   ],
                                                   "type": "string"
                                                 }
@@ -7151,7 +7240,8 @@
                                               "family_options_invalid",
                                               "request_invalid",
                                               "operation_conflict",
-                                              "operation_in_custody"
+                                              "operation_in_custody",
+                                              "stream_retention_exceeded"
                                             ],
                                             "type": "string"
                                           }
@@ -9552,6 +9642,81 @@
                                         "maxItems": 64,
                                         "type": "array"
                                       },
+                                      "producer": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "id": {
+                                            "maxLength": 128,
+                                            "minLength": 1,
+                                            "type": "string",
+                                            "x-lanes-alphabet": "token",
+                                            "x-lanes-max-bytes": 128
+                                          },
+                                          "kind": {
+                                            "enum": [
+                                              "person",
+                                              "device",
+                                              "machine",
+                                              "lane_agent"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "org": {
+                                            "maxLength": 128,
+                                            "minLength": 1,
+                                            "type": "string",
+                                            "x-lanes-alphabet": "token",
+                                            "x-lanes-max-bytes": 128
+                                          }
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "id",
+                                          "org"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      "receiver": {
+                                        "oneOf": [
+                                          {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "id": {
+                                                "maxLength": 128,
+                                                "minLength": 1,
+                                                "type": "string",
+                                                "x-lanes-alphabet": "token",
+                                                "x-lanes-max-bytes": 128
+                                              },
+                                              "kind": {
+                                                "enum": [
+                                                  "person",
+                                                  "device",
+                                                  "machine",
+                                                  "lane_agent"
+                                                ],
+                                                "type": "string"
+                                              },
+                                              "org": {
+                                                "maxLength": 128,
+                                                "minLength": 1,
+                                                "type": "string",
+                                                "x-lanes-alphabet": "token",
+                                                "x-lanes-max-bytes": 128
+                                              }
+                                            },
+                                            "required": [
+                                              "kind",
+                                              "id",
+                                              "org"
+                                            ],
+                                            "type": "object"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
                                       "verdict": {
                                         "additionalProperties": false,
                                         "properties": {
@@ -9622,7 +9787,9 @@
                                       "evidence",
                                       "limitations",
                                       "cost",
-                                      "diff"
+                                      "diff",
+                                      "producer",
+                                      "receiver"
                                     ],
                                     "type": "object"
                                   },
