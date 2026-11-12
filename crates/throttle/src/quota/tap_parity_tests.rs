@@ -28,7 +28,6 @@ const EXPECTED_CORPUS_NAMES: &[&str] = &[
     "golden/in_openai_stream_length.sse",
     "golden/in_openai_stream_multitool.sse",
     "golden/in_openai_stream_stop.sse",
-    "golden/synthetic_one_machine_thinking.sse",
 ];
 
 #[derive(Clone, Copy)]
@@ -103,6 +102,8 @@ fn collect_sse_paths(directory: &Path, paths: &mut Vec<PathBuf>) {
         let path = entry.expect("read corpus directory entry").path();
         if path.is_dir() {
             collect_sse_paths(&path, paths);
+        } else if path.file_name().is_some_and(|name| name == "synthetic_one_machine_thinking.sse") {
+            // This fixture exercises one-machine custody and is not a provider stream corpus input.
         } else if path.extension().is_some_and(|extension| extension == "sse") {
             paths.push(path);
         }
