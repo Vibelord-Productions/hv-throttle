@@ -55,6 +55,36 @@ fn assert_contract_grants(document: &str) {
     );
 }
 
+fn contract_withheld_reasons(document: &str) -> Result<Vec<&str>, &'static str> {
+    let marker = "The reason is one of `";
+    let line = document
+        .lines()
+        .find(|line| line.contains(marker))
+        .ok_or("withheld reason vocabulary not found")?;
+    let words = line
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .collect::<Vec<_>>();
+    if words.is_empty() {
+        return Err("withheld reason vocabulary is empty");
+    }
+    Ok(words)
+}
+
+#[test]
+fn contract_withheld_reason_table_equals_the_closed_reason_set() {
+    let found = contract_withheld_reasons(SERVICE_CONTRACT).expect("read withheld reasons");
+    let mut expected: Vec<_> = DeviceGrantWithheldReason::ALL
+        .iter()
+        .map(|reason| reason.wire())
+        .collect();
+    expected.sort_unstable();
+    let mut found = found;
+    found.sort_unstable();
+    assert_eq!(found, expected);
+}
+
 #[test]
 fn contract_grant_table_equals_the_closed_grant_set() {
     assert_contract_grants(SERVICE_CONTRACT);
@@ -101,6 +131,9 @@ fn withheld_fixture(reason: DeviceGrantWithheldReason) -> &'static str {
     match reason {
         DeviceGrantWithheldReason::NotGrantedAtPairing => {
             include_str!("fixtures/identity/device_grant/withheld.not_granted_at_pairing.json")
+        }
+        DeviceGrantWithheldReason::PairingIncomplete => {
+            include_str!("fixtures/identity/device_grant/withheld.pairing_incomplete.json")
         }
         DeviceGrantWithheldReason::TeamPolicy => {
             include_str!("fixtures/identity/device_grant/withheld.team_policy.json")
@@ -187,7 +220,12 @@ fn exact_words<E: WireEnum + Serialize + DeserializeOwned + std::fmt::Debug>(exp
 #[test]
 fn closed_words_have_exact_wire_spellings() {
     exact_words::<DeviceGrantId>(&["device:interactive"]);
-    exact_words::<DeviceGrantWithheldReason>(&["not_granted_at_pairing", "team_policy", "revoked"]);
+    exact_words::<DeviceGrantWithheldReason>(&[
+        "pairing_incomplete",
+        "not_granted_at_pairing",
+        "team_policy",
+        "revoked",
+    ]);
     exact_words::<DeviceGrantReadError>(&[
         "not_recorded",
         "migration_pending",

@@ -32,6 +32,8 @@ wire_enum! {
 wire_enum! {
     /// Why a recorded decision withholds a device grant.
     pub enum DeviceGrantWithheldReason {
+        /// The paired device has no recorded grant decision yet.
+        PairingIncomplete = "pairing_incomplete",
         /// The desktop refused the grant at pairing.
         NotGrantedAtPairing = "not_granted_at_pairing",
         /// Team policy withholds the grant.
