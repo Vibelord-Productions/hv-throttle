@@ -985,6 +985,7 @@ hv_integration_test(
         "ports_work_ext.rs",
     ],
     compile_data = [
+        "//:docs/brand/command-registry.json",
         "fixtures/ports/work/commission/admit_new.json",
         "fixtures/ports/work/commission/admit_null.json",
         "fixtures/ports/work/commission/admit_over_bound.json",
