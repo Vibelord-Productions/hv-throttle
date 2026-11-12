@@ -360,8 +360,7 @@ async fn start_daemon_with_store(
     let handle = throttle::test_support::daemon::start_daemon(
         throttle::test_support::daemon::DaemonSpec::new()
             .upstream(url)
-            .with_config(tweak)
-            .with_store(durable),
+            .with_config(tweak),
     )
     .await;
     let upstream = upstream;
