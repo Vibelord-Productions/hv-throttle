@@ -8,12 +8,18 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 
 use crate::ident::{BoundedVec, Id, LIST_MAX, Name, TEXT_MAX_BYTES, Token};
 
 /// The manifest kind, independent of any numbered document registry.
 pub const WEB_MODULE_KIND: &str = "lanes.web-module/1";
+
+/// Maximum number of assets in one module manifest.
+pub const MODULE_ASSETS_MAX: usize = 256;
+/// Maximum file size represented by a manifest asset record.
+pub const MODULE_ASSET_BYTES_MAX: u64 = 9_007_199_254_740_991;
 
 /// A relative asset path with the service contract's text bound.
 pub type AssetPath = Token<TEXT_MAX_BYTES>;
@@ -29,6 +35,7 @@ pub struct ModuleAsset {
     /// Exactly 64 lowercase hexadecimal digits, without a prefix.
     pub sha256: Name,
     /// Exact file size in bytes.
+    #[serde(deserialize_with = "deserialize_asset_bytes")]
     pub bytes: u64,
 }
 
@@ -43,7 +50,7 @@ pub struct WebModuleManifest {
     /// Entry script, named in `assets`.
     pub entry: AssetPath,
     /// Every asset and its complete digest.
-    pub assets: BoundedVec<ModuleAsset, LIST_MAX>,
+    pub assets: BoundedVec<ModuleAsset, MODULE_ASSETS_MAX>,
     /// Optional layout reducer, named in `assets`; explicit null is refused.
     #[serde(
         default,
@@ -84,14 +91,28 @@ pub enum WebModuleFailure {
     UndeclaredAction,
     /// A capability does not follow grant-word syntax.
     Capability,
-    /// A JSON object contains an unknown member.
-    UnknownMember,
-    /// The optional WASM member is explicitly null.
-    NullWasm,
 }
 
-/// Compatibility name used by Lanes' validator vocabulary.
-pub type WebModuleRule = WebModuleFailure;
+/// The result of decoding and validating a module manifest.
+#[derive(Debug, thiserror::Error)]
+pub enum ManifestError {
+    /// The bytes do not decode as a bounded manifest.
+    #[error("manifest decode: {0}")]
+    Decode(#[from] serde_json::Error),
+    /// The decoded manifest violates a semantic rule.
+    #[error("manifest invalid: {0}")]
+    Invalid(#[from] WebModuleFailure),
+}
+
+fn deserialize_asset_bytes<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let bytes = u64::deserialize(deserializer)?;
+    (bytes <= MODULE_ASSET_BYTES_MAX)
+        .then_some(bytes)
+        .ok_or_else(|| D::Error::custom(format!("asset bytes exceed {MODULE_ASSET_BYTES_MAX}")))
+}
 
 impl fmt::Display for WebModuleFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -116,8 +137,6 @@ impl WebModuleFailure {
             Self::ActionId => "web_module.action_id",
             Self::UndeclaredAction => "web_module.undeclared_action",
             Self::Capability => "web_module.capability",
-            Self::UnknownMember => "web_module.unknown_member",
-            Self::NullWasm => "web_module.null_wasm",
         }
     }
 }
@@ -191,6 +210,13 @@ fn is_version(text: &str) -> bool {
 }
 
 impl WebModuleManifest {
+    /// Decode a bounded manifest and then apply its semantic rules.
+    pub fn parse(bytes: &[u8]) -> Result<Self, ManifestError> {
+        let manifest = serde_json::from_slice(bytes).map_err(ManifestError::Decode)?;
+        manifest.validate().map_err(ManifestError::Invalid)?;
+        Ok(manifest)
+    }
+
     /// Check semantics after strict bounded deserialization.
     pub fn validate(&self) -> Result<(), WebModuleFailure> {
         if self.kind.as_str() != WEB_MODULE_KIND {

@@ -4,34 +4,71 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hv_contracts::ident::{BoundedVec, Id, LIST_MAX, NAME_MAX_BYTES, Name, TEXT_MAX_BYTES};
+use hv_contracts::ident::{LIST_MAX, NAME_MAX_BYTES, TEXT_MAX_BYTES};
 use hv_contracts::web_module::{
-    AssetPath, ModuleAsset, WEB_MODULE_KIND, WebModuleFailure, WebModuleManifest,
+    MODULE_ASSET_BYTES_MAX, MODULE_ASSETS_MAX, ManifestError, WEB_MODULE_KIND, WebModuleFailure,
+    WebModuleManifest,
 };
 use serde_json::Value;
 
 const EXAMPLE: &str =
     include_str!("../../../docs/contracts/lanes2/manifests/web-module.example.json");
 
-fn refusal_expectations() -> BTreeMap<&'static str, WebModuleFailure> {
+#[derive(Clone, Copy)]
+enum ExpectedFailure {
+    Decode,
+    Invalid(WebModuleFailure),
+}
+
+fn refusal_expectations() -> BTreeMap<&'static str, ExpectedFailure> {
     BTreeMap::from([
-        ("bad-action-id.json", WebModuleFailure::ActionId),
-        ("bad-capability.json", WebModuleFailure::Capability),
-        ("bad-kind.json", WebModuleFailure::Kind),
-        ("bad-sha256.json", WebModuleFailure::Sha256),
-        ("bad-version.json", WebModuleFailure::Version),
-        ("duplicate-asset.json", WebModuleFailure::DuplicateAsset),
-        ("entry-outside-assets.json", WebModuleFailure::EntryNotAsset),
-        ("null-wasm.json", WebModuleFailure::NullWasm),
-        ("parent-path.json", WebModuleFailure::AssetPath),
+        (
+            "bad-action-id.json",
+            ExpectedFailure::Invalid(WebModuleFailure::ActionId),
+        ),
+        (
+            "bad-capability.json",
+            ExpectedFailure::Invalid(WebModuleFailure::Capability),
+        ),
+        (
+            "bad-kind.json",
+            ExpectedFailure::Invalid(WebModuleFailure::Kind),
+        ),
+        (
+            "bad-sha256.json",
+            ExpectedFailure::Invalid(WebModuleFailure::Sha256),
+        ),
+        (
+            "bad-version.json",
+            ExpectedFailure::Invalid(WebModuleFailure::Version),
+        ),
+        (
+            "duplicate-asset.json",
+            ExpectedFailure::Invalid(WebModuleFailure::DuplicateAsset),
+        ),
+        (
+            "entry-outside-assets.json",
+            ExpectedFailure::Invalid(WebModuleFailure::EntryNotAsset),
+        ),
+        ("null-wasm.json", ExpectedFailure::Decode),
+        (
+            "parent-path.json",
+            ExpectedFailure::Invalid(WebModuleFailure::AssetPath),
+        ),
         (
             "undeclared-control-action.json",
-            WebModuleFailure::UndeclaredAction,
+            ExpectedFailure::Invalid(WebModuleFailure::UndeclaredAction),
         ),
-        ("unknown-asset-member.json", WebModuleFailure::UnknownMember),
-        ("unknown-member.json", WebModuleFailure::UnknownMember),
-        ("unknown-route.json", WebModuleFailure::RouteFamily),
-        ("wasm-outside-assets.json", WebModuleFailure::WasmNotAsset),
+        ("unknown-asset-member.json", ExpectedFailure::Decode),
+        ("unknown-member.json", ExpectedFailure::Decode),
+        (
+            "unknown-route.json",
+            ExpectedFailure::Invalid(WebModuleFailure::RouteFamily),
+        ),
+        (
+            "wasm-outside-assets.json",
+            ExpectedFailure::Invalid(WebModuleFailure::WasmNotAsset),
+        ),
     ])
 }
 
@@ -56,20 +93,18 @@ fn json_files(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn lanes_example_with_and_without_wasm_decodes_and_validates() {
     let mut with_wasm: Value = serde_json::from_str(EXAMPLE).expect("example JSON");
-    let manifest: WebModuleManifest =
-        serde_json::from_value(with_wasm.clone()).expect("WASM example");
+    let manifest = WebModuleManifest::parse(EXAMPLE.as_bytes()).expect("WASM example");
     assert_eq!(manifest.kind.as_str(), WEB_MODULE_KIND);
     assert!(manifest.wasm.is_some());
-    assert_eq!(manifest.validate(), Ok(()));
 
     with_wasm
         .as_object_mut()
         .expect("example object")
         .remove("wasm");
-    let without_wasm: WebModuleManifest =
-        serde_json::from_value(with_wasm).expect("absent WASM example");
+    let without_wasm =
+        WebModuleManifest::parse(&serde_json::to_vec(&with_wasm).expect("absent WASM JSON"))
+            .expect("absent WASM example");
     assert!(without_wasm.wasm.is_none());
-    assert_eq!(without_wasm.validate(), Ok(()));
     println!("example wasm=present verdict=pass");
     println!("example wasm=absent verdict=pass");
 }
@@ -96,24 +131,21 @@ fn every_lanes_refusal_fixture_has_a_typed_parity_verdict() {
             .unwrap_or_else(|| panic!("fixture {name} has no expected failure table entry"));
         let bytes =
             fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-        let value: Value = serde_json::from_slice(&bytes).expect("fixture JSON");
-        let observed = match expected {
-            WebModuleFailure::UnknownMember | WebModuleFailure::NullWasm => {
+        let observed = WebModuleManifest::parse(&bytes);
+        match expected {
+            ExpectedFailure::Decode => {
                 assert!(
-                    serde_json::from_value::<WebModuleManifest>(value).is_err(),
-                    "{name}"
+                    matches!(observed, Err(ManifestError::Decode(_))),
+                    "{name}: {observed:?}"
                 );
-                expected
+                println!("fixture {name} observed=decode");
             }
-            expected => {
-                let manifest: WebModuleManifest =
-                    serde_json::from_value(value).unwrap_or_else(|error| panic!("{name}: {error}"));
-                let observed = manifest.validate().expect_err(name);
-                assert_eq!(observed, expected, "{name}");
-                observed
+            ExpectedFailure::Invalid(expected) => {
+                let observed = observed.expect_err(name);
+                assert_eq!(observed, ManifestError::Invalid(expected), "{name}");
+                println!("fixture {name} observed={}", expected.code());
             }
         };
-        println!("fixture {name} observed={}", observed.code());
     }
 }
 
@@ -121,26 +153,95 @@ fn every_lanes_refusal_fixture_has_a_typed_parity_verdict() {
 fn bounds_accept_the_limit_and_refuse_one_past_it() {
     let name_at_bound = "n".repeat(NAME_MAX_BYTES);
     let name_over_bound = "n".repeat(NAME_MAX_BYTES + 1);
-    assert!(Name::new(&name_at_bound).is_ok());
-    assert!(Name::new(&name_over_bound).is_err());
+    let mut value: Value = serde_json::from_str(EXAMPLE).expect("example JSON");
+    value["kind"] = Value::String(name_at_bound.clone());
+    assert!(matches!(
+        WebModuleManifest::parse(&serde_json::to_vec(&value).unwrap()),
+        Err(ManifestError::Invalid(WebModuleFailure::Kind))
+    ));
+    value["kind"] = Value::String(name_over_bound);
+    assert!(matches!(
+        WebModuleManifest::parse(&serde_json::to_vec(&value).unwrap()),
+        Err(ManifestError::Decode(_))
+    ));
     println!("Name bound={} at=pass over=refused", NAME_MAX_BYTES);
 
     let path_at_bound = "a".repeat(TEXT_MAX_BYTES);
     let path_over_bound = "a".repeat(TEXT_MAX_BYTES + 1);
-    assert!(AssetPath::new(&path_at_bound).is_ok());
-    assert!(AssetPath::new(&path_over_bound).is_err());
+    value = serde_json::from_str(EXAMPLE).expect("example JSON");
+    value["entry"] = Value::String(path_at_bound);
+    assert!(matches!(
+        WebModuleManifest::parse(&serde_json::to_vec(&value).unwrap()),
+        Err(ManifestError::Invalid(WebModuleFailure::EntryNotAsset))
+    ));
+    value["entry"] = Value::String(path_over_bound);
+    assert!(matches!(
+        WebModuleManifest::parse(&serde_json::to_vec(&value).unwrap()),
+        Err(ManifestError::Decode(_))
+    ));
     println!("AssetPath bound={} at=pass over=refused", TEXT_MAX_BYTES);
 
-    let asset = ModuleAsset {
-        path: AssetPath::new("a").expect("asset path"),
-        sha256: Name::new(&"a".repeat(64)).expect("digest"),
-        bytes: 0,
-    };
-    assert!(BoundedVec::<ModuleAsset, LIST_MAX>::new(vec![asset.clone(); LIST_MAX]).is_ok());
-    assert!(BoundedVec::<ModuleAsset, LIST_MAX>::new(vec![asset; LIST_MAX + 1]).is_err());
-    println!("asset list bound={} at=pass over=refused", LIST_MAX);
+    let mut value = manifest_value(MODULE_ASSETS_MAX);
+    assert!(WebModuleManifest::parse(&serde_json::to_vec(&value).unwrap()).is_ok());
+    value = manifest_value(MODULE_ASSETS_MAX + 1);
+    assert!(matches!(
+        WebModuleManifest::parse(&serde_json::to_vec(&value).unwrap()),
+        Err(ManifestError::Decode(_))
+    ));
+    println!(
+        "asset list bound={} at=pass over=refused",
+        MODULE_ASSETS_MAX
+    );
 
-    assert!(Id::new("command.workspace.show").is_ok());
+    value = manifest_value(1);
+    value["assets"][0]["bytes"] = Value::from(MODULE_ASSET_BYTES_MAX);
+    assert!(WebModuleManifest::parse(&serde_json::to_vec(&value).unwrap()).is_ok());
+    value["assets"][0]["bytes"] = Value::from(MODULE_ASSET_BYTES_MAX + 1);
+    assert!(matches!(
+        WebModuleManifest::parse(&serde_json::to_vec(&value).unwrap()),
+        Err(ManifestError::Decode(_))
+    ));
+    println!(
+        "asset bytes bound={} at=pass over=refused",
+        MODULE_ASSET_BYTES_MAX
+    );
+
+    for (field, values) in [
+        (
+            "routes",
+            (0..LIST_MAX)
+                .map(|_| Value::from("docs"))
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "action_ids",
+            (0..LIST_MAX)
+                .map(|i| Value::from(format!("command.workspace.{i}")))
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "capabilities",
+            (0..LIST_MAX)
+                .map(|i| Value::from(format!("lanes.workspace.read{i}")))
+                .collect::<Vec<_>>(),
+        ),
+    ] {
+        value = manifest_value(1);
+        value[field] = Value::Array(values.clone());
+        assert!(
+            WebModuleManifest::parse(&serde_json::to_vec(&value).unwrap()).is_ok(),
+            "{field} at bound"
+        );
+        value[field] = Value::Array(values.into_iter().chain([Value::from("docs")]).collect());
+        assert!(
+            matches!(
+                WebModuleManifest::parse(&serde_json::to_vec(&value).unwrap()),
+                Err(ManifestError::Decode(_))
+            ),
+            "{field} over bound"
+        );
+        println!("{field} bound={} at=pass over=refused", LIST_MAX);
+    }
 }
 
 #[test]
@@ -148,13 +249,92 @@ fn semantic_rules_are_exercised_by_the_fixture_table() {
     let expectations = refusal_expectations();
     let semantic = expectations
         .values()
-        .filter(|failure| {
-            !matches!(
-                failure,
-                WebModuleFailure::UnknownMember | WebModuleFailure::NullWasm
-            )
-        })
+        .filter(|failure| matches!(failure, ExpectedFailure::Invalid(_)))
         .count();
     assert_eq!(semantic, 11, "the table must cover every semantic refusal");
     println!("semantic refusal rules observed={semantic}");
+}
+
+#[test]
+fn first_semantic_rule_wins_when_two_rules_fail() {
+    let mut value: Value = serde_json::from_str(EXAMPLE).expect("example JSON");
+    value["kind"] = Value::String("wrong.kind".to_owned());
+    value["version"] = Value::String("wrong.version".to_owned());
+    let observed = WebModuleManifest::parse(&serde_json::to_vec(&value).expect("manifest JSON"));
+    assert!(matches!(
+        observed,
+        Err(ManifestError::Invalid(WebModuleFailure::Kind))
+    ));
+    println!("two-fault order observed=web_module.kind before=web_module.version");
+}
+
+#[test]
+fn registry_has_manifest_refusal_and_detail_words() {
+    let registry: Value =
+        serde_json::from_str(include_str!("../../../docs/brand/command-registry.json"))
+            .expect("command registry JSON");
+    let refusal = registry["refusalCodes"]
+        .as_array()
+        .expect("refusalCodes")
+        .iter()
+        .find(|row| row["code"] == "module_manifest_invalid")
+        .expect("module_manifest_invalid row");
+    assert_eq!(refusal["owner"], "hypervibe-service");
+    assert_eq!(refusal["class"], "profile_unqualified");
+    assert_eq!(
+        refusal["meaning"],
+        "The Workspace module's manifest is not a valid lanes.web-module/1 document."
+    );
+    let detail = registry["scopedDetailVocabularies"]
+        .as_array()
+        .expect("scopedDetailVocabularies")
+        .iter()
+        .find(|row| row["id"] == "web_module.failure")
+        .expect("web_module.failure vocabulary");
+    let words = detail["words"].as_array().expect("detail words");
+    let observed = words
+        .iter()
+        .map(|word| word["word"].as_str().expect("word").to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        observed,
+        [
+            "kind",
+            "version",
+            "asset_path",
+            "duplicate_asset",
+            "sha256",
+            "entry_not_asset",
+            "wasm_not_asset",
+            "route_family",
+            "action_id",
+            "undeclared_action",
+            "capability",
+        ]
+    );
+    println!(
+        "registry module_manifest_invalid=present detail_words={} exact",
+        words.len()
+    );
+}
+
+fn manifest_value(asset_count: usize) -> Value {
+    let assets = (0..asset_count)
+        .map(|index| {
+            serde_json::json!({
+                "path": if index == 0 { "entry.js".to_owned() } else { format!("asset-{index}.js") },
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "bytes": 0,
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({
+        "kind": WEB_MODULE_KIND,
+        "version": "1.0.0",
+        "entry": "entry.js",
+        "assets": assets,
+        "routes": [],
+        "action_ids": [],
+        "capabilities": [],
+    })
 }
