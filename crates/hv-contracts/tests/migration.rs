@@ -1169,6 +1169,25 @@ fn content_digest_is_optional_but_present_values_are_checked() {
     assert!(decode_result::<StoreStatus>(&serde_json::to_vec(&null).expect("encode")).is_err());
 }
 
+#[test]
+fn a_never_held_epoch_is_zero_and_distinct_from_an_absent_one() {
+    use hv_contracts::ports::store::OwnerEpoch;
+    assert_eq!(OwnerEpoch::NEVER_HELD, OwnerEpoch(0));
+    assert!(OwnerEpoch::NEVER_HELD < OwnerEpoch::FIRST);
+
+    let mut never_held = status();
+    never_held.owner_epoch = Some(OwnerEpoch::NEVER_HELD);
+    let encoded = round_trip(&never_held);
+    assert_eq!(encoded["owner_epoch"], json!(0));
+    let decoded: StoreStatus = serde_json::from_value(encoded).expect("never-held epoch");
+    assert_eq!(decoded.owner_epoch, Some(OwnerEpoch::NEVER_HELD));
+
+    let mut absent = status();
+    absent.owner_epoch = None;
+    let encoded = round_trip(&absent);
+    assert!(encoded.get("owner_epoch").is_none());
+}
+
 // ------------------------------------------------------------------ probes
 
 #[test]

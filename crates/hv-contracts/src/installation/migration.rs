@@ -56,6 +56,7 @@
 //!
 //! - /1: published shape (A38, hypervibe PR 123), with `owner_epoch` additive.
 //! - BEY-8166: `restore` (`MigrationOp::Restore`, `OpKind::Restore`), `StepResult::check_restore`, and `StoreStatus.content_digest`, additive; integration AR-3 12 Nov 2026.
+//! - H1 v2: `StoreStatus.owner_epoch` is `OwnerEpoch::NEVER_HELD` (0) for a store that exists but that no writer has taken; absent still means the owner could not read its record; integration ruling 12 Nov 2026.
 //!
 //! Sources: the gate-3 contract proposal and the owners' declarations
 //! (hv-service, Throttle, Lanes, Rocket!), pinned by integration's decision.
