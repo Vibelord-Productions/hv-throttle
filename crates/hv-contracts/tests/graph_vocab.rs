@@ -466,12 +466,20 @@ fn throttle_coverage_is_not_claimed_and_its_cursor_is_a_commit_order() {
             .iter()
             .all(|rule| rule.edge != EdgeKind::ForOperation || !rule.required)
     );
-    // A call keeps its operation required.
+    // Classic Throttle exports can omit the operation, but keep the request.
+    for kind in [
+        FactKind::InferenceCallRecorded,
+        FactKind::InferenceAttemptRecorded,
+        FactKind::InferenceUsageRecorded,
+    ] {
+        assert_eq!(kind.row().required, [RequiredId::Request], "{kind}");
+    }
     assert!(
         FactKind::InferenceCallRecorded
             .row()
-            .required
-            .contains(&RequiredId::OperationId)
+            .edges
+            .iter()
+            .any(|rule| { rule.edge == EdgeKind::ForOperation && !rule.required })
     );
     // A hold's only required identity is itself.
     for kind in [

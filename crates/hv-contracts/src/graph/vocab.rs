@@ -1258,7 +1258,6 @@ const SESSION_BINDING_EDGES: &[EdgeRule] = &[edge(
     ByRef,
     true,
 )];
-const CALL_REQUIRED: &[RequiredId] = &[RequiredId::OperationId, RequiredId::Request];
 // A hold's only required identity is the hold itself (its subject): the
 // legacy sweep has no request and no attempt.
 const HOLD_REQUIRED: &[RequiredId] = &[];
@@ -1411,7 +1410,7 @@ const INFERENCE_CALL_RECORDED_EDGES: &[EdgeRule] = &[
         EdgeKind::ForOperation,
         BySubject,
         ById(RequiredId::OperationId),
-        true,
+        false,
     ),
     edge(
         EdgeKind::AttributedTo,
@@ -1805,7 +1804,7 @@ pub static FACT_KINDS: &[FactKindRow] = &[
         RecordFamily::InferenceCall,
         Occurrence,
         Assert,
-        &[RequiredId::OperationId],
+        REQUEST_ONLY,
         Some(NodeKind::InferenceCall),
         INFERENCE_CALL_RECORDED_EDGES,
         PayloadShape::InferenceCall,
@@ -1817,7 +1816,7 @@ pub static FACT_KINDS: &[FactKindRow] = &[
         RecordFamily::InferenceAttempt,
         Occurrence,
         Assert,
-        CALL_REQUIRED,
+        REQUEST_ONLY,
         Some(NodeKind::InferenceAttempt),
         INFERENCE_ATTEMPT_RECORDED_EDGES,
         PayloadShape::InferenceAttempt,
@@ -1829,7 +1828,7 @@ pub static FACT_KINDS: &[FactKindRow] = &[
         RecordFamily::InferenceUsage,
         Occurrence,
         Assert,
-        CALL_REQUIRED,
+        REQUEST_ONLY,
         Some(NodeKind::Usage),
         INFERENCE_USAGE_RECORDED_EDGES,
         PayloadShape::InferenceUsage,
