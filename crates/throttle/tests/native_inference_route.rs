@@ -2375,14 +2375,14 @@ async fn captured_output_mutation_is_only_a_weak_aggregate_control() {
     assert!(matches!(
         events.last(),
         Some(InferenceEvent::Failed { reason, retryable: false })
-            if reason == "stream_retention_exceeded"
+            if reason.as_str() == "stream_retention_exceeded"
     ));
     let mut sabotaged = events;
     sabotaged.pop();
     assert!(!matches!(
         sabotaged.last(),
         Some(InferenceEvent::Failed { reason, retryable: false })
-            if reason == "stream_retention_exceeded"
+            if reason.as_str() == "stream_retention_exceeded"
     ));
 }
 
@@ -2412,7 +2412,7 @@ async fn sabotage_removing_the_aggregate_check_turns_the_flood_tests_red() {
         let events = decode_events(&reply);
         assert!(!events.iter().any(|event| matches!(
             event,
-            InferenceEvent::Failed { reason, .. } if reason == "stream_retention_exceeded"
+            InferenceEvent::Failed { reason, .. } if reason.as_str() == "stream_retention_exceeded"
         )));
         assert!(
             matches!(events.last(), Some(InferenceEvent::Completed(_))),
@@ -2508,7 +2508,7 @@ async fn the_aggregate_bounds_are_read_from_their_registered_keys() {
     assert!(matches!(
         decode_events(&reply).last(),
         Some(InferenceEvent::Failed { reason, retryable: false })
-            if reason == "stream_retention_exceeded"
+            if reason.as_str() == "stream_retention_exceeded"
     ));
 }
 

@@ -871,7 +871,7 @@ mod tests {
         problems
     }
 
-    /// Text that exercises every escape class and every UTF-8 width.
+    /// Text that exercises admitted escapes and every UTF-8 width.
     fn mixed(bytes: usize) -> String {
         let unit = "plain ascii é ü 😀 \"quoted\" back\\slash\nnew\tline 漢字 ";
         unit.repeat(bytes / unit.len() + 1)
