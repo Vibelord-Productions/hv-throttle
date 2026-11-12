@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 mod config;
+// Existing libc::geteuid calls identify the credential owner.
+#[allow(unsafe_code)]
 mod credentials;
 pub(crate) mod lifecycle;
 mod projection;
@@ -17,6 +19,8 @@ mod service;
 mod wire;
 
 #[cfg(feature = "sqlite")]
+// Existing libc::geteuid calls identify the store owner.
+#[allow(unsafe_code)]
 mod store;
 
 /// Cooperative stop token shared by one lifecycle command and the SQLite
