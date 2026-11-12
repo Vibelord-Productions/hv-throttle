@@ -47,6 +47,34 @@
                   "x-lanes-alphabet": "token",
                   "x-lanes-max-bytes": 64
                 },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "accepted": {
+                      "items": {
+                        "maxLength": 71,
+                        "minLength": 71,
+                        "type": "string",
+                        "x-lanes-alphabet": "payload-digest",
+                        "x-lanes-max-bytes": 71
+                      },
+                      "maxItems": 8,
+                      "type": "array"
+                    },
+                    "current": {
+                      "maxLength": 71,
+                      "minLength": 71,
+                      "type": "string",
+                      "x-lanes-alphabet": "payload-digest",
+                      "x-lanes-max-bytes": 71
+                    }
+                  },
+                  "required": [
+                    "current",
+                    "accepted"
+                  ],
+                  "type": "object"
+                },
                 "version": {
                   "maximum": 4294967295,
                   "minimum": 0,
