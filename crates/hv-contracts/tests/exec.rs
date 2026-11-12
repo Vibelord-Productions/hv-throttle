@@ -49,6 +49,10 @@ const TABLE: &[Row] = &[
     (ExitReason::SessionNameTaken, 77, Axis::Execution),
     (ExitReason::InferenceRefused, 77, Axis::Execution),
     (ExitReason::OutputSchemaUnmet, 1, Axis::Validation),
+    (ExitReason::MessagesTooMany, 1, Axis::Execution),
+    (ExitReason::ToolsTooMany, 1, Axis::Execution),
+    (ExitReason::ToolSpecTooLarge, 1, Axis::Execution),
+    (ExitReason::EventTooLarge, 1, Axis::Execution),
     (ExitReason::ToolCallTooLarge, 1, Axis::Execution),
 ];
 
@@ -63,7 +67,13 @@ const PROPOSED: [ExitReason; 5] = [
 
 /// The reasons whose code is ruled, not registered: the word comes from the
 /// amendments overlay and the code from the ruling.
-const RULED: [ExitReason; 1] = [ExitReason::BudgetRefused];
+const RULED: &[ExitReason] = &[
+    ExitReason::BudgetRefused,
+    ExitReason::MessagesTooMany,
+    ExitReason::ToolsTooMany,
+    ExitReason::ToolSpecTooLarge,
+    ExitReason::EventTooLarge,
+];
 
 /// An outcome whose `axis` is unclean and every other axis clean.
 fn outcome_dirtying(axis: Axis, reason: ExitReason) -> TurnOutcome {
@@ -231,17 +241,21 @@ fn the_overlay_reads_pool_budget_inference_tool_call_over_both_pinned_copies() {
             .position(|word| word == "pool_refused")
             .expect("pool_refused");
         assert_eq!(
-            amended[pool..pool + 4],
+            amended[pool..pool + 8],
             [
                 "pool_refused",
                 "budget_refused",
                 "inference_refused",
-                "tool_call_too_large"
+                "tool_call_too_large",
+                "messages_too_many",
+                "tools_too_many",
+                "tool_spec_too_large",
+                "event_too_large"
             ],
             "{file}"
         );
         // The pinned word after them still follows them.
-        assert_eq!(amended[pool + 4], "client_not_admitted", "{file}");
+        assert_eq!(amended[pool + 8], "client_not_admitted", "{file}");
         // The order agrees with `ExitReason`'s declaration order.
         let declared: Vec<&str> = ExitReason::ALL
             .iter()
@@ -414,7 +428,29 @@ fn every_registry_reason_and_code_has_a_variant() {
         .iter()
         .map(|word| word.as_str().expect("word"))
         .collect();
-    assert_eq!(reasons.len(), 14);
+    assert_eq!(
+        reasons.iter().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "binding_refused",
+            "budget_refused",
+            "client_not_admitted",
+            "composition_refused",
+            "event_too_large",
+            "inference_refused",
+            "messages_too_many",
+            "output_schema_unmet",
+            "output_schema_unsatisfiable",
+            "pinned_route_unavailable",
+            "pool_refused",
+            "session_name_taken",
+            "stream_interrupted",
+            "throttle_unreachable",
+            "tool_call_too_large",
+            "tool_spec_too_large",
+            "tools_too_many",
+            "unresolved_effects",
+        ])
+    );
     let outcome_exits = values["exec.outcome_exits"]["values"]
         .as_object()
         .expect("outcome exits");
@@ -447,7 +483,7 @@ fn every_registry_reason_and_code_has_a_variant() {
     }
     // The proposed and ruled codes belong to reasons the registry names,
     // without a code.
-    for reason in PROPOSED.into_iter().chain(RULED) {
+    for reason in PROPOSED.iter().chain(RULED) {
         assert!(reasons.contains(&reason.wire()), "{reason}");
         assert!(!outcome_exits.contains_key(reason.wire()), "{reason}");
     }

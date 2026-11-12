@@ -784,7 +784,7 @@ fn request(
     }))
     .unwrap();
     request.model = model;
-    request.messages = messages;
+    request.messages = messages.try_into().unwrap();
     request.session = session.map(|session| Id::new(session).unwrap());
     request.controls.max_output_tokens = Some(4096);
     request.catalog_revision = revision;
@@ -836,7 +836,7 @@ async fn a_thinking_block_round_trips_by_reference_byte_identical() {
     let position = |wanted: fn(&InferenceEvent) -> bool| events.iter().position(wanted).unwrap();
     let reasoning_at = position(|e| matches!(e, InferenceEvent::ReasoningDelta { .. }));
     let opaque_at = position(|e| matches!(e, InferenceEvent::OpaqueReasoning { .. }));
-    let text_at = position(|e| matches!(e, InferenceEvent::TextDelta(_)));
+    let text_at = position(|e| matches!(e, InferenceEvent::TextDelta { .. }));
     let tool_at = position(|e| matches!(e, InferenceEvent::ToolCall { .. }));
     assert!(reasoning_at < opaque_at && opaque_at < text_at && text_at < tool_at);
     let block_ref = block_ref_of(&events).unwrap();
@@ -1303,9 +1303,10 @@ async fn tool_schemas_reach_the_provider_verbatim_and_malformed_ones_never_dispa
 
     let schema = r##"{"type":"object","properties":{"path":{"type":"string"},"lines":{"type":"array","items":{"$ref":"#/$defs/range"}},"mode":{"enum":["read","write"]}},"required":["path"],"additionalProperties":false,"$defs":{"range":{"type":"object","properties":{"start":{"type":"integer","minimum":1}},"required":["start"]}}}"##;
     let tool = |name: &str, input_schema: Option<&str>| ToolSpec {
-        name: name.to_owned(),
-        description: format!("The {name} tool."),
-        input_schema: input_schema.map(str::to_owned),
+        name: Name::new(name).unwrap(),
+        description: Content::new(&format!("The {name} tool.")).unwrap(),
+        input_schema: input_schema
+            .map(|text| hv_contracts::ports::inference::ToolInputSchema::new(text).unwrap()),
     };
     let daemon = start_daemon().await;
     let calls_before = daemon.upstream.len();
@@ -1315,7 +1316,9 @@ async fn tool_schemas_reach_the_provider_verbatim_and_malformed_ones_never_dispa
         vec![text(PromptRole::User, "read a file")],
         None,
     );
-    served.tools = vec![tool("read", Some(schema)), tool("shell", None)];
+    served.tools = vec![tool("read", Some(schema)), tool("shell", None)]
+        .try_into()
+        .unwrap();
     let reply = infer(&daemon.socket, &encode(&served)).await;
     assert_eq!(
         reply.status,
@@ -1347,7 +1350,9 @@ async fn tool_schemas_reach_the_provider_verbatim_and_malformed_ones_never_dispa
         // Its own operation: under the served call's operation another
         // payload is an `operation_conflict` (L24 A02).
         let mut refused = under_a_fresh_operation(&served);
-        refused.tools = vec![tool("shell", None), tool("read", Some(text_of_schema))];
+        refused.tools = vec![tool("shell", None), tool("read", Some(text_of_schema))]
+            .try_into()
+            .unwrap();
         let reply = infer(&daemon.socket, &encode(&refused)).await;
         assert_eq!(
             reply.status,
@@ -1540,14 +1545,14 @@ async fn after_the_head_a_failure_is_one_terminal_failed_line_and_never_a_second
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, InferenceEvent::TextDelta(text) if text == "Partial.")),
+            .any(|event| matches!(event, InferenceEvent::TextDelta { text } if text.as_str() == "Partial.")),
         "{events:?}"
     );
     // One terminal, the last line: the typed Failed.
     assert_eq!(
         events.last(),
         Some(&InferenceEvent::Failed {
-            reason: "upstream_overloaded".to_owned(),
+            reason: Name::new("upstream_overloaded").unwrap(),
             retryable: true,
         })
     );
@@ -2122,7 +2127,7 @@ async fn a_failed_call_reports_its_attempt_and_cost_basis_before_the_failed_line
     assert_eq!(
         events.last(),
         Some(&InferenceEvent::Failed {
-            reason: "upstream_overloaded".to_owned(),
+            reason: Name::new("upstream_overloaded").unwrap(),
             retryable: true,
         })
     );
@@ -2143,7 +2148,7 @@ async fn a_failed_call_reports_its_attempt_and_cost_basis_before_the_failed_line
     // After the content the provider streamed, before the terminal.
     let text_at = events
         .iter()
-        .position(|event| matches!(event, InferenceEvent::TextDelta(text) if text == "Partial."))
+        .position(|event| matches!(event, InferenceEvent::TextDelta { text } if text.as_str() == "Partial."))
         .unwrap();
     let attempt_at = events
         .iter()
@@ -2161,7 +2166,7 @@ async fn an_interrupted_call_reports_its_attempt_and_cost_basis_before_interrupt
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, InferenceEvent::TextDelta(text) if text == "Partial.")),
+            .any(|event| matches!(event, InferenceEvent::TextDelta { text } if text.as_str() == "Partial.")),
         "{events:#?}"
     );
     let facts = attempts_of(&events);
@@ -2194,7 +2199,7 @@ async fn a_call_refused_at_the_head_reports_that_attempt_with_an_unknown_cost_ba
     assert_eq!(
         events.last(),
         Some(&InferenceEvent::Failed {
-            reason: "upstream_status_400".to_owned(),
+            reason: Name::new("upstream_status_400").unwrap(),
             retryable: false,
         })
     );
@@ -2232,7 +2237,7 @@ async fn an_attempt_abandoned_before_any_head_is_reported_with_an_unknown_cost_b
     assert_eq!(
         events.last(),
         Some(&InferenceEvent::Failed {
-            reason: "upstream_status_504".to_owned(),
+            reason: Name::new("upstream_status_504").unwrap(),
             retryable: true,
         })
     );
@@ -2777,7 +2782,9 @@ async fn an_identical_repeat_after_completion_is_re_served_with_zero_upstream_ca
     // original, before any upstream byte; its row records its own digest
     // and does not hold the operation.
     let mut conflicting = call.clone();
-    conflicting.messages = vec![text(PromptRole::User, "list other files")];
+    conflicting.messages = vec![text(PromptRole::User, "list other files")]
+        .try_into()
+        .unwrap();
     let conflicting_frame = encode(&conflicting);
     let refused = infer(&daemon.socket, &conflicting_frame).await;
     assert_eq!(refused.status, 409);
@@ -2953,7 +2960,7 @@ async fn no_content_line_follows_redelivered() {
         let (_, _, original, events) = settled_redelivery(body_text).await;
         assert!(original
             .iter()
-            .any(|event| matches!(event, InferenceEvent::TextDelta(_))));
+            .any(|event| matches!(event, InferenceEvent::TextDelta { .. })));
         assert_eq!(redelivery_problems(&events), Vec::<&str>::new());
     }
 }
@@ -2962,7 +2969,12 @@ async fn no_content_line_follows_redelivered() {
 async fn sabotage_emitting_a_text_delta_after_redelivered_turns_the_test_red() {
     let (_, _, _, mut events) = settled_redelivery("list files").await;
     assert_eq!(redelivery_problems(&events), Vec::<&str>::new());
-    events.insert(1, InferenceEvent::TextDelta("duplicate output".to_owned()));
+    events.insert(
+        1,
+        InferenceEvent::TextDelta {
+            text: Content::new("duplicate output").unwrap(),
+        },
+    );
     assert_eq!(
         redelivery_problems(&events),
         vec!["content follows redelivered"]
@@ -3056,7 +3068,9 @@ async fn operation_conflict_and_operation_in_custody_carry_their_typed_rows_and_
     assert_eq!(repeat.status, 409);
     let running = request_refusal_reason(&repeat, InferenceRefusal::OperationInCustody);
     let mut conflict = call.clone();
-    conflict.messages = vec![text(PromptRole::User, "different payload")];
+    conflict.messages = vec![text(PromptRole::User, "different payload")]
+        .try_into()
+        .unwrap();
     let conflicting = infer(&daemon.socket, &encode(&conflict)).await;
     assert_eq!(conflicting.status, 409);
     let detail = request_refusal_reason(&conflicting, InferenceRefusal::OperationInCustody);
@@ -3172,7 +3186,9 @@ async fn with_the_memory_entry_gone_terminal_retry_accepts_only_the_original_dig
     );
     let facts = daemon.sink.count();
     let mut conflicting = call.clone();
-    conflicting.messages = vec![text(PromptRole::User, "list other files")];
+    conflicting.messages = vec![text(PromptRole::User, "list other files")]
+        .try_into()
+        .unwrap();
     let refused = infer(&daemon.socket, &encode(&conflicting)).await;
     assert_eq!(refused.status, 409);
     let reason = request_refusal_reason(&refused, InferenceRefusal::OperationConflict);
@@ -3259,7 +3275,9 @@ async fn cp17_process_helper() {
     let frame = if mode == "race" || mode == "terminal_conflict" {
         let mut call: InferenceRequest = serde_json::from_slice(&frame).unwrap();
         let racer = std::env::var("HV_CP17_RACER").unwrap_or_else(|_| "conflict".to_owned());
-        call.messages = vec![text(PromptRole::User, &format!("race payload {racer}"))];
+        call.messages = vec![text(PromptRole::User, &format!("race payload {racer}"))]
+            .try_into()
+            .unwrap();
         let frame = encode(&call);
         std::fs::write(root.join(format!("frame-{racer}.json")), &frame).unwrap();
         frame
@@ -3298,7 +3316,9 @@ async fn cp17_process_helper() {
         let reason = request_refusal_reason(&reply, InferenceRefusal::OperationInCustody);
         assert!(reason.contains("durable request record"));
         let mut conflict: InferenceRequest = serde_json::from_slice(&frame).unwrap();
-        conflict.messages = vec![text(PromptRole::User, "another payload")];
+        conflict.messages = vec![text(PromptRole::User, "another payload")]
+            .try_into()
+            .unwrap();
         let refused = infer(&daemon.socket, &encode(&conflict)).await;
         assert_eq!(refused.status, 409);
         request_refusal_reason(&refused, InferenceRefusal::OperationInCustody);

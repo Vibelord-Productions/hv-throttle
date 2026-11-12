@@ -14,7 +14,7 @@ use hv_contracts::ports::inference::{
     CacheScope, CacheWriteBucket, CapacityClass, CatalogRevision, ControlsReceipt, InferenceError,
     InferenceEvent, InferenceOutcome, InferenceRequest, NativeCounters, PromptMessage, PromptRole,
     Provenance, RequestControls, RetentionCeiling, ReuseHorizon, ServedRoute, Settlement,
-    SettlementStatus, StabilityClass, Substitution, ToolSpec, Usage,
+    SettlementStatus, StabilityClass, Substitution, ToolInputSchema, ToolSpec, Usage,
 };
 use hv_contracts::ports::work::CommissionId;
 use serde_json::{Value, json};
@@ -105,12 +105,18 @@ fn full_request() -> InferenceRequest {
             PromptRole::User,
             Content::new("Run the tests").unwrap(),
             Provenance::LaneMessage,
-        )],
+        )]
+        .try_into()
+        .unwrap(),
         tools: vec![ToolSpec {
-            name: "shell".to_owned(),
-            description: "Run a shell command.".to_owned(),
-            input_schema: Some(r#"{"type":"object","properties":{}}"#.to_owned()),
-        }],
+            name: Name::new("shell").unwrap(),
+            description: Content::new("Run a shell command.").unwrap(),
+            input_schema: Some(
+                ToolInputSchema::new(r#"{"type":"object","properties":{}}"#).unwrap(),
+            ),
+        }]
+        .try_into()
+        .unwrap(),
         attribution: Attribution {
             session: Some("rk_01JC3X9V8Q7M5N4P2R1T0W6YZA".to_owned()),
             agent: Some("native".to_owned()),

@@ -230,13 +230,9 @@ impl ToolDescriptor {
     }
 
     /// The model-facing shape the inference port carries, with the
-    /// descriptor's argument schema.
-    pub fn to_tool_spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.name.clone(),
-            description: self.description.clone(),
-            input_schema: self.input_schema.clone(),
-        }
+    /// descriptor's argument schema. Refuse a descriptor outside the port bounds.
+    pub fn to_tool_spec(&self) -> Result<ToolSpec, crate::ident::BoundError> {
+        ToolSpec::new(&self.name, &self.description, self.input_schema.clone())
     }
 
     /// The reference an attempt or a decision records: which descriptor

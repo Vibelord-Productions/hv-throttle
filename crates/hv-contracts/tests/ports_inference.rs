@@ -1630,8 +1630,8 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         operation_id: OperationId::new("018f6b1e-7c3a-7d4e-9f00-0123456789ab").expect("op"),
         request_class: RequestClass::SideQuestion,
         model: full_model(),
-        messages: Vec::new(),
-        tools: Vec::new(),
+        messages: BoundedVec::empty(),
+        tools: BoundedVec::empty(),
         attribution: Attribution::default(),
         cache_intent: None,
         substitution: Substitution::None,
@@ -1645,7 +1645,7 @@ fn every_new_document_fits_its_bound_at_its_worst() {
     assert_eq!(size(&request), 397_932);
     assert!(size(&request) <= BODY_MAX);
     let with_message = InferenceRequest {
-        messages: vec![message],
+        messages: BoundedVec::new(vec![message]).unwrap(),
         ..request.clone()
     };
     assert_eq!(size(&with_message), size(&request) + 33_554_652);
@@ -2459,7 +2459,7 @@ fn a_tool_call_is_final_and_a_delta_is_provisional() {
     assert_eq!(
         delta,
         InferenceEvent::ToolCallDelta {
-            call_id: "toolu_01".to_owned(),
+            call_id: Id::new("toolu_01").unwrap(),
             tool: "shell".to_owned(),
             arguments_delta: r#"{"command":"car"#.to_owned(),
         }
@@ -2593,4 +2593,252 @@ fn account_connect_wire_matches_the_ruled_shape_and_bounds() {
     let receipt = serde_json::json!({"provider":"claude","account_id":"acct-local-1","email_present":true,"connected_unix_ms":1_800_000_000_002_u64});
     let decoded: AccountConnectReceipt = serde_json::from_value(receipt.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), receipt);
+}
+
+fn bound_decode<T: DeserializeOwned + Debug>(value: serde_json::Value, expected: BoundError) {
+    let error = serde_json::from_value::<T>(value).unwrap_err();
+    assert_eq!(BoundError::from_message(&error.to_string()), Some(expected));
+}
+
+fn bound_round_trip<T: Serialize + DeserializeOwned + Debug>(value: &T) -> usize {
+    let bytes = serde_json::to_vec(value).unwrap();
+    let decoded: T = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(serde_json::to_vec(&decoded).unwrap(), bytes);
+    bytes.len()
+}
+
+#[test]
+fn inference_messages_max_fill_and_one_over() {
+    let message = PromptMessage::from_text(PromptRole::User, content("x"), Provenance::Human);
+    let mut request: InferenceRequest =
+        serde_json::from_str(&fixture("request.unset_controls.json")).unwrap();
+    request.messages = BoundedVec::new(vec![message.clone(); INFERENCE_MESSAGES_MAX]).unwrap();
+    bound_round_trip(&request);
+    let over = vec![message; INFERENCE_MESSAGES_MAX + 1];
+    let expected = BoundError::TooMany {
+        max: INFERENCE_MESSAGES_MAX,
+        len: INFERENCE_MESSAGES_MAX + 1,
+    };
+    assert_eq!(
+        BoundedVec::<_, INFERENCE_MESSAGES_MAX>::new(over.clone()),
+        Err(expected.clone())
+    );
+    let mut wire = serde_json::to_value(&request).unwrap();
+    wire["messages"] = serde_json::to_value(over).unwrap();
+    bound_decode::<InferenceRequest>(wire, expected);
+}
+
+#[test]
+fn inference_tools_max_fill_and_one_over() {
+    let tool = ToolSpec::new("shell", "Run a command.", None).unwrap();
+    let mut request: InferenceRequest =
+        serde_json::from_str(&fixture("request.unset_controls.json")).unwrap();
+    request.tools = BoundedVec::new(vec![tool.clone(); INFERENCE_TOOLS_MAX]).unwrap();
+    bound_round_trip(&request);
+    // Independent fixed contract boundary: raising the implementation limit
+    // must make this refusal red, rather than moving the test with it.
+    let over = vec![tool; 257];
+    let expected = BoundError::TooMany { max: 256, len: 257 };
+    assert_eq!(
+        BoundedVec::<_, INFERENCE_TOOLS_MAX>::new(over.clone()),
+        Err(expected.clone())
+    );
+    let mut wire = serde_json::to_value(&request).unwrap();
+    wire["tools"] = serde_json::to_value(over).unwrap();
+    bound_decode::<InferenceRequest>(wire, expected);
+}
+
+#[test]
+fn tool_spec_members_max_fill_and_one_over() {
+    let tool = ToolSpec::new(
+        &"n".repeat(NAME_MAX_BYTES),
+        &"\n".repeat(CONTENT_MAX_BYTES),
+        Some("x".repeat(TOOL_INPUT_SCHEMA_MAX_BYTES - 2)),
+    )
+    .unwrap();
+    let measured = bound_round_trip(&tool);
+    println!("MEASURED largest ToolSpec encoding: {measured} bytes");
+    assert_eq!(measured, 1_375_340);
+    assert_eq!(
+        tool.input_schema.as_ref().unwrap().encoded_len(),
+        TOOL_INPUT_SCHEMA_MAX_BYTES
+    );
+    for (field, max, over) in [
+        ("name", NAME_MAX_BYTES, "n".repeat(NAME_MAX_BYTES + 1)),
+        (
+            "description",
+            CONTENT_MAX_BYTES,
+            "x".repeat(CONTENT_MAX_BYTES + 1),
+        ),
+        (
+            "input_schema",
+            TOOL_INPUT_SCHEMA_MAX_BYTES,
+            "x".repeat(TOOL_INPUT_SCHEMA_MAX_BYTES - 1),
+        ),
+    ] {
+        let expected = BoundError::TooLong { max, len: max + 1 };
+        let built = match field {
+            "name" => ToolSpec::new(&over, "", None),
+            "description" => ToolSpec::new("shell", &over, None),
+            _ => ToolSpec::new("shell", "", Some(over.clone())),
+        };
+        assert_eq!(built, Err(expected.clone()));
+        let mut wire = serde_json::to_value(&tool).unwrap();
+        wire[field] = serde_json::json!(over);
+        bound_decode::<ToolSpec>(wire, expected);
+    }
+    let escaped = "\n".repeat((TOOL_INPUT_SCHEMA_MAX_BYTES - 2) / 2);
+    let schema = ToolInputSchema::new(escaped.clone()).unwrap();
+    assert_eq!(bound_round_trip(&schema), TOOL_INPUT_SCHEMA_MAX_BYTES);
+    let over = format!("{escaped}x");
+    let expected = BoundError::TooLong {
+        max: TOOL_INPUT_SCHEMA_MAX_BYTES,
+        len: TOOL_INPUT_SCHEMA_MAX_BYTES + 1,
+    };
+    assert_eq!(ToolInputSchema::new(over.clone()), Err(expected.clone()));
+    bound_decode::<ToolInputSchema>(serde_json::json!(over), expected);
+    assert_eq!(ToolSpec::new("", "", None), Err(BoundError::Empty));
+    bound_decode::<ToolSpec>(
+        serde_json::json!({"name":"", "description":"", "input_schema":null}),
+        BoundError::Empty,
+    );
+    let error = Content::new("\u{1}").unwrap_err();
+    assert_eq!(ToolSpec::new("shell", "\u{1}", None), Err(error.clone()));
+    bound_decode::<ToolSpec>(
+        serde_json::json!({"name":"shell", "description":"\u{1}", "input_schema":null}),
+        error,
+    );
+}
+
+#[test]
+fn inference_event_members_max_fill_and_one_over() {
+    for reasoning in [false, true] {
+        let text = content(&"\n".repeat(CONTENT_MAX_BYTES));
+        let event = if reasoning {
+            InferenceEvent::ReasoningDelta {
+                form: ReasoningForm::Readable,
+                text,
+            }
+        } else {
+            InferenceEvent::TextDelta { text }
+        };
+        let measured = bound_round_trip(&event) + 1;
+        println!("MEASURED delta reasoning={reasoning}: {measured} bytes including newline");
+        assert!(measured <= INFERENCE_EVENT_LINE_MAX_BYTES);
+        assert_eq!(measured, if reasoning { 327_730 } else { 327_698 });
+        let over = "x".repeat(CONTENT_MAX_BYTES + 1);
+        let expected = BoundError::TooLong {
+            max: CONTENT_MAX_BYTES,
+            len: CONTENT_MAX_BYTES + 1,
+        };
+        assert_eq!(Content::new(&over), Err(expected.clone()));
+        let mut wire = serde_json::to_value(&event).unwrap();
+        if reasoning {
+            wire["reasoning_delta"]["text"] = serde_json::json!(over);
+        } else {
+            wire["text_delta"] = serde_json::json!(over);
+        }
+        bound_decode::<InferenceEvent>(wire, expected);
+    }
+    let delta = InferenceEvent::ToolCallDelta {
+        call_id: Id::new(&"i".repeat(ID_MAX_BYTES)).unwrap(),
+        tool: "shell".into(),
+        arguments_delta: String::new(),
+    };
+    bound_round_trip(&delta);
+    let over = "i".repeat(ID_MAX_BYTES + 1);
+    let expected = BoundError::TooLong {
+        max: ID_MAX_BYTES,
+        len: ID_MAX_BYTES + 1,
+    };
+    assert_eq!(Id::new(&over), Err(expected.clone()));
+    let mut wire = serde_json::to_value(delta).unwrap();
+    wire["tool_call_delta"]["call_id"] = serde_json::json!(over);
+    bound_decode::<InferenceEvent>(wire, expected);
+    let failure = InferenceEvent::Failed {
+        reason: name(&"r".repeat(NAME_MAX_BYTES)),
+        retryable: false,
+    };
+    bound_round_trip(&failure);
+    let over = "r".repeat(NAME_MAX_BYTES + 1);
+    let expected = BoundError::TooLong {
+        max: NAME_MAX_BYTES,
+        len: NAME_MAX_BYTES + 1,
+    };
+    assert_eq!(Name::new(&over), Err(expected.clone()));
+    bound_decode::<InferenceEvent>(
+        serde_json::json!({"failed":{"reason":over,"retryable":false}}),
+        expected,
+    );
+    bound_round_trip(&InferenceEvent::Failed {
+        reason: name("tool_call_too_large"),
+        retryable: false,
+    });
+}
+
+#[test]
+fn inference_failure_names_and_refusal_fixtures_fit() {
+    #[cfg(feature = "conv-rocket-app")]
+    for reason in hv_contracts::conversation::rocket_app::ExitReason::ALL {
+        Name::new(reason.wire()).unwrap();
+    }
+    let reasons = [
+        "budget_refused",
+        "event_too_large",
+        "inference_refused",
+        "messages_too_many",
+        "stream_interrupted",
+        "tool_call_invalid",
+        "tool_call_too_large",
+        "tool_spec_too_large",
+        "tools_too_many",
+        "upstream_api",
+        "upstream_authentication",
+        "upstream_error",
+        "upstream_invalid_request",
+        "upstream_not_found",
+        "upstream_overloaded",
+        "upstream_permission",
+        "upstream_rate_limit",
+        "upstream_request_too_large",
+    ];
+    for reason in reasons {
+        let value = Name::new(reason).unwrap();
+        assert!(
+            value
+                .as_str()
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'_')
+        );
+        bound_round_trip(&InferenceEvent::Failed {
+            reason: value,
+            retryable: false,
+        });
+    }
+    for status in 100..=999 {
+        Name::new(&format!("upstream_status_{status}")).unwrap();
+    }
+    for reason in [
+        "messages_too_many",
+        "tools_too_many",
+        "tool_spec_too_large",
+        "event_too_large",
+    ] {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(format!("{reason}.json"));
+        let bytes = fs::read(path).unwrap();
+        let event: InferenceEvent = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            event,
+            InferenceEvent::Failed {
+                reason: name(reason),
+                retryable: false
+            }
+        );
+        assert_eq!(
+            serde_json::to_vec(&event).unwrap(),
+            bytes.strip_suffix(b"\n").unwrap()
+        );
+    }
 }

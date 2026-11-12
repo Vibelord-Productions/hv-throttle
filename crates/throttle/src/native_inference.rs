@@ -1579,8 +1579,8 @@ impl Drop for HeadGuard {
 /// The `Failed` reason that ends a stream whose next event no line can
 /// carry within [`INFERENCE_EVENT_LINE_MAX_BYTES`]: an existing
 /// `exec.exit_reasons` value, not retryable (the same call would produce the
-/// same event). A dedicated reason is Integration's follow-up in the port.
-pub const LINE_BOUND_REASON: &str = "stream_interrupted";
+/// same event).
+pub const LINE_BOUND_REASON: &str = "event_too_large";
 
 /// Log an event refused by the line bound.
 fn warn_line_bound(refused: LineTooLarge) {
@@ -1628,7 +1628,7 @@ impl Emitter {
     fn refuse(&mut self, refused: LineTooLarge) {
         warn_line_bound(refused);
         self.failed.get_or_insert(InferenceEvent::Failed {
-            reason: LINE_BOUND_REASON.to_owned(),
+            reason: hv_contracts::ident::Name::new(LINE_BOUND_REASON).expect("static refusal name"),
             retryable: false,
         });
         self.cut = true;
@@ -1843,12 +1843,14 @@ pub fn failed_response(
         Some(refused) => {
             warn_line_bound(refused);
             InferenceEvent::Failed {
-                reason: LINE_BOUND_REASON.to_owned(),
+                reason: hv_contracts::ident::Name::new(LINE_BOUND_REASON)
+                    .expect("static refusal name"),
                 retryable: false,
             }
         }
         None => InferenceEvent::Failed {
-            reason: format!("upstream_status_{}", status.as_u16()),
+            reason: hv_contracts::ident::Name::new(&format!("upstream_status_{}", status.as_u16()))
+                .expect("HTTP status is a bounded integer"),
             retryable: status.is_server_error(),
         },
     };
