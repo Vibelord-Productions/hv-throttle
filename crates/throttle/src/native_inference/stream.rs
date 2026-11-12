@@ -526,6 +526,11 @@ impl SseDecoder {
 /// Split provider text before constructing bounded events. Invalid text ends
 /// the stream; no content is truncated or substituted.
 fn delta_steps(text: &str, form: Option<ReasoningForm>) -> Vec<Step> {
+    // Providers may send an empty text delta between real chunks. TextDelta
+    // carries at least one byte, so an empty provider delta has no port event.
+    if text.is_empty() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     let mut rest = text;
     loop {
@@ -542,7 +547,7 @@ fn delta_steps(text: &str, form: Option<ReasoningForm>) -> Vec<Step> {
                 return vec![Step::Failed {
                     reason: Name::new("event_too_large").expect("static refusal name"),
                     retryable: false,
-                }]
+                }];
             }
         }
         rest = &rest[end..];
