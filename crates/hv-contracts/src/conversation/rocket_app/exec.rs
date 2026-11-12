@@ -19,8 +19,8 @@
 //! A fifth is proposed by Rocket! (PRD RKT-OD-38): `tool_call_too_large`, a
 //! model's tool call whose arguments pass
 //! `ports::inference::TOOL_CALL_ARGUMENTS_MAX_BYTES`, so the stream ends
-//! before the call runs; it fails the execution axis and exits 1, because
-//! neither a wait nor a person changes what the model wrote.
+//! before the call runs; it fails the execution axis and needs permission,
+//! so it exits 77.
 //! One more has its code by ruling: `budget_refused`, a capacity refusal
 //! whose cause is `budget` (`ports::inference::CapacityCause`), exits 77,
 //! while the causes `pool` and `concurrency` stay `pool_refused` at 75

@@ -53,7 +53,7 @@ const TABLE: &[Row] = &[
     (ExitReason::ToolsTooMany, 1, Axis::Execution),
     (ExitReason::ToolSpecTooLarge, 1, Axis::Execution),
     (ExitReason::EventTooLarge, 1, Axis::Execution),
-    (ExitReason::ToolCallTooLarge, 1, Axis::Execution),
+    (ExitReason::ToolCallTooLarge, 77, Axis::Execution),
 ];
 
 /// The reasons whose code is proposed, not registered.
@@ -380,18 +380,18 @@ fn a_row_may_follow_an_earlier_rows_word_and_never_a_later_ones() {
 }
 
 #[test]
-fn a_tool_call_too_large_exits_one_on_the_execution_axis() {
+fn a_tool_call_too_large_needs_permission_on_the_execution_axis() {
     // PRD RKT-OD-38: a tool call past the inference port's arguments bound
     // ends the stream before the call runs, so the execution axis is
-    // unclean, and the run exits 1 at once: no wait or person changes what
+    // unclean, and the run needs permission at once: no wait changes what
     // the model wrote.
     let reason = ExitReason::ToolCallTooLarge;
     assert_eq!(reason.wire(), "tool_call_too_large");
     assert_eq!(axis_of(reason), Axis::Execution);
     let failed = outcome_dirtying(Axis::Execution, reason);
-    let result = ExecResult::new(failed, Some(reason), thread_id(), 1).expect("consistent");
-    assert_eq!(result.exit_code, EXIT_VALIDATION_FAILED);
-    assert_eq!(EXIT_VALIDATION_FAILED, 1);
+    let result = ExecResult::new(failed, Some(reason), thread_id(), 77).expect("consistent");
+    assert_eq!(result.exit_code, EXIT_NO_PERMISSION);
+    assert_eq!(EXIT_NO_PERMISSION, 77);
     // Its word is in `exec.exit_reasons` as the drift tests read it.
     assert!(exit_reasons(&registry()["values"]).contains(&"tool_call_too_large".to_owned()));
     // Sabotage: a failed validation is not spelled as it, though both
