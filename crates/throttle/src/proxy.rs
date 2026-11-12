@@ -21497,9 +21497,10 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         request.model.pool.as_str(),
         request.model.model.as_str(),
     );
-    let scope_model = entry
-        .as_ref()
-        .map_or_else(|| request.model.model.as_str(), |entry| entry.upstream_model.as_str());
+    let scope_model = entry.as_ref().map_or_else(
+        || request.model.model.as_str(),
+        |entry| entry.upstream_model.as_str(),
+    );
     if let Some(named_scope) = request.reasoning_scope.as_deref() {
         let can_serve_scope = s.config.accounts.iter().any(|account| {
             native::serves_native_route(&account.provider)

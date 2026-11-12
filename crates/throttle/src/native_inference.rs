@@ -129,9 +129,8 @@ use hv_contracts::ports::inference::{
     Control, ControlsReceipt, CostBasisKind, InferenceError, InferenceEvent, InferenceOutcome,
     InferenceRefusal, InferenceRequest, InferenceRequestRefusal, NativeCounters, QuotaMovement,
     QuotaMovements, QuotaWindow, ReasoningDisposition, RedeliveredContent, RefusedControl,
-    ReplayDisposition,
-    ServedRoute, Settlement, SettlementStatus, Usage, CONTROLS_MAX, INFERENCE_EVENT_LINE_MAX_BYTES,
-    REASONING_DISPOSITIONS_MAX,
+    ReplayDisposition, ServedRoute, Settlement, SettlementStatus, Usage, CONTROLS_MAX,
+    INFERENCE_EVENT_LINE_MAX_BYTES, REASONING_DISPOSITIONS_MAX,
 };
 use parking_lot::Mutex;
 use sha2::Digest as _;
