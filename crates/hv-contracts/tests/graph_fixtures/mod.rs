@@ -92,7 +92,7 @@ pub fn all_ids() -> FactIds {
         .filter(|home| home.is_pending_home())
         .map(|home| PendingId {
             home,
-            id: id(&format!("{home}-1")),
+            id: pending_id(home),
         })
         .collect();
     FactIds {
@@ -105,6 +105,20 @@ pub fn all_ids() -> FactIds {
         catalog_revision: Some(CatalogRevision(7)),
         job: Some(JobId::new("job-0001").expect("fixture job id")),
         pending: BoundedVec::new(pending).expect("fixture pending ids"),
+    }
+}
+
+fn pending_id(home: RequiredId) -> Id {
+    match home {
+        RequiredId::ContextSnapshot => id(
+            "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        ),
+        RequiredId::ContextItemRevision => id("ctxi:item-1@3"),
+        RequiredId::ContextSpan => id("ctxs:item-1@3#byte:0-4"),
+        RequiredId::ContextView => id("ctxv:view-1"),
+        RequiredId::RecallReceipt => id("ctxr:receipt-1"),
+        RequiredId::AccessScope => id("ctxa:scope-class-1"),
+        _ => id(&format!("{home}-1")),
     }
 }
 
@@ -242,9 +256,56 @@ pub fn payload(shape: PayloadShape) -> FactPayload {
             served_model: Some(name("fable")),
         }),
         PayloadShape::ContextSnapshot => FactPayload::ContextSnapshot(ContextSnapshotPayload {
-            manifest: digest('e'),
-            members: 3,
-            bytes: 4_096,
+            owner_watermarks: BoundedVec::new(vec![ContextWatermark {
+                owner: name("owner-1"),
+                cursor: id("cursor-1"),
+            }])
+            .expect("fixture watermarks"),
+            completeness: ContextSnapshotCompleteness::Complete,
+            retention_hold_references: BoundedVec::new(vec![id("hold-1")])
+                .expect("fixture holds"),
+            snapshot_digest: digest('e'),
+        }),
+        PayloadShape::ContextItemRevision => {
+            FactPayload::ContextItemRevision(ContextItemRevisionPayload {
+                kind: ContextItemKind::Document,
+                source_owner: name("owner-1"),
+                source_record: Some(id("record-1")),
+                source_revision: Some(Revision(3)),
+                content_digest: digest('a'),
+                trust_class: ContextTrustClass::Observed,
+                observed_at_unix_ms: T0,
+                valid_at_unix_ms: Some(T0),
+                retention_class: ContextRetentionClass::Standard,
+                coverage: ContextCoverage::Complete,
+                recipe: Some(name("recipe-1")),
+                recipe_revision: Some(Revision(1)),
+                transformation_model_revision: Some(name("model-1")),
+                omissions: BoundedVec::new(vec![id("omission-1")]).expect("fixture omissions"),
+            })
+        }
+        PayloadShape::ContextSpan => FactPayload::ContextSpan(ContextSpanPayload {
+            range_kind: ContextRangeKind::Byte,
+            start: 0,
+            end: 4,
+            span_digest: digest('b'),
+        }),
+        PayloadShape::ContextView => FactPayload::ContextView(ContextViewPayload {
+            principal: principal(),
+            role: ContextViewRole::Agent,
+            purpose: ContextViewPurpose::Task,
+            budget_setting_id: id("budget-1"),
+            recipe_revision: Revision(1),
+            refresh_predecessor: None,
+        }),
+        PayloadShape::RecallReceipt => FactPayload::RecallReceipt(RecallReceiptPayload {
+            scope_reference: id("scope-1"),
+            source_cut: id("source-cut-1"),
+            index_cut: id("index-cut-1"),
+            ranking_revision: Revision(1),
+            unavailable_categories: BoundedVec::new(vec![ContextUnavailableCategory::Missing])
+                .expect("fixture unavailable categories"),
+            truncation: false,
         }),
         PayloadShape::ContextInjection => FactPayload::ContextInjection(ContextInjectionPayload {
             manifest: digest('e'),

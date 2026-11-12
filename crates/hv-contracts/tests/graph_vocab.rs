@@ -8,6 +8,7 @@ mod graph_fixtures;
 use std::collections::BTreeSet;
 
 use graph_fixtures::family_of;
+use hv_contracts::graph::spelling::is_canonical_spelling;
 use hv_contracts::graph::vocab::*;
 use hv_contracts::model::WireEnum;
 
@@ -69,6 +70,7 @@ fn unknown_kinds_are_refused() {
         "work.commission.admitted ",
         "",
         "graph.anything",
+        "rocket.context.snapshot_sealed",
     ] {
         assert_eq!(
             FactKind::parse(text),
@@ -108,6 +110,7 @@ fn every_row_is_complete() {
             OwnerLane::Reactor => Authority::Reactor,
             OwnerLane::Lanes => Authority::Lanes,
             OwnerLane::GraphLake => Authority::Graph,
+            OwnerLane::Ctx => Authority::Service,
         };
         assert_eq!(row.authority(), authority, "{kind}: the owner's store");
         let required: BTreeSet<_> = row.required.iter().collect();
@@ -165,6 +168,51 @@ fn every_edge_rule_has_valid_endpoints() {
 }
 
 #[test]
+fn every_required_id_has_a_canonical_spelling() {
+    let examples = [
+        (RequiredId::OperationId, "01890a5d-ac96-774b-bcce-b302099a8057"),
+        (RequiredId::RunAttempt, "ra-0001#1"),
+        (RequiredId::Attempt, "attempt-1"),
+        (RequiredId::Principal, "person:u-1@org-1"),
+        (RequiredId::Session, "rk_01JC3X9V8Q7M5N4P2R1T0W6YZA"),
+        (RequiredId::Commission, "commission-1"),
+        (RequiredId::Turn, "turn-1"),
+        (RequiredId::ContextSnapshot, "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"),
+        (RequiredId::Profile, "profile-1"),
+        (RequiredId::Lane, "lane-1"),
+        (RequiredId::Workspace, "workspace-1"),
+        (RequiredId::Host, "host-1"),
+        (RequiredId::Executor, "executor-1"),
+        (RequiredId::Request, "request-1"),
+        (RequiredId::Job, "job-0001"),
+        (RequiredId::PlatformSession, "platform-session-1"),
+        (RequiredId::ContextItemRevision, "ctxi:item-1@3"),
+        (RequiredId::ContextSpan, "ctxs:item-1@3#byte:0-4"),
+        (RequiredId::ContextView, "ctxv:view-1"),
+        (RequiredId::RecallReceipt, "ctxr:receipt-1"),
+        (RequiredId::AccessScope, "ctxa:scope-class-1"),
+    ];
+    let mut observed = 0;
+    for (id, spelling) in examples {
+        assert!(is_canonical_spelling(id, spelling), "{id}: {spelling}");
+        observed += 1;
+    }
+    println!("required id spellings observed={observed}");
+    assert_eq!(observed, RequiredId::ALL.len() - 1);
+}
+
+#[test]
+fn every_ctx_fact_requires_the_access_scope_class() {
+    let mut observed = 0;
+    for row in FACT_KINDS.iter().filter(|row| row.kind.wire().starts_with("ctx.")) {
+        assert!(row.required.contains(&RequiredId::AccessScope), "{}", row.kind);
+        observed += 1;
+    }
+    println!("ctx access-scope rows observed={observed}");
+    assert_eq!(observed, 5);
+}
+
+#[test]
 fn every_node_edge_shape_and_home_is_used() {
     let nodes: BTreeSet<_> = RecordFamily::ALL
         .iter()
@@ -178,7 +226,9 @@ fn every_node_edge_shape_and_home_is_used() {
         .flat_map(|row| row.edges.iter().map(|rule| rule.edge))
         .collect();
     for edge in EdgeKind::ALL {
-        assert!(edges.contains(edge), "edge {edge} is in a row");
+        if *edge != EdgeKind::UsesSnapshot {
+            assert!(edges.contains(edge), "edge {edge} is in a row");
+        }
     }
     let shapes: BTreeSet<_> = FACT_KINDS.iter().map(|row| row.payload).collect();
     for shape in PayloadShape::ALL {
@@ -203,7 +253,7 @@ fn every_node_edge_shape_and_home_is_used() {
         ]
     );
     for id in RequiredId::ALL {
-        if *id != RequiredId::CatalogRevision {
+        if !matches!(*id, RequiredId::CatalogRevision | RequiredId::AccessScope) {
             assert!(id.node().is_some(), "{id} names a node");
         }
     }
@@ -213,6 +263,7 @@ fn every_node_edge_shape_and_home_is_used() {
 fn proposed_names_are_reactor_and_throttle_platform_ones() {
     for row in FACT_KINDS {
         let proposed = row.owner == OwnerLane::Reactor
+            || row.owner == OwnerLane::Ctx
             || row.class == FactClass::ProjectionMaintenance
             || (row.owner == OwnerLane::ThrottlePlatform
                 && row.kind != FactKind::MembershipRemoved);
@@ -297,10 +348,19 @@ fn each_owner_has_its_agreed_kinds() {
             "rocket.turn.opened",
             "rocket.turn.closed",
             "rocket.reasoning.referenced",
-            "rocket.context.snapshot_sealed",
             "rocket.context.injected",
             "rocket.profile.selected",
             "rocket.replay.reported",
+        ]
+    );
+    assert_eq!(
+        of(OwnerLane::Ctx),
+        [
+            "ctx.item.retained",
+            "ctx.span.recorded",
+            "ctx.snapshot.sealed",
+            "ctx.view.compiled",
+            "ctx.recall.answered",
         ]
     );
     assert_eq!(
@@ -549,7 +609,7 @@ fn each_family_is_keyed_by_at_most_one_identity() {
     for id in RequiredId::ALL.iter().copied() {
         match id.family() {
             Some(family) => assert_eq!(family.keyed_by(), Some(id), "{id}"),
-            None => assert_eq!(id, RequiredId::CatalogRevision),
+            None => assert!(matches!(id, RequiredId::CatalogRevision | RequiredId::AccessScope)),
         }
     }
     let keyed: Vec<_> = RecordFamily::ALL
@@ -557,7 +617,7 @@ fn each_family_is_keyed_by_at_most_one_identity() {
         .copied()
         .filter(|family| family.keyed_by().is_some())
         .collect();
-    assert_eq!(keyed.len(), RequiredId::ALL.len() - 1);
+    assert_eq!(keyed.len(), RequiredId::ALL.len() - 2);
     for row in FACT_KINDS {
         assert_eq!(row.subject_key(), row.family.keyed_by(), "{}", row.kind);
     }

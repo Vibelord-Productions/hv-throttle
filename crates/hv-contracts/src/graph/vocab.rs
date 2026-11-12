@@ -113,6 +113,8 @@ wire_enum! {
         Lanes = "lanes",
         /// The GraphLake lane: the projector's publication journal.
         GraphLake = "graphlake",
+        /// The retained-context store (CTX).
+        Ctx = "ctx",
     }
 }
 
@@ -273,8 +275,6 @@ wire_enum! {
         /// A turn referenced an opaque reasoning block, with its replay
         /// disposition.
         RocketReasoningReferenced = "rocket.reasoning.referenced",
-        /// A context snapshot manifest was sealed.
-        RocketContextSnapshotSealed = "rocket.context.snapshot_sealed",
         /// A sealed context snapshot was injected into a turn.
         RocketContextInjected = "rocket.context.injected",
         /// A session selected a profile.
@@ -340,6 +340,16 @@ wire_enum! {
         /// A graph-maintenance job ended (projection maintenance; proposed
         /// name).
         WorkGraphMaintenanceEnded = "work.graph_maintenance.ended",
+        /// CTX retained an immutable context item revision.
+        CtxItemRetained = "ctx.item.retained",
+        /// CTX recorded a span of a context item revision.
+        CtxSpanRecorded = "ctx.span.recorded",
+        /// CTX sealed a context snapshot.
+        CtxSnapshotSealed = "ctx.snapshot.sealed",
+        /// CTX compiled a view over a snapshot.
+        CtxViewCompiled = "ctx.view.compiled",
+        /// CTX answered a recall request.
+        CtxRecallAnswered = "ctx.recall.answered",
     }
 }
 
@@ -430,9 +440,17 @@ wire_enum! {
         /// An opaque reasoning reference.
         RocketReasoning = "rocket.reasoning",
         /// A sealed context snapshot manifest.
-        RocketContextSnapshot = "rocket.context_snapshot",
+        CtxSnapshot = "ctx.snapshot",
         /// A context injection receipt.
         RocketContextInjection = "rocket.context_injection",
+        /// A retained context item revision.
+        CtxItemRevision = "ctx.item_revision",
+        /// A span of a retained context item revision.
+        CtxSpan = "ctx.span",
+        /// A compiled view over a context snapshot.
+        CtxView = "ctx.view",
+        /// A recall receipt.
+        CtxRecall = "ctx.recall",
         /// A profile selection.
         RocketProfileSelection = "rocket.profile_selection",
         /// A replay report.
@@ -499,6 +517,11 @@ impl RecordFamily {
             | F::DeviceSessionBinding
             | F::PlatformSession
             | F::Invitation
+            | F::CtxSnapshot
+            | F::CtxItemRevision
+            | F::CtxSpan
+            | F::CtxView
+            | F::CtxRecall
             | F::WorkGraphMaintenance => Authority::Service,
             F::InferenceCall
             | F::InferenceAttempt
@@ -508,7 +531,6 @@ impl RecordFamily {
             F::RocketSession
             | F::RocketTurn
             | F::RocketReasoning
-            | F::RocketContextSnapshot
             | F::RocketContextInjection
             | F::RocketProfileSelection
             | F::RocketReplay => Authority::Rocket,
@@ -559,7 +581,11 @@ impl RecordFamily {
             F::RocketSession => N::Session,
             F::RocketTurn => N::Turn,
             F::RocketReasoning => N::Reasoning,
-            F::RocketContextSnapshot => N::ContextSnapshot,
+            F::CtxSnapshot => N::ContextSnapshot,
+            F::CtxItemRevision => N::ContextItemRevision,
+            F::CtxSpan => N::ContextSpan,
+            F::CtxView => N::ContextView,
+            F::CtxRecall => N::RecallReceipt,
             F::RocketContextInjection => N::ContextInjection,
             F::RocketReplay => N::ReplayReport,
             F::LanesAttention => N::Attention,
@@ -640,6 +666,14 @@ wire_enum! {
         Reasoning = "reasoning",
         /// A sealed context snapshot.
         ContextSnapshot = "context_snapshot",
+        /// A retained context item revision.
+        ContextItemRevision = "context_item_revision",
+        /// A span of a retained context item revision.
+        ContextSpan = "context_span",
+        /// A compiled context view.
+        ContextView = "context_view",
+        /// A recall receipt.
+        RecallReceipt = "recall_receipt",
         /// A context injection.
         ContextInjection = "context_injection",
         /// A replay report.
@@ -743,6 +777,29 @@ wire_enum! {
         Injects = "injects",
         /// A context injection was injected into a turn.
         InjectedInto = "injected_into",
+        /// A revision was derived from a whole context item revision.
+        DerivedFromRevision = "derived_from_revision",
+        /// A revision was derived from a context span.
+        DerivedFromSpan = "derived_from_span",
+        /// A context item revision supersedes its previous revision.
+        PreviousRevision = "previous_revision",
+        /// A span belongs to a context item revision.
+        SpanOf = "span_of",
+        /// A snapshot includes a required context item revision.
+        IncludesRequired = "includes_required",
+        /// A snapshot includes an optional context item revision.
+        IncludesOptional = "includes_optional",
+        /// A view is compiled over a snapshot.
+        ViewOf = "view_of",
+        /// A view selects a context span.
+        Selects = "selects",
+        /// A recall receipt delivered a context span.
+        Recalled = "recalled",
+        /// A context injection came from a compiled view.
+        InjectedFrom = "injected_from",
+        /// A thread-start record uses a portable snapshot. Rocket! will attach
+        /// this reserved edge when its thread-start kind enters the vocabulary.
+        UsesSnapshot = "uses_snapshot",
         /// A session is governed by a profile.
         GovernedBy = "governed_by",
         /// A replay report is for a turn.
@@ -829,6 +886,18 @@ impl EdgeKind {
             E::SealedIn => (N::ContextSnapshot, N::Session),
             E::Injects => (N::ContextInjection, N::ContextSnapshot),
             E::InjectedInto => (N::ContextInjection, N::Turn),
+            E::DerivedFromRevision => (N::ContextItemRevision, N::ContextItemRevision),
+            E::DerivedFromSpan => (N::ContextItemRevision, N::ContextSpan),
+            E::PreviousRevision => (N::ContextItemRevision, N::ContextItemRevision),
+            E::SpanOf => (N::ContextSpan, N::ContextItemRevision),
+            E::IncludesRequired | E::IncludesOptional => {
+                (N::ContextSnapshot, N::ContextItemRevision)
+            }
+            E::ViewOf => (N::ContextView, N::ContextSnapshot),
+            E::Selects => (N::ContextView, N::ContextSpan),
+            E::Recalled => (N::RecallReceipt, N::ContextSpan),
+            E::InjectedFrom => (N::ContextInjection, N::ContextView),
+            E::UsesSnapshot => (N::Session, N::ContextSnapshot),
             E::GovernedBy => (N::Session, N::Profile),
             E::ReportedFor => (N::ReplayReport, N::Turn),
             E::RaisedBy => (N::Attention, N::Lane),
@@ -876,9 +945,8 @@ wire_enum! {
         Commission = "commission",
         /// The turn: the engine's bounded [`crate::ident::Id`].
         Turn = "turn",
-        /// The context manifest (ManifestDigest; AR-3 home pending,
-        /// Rocket!).
-        Manifest = "manifest",
+        /// The context snapshot (ManifestDigest; AR-3 home pending, CTX).
+        ContextSnapshot = "context_snapshot",
         /// The profile (ProfileRef; AR-3 home pending, service registry).
         Profile = "profile",
         /// The lane (LaneIdentity; AR-3 home pending, Lanes).
@@ -896,6 +964,16 @@ wire_enum! {
         /// The platform session of a device binding (AR-3 home pending,
         /// throttle-platform).
         PlatformSession = "platform_session",
+        /// A retained context item revision (AR-3 home pending, CTX).
+        ContextItemRevision = "context_item_revision",
+        /// A retained context span (AR-3 home pending, CTX).
+        ContextSpan = "context_span",
+        /// A compiled context view (AR-3 home pending, CTX).
+        ContextView = "context_view",
+        /// A recall receipt (AR-3 home pending, CTX).
+        RecallReceipt = "recall_receipt",
+        /// The content-free access-scope class (AR-3 home pending, CTX).
+        AccessScope = "access_scope",
     }
 }
 
@@ -929,7 +1007,11 @@ impl RequiredId {
             R::Session => F::RocketSession,
             R::Commission => F::WorkCommission,
             R::Turn => F::RocketTurn,
-            R::Manifest => F::RocketContextSnapshot,
+            R::ContextSnapshot => F::CtxSnapshot,
+            R::ContextItemRevision => F::CtxItemRevision,
+            R::ContextSpan => F::CtxSpan,
+            R::ContextView => F::CtxView,
+            R::RecallReceipt => F::CtxRecall,
             R::Profile => F::Profile,
             R::Lane => F::LanesLane,
             R::Workspace => F::LanesWorkspace,
@@ -938,7 +1020,7 @@ impl RequiredId {
             R::Request => F::InferenceCall,
             R::Job => F::BuildJob,
             R::PlatformSession => F::PlatformSession,
-            R::CatalogRevision => return None,
+            R::CatalogRevision | R::AccessScope => return None,
         })
     }
 
@@ -1002,6 +1084,14 @@ wire_enum! {
         Reasoning = "reasoning",
         /// A context snapshot.
         ContextSnapshot = "context_snapshot",
+        /// A context item revision.
+        ContextItemRevision = "context_item_revision",
+        /// A context span.
+        ContextSpan = "context_span",
+        /// A context view.
+        ContextView = "context_view",
+        /// A recall receipt.
+        RecallReceipt = "recall_receipt",
         /// A context injection.
         ContextInjection = "context_injection",
         /// A profile selection.
@@ -1464,17 +1554,11 @@ const ROCKET_REASONING_REFERENCED_EDGES: &[EdgeRule] = &[
         false,
     ),
 ];
-const ROCKET_CONTEXT_SNAPSHOT_SEALED_EDGES: &[EdgeRule] = &[edge(
-    EdgeKind::SealedIn,
-    BySubject,
-    ById(RequiredId::Session),
-    true,
-)];
 const ROCKET_CONTEXT_INJECTED_EDGES: &[EdgeRule] = &[
     edge(
         EdgeKind::Injects,
         BySubject,
-        ById(RequiredId::Manifest),
+        ById(RequiredId::ContextSnapshot),
         true,
     ),
     edge(
@@ -1483,7 +1567,66 @@ const ROCKET_CONTEXT_INJECTED_EDGES: &[EdgeRule] = &[
         ById(RequiredId::Turn),
         true,
     ),
+    edge(EdgeKind::InjectedFrom, BySubject, ByRef, false),
 ];
+const CTX_REQUIRED_ITEM: &[RequiredId] = &[
+    RequiredId::Workspace,
+    RequiredId::ContextItemRevision,
+    RequiredId::AccessScope,
+];
+const CTX_REQUIRED_SPAN: &[RequiredId] = &[
+    RequiredId::Workspace,
+    RequiredId::ContextSpan,
+    RequiredId::ContextItemRevision,
+    RequiredId::AccessScope,
+];
+const CTX_REQUIRED_SNAPSHOT: &[RequiredId] = &[
+    RequiredId::Workspace,
+    RequiredId::ContextSnapshot,
+    RequiredId::AccessScope,
+];
+const CTX_REQUIRED_VIEW: &[RequiredId] = &[
+    RequiredId::Workspace,
+    RequiredId::ContextView,
+    RequiredId::ContextSnapshot,
+    RequiredId::AccessScope,
+];
+const CTX_REQUIRED_RECALL: &[RequiredId] = &[
+    RequiredId::Workspace,
+    RequiredId::RecallReceipt,
+    RequiredId::AccessScope,
+];
+const CTX_ITEM_RETAINED_EDGES: &[EdgeRule] = &[
+    edge(EdgeKind::PreviousRevision, BySubject, ByRef, false),
+    edge(EdgeKind::DerivedFromRevision, BySubject, ByRef, false),
+    edge(EdgeKind::DerivedFromSpan, BySubject, ByRef, false),
+];
+const CTX_SPAN_RECORDED_EDGES: &[EdgeRule] = &[edge(
+    EdgeKind::SpanOf,
+    BySubject,
+    ById(RequiredId::ContextItemRevision),
+    true,
+)];
+const CTX_SNAPSHOT_SEALED_EDGES: &[EdgeRule] = &[
+    edge(EdgeKind::IncludesRequired, BySubject, ByRef, true),
+    edge(EdgeKind::IncludesOptional, BySubject, ByRef, false),
+    edge(EdgeKind::SealedIn, BySubject, ById(RequiredId::Session), false),
+];
+const CTX_VIEW_COMPILED_EDGES: &[EdgeRule] = &[
+    edge(
+        EdgeKind::ViewOf,
+        BySubject,
+        ById(RequiredId::ContextSnapshot),
+        true,
+    ),
+    edge(EdgeKind::Selects, BySubject, ByRef, false),
+];
+const CTX_RECALL_ANSWERED_EDGES: &[EdgeRule] = &[edge(
+    EdgeKind::Recalled,
+    BySubject,
+    ByRef,
+    false,
+)];
 const ROCKET_PROFILE_SELECTED_EDGES: &[EdgeRule] = &[edge(
     EdgeKind::GovernedBy,
     ById(RequiredId::Session),
@@ -1933,24 +2076,12 @@ pub static FACT_KINDS: &[FactKindRow] = &[
         Agreed,
     ),
     row(
-        FactKind::RocketContextSnapshotSealed,
-        OwnerLane::Rocket,
-        RecordFamily::RocketContextSnapshot,
-        Occurrence,
-        Assert,
-        SESSION_ONLY,
-        Some(NodeKind::ContextSnapshot),
-        ROCKET_CONTEXT_SNAPSHOT_SEALED_EDGES,
-        PayloadShape::ContextSnapshot,
-        Agreed,
-    ),
-    row(
         FactKind::RocketContextInjected,
         OwnerLane::Rocket,
         RecordFamily::RocketContextInjection,
         Occurrence,
         Assert,
-        &[RequiredId::Session, RequiredId::Turn, RequiredId::Manifest],
+        &[RequiredId::Session, RequiredId::Turn, RequiredId::ContextSnapshot],
         Some(NodeKind::ContextInjection),
         ROCKET_CONTEXT_INJECTED_EDGES,
         PayloadShape::ContextInjection,
@@ -2295,4 +2426,65 @@ pub static FACT_KINDS: &[FactKindRow] = &[
         PayloadShape::MaintenanceJob,
         Proposed,
     )),
+    // -------------------------------------------------------------- CTX
+    row(
+        FactKind::CtxItemRetained,
+        OwnerLane::Ctx,
+        RecordFamily::CtxItemRevision,
+        Revision,
+        Assert,
+        CTX_REQUIRED_ITEM,
+        Some(NodeKind::ContextItemRevision),
+        CTX_ITEM_RETAINED_EDGES,
+        PayloadShape::ContextItemRevision,
+        Proposed,
+    ),
+    row(
+        FactKind::CtxSpanRecorded,
+        OwnerLane::Ctx,
+        RecordFamily::CtxSpan,
+        Revision,
+        Assert,
+        CTX_REQUIRED_SPAN,
+        Some(NodeKind::ContextSpan),
+        CTX_SPAN_RECORDED_EDGES,
+        PayloadShape::ContextSpan,
+        Proposed,
+    ),
+    row(
+        FactKind::CtxSnapshotSealed,
+        OwnerLane::Ctx,
+        RecordFamily::CtxSnapshot,
+        Revision,
+        Assert,
+        CTX_REQUIRED_SNAPSHOT,
+        Some(NodeKind::ContextSnapshot),
+        CTX_SNAPSHOT_SEALED_EDGES,
+        PayloadShape::ContextSnapshot,
+        Proposed,
+    ),
+    row(
+        FactKind::CtxViewCompiled,
+        OwnerLane::Ctx,
+        RecordFamily::CtxView,
+        Revision,
+        Assert,
+        CTX_REQUIRED_VIEW,
+        Some(NodeKind::ContextView),
+        CTX_VIEW_COMPILED_EDGES,
+        PayloadShape::ContextView,
+        Proposed,
+    ),
+    row(
+        FactKind::CtxRecallAnswered,
+        OwnerLane::Ctx,
+        RecordFamily::CtxRecall,
+        Revision,
+        Assert,
+        CTX_REQUIRED_RECALL,
+        Some(NodeKind::RecallReceipt),
+        CTX_RECALL_ANSWERED_EDGES,
+        PayloadShape::RecallReceipt,
+        Proposed,
+    ),
 ];

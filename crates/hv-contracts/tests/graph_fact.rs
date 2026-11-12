@@ -460,13 +460,13 @@ fn decoding_refuses_out_of_bound_and_unknown_values() {
 #[test]
 fn a_quarantine_is_typed_and_never_guesses() {
     let mut fact = fact(FactKind::RocketContextInjected);
-    fact.ids = without(without(fact.ids, RequiredId::Turn), RequiredId::Manifest);
+    fact.ids = without(without(fact.ids, RequiredId::Turn), RequiredId::ContextSnapshot);
     let validation = fact.validate();
     assert!(!validation.is_valid());
     assert_eq!(
         validation,
         quarantined(
-            vec![RequiredId::Turn, RequiredId::Manifest],
+            vec![RequiredId::Turn, RequiredId::ContextSnapshot],
             QuarantineReason::MissingRequiredId
         )
     );
@@ -1118,7 +1118,19 @@ fn each_identity_has_one_pinned_spelling() {
     assert_eq!(spelled(RequiredId::CatalogRevision), None, "keys no record");
     for home in RequiredId::ALL.iter().copied() {
         if home.is_pending_home() {
-            assert_eq!(spelled(home), Some(format!("{home}-1")), "{home} as is");
+            let expected = match home {
+                RequiredId::ContextSnapshot => {
+                    "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+                        .to_owned()
+                }
+                RequiredId::ContextItemRevision => "ctxi:item-1@3".to_owned(),
+                RequiredId::ContextSpan => "ctxs:item-1@3#byte:0-4".to_owned(),
+                RequiredId::ContextView => "ctxv:view-1".to_owned(),
+                RequiredId::RecallReceipt => "ctxr:receipt-1".to_owned(),
+                RequiredId::AccessScope => "ctxa:scope-class-1".to_owned(),
+                _ => format!("{home}-1"),
+            };
+            assert_eq!(spelled(home), Some(expected), "{home} as is");
         }
         // Every spelling the fixture carries is canonical for its identity.
         if let Some(text) = spelled(home) {
@@ -1237,6 +1249,55 @@ fn typed_spellings_refuse_other_forms() {
 }
 
 #[test]
+fn ctx_spellings_round_trip_and_refuse_noncanonical_forms() {
+    let cases = [
+        (
+            RequiredId::ContextItemRevision,
+            "ctxi:item-1@3",
+            "ctxi:item-1@03",
+        ),
+        (
+            RequiredId::ContextSpan,
+            "ctxs:item-1@3#byte:0-4",
+            "ctxs:item-1@03#byte:0-4",
+        ),
+        (RequiredId::ContextView, "ctxv:view-1", "ctxv:view 1"),
+        (RequiredId::RecallReceipt, "ctxr:receipt-1", "ctxr:receipt 1"),
+        (RequiredId::AccessScope, "ctxa:scope-class-1", "ctxa:"),
+    ];
+    let mut observed = 0;
+    for (id, canonical, noncanonical) in cases {
+        assert!(is_canonical_spelling(id, canonical), "{id}: {canonical}");
+        assert!(!is_canonical_spelling(id, noncanonical), "{id}: {noncanonical}");
+        observed += 1;
+    }
+    println!("ctx spelling cases observed={observed}");
+    assert_eq!(observed, 5);
+}
+
+#[test]
+fn ctx_payload_unknown_content_field_is_refused() {
+    let mut value = to_value(&fact(FactKind::CtxItemRetained));
+    value["payload"]["query"] = json!("must not enter GraphLake");
+    let refused = from_value(value).is_err();
+    println!("ctx payload sabotage refused={refused}");
+    assert!(refused, "ctx payload accepted an unknown free-text field");
+}
+
+#[test]
+fn rocket_injection_accepts_optional_view_provenance() {
+    let mut fact = fact(FactKind::RocketContextInjected);
+    fact.refs = BoundedVec::new(vec![FactRef {
+        edge: EdgeKind::InjectedFrom,
+        target: Subject::new(RecordFamily::CtxView, "ctxv:view-1").unwrap(),
+    }])
+    .unwrap();
+    let valid = fact.validate().is_valid();
+    println!("injected_from validation valid={valid}");
+    assert!(valid);
+}
+
+#[test]
 fn a_subject_not_spelled_as_its_key_is_quarantined_in_every_keyed_family() {
     let mut families = BTreeSet::new();
     for row in FACT_KINDS {
@@ -1295,11 +1356,15 @@ fn a_subject_not_spelled_as_its_key_is_quarantined_in_every_keyed_family() {
         families,
         BTreeSet::from([
             "build.job",
+            "ctx.item_revision",
+            "ctx.recall",
+            "ctx.snapshot",
+            "ctx.span",
+            "ctx.view",
             "inference.call",
             "lanes.lane",
             "lanes.workspace",
             "principal",
-            "rocket.context_snapshot",
             "rocket.turn",
             "work.attempt",
             "work.commission",

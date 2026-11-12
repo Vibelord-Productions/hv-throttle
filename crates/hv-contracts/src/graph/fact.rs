@@ -70,7 +70,9 @@ use crate::graph::vocab::{
     Authority, EdgeKind, Endpoint, FactKind, GRAPH_VOCAB_REVISION, PayloadShape, RecordFamily,
     RequiredId, SequenceRule,
 };
-use crate::ident::{BoundError, BoundedVec, Digest, Generation, Id, Name, OperationId, Revision};
+use crate::ident::{
+    BoundError, BoundedVec, Digest, Generation, Id, LIST_MAX, Name, OperationId, Revision,
+};
 use crate::identity::{GrantSubject, MembershipRole, PrincipalRef};
 use crate::model::{RequestClass, wire_enum};
 use crate::money::MicroDollars;
@@ -583,17 +585,234 @@ pub struct ReasoningPayload {
     pub served_model: Option<Name>,
 }
 
+wire_enum! {
+    /// The kind of retained context item.
+    pub enum ContextItemKind {
+        Document = "document",
+        Code = "code",
+        Conversation = "conversation",
+        Instruction = "instruction",
+        Tool = "tool",
+        Derived = "derived",
+    }
+}
+
+wire_enum! {
+    /// The trust class assigned to a retained item.
+    pub enum ContextTrustClass {
+        Unverified = "unverified",
+        Observed = "observed",
+        Verified = "verified",
+        Derived = "derived",
+    }
+}
+
+wire_enum! {
+    /// The retention class assigned to a retained item.
+    pub enum ContextRetentionClass {
+        Ephemeral = "ephemeral",
+        Standard = "standard",
+        Durable = "durable",
+        Held = "held",
+    }
+}
+
+wire_enum! {
+    /// The range coordinate system of a context span.
+    pub enum ContextRangeKind {
+        Byte = "byte",
+        Page = "page",
+        Time = "time",
+        Code = "code",
+    }
+}
+
+wire_enum! {
+    /// Whether a sealed snapshot includes all required records.
+    pub enum ContextSnapshotCompleteness {
+        Complete = "complete",
+        Incomplete = "incomplete",
+    }
+}
+
+wire_enum! {
+    /// The role for which a context view was compiled.
+    pub enum ContextViewRole {
+        System = "system",
+        User = "user",
+        Agent = "agent",
+        Tool = "tool",
+    }
+}
+
+wire_enum! {
+    /// The purpose for which a context view was compiled.
+    pub enum ContextViewPurpose {
+        Task = "task",
+        Role = "role",
+        Phase = "phase",
+        Recall = "recall",
+    }
+}
+
+wire_enum! {
+    /// A category that was unavailable to a recall request.
+    pub enum ContextUnavailableCategory {
+        Withheld = "withheld",
+        Missing = "missing",
+        Expired = "expired",
+        Unindexed = "unindexed",
+    }
+}
+
+wire_enum! {
+    /// The source coverage declared by a retained item revision.
+    pub enum ContextCoverage {
+        Complete = "complete",
+        Partial = "partial",
+        Unavailable = "unavailable",
+    }
+}
+
+/// One owner watermark in a sealed snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextWatermark {
+    /// The owner that supplied the watermark.
+    pub owner: Name,
+    /// The owner's opaque cut.
+    pub cursor: Id,
+}
+
+/// A retained immutable context item revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextItemRevisionPayload {
+    /// The retained item kind.
+    pub kind: ContextItemKind,
+    /// The owner of the source record.
+    pub source_owner: Name,
+    /// The owner's source record id, when published.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub source_record: Option<Id>,
+    /// The source record revision, when published.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub source_revision: Option<Revision>,
+    /// The digest of the retained item.
+    pub content_digest: Digest,
+    /// The producer's trust class.
+    pub trust_class: ContextTrustClass,
+    /// The time the producer observed the item.
+    pub observed_at_unix_ms: u64,
+    /// The item's valid time, when known.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub valid_at_unix_ms: Option<u64>,
+    /// The retention class.
+    pub retention_class: ContextRetentionClass,
+    /// The source coverage.
+    pub coverage: ContextCoverage,
+    /// The recipe that produced a derived revision, when present.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub recipe: Option<Name>,
+    /// The recipe revision, when present.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub recipe_revision: Option<Revision>,
+    /// The transformation model revision, when present.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub transformation_model_revision: Option<Name>,
+    /// Omission classes recorded for a derived revision.
+    pub omissions: BoundedVec<Id, LIST_MAX>,
+}
+
+/// A byte, page, time or code range of one item revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextSpanPayload {
+    /// The span coordinate system.
+    pub range_kind: ContextRangeKind,
+    /// The inclusive start coordinate.
+    pub start: u64,
+    /// The exclusive end coordinate.
+    pub end: u64,
+    /// The digest of the selected span.
+    pub span_digest: Digest,
+}
+
 /// A sealed context snapshot manifest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextSnapshotPayload {
-    /// The manifest digest.
-    pub manifest: Digest,
-    /// How many members the manifest lists.
-    pub members: u32,
-    /// The members' total size in bytes.
-    pub bytes: u64,
+    /// The source-owner watermark vector.
+    pub owner_watermarks: BoundedVec<ContextWatermark, LIST_MAX>,
+    /// Whether all required records were present.
+    pub completeness: ContextSnapshotCompleteness,
+    /// Retention holds that protect the snapshot's records.
+    pub retention_hold_references: BoundedVec<Id, LIST_MAX>,
+    /// The snapshot digest.
+    pub snapshot_digest: Digest,
 }
+
+/// A compiled context view over a snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextViewPayload {
+    /// The principal for whom the view was compiled.
+    pub principal: PrincipalRef,
+    /// The view's role.
+    pub role: ContextViewRole,
+    /// The view's purpose.
+    pub purpose: ContextViewPurpose,
+    /// The registered budget setting id.
+    pub budget_setting_id: Id,
+    /// The compiler recipe revision.
+    pub recipe_revision: Revision,
+    /// The predecessor view refreshed into this view, when present.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub refresh_predecessor: Option<Id>,
+}
+
+/// A receipt for one bounded recall response.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecallReceiptPayload {
+    /// The scope used for the recall.
+    pub scope_reference: Id,
+    /// The source cut used for the recall.
+    pub source_cut: Id,
+    /// The index cut used for the recall.
+    pub index_cut: Id,
+    /// The ranking revision.
+    pub ranking_revision: Revision,
+    /// Categories that were unavailable.
+    pub unavailable_categories: BoundedVec<ContextUnavailableCategory, LIST_MAX>,
+    /// Whether the response was truncated.
+    pub truncation: bool,
+}
+
+/// The vocabulary name for [`ContextItemRevisionPayload`].
+pub type ContextItemRevision = ContextItemRevisionPayload;
+/// The vocabulary name for [`ContextSpanPayload`].
+pub type ContextSpan = ContextSpanPayload;
+/// The vocabulary name for [`ContextViewPayload`].
+pub type ContextView = ContextViewPayload;
+/// The vocabulary name for [`RecallReceiptPayload`].
+pub type RecallReceipt = RecallReceiptPayload;
+/// The vocabulary name for [`ContextSnapshotPayload`].
+pub type ContextSnapshot = ContextSnapshotPayload;
+/// Short vocabulary aliases used by producer fixtures.
+pub type TrustClass = ContextTrustClass;
+/// Short vocabulary alias used by producer fixtures.
+pub type RetentionClass = ContextRetentionClass;
+/// Short vocabulary alias used by producer fixtures.
+pub type SpanRangeKind = ContextRangeKind;
+/// Short vocabulary alias used by producer fixtures.
+pub type Completeness = ContextSnapshotCompleteness;
+/// Short vocabulary alias used by producer fixtures.
+pub type ViewRole = ContextViewRole;
+/// Short vocabulary alias used by producer fixtures.
+pub type ViewPurpose = ContextViewPurpose;
+/// Short vocabulary alias used by producer fixtures.
+pub type UnavailableCategory = ContextUnavailableCategory;
 
 /// A context injection receipt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -792,6 +1011,14 @@ pub enum FactPayload {
     Reasoning(ReasoningPayload),
     /// A context snapshot.
     ContextSnapshot(ContextSnapshotPayload),
+    /// A retained context item revision.
+    ContextItemRevision(ContextItemRevisionPayload),
+    /// A context span.
+    ContextSpan(ContextSpanPayload),
+    /// A compiled context view.
+    ContextView(ContextViewPayload),
+    /// A recall receipt.
+    RecallReceipt(RecallReceiptPayload),
     /// A context injection.
     ContextInjection(ContextInjectionPayload),
     /// A profile selection.
@@ -873,6 +1100,10 @@ impl FactPayload {
             FactPayload::MoneyHold(_) => PayloadShape::MoneyHold,
             FactPayload::Reasoning(_) => PayloadShape::Reasoning,
             FactPayload::ContextSnapshot(_) => PayloadShape::ContextSnapshot,
+            FactPayload::ContextItemRevision(_) => PayloadShape::ContextItemRevision,
+            FactPayload::ContextSpan(_) => PayloadShape::ContextSpan,
+            FactPayload::ContextView(_) => PayloadShape::ContextView,
+            FactPayload::RecallReceipt(_) => PayloadShape::RecallReceipt,
             FactPayload::ContextInjection(_) => PayloadShape::ContextInjection,
             FactPayload::ProfileSelection(_) => PayloadShape::ProfileSelection,
             FactPayload::ReplayReport(_) => PayloadShape::ReplayReport,
