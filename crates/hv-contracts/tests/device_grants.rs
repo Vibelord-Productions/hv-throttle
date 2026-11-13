@@ -122,7 +122,9 @@ fn round_trip(json: &str) -> DeviceGrantRecord {
 fn refused(json: &str) {
     assert_eq!(
         decode(json.as_bytes()),
-        Err(DeviceGrantReadError::InvalidRecord)
+        Err(DeviceGrantReadError::InvalidRecord {
+            detail: "invalid record"
+        })
     );
     // Direct serde decoding must also enforce all semantic invariants.
     assert!(serde_json::from_str::<DeviceGrantRecord>(json).is_err());
@@ -230,7 +232,9 @@ fn duplicate_grants_and_withheld_entries_are_refused() {
             vec![DeviceGrantId::Interactive, DeviceGrantId::Interactive],
             vec![],
         ),
-        Err(DeviceGrantReadError::InvalidRecord)
+        Err(DeviceGrantReadError::InvalidRecord {
+            detail: "invalid record"
+        })
     );
     let entry = WithheldDeviceGrant {
         grant: DeviceGrantId::Interactive,
@@ -238,7 +242,9 @@ fn duplicate_grants_and_withheld_entries_are_refused() {
     };
     assert_eq!(
         DeviceGrantRecord::new(connection(), 1, vec![], vec![entry.clone(), entry]),
-        Err(DeviceGrantReadError::InvalidRecord)
+        Err(DeviceGrantReadError::InvalidRecord {
+            detail: "invalid record"
+        })
     );
 }
 
@@ -258,11 +264,15 @@ fn list_bounds_follow_the_closed_grant_set() {
     refused(&EMPTY.replace("\"withheld\":[]", &format!("\"withheld\":{over_withheld}")));
     assert_eq!(
         DeviceGrantRecord::new(connection(), 1, grants, vec![]),
-        Err(DeviceGrantReadError::InvalidRecord)
+        Err(DeviceGrantReadError::InvalidRecord {
+            detail: "invalid record"
+        })
     );
     assert_eq!(
         DeviceGrantRecord::new(connection(), 1, vec![], withheld),
-        Err(DeviceGrantReadError::InvalidRecord)
+        Err(DeviceGrantReadError::InvalidRecord {
+            detail: "invalid record"
+        })
     );
 }
 
@@ -282,7 +292,9 @@ fn a_grant_in_both_lists_is_refused() {
                 reason: DeviceGrantWithheldReason::Revoked,
             },]
         ),
-        Err(DeviceGrantReadError::InvalidRecord)
+        Err(DeviceGrantReadError::InvalidRecord {
+            detail: "invalid record"
+        })
     );
 }
 
@@ -336,7 +348,9 @@ fn connection_uuids_require_canonical_lowercase_text() {
         ] {
             assert_eq!(
                 DeviceConnectionUuid::new(&bad),
-                Err(DeviceGrantReadError::InvalidRecord)
+                Err(DeviceGrantReadError::InvalidRecord {
+                    detail: "invalid record"
+                })
             );
             refused(&GRANTED.replace(original, &bad));
         }
@@ -359,7 +373,9 @@ fn revision_requires_a_positive_signed_64_bit_value() {
     for revision in [0, i64::MAX as u64 + 1, u64::MAX] {
         assert_eq!(
             DeviceGrantRecord::new(connection(), revision, vec![], vec![]),
-            Err(DeviceGrantReadError::InvalidRecord)
+            Err(DeviceGrantReadError::InvalidRecord {
+                detail: "invalid record"
+            })
         );
     }
     let maximum = GRANTED.replace("\"revision\":1", "\"revision\":9223372036854775807");
@@ -395,12 +411,13 @@ fn byte_bound_accepts_exactly_4096_and_refuses_4097() {
     exact.push(b' ');
     // The JSON itself is valid: only the aggregate byte bound refuses it.
     assert!(serde_json::from_slice::<DeviceGrantRecord>(&exact).is_ok());
-    assert_eq!(decode(&exact), Err(DeviceGrantReadError::InvalidRecord));
+    let bound_error = decode(&exact).unwrap_err();
+    assert_eq!(bound_error.detail(), Some("input byte bound"));
+    println!("device grant bound refusal: {}", bound_error);
     // Invalid JSON also refuses before parsing on the oversized path.
-    assert_eq!(
-        decode(&vec![b'x'; DEVICE_GRANT_RECORD_MAX_BYTES + 1]),
-        Err(DeviceGrantReadError::InvalidRecord)
-    );
+    let parse_error = decode(&vec![b'x'; DEVICE_GRANT_RECORD_MAX_BYTES + 1]).unwrap_err();
+    assert_eq!(parse_error.detail(), Some("input byte bound"));
+    println!("device grant malformed bound refusal: {}", parse_error);
 }
 
 #[test]
