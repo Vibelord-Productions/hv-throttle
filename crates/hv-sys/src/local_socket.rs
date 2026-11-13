@@ -408,6 +408,54 @@ mod tests {
         std::fs::symlink_metadata(path).unwrap().mode() & 0o777
     }
 
+    // exclusive_lock (public since 6a7f962e8; attach's per-session start lock).
+    #[test]
+    fn exclusive_lock_refuses_a_second_holder_with_addr_in_use() {
+        let dir = scratch("xlock-busy");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("start.lock");
+        let first = exclusive_lock(&path).expect("the first holder locks");
+        let second = exclusive_lock(&path);
+        assert_eq!(
+            second.as_ref().map_err(io::Error::kind).err(),
+            Some(io::ErrorKind::AddrInUse),
+            "OBSERVED second lock {second:?}; EXPECTED AddrInUse while the first is held"
+        );
+        drop(first);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exclusive_lock_is_free_again_after_the_holder_drops() {
+        let dir = scratch("xlock-free");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("start.lock");
+        drop(exclusive_lock(&path).expect("the first holder locks"));
+        let again = exclusive_lock(&path);
+        assert!(
+            again.is_ok(),
+            "OBSERVED {again:?}; EXPECTED the path to lock again once the holder dropped"
+        );
+        drop(again);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exclusive_lock_refuses_a_symlink_at_the_path() {
+        let dir = scratch("xlock-link");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("elsewhere");
+        std::fs::write(&target, b"").unwrap();
+        let path = dir.join("start.lock");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let locked = exclusive_lock(&path);
+        assert!(
+            locked.is_err(),
+            "OBSERVED {locked:?}; EXPECTED O_NOFOLLOW to refuse a symlink at the lock path"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn bind_makes_a_private_directory_and_an_owner_only_socket() {
         let dir = scratch("modes").join("run");
