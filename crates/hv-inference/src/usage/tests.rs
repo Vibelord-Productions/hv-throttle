@@ -2,7 +2,7 @@
 //! zero, the two bases apart, the operation grouping, `pending_fact` and the
 //! watermark rule (team wave spec section 4, "Tests and sabotage twins").
 
-use hv_contracts::ident::{Id, OperationId};
+use hv_contracts::ident::{Generation, Id, OperationId, Revision};
 use hv_contracts::identity::introspection::{LiveSession, SessionMethod};
 use hv_contracts::identity::{GrantSubject, MembershipRole, PrincipalKind, PrincipalRef};
 use hv_contracts::model::RequestClass;
@@ -567,6 +567,10 @@ fn run_record() -> RunRecord {
         candidate_revision: None,
         verdict: None,
         disposition: None,
+        work_cut: hv_contracts::run_receipt::WorkCut {
+            generation: Generation(1),
+            commit: Revision(1),
+        },
         attempts: vec![AttemptRecord {
             attempt: RunAttemptId::new(
                 Id::new("run-2").unwrap(),
@@ -589,6 +593,7 @@ fn receipt_for(document: &TeamUsageDocument) -> hv_contracts::run_receipt::RunRe
             operation_id: OperationId::new(if n == 6 { O3 } else { O2 }).unwrap(),
             request_id: Some(Id::new(&request_id(n)).unwrap()),
             outcome: SentOutcome::Completed,
+            started_at_us: i64::from(n),
         })
         .collect();
     assemble_receipt(run_record(), usage_read(document, ben), journal, Vec::new()).unwrap()
