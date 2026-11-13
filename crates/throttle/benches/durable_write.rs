@@ -19,11 +19,24 @@
 //! whole-file disadvantage here is UNDERSTATED (conservative).
 //!
 //! Run: `cargo bench --features redb --bench durable_write`
-//! Reports, per backend and per account count: median/mean persist time,
-//! write amplification (bytes serialized-and-committed per mutation), redb
-//! on-disk file growth, and heap allocations + bytes per persist. The same
-//! figures follow each table as one `hypervibe-bench-result/1` JSON line per
-//! account count (case `accounts_<n>`), for the perf-lab receipt runner.
+//! Reports, per durability class, per backend and per account count: median
+//! persist time, write amplification (bytes serialized-and-committed per
+//! mutation), redb on-disk file growth, and heap allocations + bytes per
+//! persist. The same figures follow each table as one
+//! `hypervibe-bench-result/1` JSON line per class and account count (case
+//! `<class>_accounts_<n>`), for the perf-lab receipt runner.
+//!
+//! Durability classes (throttle-runtime ruling on HV-TRR-61, BEY-7987). JSON
+//! and redb are compared only within one class, never across classes:
+//!
+//!   * `process_loss` — survives the loss of the process, not of the machine.
+//!     JSON is written exactly as production's `write_to_disk` writes it (tmp
+//!     write + rename, no fsync); redb commits with `Durability::Eventual`.
+//!     The JSON row is the production-shape legacy row.
+//!   * `power_loss` — survives the loss of the machine. JSON syncs the tmp
+//!     file, renames it, then syncs the directory; redb commits with
+//!     `Durability::Immediate`, set explicitly rather than taken from redb's
+//!     default.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::{HashMap, VecDeque};
@@ -130,13 +143,50 @@ fn mutate_cooldown(payload: &mut DurablePayload, iter: u64) {
 // JSON backend — identical mechanics to `write_to_disk` in src/state.rs.
 // --------------------------------------------------------------------------
 
-fn json_persist(payload: &DurablePayload, path: &Path) -> usize {
+fn json_persist(payload: &DurablePayload, path: &Path, class: Class) -> usize {
     let bytes = serde_json::to_string_pretty(payload).unwrap();
     let n = bytes.len();
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &bytes).unwrap();
+    match class {
+        Class::ProcessLoss => std::fs::write(&tmp, &bytes).unwrap(),
+        Class::PowerLoss => {
+            let mut file = std::fs::File::create(&tmp).unwrap();
+            std::io::Write::write_all(&mut file, bytes.as_bytes()).unwrap();
+            file.sync_all().unwrap();
+        }
+    }
     std::fs::rename(&tmp, path).unwrap();
+    if class == Class::PowerLoss {
+        // The rename is durable only once its directory is synced.
+        std::fs::File::open(path.parent().unwrap())
+            .unwrap()
+            .sync_all()
+            .unwrap();
+    }
     n
+}
+
+/// The durability a persist must survive. See the module comment.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    ProcessLoss,
+    PowerLoss,
+}
+
+impl Class {
+    fn id(self) -> &'static str {
+        match self {
+            Class::ProcessLoss => "process_loss",
+            Class::PowerLoss => "power_loss",
+        }
+    }
+
+    fn redb(self) -> Durability {
+        match self {
+            Class::ProcessLoss => Durability::Eventual,
+            Class::PowerLoss => Durability::Immediate,
+        }
+    }
 }
 
 // --------------------------------------------------------------------------
@@ -144,20 +194,22 @@ fn json_persist(payload: &DurablePayload, path: &Path) -> usize {
 // per-key serialize, diff against last-committed cache, commit only changed keys.
 // --------------------------------------------------------------------------
 
-use redb::{Database, TableDefinition};
+use redb::{Database, Durability, TableDefinition};
 
 const STATE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("state");
 
 struct Redb {
     db: Database,
     cache: HashMap<&'static str, Vec<u8>>,
+    durability: Durability,
 }
 
 impl Redb {
-    fn open(path: &Path) -> Self {
+    fn open(path: &Path, class: Class) -> Self {
         Redb {
             db: Database::create(path).unwrap(),
             cache: HashMap::new(),
+            durability: class.redb(),
         }
     }
 
@@ -182,7 +234,8 @@ impl Redb {
             return 0;
         }
         let committed: usize = changed.iter().map(|(_, v)| v.len()).sum();
-        let txn = self.db.begin_write().unwrap();
+        let mut txn = self.db.begin_write().unwrap();
+        txn.set_durability(self.durability);
         {
             let mut table = txn.open_table(STATE_TABLE).unwrap();
             for (k, v) in &changed {
@@ -204,8 +257,10 @@ fn median(v: &mut [u128]) -> u128 {
     v[v.len() / 2]
 }
 
-fn bench_one(num_accounts: usize, iters: usize) {
-    let dir = std::env::temp_dir().join(format!("throttle-durable-bench-{num_accounts}"));
+fn bench_one(class: Class, num_accounts: usize, iters: usize) {
+    let class_id = class.id();
+    let dir =
+        std::env::temp_dir().join(format!("throttle-durable-bench-{class_id}-{num_accounts}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let json_path = dir.join("state.json");
@@ -218,21 +273,21 @@ fn bench_one(num_accounts: usize, iters: usize) {
     let accounts_blob = serde_json::to_vec(&payload.accounts).unwrap().len();
 
     // ---- JSON: time + allocations ----
-    json_persist(&payload, &json_path); // warm (create file)
+    json_persist(&payload, &json_path, class); // warm (create file)
     let mut json_times = Vec::with_capacity(iters);
     for i in 0..iters {
         mutate_cooldown(&mut payload, i as u64);
         let t = Instant::now();
-        let _ = json_persist(&payload, &json_path);
+        let _ = json_persist(&payload, &json_path, class);
         json_times.push(t.elapsed().as_nanos());
     }
     mutate_cooldown(&mut payload, 10_000);
     arm();
-    let json_bytes = json_persist(&payload, &json_path);
+    let json_bytes = json_persist(&payload, &json_path, class);
     let (json_allocs, json_alloc_bytes) = disarm();
 
     // ---- redb: time + allocations ----
-    let mut redb = Redb::open(&redb_path);
+    let mut redb = Redb::open(&redb_path, class);
     redb.persist(&payload); // warm (seed all keys)
     let mut redb_times = Vec::with_capacity(iters);
     let mut redb_committed = 0usize;
@@ -252,7 +307,9 @@ fn bench_one(num_accounts: usize, iters: usize) {
     let json_med = median(&mut json_times);
     let redb_med = median(&mut redb_times);
 
-    println!("\n==== {num_accounts} accounts + {MAX_RECENT}-entry ring, {iters} mutations ====");
+    println!(
+        "\n==== {class_id}: {num_accounts} accounts + {MAX_RECENT}-entry ring, {iters} mutations ===="
+    );
     println!("  whole-state JSON blob: {full_blob} B   (accounts field only: {accounts_blob} B)");
     println!("  -- write amplification (bytes serialized+committed per 429 cooldown) --");
     println!("     JSON : {json_bytes} B  (entire blob rewritten)");
@@ -279,8 +336,8 @@ fn bench_one(num_accounts: usize, iters: usize) {
     // receipt runner reads them without parsing the table. Reported, never
     // asserted.
     println!(
-        "{{\"schema\":\"hypervibe-bench-result/1\",\"bench\":\"durable_write\",\"case\":\"accounts_{num_accounts}\",\
-         \"accounts\":{num_accounts},\"recent_ring\":{MAX_RECENT},\"iters\":{iters},\
+        "{{\"schema\":\"hypervibe-bench-result/1\",\"bench\":\"durable_write\",\"case\":\"{class_id}_accounts_{num_accounts}\",\
+         \"class\":\"{class_id}\",\"accounts\":{num_accounts},\"recent_ring\":{MAX_RECENT},\"iters\":{iters},\
          \"json_persist_median_ns\":{json_med},\"redb_persist_median_ns\":{redb_med},\
          \"json_bytes_per_persist\":{json_bytes},\"redb_bytes_per_persist\":{redb_committed},\
          \"whole_blob_bytes\":{full_blob},\"accounts_blob_bytes\":{accounts_blob},\
@@ -294,12 +351,15 @@ fn bench_one(num_accounts: usize, iters: usize) {
 
 fn main() {
     println!("throttle durable-tier write-path benchmark");
-    println!("JSON whole-file rewrite vs redb per-key write, single 429 cooldown mutation");
+    println!("JSON whole-file rewrite vs redb per-key write, single 429 cooldown mutation,");
+    println!("compared only within a durability class (process_loss, power_loss)");
     let iters = std::env::var("BENCH_ITERS")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(2000);
-    for n in [9usize, 48, 200] {
-        bench_one(n, iters);
+    for class in [Class::ProcessLoss, Class::PowerLoss] {
+        for n in [9usize, 48, 200] {
+            bench_one(class, n, iters);
+        }
     }
 }
