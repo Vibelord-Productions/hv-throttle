@@ -929,21 +929,13 @@ fn every_new_field_round_trips_when_set() {
         "protected": true,
         "order": ["plan", "default", "auto"],
         "requirements": ["RKT-SF-1", "RKT-CF-7"],
-        "edit_merge": { "rule": "join", "tie_break": { "rule": "declaration_order" } },
-        "run_only_values": ["recorded:"]
+        "edit_merge": { "rule": "join", "tie_break": { "rule": "declaration_order" } }
     }))
     .expect("parse");
     assert_eq!(descriptor.kind, Kind::Restriction);
     assert_eq!(descriptor.chain, Chain::Run);
     assert_eq!(descriptor.reload, Reload::StageBoundary);
     assert!(descriptor.protected);
-    assert_eq!(
-        descriptor
-            .run_only_values
-            .as_deref()
-            .map(|values| values.iter().map(String::as_str).collect::<Vec<_>>()),
-        Some(vec!["recorded:"])
-    );
     assert_eq!(descriptor.order_index("plan"), Some(0));
     assert_eq!(descriptor.order_index("auto"), Some(2));
     assert_eq!(descriptor.order_index("sepia"), None);
@@ -2585,6 +2577,7 @@ fn text_may_declare_a_minimum_length() {
 fn descriptor_run_only_values_apply_to_any_key() {
     let mut descriptor = base();
     descriptor.key = SettingKey::parse("example.adapter").expect("synthetic key");
+    descriptor.unit = Unit::None;
     descriptor.value_type = ValueType::Text {
         max_chars: 64,
         min_chars: None,
@@ -2595,6 +2588,13 @@ fn descriptor_run_only_values_apply_to_any_key() {
     descriptor.chain = Chain::Run;
     descriptor.run_only_values = Some(vec!["recorded:".to_owned()]);
     let registry = registry_of(vec![descriptor]).expect("synthetic descriptor registry");
+    let encoded =
+        serde_json::to_string(&registry.to_document()).expect("serialize synthetic registry");
+    assert_eq!(
+        Registry::from_json(&encoded).expect("reload synthetic registry"),
+        registry,
+        "OBSERVED encoded run-only descriptor differs; EXPECTED round-trip equality"
+    );
     let stored = registry.check("example.adapter", Scope::Account, &json!("recorded:/x"));
     assert!(
         stored
