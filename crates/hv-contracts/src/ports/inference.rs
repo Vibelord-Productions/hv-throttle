@@ -1556,7 +1556,7 @@ pub enum InferenceEvent {
     OpaqueReasoning {
         /// The stored block's size, in bytes.
         bytes: u64,
-        /// Throttle's reasoning scope token (T12), when it gives one.
+        /// Throttle's current scope for this call (T12), when it gives one.
         reasoning_scope: Option<String>,
         /// Throttle's reference to the block: stable, bounded and opaque to
         /// the engine, which journals it instead of the bytes.
@@ -1847,6 +1847,17 @@ pub enum ReplayDisposition {
         /// The artefact.
         artefact: Opaque,
     },
+    /// Not sent because the scope the artefact was produced under
+    /// (`artefact_scope`, the token its own `OpaqueReasoning` carried; `None`
+    /// when the artefact had no minted scope) is no longer the scope Throttle
+    /// serves this call under. The call's current scope is on
+    /// [`ServedRoute::reasoning_scope`].
+    DroppedScopeChanged {
+        /// The artefact.
+        artefact: Opaque,
+        /// The artefact's own scope token, when it carried one.
+        artefact_scope: Option<String>,
+    },
     /// Not sent; `with` was sent in its place.
     Substituted {
         /// The artefact.
@@ -1871,6 +1882,7 @@ impl ReplayDisposition {
             | Self::DroppedUnreadable { artefact }
             | Self::DroppedPrefixChanged { artefact }
             | Self::DroppedAccountBound { artefact }
+            | Self::DroppedScopeChanged { artefact, .. }
             | Self::Substituted { artefact, .. }
             | Self::RefusedOpenTurn { artefact } => artefact,
         }
@@ -1893,6 +1905,8 @@ wire_enum! {
         DroppedPrefixChanged = "dropped_prefix_changed",
         /// [`ReplayDisposition::DroppedAccountBound`].
         DroppedAccountBound = "dropped_account_bound",
+        /// [`ReplayDisposition::DroppedScopeChanged`].
+        DroppedScopeChanged = "dropped_scope_changed",
         /// [`ReplayDisposition::Substituted`].
         Substituted = "substituted",
         /// [`ReplayDisposition::RefusedOpenTurn`].
@@ -1907,6 +1921,7 @@ impl From<&ReplayDisposition> for ReplayDispositionWord {
             ReplayDisposition::DroppedUnreadable { .. } => Self::DroppedUnreadable,
             ReplayDisposition::DroppedPrefixChanged { .. } => Self::DroppedPrefixChanged,
             ReplayDisposition::DroppedAccountBound { .. } => Self::DroppedAccountBound,
+            ReplayDisposition::DroppedScopeChanged { .. } => Self::DroppedScopeChanged,
             ReplayDisposition::Substituted { .. } => Self::Substituted,
             ReplayDisposition::RefusedOpenTurn { .. } => Self::RefusedOpenTurn,
         }
@@ -2108,7 +2123,7 @@ pub struct ServedRoute {
     /// The beta headers the served route stripped or the client withdrew
     /// (T1, T3), as Throttle reports them.
     pub stripped_betas: Vec<String>,
-    /// The opaque reasoning scope token echoed for this response (T12).
+    /// Throttle's current scope for this call (T12), echoed for this response.
     pub reasoning_scope: Option<String>,
     /// The T2 capability epoch the route was served under.
     pub capability_epoch: Option<u64>,
@@ -2565,9 +2580,8 @@ pub enum InferenceError {
     /// The requested model is not in the qualified catalog.
     #[error("model not in catalog")]
     ModelNotInCatalog,
-    /// The reasoning scope the request named is no longer valid (T12): a
-    /// typed refusal instead of the upstream invalid-content error. The
-    /// thread's reasoning continuity is broken.
+    /// No placement can serve the named reasoning scope (T12). A mere scope
+    /// change is not a refusal; Throttle drops stale artefacts and continues.
     #[error("reasoning scope changed")]
     ReasoningScopeChanged {
         /// The scope Throttle now has, when it has one.

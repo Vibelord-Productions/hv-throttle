@@ -2356,10 +2356,14 @@ impl WireSchema for ReplayDisposition {
             "dropped_unreadable",
             "dropped_prefix_changed",
             "dropped_account_bound",
+            "dropped_scope_changed",
             "substituted",
             "refused_open_turn",
         ] {
             let mut fields = vec![required::<Opaque>("artefact")];
+            if word == "dropped_scope_changed" {
+                fields.push(required_nullable::<Name>("artefact_scope"));
+            }
             if word == "substituted" {
                 fields.push(required::<ReplaySubstitute>("with"));
             }

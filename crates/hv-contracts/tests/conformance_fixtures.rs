@@ -912,6 +912,14 @@ fn runtime_facts() -> Built {
         ReplayDisposition::DroppedAccountBound {
             artefact: Opaque::new("art-account").expect("reference"),
         },
+        ReplayDisposition::DroppedScopeChanged {
+            artefact: Opaque::new("art-scope-changed").expect("reference"),
+            artefact_scope: None,
+        },
+        ReplayDisposition::DroppedScopeChanged {
+            artefact: Opaque::new("art-scope-changed-old").expect("reference"),
+            artefact_scope: Some("scope-old".to_owned()),
+        },
         ReplayDisposition::Substituted {
             artefact: Opaque::new("art-substituted").expect("reference"),
             with: hv_contracts::ports::inference::ReplaySubstitute::Neutral,
