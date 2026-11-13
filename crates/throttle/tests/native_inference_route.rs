@@ -791,6 +791,7 @@ fn block_ref_of(events: &[InferenceEvent]) -> Option<Id> {
 // Tests
 // ---------------------------------------------------------------------------
 
+// req: THR-FR-01, THR-FR-02, THR-FR-11
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_thinking_block_round_trips_by_reference_byte_identical() {
     let daemon = start_daemon().await;
@@ -1023,6 +1024,7 @@ async fn disabling_the_digest_check_reproduces_the_corrupt_forwarded_body() {
     );
 }
 
+// req: THR-FR-04, THR-FR-11
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_open_turn_refuses_and_a_closed_turn_forwards_without() {
     let daemon = start_daemon().await;
@@ -1156,6 +1158,7 @@ async fn a_request_without_a_custody_session_gets_no_block_reference() {
     assert_eq!(reply.status, 422);
 }
 
+// req: THR-FR-01, THR-FR-22
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_catalogue_is_served_and_a_stale_revision_is_refused() {
     let daemon = start_daemon().await;
@@ -1200,6 +1203,7 @@ async fn the_catalogue_is_served_and_a_stale_revision_is_refused() {
     );
 }
 
+// req: THR-FR-11, THR-FR-22
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn strips_reach_the_receipt_and_refusals_come_before_dispatch() {
     let daemon = start_daemon().await;

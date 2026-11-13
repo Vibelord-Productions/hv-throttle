@@ -252,6 +252,7 @@ fn multi_part_messages_round_trip() {
     assert_eq!(one.text(), None);
 }
 
+// req: THR-FR-02
 #[test]
 fn a_reasoning_part_carries_no_payload() {
     // The block stays with Throttle (T12): a payload member is refused.
@@ -367,6 +368,7 @@ fn every_control_names_one_request_controls_field_in_order() {
     );
 }
 
+// req: THR-FR-11
 #[test]
 fn outcomes_carry_the_controls_receipt() {
     let outcome: InferenceOutcome = round_trip("outcome.receipt.json");
@@ -419,6 +421,7 @@ fn the_wrapped_disposition_is_refused() {
     serde_json::from_str::<InferenceOutcome>(&without).expect("decode");
 }
 
+// req: THR-FR-11
 #[test]
 fn an_outcome_without_a_receipt_reads_as_unknown() {
     let outcome: InferenceOutcome =
@@ -433,6 +436,7 @@ fn an_outcome_without_a_receipt_reads_as_unknown() {
     assert_eq!(outcome.usage, with_receipt.usage);
 }
 
+// req: THR-FR-02
 #[test]
 fn opaque_reasoning_carries_a_block_reference() {
     let event: InferenceEvent = round_trip("event.opaque_reasoning.json");

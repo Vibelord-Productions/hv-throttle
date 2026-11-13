@@ -2003,6 +2003,7 @@ mod tests {
         }
     }
 
+    // req: THR-FR-22
     #[test]
     fn catalog_document_admitted_matches_what_dispatch_refuses() {
         // Sabotage twins: the detector finds a planted client-class refusal
@@ -2054,6 +2055,7 @@ mod tests {
         }
     }
 
+    // req: THR-FR-22
     #[test]
     fn catalog_document_lists_only_models_the_daemon_can_dispatch() {
         let listed = |config: &Config| -> Vec<String> {

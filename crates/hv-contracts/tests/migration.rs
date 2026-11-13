@@ -894,6 +894,7 @@ fn migration_exits_stay_within_a38_and_compose_into_a32() {
     );
 }
 
+// req: THR-FR-128
 #[test]
 fn the_exit_code_comes_from_the_document() {
     let plan = three_step_plan();
