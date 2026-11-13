@@ -400,10 +400,27 @@ mod tests {
 
     #[test]
     fn validation_requires_the_recorded_model() {
-        let bytes = include_bytes!("../tests/golden/in_anthropic_stream.sse");
-        let without_model = std::str::from_utf8(bytes)
-            .unwrap()
-            .replace(",\"model\":\"claude-sonnet-4-6\"", "");
+        // The imported golden is model-less (it stays byte-equal to its
+        // source); the with-model form adds the model to its message_start,
+        // as apps/hv-inferenced/tests/fixtures/recorded/with_model.sse does.
+        let golden =
+            std::str::from_utf8(include_bytes!("../tests/golden/in_anthropic_stream.sse")).unwrap();
+        let with_model = golden.replacen(
+            "\"role\":\"assistant\"}",
+            "\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\"}",
+            1,
+        );
+        assert_ne!(with_model, golden, "the plant names the model");
+        assert_eq!(validate_anthropic_sse(with_model.as_bytes()), Ok(()));
+        assert_eq!(
+            recording_model(with_model.as_bytes()).as_deref(),
+            Some("claude-sonnet-4-6")
+        );
+        let without_model = with_model.replacen(",\"model\":\"claude-sonnet-4-6\"", "", 1);
+        assert_eq!(
+            without_model, golden,
+            "removing the model restores the golden"
+        );
         assert_eq!(
             validate_anthropic_sse(without_model.as_bytes()),
             Err("recording_invalid")
