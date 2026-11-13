@@ -1491,7 +1491,9 @@ pub type LiveCredentials = Arc<RwLock<HashMap<String, LiveCredential>>>;
 /// The replay server itself stays in the composition root that starts it.
 #[derive(Clone, Default)]
 pub struct RecordedAccountBinding {
-    account: Arc<RwLock<Option<crate::config::AccountConfig>>>,
+    config: Arc<RwLock<Option<Arc<Config>>>>,
+    base_config: Arc<std::sync::OnceLock<Arc<Config>>>,
+    credentials: Arc<std::sync::OnceLock<LiveCredentials>>,
 }
 
 impl RecordedAccountBinding {
@@ -1499,12 +1501,33 @@ impl RecordedAccountBinding {
         Self::default()
     }
 
-    pub async fn install(&self, account: crate::config::AccountConfig) {
-        *self.account.write().await = Some(account);
+    pub fn attach(&self, config: Arc<Config>, credentials: LiveCredentials) {
+        let _ = self.base_config.set(config);
+        let _ = self.credentials.set(credentials);
     }
 
-    pub async fn snapshot(&self) -> Option<crate::config::AccountConfig> {
-        self.account.read().await.clone()
+    pub async fn install(&self, account: crate::config::AccountConfig) {
+        let Some(base_config) = self.base_config.get() else {
+            return;
+        };
+        let mut config = (**base_config).clone();
+        config
+            .accounts
+            .retain(|entry| entry.name != "setup-placeholder" && entry.name != "recorded");
+        config.accounts.push(account.clone());
+        if let Some(credentials) = self.credentials.get() {
+            if let Some(credential) = configured_live_credential(&account) {
+                credentials
+                    .write()
+                    .await
+                    .insert(account.name.clone(), credential);
+            }
+        }
+        *self.config.write().await = Some(Arc::new(config));
+    }
+
+    pub async fn snapshot(&self) -> Option<Arc<Config>> {
+        self.config.read().await.clone()
     }
 }
 
@@ -1793,7 +1816,7 @@ fn build_app_state_with_resources_and_telemetry(
         )),
         classifier_circuit,
         classifier_runtime,
-        runtime,
+        runtime: Arc::clone(&runtime),
         status_body_cache: Arc::new(StatusBodyCache::new(STATUS_BODY_CACHE_TTL)),
         status_cache_key: "root".to_owned(),
         // Default composition attaches no edge usage-fact sink; the daemon
@@ -1808,6 +1831,10 @@ fn build_app_state_with_resources_and_telemetry(
         #[cfg(feature = "sqlite")]
         context_ingest: None,
     };
+
+    runtime
+        .recorded_account()
+        .attach(Arc::clone(&app_state.config), Arc::clone(&credentials));
 
     Ok((app_state, credentials))
 }
@@ -21356,23 +21383,11 @@ use crate::translate::{
 /// (`CachedCatalog::inference_catalog_body`), served only on the native
 /// socket under the `hv.inference/1` media type.
 async fn native_state_with_recorded(s: &AppState) -> AppState {
-    let Some(account) = s.runtime.recorded_account().snapshot().await else {
+    let Some(config) = s.runtime.recorded_account().snapshot().await else {
         return s.clone();
     };
     let mut state = s.clone();
-    let mut config = (*s.config).clone();
-    config
-        .accounts
-        .retain(|entry| entry.name != "setup-placeholder" && entry.name != "recorded");
-    config.accounts.push(account.clone());
-    state.config = Arc::new(config);
-    if let Some(credential) = configured_live_credential(&account) {
-        state
-            .credentials
-            .write()
-            .await
-            .insert(account.name.clone(), credential);
-    }
+    state.config = config;
     state
 }
 
