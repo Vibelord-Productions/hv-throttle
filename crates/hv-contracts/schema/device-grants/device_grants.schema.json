@@ -81,6 +81,7 @@
           },
           "reason": {
             "enum": [
+              "pairing_incomplete",
               "not_granted_at_pairing",
               "team_policy",
               "revoked"
