@@ -938,8 +938,11 @@ fn every_new_field_round_trips_when_set() {
     assert_eq!(descriptor.reload, Reload::StageBoundary);
     assert!(descriptor.protected);
     assert_eq!(
-        descriptor.run_only_values.as_deref(),
-        Some(["recorded:"].as_slice())
+        descriptor
+            .run_only_values
+            .as_deref()
+            .map(|values| values.iter().map(String::as_str).collect::<Vec<_>>()),
+        Some(vec!["recorded:"])
     );
     assert_eq!(descriptor.order_index("plan"), Some(0));
     assert_eq!(descriptor.order_index("auto"), Some(2));
