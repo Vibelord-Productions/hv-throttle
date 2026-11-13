@@ -21507,7 +21507,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     let planned = native::plan(&request, &env, entry.as_ref(), &mut |block_ref, key| {
         custody
             .as_ref()
-            .and_then(|custody| custody.lookup(block_ref, key, now))
+            .map_or(Ok(None), |custody| custody.lookup(block_ref, key, now))
     });
     let plan = match planned {
         Ok(plan) => plan,
