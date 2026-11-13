@@ -705,7 +705,7 @@ mod tests {
             && team
                 .bytes()
                 .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-            && digits.len() > 0
+            && !digits.is_empty()
             && !digits.starts_with('0')
             && digits.bytes().all(|byte| byte.is_ascii_digit())
     }
