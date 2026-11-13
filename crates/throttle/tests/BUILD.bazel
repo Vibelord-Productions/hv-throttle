@@ -1406,6 +1406,11 @@ hv_integration_test(
         "mock_upstream_contract.rs",
         "support/mock_upstream/mod.rs",
     ],
+    compile_data = [
+        "golden/in_anthropic_stream.sse",
+        "golden/in_openai_stream.sse",
+        "golden/synthetic_one_machine_thinking.sse",
+    ],
     features = [
         "default",
         "full",
