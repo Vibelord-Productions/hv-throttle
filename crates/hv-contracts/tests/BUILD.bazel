@@ -98,6 +98,7 @@ exports_files(
         "tools_native.rs",
         "tools_schema.rs",
         "tools_secret.rs",
+        "web_module_parity.rs",
         "wp15.rs",
     ],
 )
