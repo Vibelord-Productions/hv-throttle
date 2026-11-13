@@ -192,9 +192,13 @@ owner and its state.
 the closed kinds and providers of migration 0034, the custody-version-1
 row-identity binding with a pure `SecretBinding::aad`, the open scopes a
 kind may leave custody for, and `KekSource`, which takes a KEK's name and
-refuses its bytes. `tests/ports_secrets.rs` pins the binding byte for byte
-and reads 0034's CHECKs; `throttle-platform`'s `custody::EnvelopeVault`
-implements the port and is proven against the imported envelope there.
+refuses its bytes. `KekSourceKind::Environment` is for RC and development
+composition only: the composing root reads the named variable once, keeps the
+redacted key, and removes the variable before it can reach a child process.
+The v1 team server refuses `[platform.integrations]` during setup. `tests/ports_secrets.rs`
+pins the binding byte for byte and reads 0034's CHECKs; `throttle-platform`'s
+`custody::EnvelopeVault` implements the port and is proven against the imported
+envelope there.
 
 `ports::lease` is Throttle's metadata-only credential lease owner port. It
 refuses requests above an eight-hour ceiling. Each implementation declares
