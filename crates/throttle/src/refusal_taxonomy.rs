@@ -1429,7 +1429,7 @@ mod tests {
 
     // ------------------------------------------------------------------
     // Native-route refusals (`hv.inference/1`, BEY-7522 wave 1 PR 3): the
-    // five `InferenceRefusal` rows of the port and the socket's transport
+    // six `InferenceRefusal` rows of the port and the socket's transport
     // rows, each `(status, code, file)`, one status per code. Every native
     // emission takes its status from `native_inference::REFUSALS` (the
     // `NativeRefusal::site` lookup), so this root registry pins the table. A
@@ -1491,6 +1491,7 @@ mod tests {
         // ruling (item 5) and the in-custody refusal of a repeat.
         (409, "operation_conflict", "src/native_inference.rs"),
         (409, "operation_in_custody", "src/native_inference.rs"),
+        (422, "stream_retention_exceeded", "src/native_inference.rs"),
     ];
 
     fn native_retryability_diff(

@@ -42,7 +42,10 @@
 //! [`crate::graph::vocab::FACT_KINDS`]. A fact missing a required identity,
 //! or one whose subject, sequence, payload or refs contradict its row, is
 //! quarantined as a coverage gap ([`Validation::Quarantine`]), never guessed
-//! and never silently skipped.
+//! and never silently skipped. So is a fact whose subject id, or a ref
+//! target's id, is not the canonical spelling of the identity its family is
+//! keyed by ([`crate::graph::spelling`]): an edge that reaches the record
+//! through that identity would not meet its node.
 //!
 //! **AR-3 homes.** The identities with an hv-contracts type travel typed in
 //! [`FactIds`]: [`OperationId`], [`RunAttemptId`], [`AttemptId`],
@@ -62,6 +65,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::build::job::JobId;
 use crate::eval::{DispositionWord, Outcome, RejectCategory};
+use crate::graph::spelling::is_canonical_spelling;
 use crate::graph::vocab::{
     Authority, EdgeKind, Endpoint, FactKind, GRAPH_VOCAB_REVISION, PayloadShape, RecordFamily,
     RequiredId, SequenceRule,
@@ -250,9 +254,11 @@ pub struct AccessDomain {
 /// source cut (`read::DerivedReadRequest::required_source_cut`): the same
 /// shape and meaning, so one type.
 /// Coverage is stated as "every fact up to this cursor of this store
-/// incarnation". The cursor is a total order per store, and opaque: compare
-/// cursors for equality only; their order is the owner's, never a
-/// number's.
+/// incarnation". The cursor is a total order per store, and opaque: its
+/// order is the owner's, never a number's or a string's. Only the owner's
+/// feed can compare two cursors
+/// ([`crate::graph::feed::FactFeed::cursor_order`]); without it, cursors
+/// compare for equality only.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactSource {
@@ -1032,6 +1038,11 @@ wire_enum! {
         EdgeEndpointMismatch = "edge_endpoint_mismatch",
         /// A required ref edge has no ref.
         MissingRequiredRef = "missing_required_ref",
+        /// The subject id, or a ref target's id, is not the canonical
+        /// spelling of the identity its family is keyed by
+        /// ([`crate::graph::spelling`]): the edges that reach the record
+        /// through that identity would not meet its node.
+        NotCanonicalId = "not_canonical_id",
     }
 }
 
@@ -1145,12 +1156,39 @@ impl GraphFact {
         }
     }
 
+    /// Whether the subject id and every ref target's id are in the
+    /// canonical spelling of the identity their family is keyed by
+    /// ([`crate::graph::spelling`]). A subject whose family is keyed by an
+    /// identity the fact carries must equal that identity's spelling; one
+    /// whose identity the fact does not carry, and every ref target in a
+    /// keyed family, must be in the identity's canonical form.
+    fn ids_are_canonical(&self) -> bool {
+        let subject = self.subject.id.as_str();
+        let subject_canonical = match self.subject.family.keyed_by() {
+            None => true,
+            Some(key) => match self.ids.canonical_subject(key) {
+                Some(Ok(spelled)) => spelled.as_str() == subject,
+                Some(Err(_)) => false,
+                None => is_canonical_spelling(key, subject),
+            },
+        };
+        subject_canonical
+            && self.refs.iter().all(|reference| {
+                reference
+                    .target
+                    .family
+                    .keyed_by()
+                    .is_none_or(|key| is_canonical_spelling(key, reference.target.id.as_str()))
+            })
+    }
+
     /// Judge the fact against its kind's row of
     /// [`crate::graph::vocab::FACT_KINDS`]. The checks run in this order,
     /// and the first that fails gives the reason: the subject's authority
     /// and family, the sequence rule, the payload shape, the refs' edge
     /// kinds and targets, the required identities (all missing ones are
-    /// listed), the subject id's form, and the required ref edges.
+    /// listed), the subject id's form, the canonical spelling of the
+    /// subject id and the ref targets' ids, and the required ref edges.
     pub fn validate(&self) -> Validation {
         let row = self.kind.row();
         if self.subject.family != row.family || self.subject.authority != row.authority() {
@@ -1190,6 +1228,9 @@ impl GraphFact {
         }
         if !self.subject_id_fits_kind() {
             return Validation::quarantine(QuarantineReason::SubjectMismatch);
+        }
+        if !self.ids_are_canonical() {
+            return Validation::quarantine(QuarantineReason::NotCanonicalId);
         }
         let ref_missing = row.edges.iter().any(|rule| {
             rule.required

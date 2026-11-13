@@ -1064,7 +1064,7 @@ fn product_rows_carry_pointers_not_content() {
     let value = serde_json::to_value(&row).unwrap();
     assert_eq!(
         value["pointer"]["subject"],
-        json!({"authority": "rocket", "family": "rocket.context_snapshot", "id": "subj-0001"})
+        json!({"authority": "rocket", "family": "rocket.context_snapshot", "id": "manifest-1"})
     );
     assert_eq!(value["pointer"]["sequence"], json!({"occurrence": 7}));
     let mut with_content = value.clone();

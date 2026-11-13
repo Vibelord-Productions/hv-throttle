@@ -305,6 +305,12 @@ pub fn amendments() -> Vec<Amendment> {
 /// carry the word it follows.
 pub fn try_amend_with(values: &mut Value, amendments: &[Amendment]) -> Result<(), String> {
     for amendment in amendments {
+        // The protocol-only pinned copy omits hooks.classes. Restore this
+        // donor row from the full pinned copy before applying X9; neither
+        // verbatim fixture changes, and stale overlays still fail.
+        if amendment.value == "hooks.classes" && values.get(&amendment.value).is_none() {
+            values[&amendment.value] = pinned_values()[&amendment.value].clone();
+        }
         let at = format!("{}.{}", amendment.value, amendment.member);
         let list = values
             .get_mut(amendment.value.as_str())

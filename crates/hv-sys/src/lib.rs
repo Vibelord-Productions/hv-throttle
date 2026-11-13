@@ -18,6 +18,8 @@
 //! the window size and a wake the `SIGWINCH` handler makes readable ([`tty`]).
 //! On Unix, [`nofile`] reads the descriptor limits and sets a child's soft
 //! limit before exec. The caller chooses the target.
+//! On Linux, [`beneath`] resolves paths under an open directory and reports
+//! descriptor facts and directory entry names. Callers decide which files to admit.
 //! On Linux, [`cgroup`] reads cgroup v2 limits from a process's ancestry.
 //! The caller re-reads that ancestry after a limit change (INC-14).
 //! The poll and wake primitives are what the pausable terminal reader's input
@@ -38,6 +40,7 @@
 //! November 2026.
 //! [`peer_process`] (Throttle, team wave PR 7, BEY-7685: decision A48's
 //! binary identification) needs the same amendment to name it.
+//! On Linux, `sandbox` holds self-sandbox mechanism only.
 //!
 //! Under A25 as amended, [`command`] holds the one raw process constructor.
 //! It always removes reserved-provider environment names from a fixed table
@@ -52,13 +55,20 @@
 //! constructor. The three pinned RC11 constructors in `throttle-base` remain
 //! until step 2 at the HVQ-67 donor re-pin, when they become wrappers too.
 //! The `Clock` trait and `SystemClock` remain in `throttle-base`.
+//! On Linux, `memfd` and `fd_pass` carry sealed bundles to a host.
 
+#[cfg(target_os = "linux")]
+pub mod beneath;
 #[cfg(target_os = "linux")]
 pub mod cgroup;
 pub mod clock;
 pub mod command;
+#[cfg(target_os = "linux")]
+pub mod fd_pass;
 #[cfg(unix)]
 pub mod local_socket;
+#[cfg(target_os = "linux")]
+pub mod memfd;
 #[cfg(unix)]
 pub mod nofile;
 #[cfg(unix)]
@@ -68,5 +78,7 @@ pub mod poll_wake;
 pub mod process;
 #[cfg(target_os = "linux")]
 pub mod process_handle;
+#[cfg(target_os = "linux")]
+pub mod sandbox;
 #[cfg(unix)]
 pub mod tty;

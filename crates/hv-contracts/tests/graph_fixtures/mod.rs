@@ -12,6 +12,7 @@ use hv_contracts::graph::seal::{
     Completeness, ContentVersion, EngineDeployment, ProjectionSeal, ProviderVersion, ReadToken,
     Watermark,
 };
+use hv_contracts::graph::spelling::is_canonical_spelling;
 use hv_contracts::graph::vocab::*;
 use hv_contracts::ident::{BoundedVec, Digest, Generation, Id, Name, OperationId, Revision};
 use hv_contracts::identity::{
@@ -305,7 +306,8 @@ pub fn payload(shape: PayloadShape) -> FactPayload {
 }
 
 /// The sample subject id of a fact of `kind`: store-prefixed for a money
-/// hold, `<request>/a<ordinal>` for a delivery attempt, `subj-0001`
+/// hold, `<request>/a<ordinal>` for a delivery attempt, the canonical
+/// spelling of [`all_ids`]' identity for a family keyed by one, `subj-0001`
 /// otherwise.
 pub fn subject_id(kind: FactKind) -> String {
     match kind {
@@ -313,7 +315,30 @@ pub fn subject_id(kind: FactKind) -> String {
             "reservation:subj-0001".to_owned()
         }
         FactKind::InferenceAttemptRecorded => inference_attempt_id("request-1", 7),
-        _ => "subj-0001".to_owned(),
+        _ => kind
+            .row()
+            .subject_key()
+            .map_or_else(|| "subj-0001".to_owned(), spelled),
+    }
+}
+
+/// The canonical spelling of [`all_ids`]' identity `key`.
+pub fn spelled(key: RequiredId) -> String {
+    all_ids()
+        .canonical_subject(key)
+        .expect("all_ids carries every keying identity")
+        .expect("a fixture spelling fits an id")
+        .as_str()
+        .to_owned()
+}
+
+/// The sample id of a ref target of `family`: `target-0001` when that is a
+/// canonical spelling of the family's identity, the spelling of
+/// [`all_ids`]' identity otherwise.
+pub fn target_id(family: RecordFamily) -> String {
+    match family.keyed_by() {
+        Some(key) if !is_canonical_spelling(key, "target-0001") => spelled(key),
+        _ => "target-0001".to_owned(),
     }
 }
 
@@ -357,10 +382,12 @@ pub fn fact(kind: FactKind) -> GraphFact {
         .edges
         .iter()
         .filter(|rule| rule.to == Endpoint::Ref)
-        .map(|rule| FactRef {
-            edge: rule.edge,
-            target: Subject::new(family_of(rule.edge.endpoints().1), "target-0001")
-                .expect("fixture target"),
+        .map(|rule| {
+            let family = family_of(rule.edge.endpoints().1);
+            FactRef {
+                edge: rule.edge,
+                target: Subject::new(family, &target_id(family)).expect("fixture target"),
+            }
         })
         .collect();
     GraphFact {
@@ -409,29 +436,22 @@ pub fn seal() -> ProjectionSeal {
         watermarks: BoundedVec::new(vec![
             Watermark {
                 authority: Authority::Service,
-                store: store(),
+                store: Some(store()),
                 cursor: Some(cursor("000042")),
                 completeness: Completeness::TailThrough,
             },
             Watermark {
                 authority: Authority::Throttle,
-                store: StoreIdentity {
-                    creation: hv_contracts::ports::store::StoreCreation::new(
-                        "0123456789abcdef0123456789abcdef",
-                    )
-                    .unwrap(),
-                    store_id: StoreId::new("hv-inference-1").expect("fixture store id"),
-                    incarnation: StoreGeneration(2),
-                    owner_epoch: OwnerEpoch(1),
-                },
                 // No Throttle coverage is claimed: hv-inference has no
-                // outbox and no incarnation yet.
+                // outbox and no incarnation yet, so the source has never
+                // been read and names no store.
+                store: None,
                 cursor: None,
                 completeness: Completeness::NotStarted,
             },
             Watermark {
                 authority: Authority::Reactor,
-                store: StoreIdentity {
+                store: Some(StoreIdentity {
                     creation: hv_contracts::ports::store::StoreCreation::new(
                         "0123456789abcdef0123456789abcdef",
                     )
@@ -439,7 +459,7 @@ pub fn seal() -> ProjectionSeal {
                     store_id: StoreId::new("reactor-jobs-1").expect("fixture store id"),
                     incarnation: StoreGeneration(1),
                     owner_epoch: OwnerEpoch(3),
-                },
+                }),
                 cursor: Some(cursor("reactor-seq:77")),
                 completeness: Completeness::SnapshotComplete,
             },
