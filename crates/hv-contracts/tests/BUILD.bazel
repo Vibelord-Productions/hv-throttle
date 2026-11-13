@@ -3501,8 +3501,11 @@ hv_integration_test(
         "//:docs/brand/command-registry.json",
         "fixtures/web_module/web-module.example.json",
     ],
-    features = ["conv-rocket-app"],
-    deps = ["//crates/hv-contracts:hv-contracts"],
+    features = [
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
     data = [
         "//:docs/brand/command-registry.json",
         "//crates/hv-contracts:package_files",
@@ -3540,6 +3543,7 @@ hv_integration_test(
     features = [
         "conformance",
         "conv-rocket-app",
+        "test-support",
     ],
     deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
