@@ -6198,7 +6198,11 @@ pub fn load_config_with_broker(
 /// bytes other than the bytes the owner will publish.  [`load_config`] and
 /// [`load_config_with_broker`] remain the pathname-reading wrappers used by
 /// ordinary read-only callers.
-pub(crate) fn load_config_text(path: &Path, raw_text: &str) -> Result<Config> {
+/// Load a configuration from `raw_text` as if it had been read from `path`
+/// (relative paths resolve against `path`'s directory). A composition root
+/// with built-in defaults held in memory (hv-inferenced, BEY-8436 S3) loads
+/// them through this entry so the same validation runs as for a file.
+pub fn load_config_text(path: &Path, raw_text: &str) -> Result<Config> {
     load_config_text_with_broker(path.to_owned(), raw_text, None)
 }
 
