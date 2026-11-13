@@ -2000,6 +2000,7 @@ mod tests {
         }
     }
 
+    // req: THR-FR-108
     #[test]
     fn native_inference_refusal_rows_are_one_status_per_code() {
         let mut codes = std::collections::BTreeSet::new();

@@ -557,6 +557,7 @@ mod tests {
         }
     }
 
+    // req: LNS-FR-06
     #[test]
     fn input_and_a_wake_together_are_both_and_only_the_wake_is_drained() {
         for (name, wake) in flavours() {
@@ -665,6 +666,7 @@ mod tests {
     /// here and a pointer on Apple targets, and `sigaction`'s layout
     /// differs), and Linux is the one target measured. Elsewhere the retry
     /// is the same code, unmeasured.
+    // req: LNS-FR-06
     #[cfg(target_os = "linux")]
     #[test]
     fn an_interrupted_poll_polls_again_until_the_wake() {
@@ -768,6 +770,7 @@ mod tests {
     /// openpty's descriptors are not close-on-exec, so the test sets the
     /// flag at once: a child a sibling test spawned in between would hold
     /// the master open and delay the hangup past the bounded wait.
+    // req: LNS-FR-06
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_pty_reads_what_its_master_writes_and_the_master_s_close_is_the_end() {
