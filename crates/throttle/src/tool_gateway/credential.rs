@@ -665,6 +665,8 @@ pub(crate) mod testing {
 }
 
 #[cfg(test)]
+// Existing std::slice::from_raw_parts calls inspect the live allocation after wiping.
+#[allow(unsafe_code)]
 mod tests {
     use super::testing::{CountingLeaseBackend, LEASE_MATERIAL_CANARY};
     use super::*;

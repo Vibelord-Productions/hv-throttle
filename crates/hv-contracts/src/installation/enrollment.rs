@@ -447,7 +447,9 @@ pub struct EnrollmentPreview {
 
 secret_document! {
     /// `POST /api/v1/worker-enrollments`, with DPoP in a transport header.
-    /// The operation id remains stable across retries. The node cannot select an executor id.
+    /// The operation id remains stable across retries. The node cannot select an executor id:
+    /// the platform derives it as UUIDv5(host id, `hypervibe.node-executor/1`), rendered as
+    /// 32 lowercase hex characters without hyphens, and that rendering is persisted identity.
     pub struct EnrollmentRedeemRequest {
         /// The crate's canonical UUIDv7 logical invocation identity.
         pub operation_id: OperationId,
@@ -486,7 +488,8 @@ pub struct WorkerHostFacts {
 /// The server fixes the WorkerHost-to-executor binding here, never the node.
 /// The server persists the result with the operation so retries recover these same facts.
 /// The installer uses the existing [`super::NodeBootstrap`] for generated node bindings.
-/// This result does not add receipt fields or reinterpret `node_id`.
+/// Its public WorkerHost id and machine-team membership can appear in an
+/// activation receipt. They do not reinterpret `node_id`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnrollmentRedemption {

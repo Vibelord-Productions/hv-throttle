@@ -16,6 +16,8 @@ pub mod client;
 pub mod enrich;
 pub mod model;
 mod ui;
+// Existing std::mem::zeroed and libc::localtime_r calls format local timestamps.
+#[allow(unsafe_code)]
 pub mod util;
 
 use std::io::stdout;

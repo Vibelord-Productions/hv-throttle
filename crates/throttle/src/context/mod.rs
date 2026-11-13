@@ -12,9 +12,15 @@
 pub mod adapters;
 pub mod alias;
 pub mod client;
+// Existing std::mem::zeroed and libc::statfs calls inspect the custody filesystem.
+#[allow(unsafe_code)]
 pub mod custody;
 pub mod inbox;
+// Existing libc::geteuid calls identify the observation owner.
+#[allow(unsafe_code)]
 pub mod ingest;
+// Existing libc::signal calls restore SIGPIPE after a failed exec.
+#[allow(unsafe_code)]
 pub mod launch;
 pub mod manifest;
 pub mod migrate;
