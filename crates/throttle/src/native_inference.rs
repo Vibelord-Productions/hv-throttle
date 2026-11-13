@@ -2314,10 +2314,6 @@ mod tests {
         // key fails here, and a later key-adding PR edits this list.
         let expected_keys = [
             "inference.account.connect.confirmation_ttl_s",
-            "inference.recorded.account_file",
-            "inference.recorded.max_account_record_bytes",
-            "inference.recorded.max_bytes",
-            "inference.recorded.recordings_directory",
             "inference.admission.burst_rpm_limit",
             "inference.allowed_peer_uids",
             "inference.client.journal_retention",
@@ -2332,6 +2328,10 @@ mod tests {
             "inference.reasoning_block_max_bytes",
             "inference.reasoning_block_retention",
             "inference.reasoning_blocks_max_count",
+            "inference.recorded.account_file",
+            "inference.recorded.max_account_record_bytes",
+            "inference.recorded.max_bytes",
+            "inference.recorded.recordings_directory",
             "inference.remote.enabled",
             "inference.remote.forward_peer_uid",
             "inference.remote.introspection_socket",
