@@ -2576,7 +2576,7 @@ fn text_may_declare_a_minimum_length() {
 #[test]
 fn recorded_inference_adapter_is_only_valid_at_run_scope() {
     let registry = Registry::from_json(include_str!(
-        "../../apps/hv-agent/settings/client.settings.json"
+        "../../../apps/hv-agent/settings/client.settings.json"
     ))
     .expect("client settings registry");
     let stored = registry.check("inference.adapter", Scope::Account, &json!("recorded:/x"));
