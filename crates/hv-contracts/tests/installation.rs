@@ -508,6 +508,74 @@ fn the_internal_example_is_not_a_release_until_its_build_fills_it() {
     assert!(built.publication.is_none());
 }
 
+/// `StateOwner.deployment_profiles` (`hypervibe.release-set/1` revision 2,
+/// BEY-8427). Absence means every profile and is omitted on the wire. A list
+/// is non-empty, distinct, and names only the set's own profiles. A present
+/// null is refused.
+#[test]
+fn a_state_owner_may_name_the_deployment_profiles_that_hold_its_store() {
+    let (_, set) = internal_release_set();
+    let row = set
+        .state_owners
+        .iter()
+        .position(|owner| owner.store == "inference-postgres")
+        .expect("the example declares inference-postgres");
+    // The example scopes the team-only store to the team profiles.
+    assert_eq!(
+        set.state_owners[row].deployment_profiles.as_deref(),
+        Some(&["team-server".to_owned(), "hosted-server".to_owned()][..])
+    );
+    assert!(!set.state_owners[row].applies_to("integrated-local"));
+
+    let mut every = set.clone();
+    every.state_owners[row].deployment_profiles = None;
+    every.check_unsigned().expect("an unscoped row");
+    assert!(every.state_owners[row].applies_to("integrated-local"));
+    let wire = serde_json::to_value(&every.state_owners[row]).expect("serialize");
+    assert!(
+        wire.get("deployment_profiles").is_none(),
+        "absence is omitted: {wire}"
+    );
+
+    let mut scoped = set.clone();
+    scoped.state_owners[row].deployment_profiles =
+        Some(vec!["team-server".into(), "hosted-server".into()]);
+    scoped.check_unsigned().expect("a scoped row");
+    assert!(scoped.state_owners[row].applies_to("team-server"));
+    assert!(!scoped.state_owners[row].applies_to("integrated-local"));
+    let wire = serde_json::to_value(&scoped.state_owners[row]).expect("serialize");
+    assert_eq!(
+        wire["deployment_profiles"],
+        serde_json::json!(["team-server", "hosted-server"])
+    );
+    let back: hv_contracts::installation::StateOwner =
+        serde_json::from_value(wire.clone()).expect("round trip");
+    assert_eq!(back, scoped.state_owners[row]);
+
+    let mut empty = set.clone();
+    empty.state_owners[row].deployment_profiles = Some(Vec::new());
+    assert!(invalid(empty.check_unsigned()).contains("deployment_profiles is empty"));
+
+    let mut unknown = set.clone();
+    unknown.state_owners[row].deployment_profiles = Some(vec!["team-servers".into()]);
+    assert!(
+        invalid(unknown.check_unsigned())
+            .contains("\"team-servers\" is not one of the set's deployment_profiles")
+    );
+
+    let mut twice = set.clone();
+    twice.state_owners[row].deployment_profiles =
+        Some(vec!["team-server".into(), "team-server".into()]);
+    assert!(invalid(twice.check_unsigned()).contains("appears twice"));
+
+    let mut null = wire;
+    null["deployment_profiles"] = serde_json::Value::Null;
+    assert!(
+        serde_json::from_value::<hv_contracts::installation::StateOwner>(null).is_err(),
+        "a present null is refused"
+    );
+}
+
 #[test]
 fn an_unsigned_release_set_says_so_everywhere_and_carries_no_signature() {
     let (text, set) = internal_release_set();

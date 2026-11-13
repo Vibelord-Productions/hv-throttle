@@ -443,6 +443,29 @@ pub struct StateOwner {
         deserialize_with = "crate::ident::present"
     )]
     pub owner_epoch_schema: Option<u64>,
+    /// The deployment profiles whose installs hold this store
+    /// (`hypervibe.release-set/1` revision 2, BEY-8427). Absence means every
+    /// profile, the meaning every earlier row keeps. When present it is a
+    /// non-empty list of distinct profiles, each one of the set's own
+    /// `deployment_profiles`. A present null is refused. Setup's owner
+    /// composer and rollback's gate 3 ask a row only when the installed
+    /// profile is in it ([`StateOwner::applies_to`]).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub deployment_profiles: Option<Vec<String>>,
+}
+
+impl StateOwner {
+    /// Whether an install of `profile` holds this owner's store: true when
+    /// the row names no profiles, or names `profile`.
+    pub fn applies_to(&self, profile: &str) -> bool {
+        self.deployment_profiles
+            .as_ref()
+            .is_none_or(|profiles| profiles.iter().any(|p| p == profile))
+    }
 }
 
 impl ReleaseSet {
@@ -705,6 +728,40 @@ impl Document for ReleaseSet {
             .map(|s| format!("{}/{}", s.owner, s.store))
             .collect();
         unique(Self::NAME, "state owner", stores.iter().map(String::as_str))?;
+        for owner in &self.state_owners {
+            let Some(profiles) = &owner.deployment_profiles else {
+                continue;
+            };
+            if profiles.is_empty() {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "state owner {}/{}: deployment_profiles is empty; omit it to mean every profile",
+                        owner.owner, owner.store
+                    ),
+                ));
+            }
+            if let Some(unknown) = profiles
+                .iter()
+                .find(|profile| !self.deployment_profiles.contains(profile))
+            {
+                return Err(invalid(
+                    Self::NAME,
+                    format!(
+                        "state owner {}/{}: deployment profile {unknown:?} is not one of the set's deployment_profiles",
+                        owner.owner, owner.store
+                    ),
+                ));
+            }
+            unique(
+                Self::NAME,
+                &format!(
+                    "deployment profile of state owner {}/{}",
+                    owner.owner, owner.store
+                ),
+                profiles.iter().map(String::as_str),
+            )?;
+        }
         Ok(())
     }
 }
