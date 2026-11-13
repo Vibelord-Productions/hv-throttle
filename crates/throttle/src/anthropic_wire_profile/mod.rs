@@ -12,7 +12,7 @@ mod request;
 mod response;
 
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::http::HeaderValue;
@@ -39,7 +39,45 @@ pub(super) const MAX_NAME_BYTES: usize = 64 * 1024;
 // ceiling; only the Claude pool can select `reference`, so that is its sizing
 // source. Like the pool controller's paid-lane semaphore, a config reload does
 // not resize it.
-static FORMAT_WORKERS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+static FORMAT_POOL: OnceLock<Result<Arc<FormatterPool>, ProfileError>> = OnceLock::new();
+
+struct FormatterJob {
+    body: bytes::Bytes,
+    sender: tokio::sync::oneshot::Sender<Result<request::Adaptation, ProfileError>>,
+    permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+struct FormatterPool {
+    permits: Arc<Semaphore>,
+    sender: mpsc::Sender<FormatterJob>,
+}
+
+impl FormatterPool {
+    fn new(size: usize) -> Result<Self, ProfileError> {
+        let (sender, receiver) = mpsc::channel::<FormatterJob>();
+        let receiver = Arc::new(Mutex::new(receiver));
+        for _ in 0..size {
+            let receiver = Arc::clone(&receiver);
+            std::thread::Builder::new()
+                .name("claude-wire-profile".into())
+                .spawn(move || loop {
+                    let job = match receiver.lock() {
+                        Ok(receiver) => receiver.recv(),
+                        Err(_) => return,
+                    };
+                    let Ok(job) = job else { return };
+                    let _permit = job.permit;
+                    let result = request::adapt_request(job.body);
+                    let _ = job.sender.send(result);
+                })
+                .map_err(|_| ProfileError::WorkUnavailable)?;
+        }
+        Ok(Self {
+            permits: Arc::new(Semaphore::new(size)),
+            sender,
+        })
+    }
+}
 
 /// Formatter permits follow pool admission exactly as the paid continuity lane
 /// does in `pressure::PoolController::new`: a quarter of `max_in_flight`, never
@@ -123,20 +161,22 @@ pub(crate) async fn prepare(
     }
 
     let permits = formatter_permits(max_in_flight);
-    let workers = FORMAT_WORKERS.get_or_init(|| Arc::new(Semaphore::new(permits)));
-    let acquire = Arc::clone(workers).acquire_owned();
+    let pool = FORMAT_POOL
+        .get_or_init(|| FormatterPool::new(permits).map(Arc::new))
+        .as_ref()
+        .map_err(|error| *error)?;
+    let acquire = Arc::clone(&pool.permits).acquire_owned();
     let permit = tokio::time::timeout(Duration::from_secs(1), acquire)
         .await
         .map_err(|_| ProfileError::WorkUnavailable)?
         .map_err(|_| ProfileError::WorkUnavailable)?;
     let body = wire.body.clone();
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    std::thread::Builder::new()
-        .name("claude-wire-profile".into())
-        .spawn(move || {
-            let _permit = permit;
-            let result = request::adapt_request(body);
-            let _ = sender.send(result);
+    pool.sender
+        .send(FormatterJob {
+            body,
+            sender,
+            permit,
         })
         .map_err(|_| ProfileError::WorkUnavailable)?;
     let adapted = receiver
@@ -212,6 +252,12 @@ mod tests {
     use crate::oauth::OAuthCredential;
     use axum::http::{HeaderMap, Method};
     use bytes::Bytes;
+    use sha2::{Digest, Sha256};
+
+    const RECORDED_CORPUS: &[&[u8]] = &[
+        br#"{"model":"claude-sonnet-4-6","max_tokens":8,"messages":[{"role":"user","content":"Hello"}]}"#,
+        br#"{"model":"claude-sonnet-4-6","max_tokens":8,"tools":[{"name":"lookup","description":"fixture","input_schema":{"type":"object","properties":{"name":{"type":"string"}}}}],"tool_choice":{"type":"tool","name":"lookup"},"messages":[{"role":"user","content":"Hello"},{"role":"assistant","content":[{"type":"tool_use","id":"stable-call-id","name":"lookup","input":{"name":"lookup"}},{"type":"tool_use","id":"history-call-id","name":"retired_lookup","input":{"name":"retired-data"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"stable-call-id","content":[{"type":"text","text":"unchanged result"}],"name":"lookup"},{"type":"tool_result","tool_use_id":"history-call-id","content":"old result"}]}]}"#,
+    ];
 
     fn oauth() -> Credential {
         Credential::Oauth(OAuthCredential {
@@ -474,6 +520,56 @@ mod tests {
         )
         .await;
         assert!(matches!(result, Err(super::ProfileError::UnsupportedTools)));
+    }
+
+    #[cfg(unix)]
+    /// Linux stores a thread name in `comm` as at most `TASK_COMM_LEN - 1`
+    /// (15) bytes, so a longer pool name is compared by its kernel-truncated
+    /// prefix; the full name is still what the pool sets.
+    const TASK_COMM_NAME_LEN: usize = 15;
+
+    fn named_thread_count(name: &str) -> usize {
+        let expected: String = name.chars().take(TASK_COMM_NAME_LEN).collect();
+        std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                std::fs::read_to_string(entry.path().join("comm"))
+                    .is_ok_and(|thread_name| thread_name.trim() == expected)
+            })
+            .count()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn formatter_pool_thread_count_is_constant_across_one_thousand_attempts() {
+        let (_, _, result) = reference_attempt(RECORDED_CORPUS[0], "/v1/messages").await;
+        result.unwrap();
+        let before = named_thread_count("claude-wire-profile");
+        for _ in 0..1_000 {
+            let (_, _, result) = reference_attempt(RECORDED_CORPUS[1], "/v1/messages").await;
+            result.unwrap();
+        }
+        let after = named_thread_count("claude-wire-profile");
+        println!("formatter pool threads: before={before}, after={after}");
+        assert_eq!(before, after);
+        assert!(before > 0);
+    }
+
+    #[tokio::test]
+    async fn formatter_pool_preserves_recorded_corpus_bytes() {
+        let mut digest = Sha256::new();
+        for body in RECORDED_CORPUS {
+            let expected = match super::request::adapt_request(Bytes::from_static(body)).unwrap() {
+                super::request::Adaptation::Profiled(adapted) => adapted.body,
+                super::request::Adaptation::Bypass(_) => panic!("recorded corpus must be profiled"),
+            };
+            let (_, _, result) = reference_attempt(body, "/v1/messages").await;
+            let actual = result.unwrap().0.body;
+            assert_eq!(actual, expected);
+            digest.update(&actual);
+        }
+        println!("recorded corpus output sha256: {:x}", digest.finalize());
     }
 
     #[test]
