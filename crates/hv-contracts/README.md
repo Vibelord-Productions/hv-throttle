@@ -440,8 +440,8 @@ engine client, transport or async runtime.
   and digest. `ProjectionSeal::cut_coverage` says whether a seal covers one
   component of a required source cut, given the owner's order.
 - `graph::read` and `graph::products` are the derived-read envelope and
-  the v1 products `graph.explain_work`, `graph.explain_cost` and
-  `graph.context_refs`, whose rows carry pointers and coverage, never
+  the v1 products `graph.work.explain`, `graph.cost.explain` and
+  `graph.context.discover`, whose rows carry pointers and coverage, never
   content. Money has one home: line costs are the run receipt's
   `LineCost` (extended with the `conservative` and `held` estimate bases
   and the `pending_settlement` unknown reason) and totals its `CostTotals`. A tool call (`ProductCall`) carries only parameters and a sealed

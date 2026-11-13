@@ -35,6 +35,7 @@ mod team_usage;
 // The team daily budget's transactions (team wave PR 6): a child module, so
 // they share this adapter's error mapping and its one fact writer.
 pub mod client_journal;
+pub mod peek;
 mod team_budget;
 
 /// The fold of one organization-day: `?1` organization, `?2` the day
