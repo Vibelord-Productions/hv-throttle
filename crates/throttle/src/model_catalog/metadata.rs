@@ -1118,7 +1118,7 @@ mod tests {
                     issue: "BEY-x",
                     reason: "",
                 },
-                "an entry must cite a BEY-<n> Linear issue and a reason",
+                "an entry must cite an uppercase TEAM-<n> issue and a reason",
             ),
             (
                 // A frozen-ledger id is not a Linear key: the closed `DEF-`
@@ -1129,7 +1129,7 @@ mod tests {
                     issue: "def-2099",
                     reason: "a malformed tracker key",
                 },
-                "an entry must cite a BEY-<n> Linear issue and a reason",
+                "an entry must cite an uppercase TEAM-<n> issue and a reason",
             ),
         ];
         for (extra, expected) in planted {
