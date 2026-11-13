@@ -91,8 +91,27 @@ pub mod usage;
 mod validate;
 
 pub use render::{render, RenderError, Rendered};
-pub use stream::{line, lines, LineTooLarge, SseDecoder, Step};
+pub use stream::{line, lines, LineTooLarge, SseDecoder, Step, StreamLimits};
 pub use validate::{open_turn, plan, set_controls, Env, Plan, Refusal, NATIVE_POOL};
+
+/// A test-only guard that disables the native stream's aggregate retention
+/// check until it is dropped. The release build has no such switch.
+#[cfg(feature = "test-support")]
+pub struct AggregateCheckSabotage;
+
+#[cfg(feature = "test-support")]
+impl Drop for AggregateCheckSabotage {
+    fn drop(&mut self) {
+        stream::enable_aggregate_check();
+    }
+}
+
+/// Disable the production aggregate retention check for a sabotage twin.
+#[cfg(feature = "test-support")]
+pub fn disable_aggregate_check_for_test() -> AggregateCheckSabotage {
+    stream::disable_aggregate_check();
+    AggregateCheckSabotage
+}
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -226,6 +245,7 @@ pub const REFUSALS: &[NativeRefusalRow] = &[
     site(503, "native_record_unavailable", Final),
     site(409, "operation_conflict", Final),
     site(409, "operation_in_custody", Final),
+    site(422, "stream_retention_exceeded", Final),
 ];
 
 /// A refusal of the native route.
@@ -1579,8 +1599,13 @@ impl Drop for HeadGuard {
 /// The `Failed` reason that ends a stream whose next event no line can
 /// carry within [`INFERENCE_EVENT_LINE_MAX_BYTES`]: an existing
 /// `exec.exit_reasons` value, not retryable (the same call would produce the
-/// same event). A dedicated reason is Integration's follow-up in the port.
+/// same event). Aggregate retention has its own typed refusal row below.
 pub const LINE_BOUND_REASON: &str = "stream_interrupted";
+
+/// The `Failed` reason for a stream that crosses either aggregate retention
+/// setting. The bound detail stays in the refusal log; the wire reason is the
+/// registered refusal row.
+pub const STREAM_RETENTION_REASON: &str = "stream_retention_exceeded";
 
 /// Log an event refused by the line bound.
 fn warn_line_bound(refused: LineTooLarge) {
@@ -1590,6 +1615,21 @@ fn warn_line_bound(refused: LineTooLarge) {
         bytes = refused.bytes,
         reason = LINE_BOUND_REASON,
         "an hv.inference/1 event would pass the INFERENCE_EVENT_LINE_MAX_BYTES line bound; the stream ends with a typed Failed"
+    );
+}
+
+fn warn_stream_retention(exceeded: stream::RetentionExceeded, request_id: &str) {
+    let bound = match exceeded.bound {
+        stream::RetentionBound::Bytes => "retained_bytes_max",
+        stream::RetentionBound::Events => "events_max",
+    };
+    tracing::warn!(
+        bound,
+        observed = exceeded.observed,
+        limit = exceeded.limit,
+        request_id,
+        reason = STREAM_RETENTION_REASON,
+        "an hv.inference/1 stream exceeded its aggregate retention bound; the stream ends with a typed Failed"
     );
 }
 
@@ -1614,6 +1654,7 @@ struct Emitter {
     session: Option<String>,
     scope: Option<String>,
     fallback_model: String,
+    request_id: String,
     /// The stream's terminal `Failed`, held until every attempt's fact is
     /// on the stream: no other event follows it.
     failed: Option<InferenceEvent>,
@@ -1629,6 +1670,17 @@ impl Emitter {
         warn_line_bound(refused);
         self.failed.get_or_insert(InferenceEvent::Failed {
             reason: LINE_BOUND_REASON.to_owned(),
+            retryable: false,
+        });
+        self.cut = true;
+    }
+
+    /// End the stream at an aggregate retention bound. The upstream body is
+    /// dropped by the caller after this flag stops the decoder loop.
+    fn refuse_retention(&mut self, exceeded: stream::RetentionExceeded) {
+        warn_stream_retention(exceeded, &self.request_id);
+        self.failed.get_or_insert(InferenceEvent::Failed {
+            reason: STREAM_RETENTION_REASON.to_owned(),
             retryable: false,
         });
         self.cut = true;
@@ -1732,6 +1784,7 @@ pub fn stream_response(
     custody: Option<Arc<ReasoningCustody>>,
     principal: String,
     claim: operations::OperationClaim,
+    limits: StreamLimits,
 ) -> Response {
     let mut emitter = Emitter {
         custody,
@@ -1742,6 +1795,7 @@ pub fn stream_response(
             .map(|session| session.as_str().to_owned()),
         scope: request.reasoning_scope.clone(),
         fallback_model: request.model.model.as_str().to_owned(),
+        request_id: context.request_id().to_owned(),
         failed: None,
         cut: false,
     };
@@ -1757,14 +1811,15 @@ pub fn stream_response(
         let mut record: Vec<u8> = Vec::new();
         let mut open = true;
         while open && !emitter.cut {
-            let steps = match data.next().await {
-                Some(Ok(chunk)) => decoder.push(&chunk),
+            let decoded = match data.next().await {
+                Some(Ok(chunk)) => decoder.push_limited(&chunk, limits),
                 // The provider's stream ended (or failed): what remains.
                 _ => {
                     open = false;
-                    decoder.finish()
+                    decoder.finish_limited(limits)
                 }
             };
+            let stream::LimitedDecode { steps, exceeded } = decoded;
             for step in steps {
                 let head = matches!(step, Step::Event(InferenceEvent::ServedModel(_)));
                 let served = decoder.served_model().map(str::to_owned);
@@ -1785,6 +1840,11 @@ pub fn stream_response(
                 }
                 if emitter.cut {
                     break;
+                }
+            }
+            if !emitter.cut {
+                if let Some(exceeded) = exceeded {
+                    emitter.refuse_retention(exceeded);
                 }
             }
         }
@@ -1971,6 +2031,11 @@ mod tests {
                 InferenceRefusal::OperationInCustody,
                 409,
                 "operation_in_custody",
+            ),
+            (
+                InferenceRefusal::StreamRetentionExceeded,
+                422,
+                "stream_retention_exceeded",
             ),
         ] {
             assert_eq!(NativeRefusal::Inference(row).site().status, status);
@@ -2235,7 +2300,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let registry = hv_contracts::settings::Registry::from_json(&text)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        // PR 3's six, the three team keys, `inference.team.*`, that
+        // PR 3's six, the two stream keys, the three team keys, `inference.team.*`, that
         // hv-control's team layer stores and its tests pin (HVS-FR-16;
         // published by #334, which PR 5's limiter and settings read consume),
         // PR 5's eleven remote keys, PR 7's three member keys,
@@ -2247,11 +2312,17 @@ mod tests {
         // key fails here, and a later key-adding PR edits this list.
         let expected_keys = [
             "inference.account.connect.confirmation_ttl_s",
+            "inference.admission.burst_rpm_limit",
             "inference.allowed_peer_uids",
             "inference.client.journal_retention",
             "inference.identity.session_lease",
+            "inference.ingress.parse_workers",
+            "inference.ingress.retained_bytes",
             "inference.native_route",
             "inference.operations.settled_max",
+            "inference.overflow.client_shards",
+            "inference.overflow.max_in_flight",
+            "inference.overflow.spill_after_ms",
             "inference.reasoning_block_max_bytes",
             "inference.reasoning_block_retention",
             "inference.reasoning_blocks_max_count",
@@ -2267,7 +2338,17 @@ mod tests {
             "inference.remote.settings_poll_interval",
             "inference.remote.settings_timeout",
             "inference.remote.socket_path",
+            "inference.runtime.admission",
+            "inference.runtime.attempts",
+            "inference.runtime.control_workers",
+            "inference.runtime.data_workers",
+            "inference.runtime.engine_ingest",
+            "inference.runtime.persist",
+            "inference.runtime.release_at",
+            "inference.runtime.stream_tap",
             "inference.socket_path",
+            "inference.stream.events_max",
+            "inference.stream.retained_bytes_max",
             "inference.team.daily_budget",
             "inference.team.default_model",
             "inference.team.per_person_concurrency",
@@ -2342,6 +2423,26 @@ mod tests {
             operations.scopes,
             vec![hv_contracts::settings::Scope::Machine]
         );
+        let stream = crate::config::InferenceStreamConfig::default();
+        let retained = descriptor("inference.stream.retained_bytes_max");
+        assert_eq!(
+            retained.default,
+            serde_json::json!(stream.retained_bytes_max)
+        );
+        assert_eq!(
+            integer("inference.stream.retained_bytes_max"),
+            (1_048_576, 1_073_741_824)
+        );
+        assert_eq!(retained.unit, hv_contracts::settings::Unit::Bytes);
+        assert_eq!(
+            retained.scopes,
+            vec![hv_contracts::settings::Scope::Machine]
+        );
+        let events = descriptor("inference.stream.events_max");
+        assert_eq!(events.default, serde_json::json!(stream.events_max));
+        assert_eq!(integer("inference.stream.events_max"), (256, 1_048_576));
+        assert_eq!(events.unit, hv_contracts::settings::Unit::Events);
+        assert_eq!(events.scopes, vec![hv_contracts::settings::Scope::Machine]);
         for (key, default, range) in [
             (
                 "inference.reasoning_block_retention",
