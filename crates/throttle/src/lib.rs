@@ -136,6 +136,8 @@ pub mod monitor;
 /// (BEY-7522 wave 1 PR 3): validator, render, SSE tap, socket admission seam.
 pub mod native_inference;
 pub mod notify;
+#[cfg(feature = "recorded-upstream")]
+pub mod recorded_upstream;
 pub use throttle_providers::oauth;
 pub mod inference_outcome;
 /// Lanes 2.0 INT-06 aggregate project paid ceiling (plan lane D5): one

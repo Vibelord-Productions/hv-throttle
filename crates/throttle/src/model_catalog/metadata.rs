@@ -618,7 +618,7 @@ mod tests {
     // (including `openai-api`, which the Codex pool's API account projects as
     // automatic `codex` rows) must carry an exact
     // `pricing::strict_api_price_rates_at` row or a reviewed
-    // `KNOWN_UNPRICED_IDS` entry citing the Linear issue (`BEY-<n>`) that owns
+    // `KNOWN_UNPRICED_IDS` entry citing the tracker issue (`TEAM-<n>`) that owns
     // pricing or retiring it. The frozen defect ledger is not read: its id
     // space is closed (docs/governance/linear-migration-2026-10-25.md) and an
     // issue's state lives in Linear, so the gate checks the key's shape only.
@@ -631,7 +631,7 @@ mod tests {
     struct KnownUnpriced {
         surface: &'static str,
         id: &'static str,
-        /// The Linear issue (`BEY-<n>`) that owns pricing or retiring this id.
+        /// The tracker issue (`TEAM-<n>`) that owns pricing or retiring this id.
         issue: &'static str,
         reason: &'static str,
     }
@@ -695,10 +695,28 @@ mod tests {
         api("gpt-6.1-sol"),
     ];
 
-    /// A Linear issue key of the BEY team: `BEY-` followed by digits.
+    /// A tracker issue key: an uppercase team prefix and a positive number.
     fn is_linear_key(value: &str) -> bool {
-        let digits = value.strip_prefix("BEY-").unwrap_or_default();
-        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+        let Some((team, digits)) = value.split_once('-') else {
+            return false;
+        };
+        !team.is_empty()
+            && team.as_bytes()[0].is_ascii_uppercase()
+            && team
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+            && digits.len() > 0
+            && !digits.starts_with('0')
+            && digits.bytes().all(|byte| byte.is_ascii_digit())
+    }
+
+    #[test]
+    fn tracker_key_shape_accepts_generic_uppercase_teams_and_rejects_malformed_ids() {
+        assert!(is_linear_key("BEY-12"));
+        assert!(is_linear_key("VIBE-7"));
+        assert!(!is_linear_key("bey-12"));
+        assert!(!is_linear_key("BEY-0"));
+        assert!(!is_linear_key("BEY-"));
     }
 
     /// Every violation of the price gate for `index` under `allowlist` and
@@ -730,7 +748,7 @@ mod tests {
             }
             if !is_linear_key(entry.issue) || entry.reason.trim().is_empty() {
                 findings.push(format!(
-                    "{label}: an entry must cite a BEY-<n> Linear issue and a reason"
+                    "{label}: an entry must cite an uppercase TEAM-<n> issue and a reason"
                 ));
             }
             if index
@@ -1108,8 +1126,8 @@ mod tests {
                 KnownUnpriced {
                     surface: "codex",
                     id: "gpt-6-astra",
-                    issue: "DEF-2099",
-                    reason: "a frozen defect-ledger id",
+                    issue: "def-2099",
+                    reason: "a malformed tracker key",
                 },
                 "an entry must cite a BEY-<n> Linear issue and a reason",
             ),
