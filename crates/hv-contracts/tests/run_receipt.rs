@@ -772,6 +772,7 @@ fn the_attempt_state_follows_the_work_status() {
 // ------------------------------------------------------------ determinism
 
 /// The same records in any order give the same receipt and the same bytes.
+// req: INT-FR-22
 #[test]
 fn the_join_is_deterministic() {
     for records in [complete_run(), incomplete_run()] {
@@ -1033,6 +1034,7 @@ fn not_checked_is_not_a_pass() {
 /// The bounds refuse instead of truncating: an over-long attempt id, one
 /// line too many, a total outside the microdollar range and an over-size
 /// document.
+// req: INT-FR-63
 #[test]
 fn the_bounds_refuse() {
     let longest = "a".repeat(ID_MAX_BYTES);

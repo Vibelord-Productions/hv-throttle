@@ -113,6 +113,7 @@ fn every_document_round_trips() {
     assert_eq!(back, verdict);
 }
 
+// req: INT-FR-15
 #[test]
 fn outcome_spellings_are_the_four_words() {
     let words: Vec<Value> = Outcome::ALL
@@ -157,6 +158,7 @@ fn refuses_unknown<T: serde::de::DeserializeOwned>(mut value: Value, path: &[&st
     );
 }
 
+// req: INT-FR-63
 #[test]
 fn every_struct_refuses_unknown_members() {
     let pinned = serde_json::to_value(case()).unwrap();

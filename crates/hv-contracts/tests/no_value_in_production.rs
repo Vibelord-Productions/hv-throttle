@@ -271,6 +271,7 @@ fn faults(text: &str) -> Vec<usize> {
     lines
 }
 
+// req: INT-FR-63
 #[test]
 fn no_production_source_builds_an_untyped_json_value() {
     let root = root();
