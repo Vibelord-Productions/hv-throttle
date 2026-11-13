@@ -1,5 +1,5 @@
 event: message_start
-data: {"type":"message_start","message":{"id":"msg_abc","role":"assistant"}}
+data: {"type":"message_start","message":{"id":"msg_abc","role":"assistant","model":"claude-sonnet-4-6"}}
 
 event: ping
 data: {"type":"ping"}
