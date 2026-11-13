@@ -585,7 +585,19 @@ fn a_state_owner_may_name_the_deployment_profiles_that_hold_its_store() {
 /// subject, keys in the setting-key grammar, no other field).
 #[test]
 fn a_release_set_ships_at_most_one_product_settings_layer_per_profile() {
-    let (_, set) = internal_release_set();
+    // The example manifest ships Just me's layer, as the release job writes it.
+    let (_, example) = internal_release_set();
+    assert_eq!(
+        example
+            .settings_layers
+            .iter()
+            .map(|layer| (layer.deployment_profile.as_str(), layer.file.as_str()))
+            .collect::<Vec<_>>(),
+        [("integrated-local", "settings/integrated-local.layer.json")]
+    );
+    example.check_unsigned().expect("the example's layer entry");
+    let mut set = example;
+    set.settings_layers.clear();
     assert!(
         serde_json::to_value(&set)
             .expect("serialize")
