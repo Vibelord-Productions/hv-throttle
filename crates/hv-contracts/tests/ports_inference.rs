@@ -1163,6 +1163,7 @@ fn every_new_wire_enum_has_its_frozen_table() {
             "code_not_accepted",
             "no_code",
             "oauth_not_allowed_for_organization",
+            "recording_invalid",
             "reasoning_route_unavailable",
             "reasoning_block_unavailable",
             "control_unsupported_by_model",
@@ -2592,6 +2593,12 @@ fn account_connect_wire_matches_the_ruled_shape_and_bounds() {
     let mut with_confirmation = finish;
     with_confirmation["confirmed_unix_ms"] = serde_json::json!(1_800_000_000_001_u64);
     assert!(serde_json::from_value::<AccountConnectFinish>(with_confirmation).is_err());
+    let recording = serde_json::json!({"start_recording":{"recording":"/tmp/fixture.sse"}});
+    let decoded: AccountConnectMessage = serde_json::from_value(recording.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), recording);
+    let extra = serde_json::json!({"start_recording":{"recording":"/tmp/fixture.sse","extra":1}});
+    assert!(serde_json::from_value::<AccountConnectMessage>(extra).is_err());
+    assert_eq!(ConnectProvider::Recorded.to_string(), "recorded");
     let confirmation =
         serde_json::json!({"operation_id":op,"confirmed_unix_ms":1_800_000_000_001_u64});
     let decoded: PersonPresentConfirmation = serde_json::from_value(confirmation.clone()).unwrap();
@@ -2599,4 +2606,7 @@ fn account_connect_wire_matches_the_ruled_shape_and_bounds() {
     let receipt = serde_json::json!({"schema":"hypervibe.inference.account.connect/1","operation_id":op,"account":{"account_ref":"acct-local-1","email":"ana@example.com","revision":1},"availability":"unknown","custody":"Throttle holds it on this machine"});
     let decoded: AccountConnectReceipt = serde_json::from_value(receipt.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), receipt);
+    let recorded = serde_json::json!({"schema":"hypervibe.inference.account.connect/1","operation_id":op,"account":{"account_ref":"recorded/fixture","email":null,"revision":1},"availability":"unknown","custody":"recorded"});
+    let decoded: AccountConnectReceipt = serde_json::from_value(recorded.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), recorded);
 }
