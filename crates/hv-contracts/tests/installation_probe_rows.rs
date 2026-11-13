@@ -22,6 +22,32 @@ fn assert_row(row: &ProbeRow, expected: serde_json::Value) {
     );
 }
 
+fn assert_custody_evidence_count(row: &ProbeRow) {
+    let Some(observed) = option_text(&row.observed) else {
+        return;
+    };
+    let Some(rest) = observed.strip_prefix("custody: ") else {
+        return;
+    };
+    let Some((accounts, stray)) = rest.split_once(" accounts, ") else {
+        panic!("custody observation must include an account count: {observed}");
+    };
+    accounts
+        .parse::<usize>()
+        .unwrap_or_else(|_| panic!("custody observation has an invalid account count: {observed}"));
+    let stray = stray.strip_suffix(" stray sources").unwrap_or_else(|| {
+        panic!("custody observation must include a stray-source count: {observed}")
+    });
+    let stray_count = stray.parse::<usize>().unwrap_or_else(|_| {
+        panic!("custody observation has an invalid stray-source count: {observed}")
+    });
+    assert_eq!(
+        stray_count,
+        row.evidence.len(),
+        "custody observation stray-source count must equal evidence entries: {observed}"
+    );
+}
+
 #[test]
 fn credential_rows_round_trip_byte_for_byte() {
     let decoded = rows();
@@ -157,7 +183,7 @@ fn throttle_rows_pin_the_agreed_custody_shape() {
             "state": "blocked",
             "desired": "hv-inferenced custody",
             "installed": null,
-            "observed": "custody: 2 accounts, 1 stray sources",
+            "observed": "custody: 2 accounts, 2 stray sources",
             "usable": null,
             "evidence": ["ANTHROPIC_API_KEY", "~/.config/openai/auth.json"],
             "required_for_readiness": true,
@@ -178,6 +204,39 @@ fn throttle_rows_pin_the_agreed_custody_shape() {
             "required_for_readiness": true,
             "compositions": []
         }),
+    );
+}
+
+#[test]
+fn custody_observed_counts_match_evidence() {
+    for row in rows() {
+        assert_custody_evidence_count(&row);
+    }
+}
+
+#[test]
+fn sabotage_custody_count_mismatch_is_rejected() {
+    let mut fixture: serde_json::Value = serde_json::from_str(FIXTURE).expect("fixture is JSON");
+    let blocked = fixture
+        .as_array_mut()
+        .and_then(|rows| {
+            rows.iter_mut().find(|row| {
+                row.get("section") == Some(&serde_json::Value::String("inference.custody".into()))
+                    && row.get("state") == Some(&serde_json::Value::String("blocked".into()))
+            })
+        })
+        .expect("fixture has a blocked custody row");
+    blocked["observed"] = serde_json::Value::String("custody: 2 accounts, 1 stray sources".into());
+    let sabotaged: Vec<ProbeRow> =
+        serde_json::from_value(fixture).expect("sabotaged fixture decodes");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for row in &sabotaged {
+            assert_custody_evidence_count(row);
+        }
+    }));
+    assert!(
+        result.is_err(),
+        "the count assertion must reject a mismatched custody row"
     );
 }
 

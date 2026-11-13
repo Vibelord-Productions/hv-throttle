@@ -29,7 +29,7 @@ const LANES_FIXTURE: &str = include_str!("fixtures/lanes.settings.json");
 /// The Lanes settings registry manifest the projection is generated from.
 const LANES_MANIFEST: &str = include_str!("../../../docs/contracts/lanes2/manifests/settings.json");
 /// The number of Lanes keys in revision 2 of the registry.
-const LANES_KEYS: usize = 102;
+const LANES_KEYS: usize = 104;
 /// The presentation keys: the Lanes shared preference set.
 const PRESENTATION: &str = "lanes.presentation.";
 
@@ -870,7 +870,17 @@ fn the_lanes_registry_loads_whole() {
         .filter(|d| d.scopes.iter().any(|s| s.as_str() == "machine"))
         .map(|d| d.key.as_str())
         .collect();
-    assert_eq!(machine.len(), 45, "{machine:?}");
+    assert_eq!(machine.len(), 47, "{machine:?}");
+    // BEY-8178: the composed host's hook-ingress deadlines are registered machine keys.
+    for key in [
+        "lanes.host.hook_commit_deadline_ms",
+        "lanes.host.hook_read_deadline_ms",
+    ] {
+        assert!(
+            machine.contains(&key),
+            "{key} is a machine key: {machine:?}"
+        );
+    }
     assert!(
         machine.iter().all(|k| k.starts_with("lanes.host.")),
         "only host keys are machine keys: {machine:?}"
