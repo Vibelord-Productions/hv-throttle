@@ -317,7 +317,17 @@ mod tests {
     #[tokio::test]
     async fn replay_serves_each_recorded_response_in_order_then_exhausts() {
         let golden = include_bytes!("../tests/golden/in_anthropic_stream.sse");
-        let two = [golden.as_slice(), golden.as_slice()].concat();
+        // The golden ends its last block with one newline; SSE separates
+        // blocks with a blank line, so the first copy carries the separator.
+        let first: Vec<u8> = if golden.ends_with(b"\n\n") {
+            golden.to_vec()
+        } else if golden.ends_with(b"\n") {
+            [golden.as_slice(), b"\n"].concat()
+        } else {
+            [golden.as_slice(), b"\n\n"].concat()
+        };
+        let two = [first.as_slice(), golden.as_slice()].concat();
+        let expected = [first.as_slice(), golden.as_slice()];
         let server = RecordedUpstream::start(two).await.unwrap();
         assert_eq!(
             server.responses(),
@@ -339,7 +349,7 @@ mod tests {
             );
             assert_eq!(
                 response.bytes().await.unwrap().as_ref(),
-                golden.as_slice(),
+                expected[turn - 1],
                 "OBSERVED turn {turn} bytes; EXPECTED exactly one recorded response"
             );
             assert_eq!(
