@@ -415,11 +415,15 @@ impl AttemptMachine {
 }
 
 fn unknown_facts(committed: bool, terminal: TerminalEvent) -> StreamFacts {
+    // No provider line reached the scanner: no first or end marker, no cache
+    // class, and zero marked or parsed lines (HV-TRR-51's zero state), so the
+    // struct's own default fills those fields.
     StreamFacts {
         forwarded_bytes: 0,
         committed,
         usage: UsageFacts::Unknown,
         terminal: Some(terminal),
+        ..StreamFacts::default()
     }
 }
 
@@ -447,6 +451,7 @@ mod tests {
             committed: true,
             usage,
             terminal: Some(terminal),
+            ..StreamFacts::default()
         }
     }
 
