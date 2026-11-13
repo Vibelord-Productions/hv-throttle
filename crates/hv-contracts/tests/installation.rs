@@ -667,6 +667,11 @@ fn a_release_set_ships_at_most_one_product_settings_layer_per_profile() {
             "is not a setting key",
         ),
         ("extra", serde_json::json!(1), "unknown field"),
+        (
+            "revision",
+            serde_json::json!(0),
+            "revision 0 is not a revision",
+        ),
     ] {
         let mut changed = document.clone();
         changed[field] = value;
