@@ -2695,7 +2695,11 @@ pub struct CatalogDocument {
     /// The models.
     pub models: BoundedVec<CatalogModel, CATALOG_MODELS_MAX>,
     /// The model named by the connected recorded account, when one exists.
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
     pub default_model: Option<ModelRef>,
 }
 
