@@ -1717,10 +1717,22 @@ fn every_new_document_fits_its_bound_at_its_worst() {
     let document = CatalogDocument {
         revision: CatalogRevision(u64::MAX),
         models: full(|_| entry.clone()),
-        default_model: Some(full_model()),
+        default_model: None,
     };
     decodes_back(&document);
-    assert_eq!(size(&document), 13_656_979);
+    // No default model: the member is skipped, not written as null.
+    assert_eq!(size(&document), 13_656_544);
+    // The recorded account's default model: three NAME_MAX_BYTES (64-byte)
+    // names under their keys are 226 bytes; the member's key and its comma
+    // add 17.
+    assert_eq!(size(&full_model()), 226);
+    let document = CatalogDocument {
+        default_model: Some(full_model()),
+        ..document
+    };
+    decodes_back(&document);
+    assert_eq!(size(&document), 13_656_544 + 17 + 226);
+    assert_eq!(size(&document), 13_656_787);
 }
 
 #[test]
