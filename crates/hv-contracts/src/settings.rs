@@ -2158,6 +2158,19 @@ impl Registry {
         if !descriptor.allows(scope) {
             return Err(SettingError::Scope { key, scope });
         }
+        if key.as_str() == "inference.adapter"
+            && scope != Scope::Run
+            && value
+                .as_str()
+                .is_some_and(|candidate| candidate.starts_with("recorded:"))
+        {
+            return Err(SettingError::Value {
+                key,
+                error: ValueError::Format(
+                    "recorded adapters are only allowed at run scope".to_owned(),
+                ),
+            });
+        }
         descriptor
             .check_value(value)
             .map_err(|error| SettingError::Value { key, error })

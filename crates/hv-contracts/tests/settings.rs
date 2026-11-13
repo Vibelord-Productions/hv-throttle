@@ -2572,3 +2572,23 @@ fn text_may_declare_a_minimum_length() {
         json!({ "kind": "text", "max_chars": 4 })
     );
 }
+
+#[test]
+fn recorded_inference_adapter_is_only_valid_at_run_scope() {
+    let registry = Registry::from_json(include_str!(
+        "../../apps/hv-agent/settings/client.settings.json"
+    ))
+    .expect("client settings registry");
+    let stored = registry.check("inference.adapter", Scope::Account, &json!("recorded:/x"));
+    assert!(
+        stored.as_ref().is_err_and(|error| error
+            .to_string()
+            .contains("recorded adapters are only allowed at run scope")),
+        "OBSERVED account result={stored:?}; EXPECTED recorded adapter refusal"
+    );
+    let run = registry.check("inference.adapter", Scope::Run, &json!("recorded:/x"));
+    assert!(
+        run.is_ok(),
+        "OBSERVED run result={run:?}; EXPECTED admission"
+    );
+}
