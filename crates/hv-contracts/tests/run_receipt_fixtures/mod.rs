@@ -6,7 +6,7 @@
 use std::num::NonZeroU32;
 
 use hv_contracts::eval::{Disposition, Outcome, RejectCategory, RejectReason};
-use hv_contracts::ident::{Id, Name, OperationId, ShortText};
+use hv_contracts::ident::{Generation, Id, Name, OperationId, Revision, ShortText};
 use hv_contracts::identity::{PrincipalKind, PrincipalRef};
 use hv_contracts::model::RequestClass;
 use hv_contracts::money::MicroDollars;
@@ -121,6 +121,10 @@ pub fn run(attempts: Vec<AttemptRecord>) -> RunRecord {
         candidate_revision: Some(name(CANDIDATE)),
         verdict: Some(Outcome::Pass),
         disposition: Some(accepted()),
+        work_cut: WorkCut {
+            generation: Generation(1),
+            commit: Revision(1),
+        },
         attempts,
     }
 }
@@ -140,19 +144,31 @@ pub fn tokens() -> Usage {
 pub fn fact(fact_seq: u64, k: u32, settled: Option<u64>, list: Option<u64>) -> UsageRecord {
     UsageRecord {
         fact_seq,
-        operation_id: call(k),
-        request_id: id(&format!("req-{k:04}")),
+        operation_id: Some(call(k)),
+        request_id: Some(id(&format!("req-{k:04}"))),
         request_class: Some(RequestClass::Main),
         model: Some(name("fable-5.1")),
         tokens: tokens(),
         settled_micros: settled.map(MicroDollars),
         list_micros: list.map(MicroDollars),
+        valuation: Some(Valuation::ListPrice),
+        settlement: Some(if settled.is_some() {
+            Settlement::Known
+        } else if list.is_some() {
+            Settlement::Pending
+        } else {
+            Settlement::Unknown
+        }),
+        catalog_revision: Some(name("pre-catalog")),
+        capacity_basis: Some(CapacityBasis::Subscription),
+        holder: Some(id("holder")),
     }
 }
 
 /// A usage read of `facts`, through the highest `fact_seq` among them.
 pub fn read(facts: Vec<UsageRecord>) -> UsageRead {
     UsageRead {
+        usage_generation: hv_contracts::ident::Generation(0),
         facts_through: facts.iter().map(|fact| fact.fact_seq).max().unwrap_or(0),
         facts,
     }
@@ -164,6 +180,7 @@ pub fn sent(k: u32, request: Option<&str>, outcome: SentOutcome) -> JournalRecor
     JournalRecord {
         operation_id: call(k),
         request_id: request.map(id),
+        started_at_us: i64::from(k),
         outcome,
     }
 }
@@ -301,6 +318,7 @@ pub fn incomplete_run() -> Records {
     let mut planning = fact(1, 1, Some(12_000), Some(12_000));
     planning.request_class = Some(RequestClass::Workflow);
     let usage = UsageRead {
+        usage_generation: hv_contracts::ident::Generation(0),
         facts_through: 40,
         facts: vec![
             fact(11, 11, Some(96_000), Some(96_000)),
