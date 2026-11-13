@@ -1711,10 +1711,10 @@ fn every_new_document_fits_its_bound_at_its_worst() {
     let document = CatalogDocument {
         revision: CatalogRevision(u64::MAX),
         models: full(|_| entry.clone()),
-        default_model: None,
+        default_model: Some(full_model()),
     };
     decodes_back(&document);
-    assert_eq!(size(&document), 13_656_544);
+    assert_eq!(size(&document), 13_656_979);
 }
 
 #[test]
