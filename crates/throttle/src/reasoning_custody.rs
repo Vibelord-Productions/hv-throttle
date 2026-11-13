@@ -9,9 +9,11 @@
 //! the reference as a reasoning part, and [`ReasoningCustody::lookup`] returns
 //! the stored bytes only when **every** key matches what produced the block:
 //! the served model, the engine kind, the reasoning scope, the authenticated
-//! principal and the custody session ([`CustodyKey`]). A missing, expired or
-//! mismatched block answers `None` in every case, so the caller's refusal
-//! (`reasoning_block_unavailable`) never says whether the block exists.
+//! principal and the custody session ([`CustodyKey`]). Custody records a
+//! SHA-256 digest beside the exact bytes at write time and recomputes it at
+//! read time. A missing, expired, or mismatched-key block answers `None`, while
+//! a digest mismatch returns a typed error that the validator turns into
+//! `reasoning_block_unavailable` with the cause `custody_digest_mismatch`.
 //!
 //! # Store
 //!
@@ -22,8 +24,8 @@
 //! probes refuse the whole engine on a missing index), and a custody failure
 //! must never degrade routing. The table follows the metadata-plus-bytes
 //! adoption shape of the engine's lane-bus custody tables: one row per block,
-//! keyed by `block_ref`, with the match keys, the size, the creation time and
-//! the bytes. The schema version is SQLite's `user_version` (1); a newer
+//! keyed by `block_ref`, with the match keys, the size, the creation time, the
+//! bytes, and their digest. The schema version is SQLite's `user_version` (2); a newer
 //! on-disk version refuses to open. Data-model row: `hv-inference`'s
 //! `reasoning_blocks` (`docs/architecture/data-model/hv-inference.md`).
 //!
@@ -38,9 +40,12 @@
 //! the byte bound is refused, never stored.
 
 use std::path::Path;
+#[cfg(feature = "test-support")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use hv_contracts::ident::Id;
 use hv_contracts::model::Engine;
+use sha2::{Digest, Sha256};
 
 /// Everything a stored block is keyed by. A lookup matches only when every
 /// field is equal.
@@ -97,6 +102,14 @@ pub enum CustodyError {
     Store(String),
 }
 
+/// A custody read found bytes whose digest does not match the digest recorded
+/// at write time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CustodyLookupError {
+    /// The stored bytes changed after custody recorded them.
+    DigestMismatch { block_ref: String },
+}
+
 impl std::fmt::Display for CustodyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -120,10 +133,14 @@ impl std::error::Error for CustodyError {}
 pub const FILE_NAME: &str = "reasoning-custody.sqlite";
 
 /// The schema this build writes (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// The prefix of every issued `block_ref`.
 pub const BLOCK_REF_PREFIX: &str = "rb_";
+
+fn digest_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
 
 #[cfg(feature = "sqlite")]
 const DDL: &str = "
@@ -136,7 +153,8 @@ CREATE TABLE IF NOT EXISTS reasoning_blocks (
     session       TEXT NOT NULL,
     size          INTEGER NOT NULL,
     created_ms    INTEGER NOT NULL,
-    bytes         BLOB NOT NULL
+    bytes         BLOB NOT NULL,
+    bytes_sha256  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_reasoning_blocks_created
     ON reasoning_blocks (created_ms, block_ref);
@@ -147,6 +165,8 @@ pub struct ReasoningCustody {
     #[cfg(feature = "sqlite")]
     conn: parking_lot::Mutex<rusqlite::Connection>,
     limits: CustodyLimits,
+    #[cfg(feature = "test-support")]
+    digest_check_enabled: AtomicBool,
 }
 
 impl std::fmt::Debug for ReasoningCustody {
@@ -207,12 +227,20 @@ impl ReasoningCustody {
 
     /// The bytes stored under `block_ref`, only when the block is held, is
     /// within retention at `now_ms`, and every field of `key` matches.
-    /// `None` in every other case, so the answer never says why.
-    pub fn lookup(&self, block_ref: &str, key: &CustodyKey, now_ms: u64) -> Option<Vec<u8>> {
+    /// A changed byte returns a typed digest mismatch before the bytes leave
+    /// custody. A missing, expired, or mismatched-key block returns `None`.
+    pub fn lookup(
+        &self,
+        block_ref: &str,
+        key: &CustodyKey,
+        now_ms: u64,
+    ) -> Result<Option<Vec<u8>>, CustodyLookupError> {
         #[cfg(feature = "sqlite")]
         {
             let conn = self.conn.lock();
-            let row = sqlite::row(&conn, block_ref).ok().flatten()?;
+            let Some(row) = sqlite::row(&conn, block_ref).ok().flatten() else {
+                return Ok(None);
+            };
             let fresh = row
                 .created_ms
                 .checked_add(self.limits.retention_ms)
@@ -222,13 +250,42 @@ impl ReasoningCustody {
                 && row.key.principal == key.principal
                 && row.key.session == key.session;
             let same_scope = key.scope.is_empty() || row.key.scope == key.scope;
-            (fresh && same_identity && same_scope).then_some(row.bytes)
+            if !fresh || !same_identity || !same_scope {
+                return Ok(None);
+            }
+            #[cfg(feature = "test-support")]
+            let digest_check_enabled = self.digest_check_enabled.load(Ordering::Relaxed);
+            #[cfg(not(feature = "test-support"))]
+            let digest_check_enabled = true;
+            if digest_check_enabled && row.bytes_sha256 != digest_hex(&row.bytes) {
+                return Err(CustodyLookupError::DigestMismatch {
+                    block_ref: block_ref.to_owned(),
+                });
+            }
+            Ok(Some(row.bytes))
         }
         #[cfg(not(feature = "sqlite"))]
         {
             let _ = (block_ref, key, now_ms);
-            None
+            Ok(None)
         }
+    }
+
+    /// Disable or enable the digest check for a test-support sabotage twin.
+    #[cfg(feature = "test-support")]
+    pub fn set_digest_check_enabled_for_test(&self, enabled: bool) {
+        self.digest_check_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Flip one stored byte while leaving its custody digest unchanged.
+    #[cfg(all(feature = "sqlite", feature = "test-support"))]
+    pub fn flip_stored_byte_for_test(
+        &self,
+        block_ref: &str,
+        offset: usize,
+    ) -> Result<(), CustodyError> {
+        let conn = self.conn.lock();
+        sqlite::flip_byte(&conn, block_ref, offset)
     }
 
     /// Remove expired rows, then the oldest rows until both bounds hold.
@@ -275,6 +332,7 @@ mod sqlite {
         pub key: CustodyKey,
         pub created_ms: u64,
         pub bytes: Vec<u8>,
+        pub bytes_sha256: String,
     }
 
     fn store_error(error: rusqlite::Error) -> CustodyError {
@@ -320,6 +378,7 @@ mod sqlite {
                 conn.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(store_error)?;
             }
+            1 => migrate_v1(&conn)?,
             SCHEMA_VERSION => {
                 // Idempotent: a store that lost its index regains it.
                 conn.execute_batch(DDL).map_err(store_error)?;
@@ -329,7 +388,42 @@ mod sqlite {
         Ok(ReasoningCustody {
             conn: parking_lot::Mutex::new(conn),
             limits,
+            #[cfg(feature = "test-support")]
+            digest_check_enabled: AtomicBool::new(true),
         })
+    }
+
+    fn migrate_v1(conn: &Connection) -> Result<(), CustodyError> {
+        conn.execute_batch(
+            "BEGIN IMMEDIATE;
+             ALTER TABLE reasoning_blocks ADD COLUMN bytes_sha256 TEXT NOT NULL DEFAULT '';",
+        )
+        .map_err(store_error)?;
+        let result = (|| {
+            let rows: Vec<(String, Vec<u8>)> = {
+                let mut statement = conn
+                    .prepare("SELECT block_ref, bytes FROM reasoning_blocks")
+                    .map_err(store_error)?;
+                let mapped = statement
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .map_err(store_error)?;
+                mapped.collect::<Result<_, _>>().map_err(store_error)?
+            };
+            for (block_ref, bytes) in rows {
+                conn.execute(
+                    "UPDATE reasoning_blocks SET bytes_sha256 = ?1 WHERE block_ref = ?2",
+                    params![digest_hex(&bytes), block_ref],
+                )
+                .map_err(store_error)?;
+            }
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(store_error)?;
+            conn.execute_batch("COMMIT;").map_err(store_error)
+        })();
+        if result.is_err() {
+            let _ = conn.execute_batch("ROLLBACK;");
+        }
+        result
     }
 
     pub(super) fn insert(
@@ -342,8 +436,8 @@ mod sqlite {
     ) -> Result<(), CustodyError> {
         conn.execute(
             "INSERT INTO reasoning_blocks
-                 (block_ref, served_model, engine, scope, principal, session, size, created_ms, bytes)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 (block_ref, served_model, engine, scope, principal, session, size, created_ms, bytes, bytes_sha256)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 block_ref,
                 key.served_model,
@@ -354,6 +448,7 @@ mod sqlite {
                 to_i64(size),
                 to_i64(now_ms),
                 bytes,
+                digest_hex(bytes),
             ],
         )
         .map_err(store_error)?;
@@ -362,7 +457,7 @@ mod sqlite {
 
     pub(super) fn row(conn: &Connection, block_ref: &str) -> Result<Option<Row>, CustodyError> {
         conn.query_row(
-            "SELECT served_model, engine, scope, principal, session, created_ms, bytes
+            "SELECT served_model, engine, scope, principal, session, created_ms, bytes, bytes_sha256
                FROM reasoning_blocks WHERE block_ref = ?1",
             params![block_ref],
             |row| {
@@ -376,6 +471,7 @@ mod sqlite {
                     row.get::<_, String>(4)?,
                     created,
                     row.get::<_, Vec<u8>>(6)?,
+                    row.get::<_, String>(7)?,
                 ))
             },
         )
@@ -383,7 +479,7 @@ mod sqlite {
         .map_err(store_error)
         .map(|found| {
             found.and_then(
-                |(served_model, engine, scope, principal, session, created, bytes)| {
+                |(served_model, engine, scope, principal, session, created, bytes, bytes_sha256)| {
                     // An engine spelling this build does not know cannot
                     // match any request: treat the row as absent.
                     let engine = <Engine as hv_contracts::model::WireEnum>::from_wire(&engine)?;
@@ -397,10 +493,38 @@ mod sqlite {
                         },
                         created_ms: u64::try_from(created).unwrap_or(0),
                         bytes,
+                        bytes_sha256,
                     })
                 },
             )
         })
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn flip_byte(
+        conn: &Connection,
+        block_ref: &str,
+        offset: usize,
+    ) -> Result<(), CustodyError> {
+        let mut bytes: Vec<u8> = conn
+            .query_row(
+                "SELECT bytes FROM reasoning_blocks WHERE block_ref = ?1",
+                params![block_ref],
+                |row| row.get(0),
+            )
+            .map_err(store_error)?;
+        let Some(byte) = bytes.get_mut(offset) else {
+            return Err(CustodyError::Store(format!(
+                "test byte offset {offset} is outside custody block `{block_ref}`"
+            )));
+        };
+        *byte ^= 1;
+        conn.execute(
+            "UPDATE reasoning_blocks SET bytes = ?1 WHERE block_ref = ?2",
+            params![bytes, block_ref],
+        )
+        .map_err(store_error)?;
+        Ok(())
     }
 
     pub(super) fn totals(conn: &Connection) -> Result<(u64, u64), CustodyError> {
@@ -500,7 +624,10 @@ mod tests {
         assert!(block_ref.as_str().starts_with(BLOCK_REF_PREFIX));
         assert_eq!(block_ref.as_str().len(), BLOCK_REF_PREFIX.len() + 32);
         assert_eq!(
-            custody.lookup(block_ref.as_str(), &key(), 2_000).as_deref(),
+            custody
+                .lookup(block_ref.as_str(), &key(), 2_000)
+                .unwrap()
+                .as_deref(),
             Some(BLOCK)
         );
         // Two stores issue two references.
@@ -537,15 +664,35 @@ mod tests {
         ];
         for mismatch in &mismatches {
             assert_eq!(
-                custody.lookup(block_ref.as_str(), mismatch, 2_000),
+                custody.lookup(block_ref.as_str(), mismatch, 2_000).unwrap(),
                 None,
                 "{mismatch:?}"
             );
         }
         // An unknown reference answers exactly as a mismatch does.
-        assert_eq!(custody.lookup("rb_unknown", &key(), 2_000), None);
+        assert_eq!(custody.lookup("rb_unknown", &key(), 2_000).unwrap(), None);
         // The matching key still replays: a refusal deletes nothing.
-        assert!(custody.lookup(block_ref.as_str(), &key(), 2_000).is_some());
+        assert!(custody
+            .lookup(block_ref.as_str(), &key(), 2_000)
+            .unwrap()
+            .is_some());
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn reasoning_custody_refuses_bytes_that_drift_after_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let custody = open(&dir, limits());
+        let block_ref = custody.store(&key(), BLOCK, 1_000).unwrap();
+        custody
+            .flip_stored_byte_for_test(block_ref.as_str(), 0)
+            .unwrap();
+        assert_eq!(
+            custody.lookup(block_ref.as_str(), &key(), 2_000),
+            Err(CustodyLookupError::DigestMismatch {
+                block_ref: block_ref.as_str().to_owned()
+            })
+        );
     }
 
     #[test]
@@ -554,8 +701,16 @@ mod tests {
         let custody = open(&dir, limits());
         let block_ref = custody.store(&key(), BLOCK, 1_000).unwrap();
         let expiry = 1_000 + 168 * HOUR_MS;
-        assert!(custody.lookup(block_ref.as_str(), &key(), expiry).is_some());
-        assert_eq!(custody.lookup(block_ref.as_str(), &key(), expiry + 1), None);
+        assert!(custody
+            .lookup(block_ref.as_str(), &key(), expiry)
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            custody
+                .lookup(block_ref.as_str(), &key(), expiry + 1)
+                .unwrap(),
+            None
+        );
         let report = custody.gc(expiry + 1).unwrap();
         assert_eq!(report.expired, 1);
         assert_eq!(custody.totals().unwrap(), (0, 0));
@@ -571,7 +726,7 @@ mod tests {
         }
         // Count bound 3: the oldest went.
         assert_eq!(custody.totals().unwrap().0, 3);
-        assert_eq!(custody.lookup(first.as_str(), &key(), 10), None);
+        assert_eq!(custody.lookup(first.as_str(), &key(), 10).unwrap(), None);
         // Bytes bound 1024: a 600-byte block pushes the older ones out.
         let big = [b'x'; 600];
         let big_ref = custody.store(&key(), &big, 5).unwrap();
@@ -581,6 +736,7 @@ mod tests {
         assert_eq!(
             custody
                 .lookup(big_ref.as_str(), &key(), 10)
+                .unwrap()
                 .map(|b| b.len()),
             Some(600)
         );
@@ -612,7 +768,10 @@ mod tests {
         let block_ref = custody.store(&key(), BLOCK, 1).unwrap();
         drop(custody);
         let custody = ReasoningCustody::open(&path, limits()).unwrap();
-        assert!(custody.lookup(block_ref.as_str(), &key(), 2).is_some());
+        assert!(custody
+            .lookup(block_ref.as_str(), &key(), 2)
+            .unwrap()
+            .is_some());
         drop(custody);
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)

@@ -447,7 +447,9 @@ pub struct EnrollmentPreview {
 
 secret_document! {
     /// `POST /api/v1/worker-enrollments`, with DPoP in a transport header.
-    /// The operation id remains stable across retries. The node cannot select an executor id.
+    /// The operation id remains stable across retries. The node cannot select an executor id:
+    /// the platform derives it as UUIDv5(host id, `hypervibe.node-executor/1`), rendered as
+    /// 32 lowercase hex characters without hyphens, and that rendering is persisted identity.
     pub struct EnrollmentRedeemRequest {
         /// The crate's canonical UUIDv7 logical invocation identity.
         pub operation_id: OperationId,

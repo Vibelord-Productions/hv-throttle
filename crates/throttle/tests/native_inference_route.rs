@@ -935,6 +935,95 @@ async fn a_thinking_block_round_trips_by_reference_byte_identical() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_corrupt_held_block_refuses_before_upstream_with_its_part_index() {
+    let daemon = start_daemon().await;
+    let events = first_turn(&daemon, Some("rk_session_1")).await;
+    let block_ref = block_ref_of(&events).expect("the first turn emits a block reference");
+    daemon
+        .custody
+        .flip_stored_byte_for_test(block_ref.as_str(), 0)
+        .expect("the test seam flips one stored byte");
+    let calls_before = daemon.upstream.len();
+    let replay = request(
+        daemon.revision,
+        sonnet(),
+        vec![
+            text(PromptRole::User, "list files"),
+            message(
+                PromptRole::Assistant,
+                vec![reasoning(block_ref.as_str()), tool_use()],
+            ),
+            message(PromptRole::User, vec![tool_result()]),
+        ],
+        Some("rk_session_1"),
+    );
+    let reply = infer(&daemon.socket, &encode(&replay)).await;
+    let observed: InferenceError = serde_json::from_slice(&reply.body).unwrap_or_else(|error| {
+        panic!(
+            "typed digest refusal was not returned: {error}: {}",
+            String::from_utf8_lossy(&reply.body)
+        )
+    });
+    assert_eq!(reply.status, 422, "observed status: {}", reply.status);
+    assert_eq!(
+        observed,
+        InferenceError::Refused {
+            refusal: InferenceRefusal::ReasoningBlockUnavailable,
+            control: None,
+            part_index: Some(1),
+        },
+        "observed refusal: {observed:?}"
+    );
+    assert_eq!(
+        daemon.upstream.len(),
+        calls_before,
+        "observed upstream requests: {}",
+        daemon.upstream.len()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disabling_the_digest_check_reproduces_the_corrupt_forwarded_body() {
+    let daemon = start_daemon().await;
+    let events = first_turn(&daemon, Some("rk_session_1")).await;
+    let block_ref = block_ref_of(&events).expect("the first turn emits a block reference");
+    let golden = throttle::test_support::daemon::stored_thinking_block_fixture().bytes;
+    daemon
+        .custody
+        .flip_stored_byte_for_test(block_ref.as_str(), 0)
+        .expect("the test seam flips one stored byte");
+    daemon.custody.set_digest_check_enabled_for_test(false);
+    let replay = request(
+        daemon.revision,
+        sonnet(),
+        vec![
+            text(PromptRole::User, "list files"),
+            message(
+                PromptRole::Assistant,
+                vec![reasoning(block_ref.as_str()), tool_use()],
+            ),
+            message(PromptRole::User, vec![tool_result()]),
+        ],
+        Some("rk_session_1"),
+    );
+    let reply = infer(&daemon.socket, &encode(&replay)).await;
+    assert_eq!(reply.status, 200, "observed status: {}", reply.status);
+    let forwarded = daemon.upstream.get(1).body;
+    let identical = forwarded
+        .windows(golden.len())
+        .any(|window| window == golden.as_slice());
+    assert!(
+        !identical,
+        "sabotage twin forwarded the uncorrupted golden bytes"
+    );
+    let invalid_json = serde_json::from_slice::<serde_json::Value>(&forwarded).is_err();
+    assert!(
+        !identical || invalid_json,
+        "sabotage twin restored the golden bytes and produced valid JSON"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_open_turn_refuses_and_a_closed_turn_forwards_without() {
     let daemon = start_daemon().await;
     // A served request first: the sink is live (positive control).
