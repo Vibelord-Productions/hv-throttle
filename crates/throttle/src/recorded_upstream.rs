@@ -324,7 +324,7 @@ mod tests {
         assert!(server.consumed());
     }
 
-    // req: GOAL-06 (S6: a two-turn recording replays one turn per request)
+    // req: THR-FR-137 (S6: a two-turn recording replays one turn per request)
     #[tokio::test]
     async fn replay_serves_each_recorded_response_in_order_then_exhausts() {
         let golden = include_bytes!("../tests/golden/in_anthropic_stream.sse");

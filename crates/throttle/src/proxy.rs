@@ -33771,7 +33771,7 @@ credential_source = "none"
         account
     }
 
-    // req: GOAL-25 (S5): a recorded account is never probed or refreshed in
+    // req: THR-FR-137 (S5): a recorded account is never probed or refreshed in
     // the background; a startup prefetch consumed the recording's only
     // response after a daemon restart (VM job c6f, hv-integrate-1).
     #[test]
