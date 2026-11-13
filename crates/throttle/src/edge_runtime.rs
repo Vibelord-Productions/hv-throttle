@@ -591,13 +591,21 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
         None
     };
 
-    tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
-        accounts = all_accounts.len(),
-        data_listeners = ?crate::cli::startup_data_listeners(&config, host),
-        control_port,
-        "throttle proxy started"
-    );
+    match tcp_listeners {
+        TcpListeners::Bind => tracing::info!(
+            version = env!("CARGO_PKG_VERSION"),
+            accounts = all_accounts.len(),
+            data_listeners = ?crate::cli::startup_data_listeners(&config, host),
+            control_port,
+            "throttle proxy started"
+        ),
+        // VIBE-3029 C6: no port is named, because none is open.
+        TcpListeners::UnixSocketsOnly => tracing::info!(
+            version = env!("CARGO_PKG_VERSION"),
+            accounts = all_accounts.len(),
+            "throttle proxy started: unix sockets only, no TCP listener"
+        ),
+    }
 
     // Lane bus (Lanes W15 L2b): the operator's role authority — the fleet
     // admin's trace and each board's designated coordinator — from the
