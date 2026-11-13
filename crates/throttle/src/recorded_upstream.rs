@@ -1,10 +1,16 @@
 //! Loopback replay server for one daemon-owned Anthropic Messages recording.
 //!
+//! A recording holds one or more responses, each from a `message_start`
+//! event through its `message_stop` event (and a directly following
+//! `data: [DONE]` block). Each request to `/v1/messages` receives the next
+//! response in file order; after the last one the server answers
+//! `recording_exhausted`.
+//!
 //! The production module only serves a validated recording. The test support
 //! mock keeps its scripted failure modes in `tests/support/mock_upstream`.
 
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicUsize, Ordering},
     Arc,
 };
 
@@ -22,23 +28,32 @@ pub const MAX_ACCOUNT_RECORD_BYTES: usize = 4_096;
 /// A daemon-owned replay server for one validated Anthropic Messages SSE file.
 pub struct RecordedUpstream {
     url: String,
-    consumed: Arc<AtomicBool>,
+    served: Arc<AtomicUsize>,
+    responses: usize,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl RecordedUpstream {
-    /// Bind a loopback listener and serve the supplied recording once.
+    /// Bind a loopback listener and serve the supplied recording's responses
+    /// once each, in file order. A recording that does not split into
+    /// responses is refused as `InvalidData`.
     pub async fn start(bytes: Vec<u8>) -> Result<Self, std::io::Error> {
+        let responses: Vec<Vec<u8>> = split_responses(&bytes)
+            .map_err(|reason| std::io::Error::new(std::io::ErrorKind::InvalidData, reason))?
+            .into_iter()
+            .map(<[u8]>::to_vec)
+            .collect();
+        let count = responses.len();
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let addr = listener.local_addr()?;
         let url = format!("http://{addr}");
-        let bytes = Arc::new(bytes);
-        let consumed = Arc::new(AtomicBool::new(false));
-        let consumed_for_task = Arc::clone(&consumed);
+        let responses = Arc::new(responses);
+        let served = Arc::new(AtomicUsize::new(0));
+        let served_for_task = Arc::clone(&served);
         let task = tokio::spawn(async move {
             let app = axum::Router::new().fallback(move |request: Request| {
-                let bytes = Arc::clone(&bytes);
-                let consumed = Arc::clone(&consumed_for_task);
+                let responses = Arc::clone(&responses);
+                let served = Arc::clone(&served_for_task);
                 async move {
                     if request.uri().path() != "/v1/messages" {
                         return Response::builder()
@@ -49,7 +64,14 @@ impl RecordedUpstream {
                             ))
                             .expect("recorded 404");
                     }
-                    if consumed.swap(true, Ordering::AcqRel) {
+                    // Claim the next response; a claim past the end stays
+                    // past the end, so exhaustion is permanent.
+                    let claimed = served
+                        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |next| {
+                            (next < responses.len()).then_some(next + 1)
+                        })
+                        .ok();
+                    let Some(index) = claimed else {
                         return Response::builder()
                             .status(StatusCode::CONFLICT)
                             .header("content-type", "application/json")
@@ -59,11 +81,11 @@ impl RecordedUpstream {
                                     .as_slice(),
                             ))
                             .expect("recorded exhausted response");
-                    }
+                    };
                     Response::builder()
                         .status(StatusCode::OK)
                         .header("content-type", "text/event-stream")
-                        .body(Body::from(bytes.as_ref().clone()))
+                        .body(Body::from(responses[index].clone()))
                         .expect("recorded response")
                 }
             });
@@ -71,7 +93,8 @@ impl RecordedUpstream {
         });
         Ok(Self {
             url,
-            consumed,
+            served,
+            responses: count,
             task,
         })
     }
@@ -81,9 +104,14 @@ impl RecordedUpstream {
         self.url.clone()
     }
 
-    /// Whether the one recorded response has already been served.
+    /// Whether every recorded response has already been served.
     pub fn consumed(&self) -> bool {
-        self.consumed.load(Ordering::Acquire)
+        self.served.load(Ordering::Acquire) >= self.responses
+    }
+
+    /// How many responses the recording holds.
+    pub fn responses(&self) -> usize {
+        self.responses
     }
 }
 
@@ -115,7 +143,97 @@ pub fn recording_model(bytes: &[u8]) -> Option<String> {
     None
 }
 
-/// Validate the canonical Anthropic Messages SSE golden shape.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockKind {
+    Start,
+    Stop,
+    Done,
+    Other,
+}
+
+/// The non-empty SSE blocks of `text` as `(start, end, kind)`, where `end`
+/// includes the blank-line separator that follows the block.
+fn sse_blocks(text: &str) -> Vec<(usize, usize, BlockKind)> {
+    let mut blocks = Vec::new();
+    let mut pos = 0;
+    while pos < text.len() {
+        let end = text[pos..]
+            .find("\n\n")
+            .map_or(text.len(), |offset| pos + offset + 2);
+        let body = text[pos..end].trim();
+        if !body.is_empty() {
+            let mut event = None;
+            let mut data = None;
+            for line in body.lines() {
+                if let Some(value) = line.strip_prefix("event: ") {
+                    event = Some(value.trim());
+                } else if let Some(value) = line.strip_prefix("data: ") {
+                    data = Some(value.trim());
+                }
+            }
+            let kind = match (event, data) {
+                (_, Some("[DONE]")) => BlockKind::Done,
+                (Some("message_start"), _) => BlockKind::Start,
+                (Some("message_stop"), _) => BlockKind::Stop,
+                _ => BlockKind::Other,
+            };
+            blocks.push((pos, end, kind));
+        }
+        pos = end;
+    }
+    blocks
+}
+
+/// Split a recording into the responses the replay server serves in order.
+///
+/// Each response runs from a `message_start` block through its
+/// `message_stop` block, plus any `data: [DONE]` blocks directly after it.
+/// The returned slices are contiguous ranges of `bytes` that cover it from
+/// the first byte to the last, so a one-response recording is served byte
+/// for byte. A recording with no response, a response without its
+/// `message_stop`, or a `message_start` inside an open response is refused.
+pub fn split_responses(bytes: &[u8]) -> Result<Vec<&[u8]>, &'static str> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "recording_invalid")?;
+    let blocks = sse_blocks(text);
+    let mut responses = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    while index < blocks.len() {
+        if blocks[index].2 != BlockKind::Start {
+            return Err("recording_invalid");
+        }
+        let mut stop = index + 1;
+        while stop < blocks.len() && blocks[stop].2 != BlockKind::Stop {
+            if blocks[stop].2 == BlockKind::Start {
+                return Err("recording_invalid");
+            }
+            stop += 1;
+        }
+        if stop == blocks.len() {
+            return Err("recording_invalid");
+        }
+        let mut next = stop + 1;
+        while next < blocks.len() && blocks[next].2 == BlockKind::Done {
+            next += 1;
+        }
+        let end = if next == blocks.len() {
+            bytes.len()
+        } else {
+            blocks[next].0
+        };
+        responses.push(&bytes[start..end]);
+        start = end;
+        index = next;
+    }
+    if responses.is_empty() {
+        return Err("recording_invalid");
+    }
+    Ok(responses)
+}
+
+/// Validate the canonical Anthropic Messages SSE golden shape: one or more
+/// responses (see [`split_responses`]), a `data: [DONE]` block, and the
+/// recorded model on the first `message_start`.
 pub fn validate_anthropic_sse(bytes: &[u8]) -> Result<(), &'static str> {
     if bytes.is_empty() || bytes.len() > MAX_RECORDING_BYTES {
         return Err("recording_invalid");
@@ -158,6 +276,7 @@ pub fn validate_anthropic_sse(bytes: &[u8]) -> Result<(), &'static str> {
         && events.first() == Some(&"message_start")
         && events.last() == Some(&"message_stop")
         && recording_model(bytes).is_some()
+        && split_responses(bytes).is_ok()
     {
         Ok(())
     } else {
@@ -192,6 +311,81 @@ mod tests {
             "recording_exhausted"
         );
         assert!(server.consumed());
+    }
+
+    // req: GOAL-06 (S6: a two-turn recording replays one turn per request)
+    #[tokio::test]
+    async fn replay_serves_each_recorded_response_in_order_then_exhausts() {
+        let golden = include_bytes!("../tests/golden/in_anthropic_stream.sse");
+        let two = [golden.as_slice(), golden.as_slice()].concat();
+        let server = RecordedUpstream::start(two).await.unwrap();
+        assert_eq!(
+            server.responses(),
+            2,
+            "OBSERVED {} responses; EXPECTED the two recorded turns",
+            server.responses()
+        );
+        let client = reqwest::Client::new();
+        for turn in 1..=2 {
+            let response = client
+                .post(format!("{}/v1/messages", server.url()))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                reqwest::StatusCode::OK,
+                "OBSERVED status for turn {turn}; EXPECTED 200"
+            );
+            assert_eq!(
+                response.bytes().await.unwrap().as_ref(),
+                golden.as_slice(),
+                "OBSERVED turn {turn} bytes; EXPECTED exactly one recorded response"
+            );
+            assert_eq!(
+                server.consumed(),
+                turn == 2,
+                "OBSERVED consumed after turn {turn}; EXPECTED true only after the last"
+            );
+        }
+        let third = client
+            .post(format!("{}/v1/messages", server.url()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(third.status(), reqwest::StatusCode::CONFLICT);
+        assert_eq!(
+            third.headers().get("x-throttle-refusal").unwrap(),
+            "recording_exhausted"
+        );
+    }
+
+    #[test]
+    fn split_keeps_one_response_byte_for_byte_and_refuses_broken_shapes() {
+        let golden = include_bytes!("../tests/golden/in_anthropic_stream.sse");
+        assert_eq!(split_responses(golden), Ok(vec![golden.as_slice()]));
+        let text = std::str::from_utf8(golden).unwrap();
+        let open = text.replace(
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            "",
+        );
+        assert_ne!(open, text, "the plant removes the message_stop block");
+        assert_eq!(split_responses(open.as_bytes()), Err("recording_invalid"));
+        let nested = text.replacen(
+            "event: ping\ndata: {\"type\":\"ping\"}",
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{}}",
+            1,
+        );
+        assert_ne!(
+            nested, text,
+            "the plant opens a second message inside the first"
+        );
+        assert_eq!(split_responses(nested.as_bytes()), Err("recording_invalid"));
+        assert_eq!(
+            split_responses(b"data: [DONE]\n\n"),
+            Err("recording_invalid")
+        );
+        assert_eq!(split_responses(b""), Err("recording_invalid"));
     }
 
     #[test]
