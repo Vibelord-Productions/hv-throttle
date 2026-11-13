@@ -221,6 +221,16 @@ pub fn bind(path: &Path) -> io::Result<LocalListener> {
     Ok(LocalListener { listener, lock })
 }
 
+/// An exclusive, non-blocking `flock(2)` on the file at `path` (created with
+/// mode `0600`, never followed through a symlink), held until the returned
+/// lock drops; another holder answers [`std::io::ErrorKind::AddrInUse`], as
+/// [`bind`]'s own path lock does. For a mutual exclusion that needs no
+/// socket: no `sun_path` bound applies to `path`, where [`bind`]'s temporary
+/// socket name adds `.<pid>.tmp` to an already long name.
+pub fn exclusive_lock(path: &Path) -> io::Result<PathLock> {
+    lock_path(path)
+}
+
 /// Open (creating with mode `0600`) the lock file at `path` and take an
 /// exclusive, non-blocking `flock(2)` on it. A lock another descriptor
 /// holds answers [`std::io::ErrorKind::AddrInUse`].
