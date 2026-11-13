@@ -291,8 +291,8 @@ pub struct SettingsLayerDocument {
 
 impl SettingsLayerDocument {
     /// The envelope of `deployment_profile`'s shipped product layer: the
-    /// schema, scope `product`, the profile as its subject, and keys in the
-    /// setting-key grammar.
+    /// schema, scope `product`, the profile as its subject, a revision of at
+    /// least 1, and keys in the setting-key grammar.
     pub fn check_for(&self, deployment_profile: &str) -> Result<(), String> {
         if self.schema != SETTINGS_LAYER_SCHEMA {
             return Err(format!(
@@ -311,6 +311,12 @@ impl SettingsLayerDocument {
                 "settings layer subject {:?} is not the profile {deployment_profile:?}",
                 self.subject
             ));
+        }
+        if self.revision == 0 {
+            return Err(
+                "settings layer revision 0 is not a revision; a layer's revisions start at 1"
+                    .to_owned(),
+            );
         }
         for key in self.values.keys() {
             crate::settings::SettingKey::parse(key)
