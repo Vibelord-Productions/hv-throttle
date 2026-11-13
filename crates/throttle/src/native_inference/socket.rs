@@ -416,7 +416,7 @@ mod no_account_client_test {
                 principal: "local:test",
             },
             None,
-            &mut |_, _| None,
+            &mut |_, _| Ok(None),
         )
         .unwrap_err();
         refusal_response(

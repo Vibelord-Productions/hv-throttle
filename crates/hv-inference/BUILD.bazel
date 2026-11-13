@@ -61,6 +61,7 @@ exports_files(
         "src/store/sql.rs",
         "src/store/sqlite.rs",
         "src/store/sqlite/client_journal.rs",
+        "src/store/sqlite/peek.rs",
         "src/store/sqlite/team_budget.rs",
         "src/store/sqlite/team_usage.rs",
         "src/store/usage_rows.rs",
