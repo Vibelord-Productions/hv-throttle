@@ -343,6 +343,8 @@ pub struct EdgeBoot {
     /// mount's reasoning custody. `None` everywhere but a team server's
     /// `hv-inferenced` with `inference.remote.enabled = true`.
     pub native_inference_remote: Option<crate::native_inference::remote::RemoteInferenceMount>,
+    /// Shared account binding used by a live recorded connect.
+    pub recorded_account: Option<crate::proxy::RecordedAccountBinding>,
 }
 
 impl EdgeBoot {
@@ -393,6 +395,7 @@ impl EdgeBoot {
             // The shipped daemon mounts no native socket.
             native_inference: None,
             native_inference_remote: None,
+            recorded_account: None,
         })
     }
 }
@@ -438,6 +441,7 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
         on_engine_attached,
         native_inference,
         native_inference_remote,
+        recorded_account,
     } = boot;
     // Taken by the Claude listener below when the route is on; dropped (the
     // socket closed) otherwise.
@@ -840,7 +844,8 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
     let release_status_file = crate::autoupdate::RUN_STATUS_FILE_NAME;
     let release_status = (*identity == throttle_base::product::PRODUCTION_IDENTITY)
         .then(|| paths.data_dir().join(release_status_file));
-    let runtime = crate::proxy::Runtime::new();
+    let runtime =
+        crate::proxy::Runtime::new().with_recorded_account(recorded_account.unwrap_or_default());
     let runtime = std::sync::Arc::new(runtime.with_release_status(release_status));
     // Inventory evidence is product-local metadata, never an ambient classic
     // path or a credential/actuator store. Restore precedes app publication;

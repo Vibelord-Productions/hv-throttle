@@ -454,6 +454,8 @@ pub struct Runtime {
     /// reservations against, so the manifest bounds the process, not each
     /// listener separately. Set by the first app state built.
     ingress: std::sync::OnceLock<Arc<crate::ingress_manifest::IngressGovernor>>,
+    /// Live account binding used by the native route's recorded connect.
+    recorded_account: RecordedAccountBinding,
 }
 
 struct ReservedTaskTracker {
@@ -602,7 +604,17 @@ impl Runtime {
             reserved_tasks: Arc::new(ReservedTaskTracker::new()),
             release_currency: crate::autoupdate::ReleaseCurrencyCache::new(None),
             ingress: std::sync::OnceLock::new(),
+            recorded_account: RecordedAccountBinding::new(),
         }
+    }
+
+    pub fn with_recorded_account(mut self, binding: RecordedAccountBinding) -> Self {
+        self.recorded_account = binding;
+        self
+    }
+
+    pub fn recorded_account(&self) -> RecordedAccountBinding {
+        self.recorded_account.clone()
     }
 
     /// The process-wide ingress governor (INT-09). `[server.ingress]` is a
@@ -1474,6 +1486,27 @@ fn configured_live_credential(account: &crate::config::AccountConfig) -> Option<
 
 /// Shared live credentials map — can be written to without restarting the proxy.
 pub type LiveCredentials = Arc<RwLock<HashMap<String, LiveCredential>>>;
+
+/// The daemon-owned account that a recorded connect installs at runtime.
+/// The replay server itself stays in the composition root that starts it.
+#[derive(Clone, Default)]
+pub struct RecordedAccountBinding {
+    account: Arc<RwLock<Option<crate::config::AccountConfig>>>,
+}
+
+impl RecordedAccountBinding {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn install(&self, account: crate::config::AccountConfig) {
+        *self.account.write().await = Some(account);
+    }
+
+    pub async fn snapshot(&self) -> Option<crate::config::AccountConfig> {
+        self.account.read().await.clone()
+    }
+}
 
 /// Install one broker-proven credential while the live credential map is
 /// write-locked. The credential and its broker-proven actor attribution remain
@@ -21322,6 +21355,27 @@ use crate::translate::{
 /// document PR 2b renders once per projection
 /// (`CachedCatalog::inference_catalog_body`), served only on the native
 /// socket under the `hv.inference/1` media type.
+async fn native_state_with_recorded(s: &AppState) -> AppState {
+    let Some(account) = s.runtime.recorded_account().snapshot().await else {
+        return s.clone();
+    };
+    let mut state = s.clone();
+    let mut config = (*s.config).clone();
+    config
+        .accounts
+        .retain(|entry| entry.name != "setup-placeholder" && entry.name != "recorded");
+    config.accounts.push(account.clone());
+    state.config = Arc::new(config);
+    if let Some(credential) = configured_live_credential(&account) {
+        state
+            .credentials
+            .write()
+            .await
+            .insert(account.name.clone(), credential);
+    }
+    state
+}
+
 async fn native_catalog_handler(State(s): State<AppState>, req: Request) -> Response {
     use crate::native_inference::{self as native, NativeRefusal};
     if req.extensions().get::<native::NativeConnection>().is_none() {
@@ -21348,6 +21402,7 @@ async fn native_catalog_handler(State(s): State<AppState>, req: Request) -> Resp
             "accept application/vnd.hypervibe.inference.v1+json",
         );
     }
+    let s = native_state_with_recorded(&s).await;
     let body = s
         .runtime
         .model_catalog
@@ -21422,6 +21477,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             "content-type application/vnd.hypervibe.inference.v1+json",
         );
     }
+    let s = native_state_with_recorded(&s).await;
     let timing = req
         .extensions()
         .get::<crate::request_timing::RequestTiming>()
