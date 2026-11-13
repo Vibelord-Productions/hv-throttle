@@ -492,6 +492,19 @@ pub struct Text<const MAX: usize>(String);
 
 string_type!(Text<const MAX: usize>, |value: &str| check_text(value, MAX));
 
+#[cfg(feature = "test-support")]
+impl<const MAX: usize> Text<MAX> {
+    /// Wrap a deliberately malformed text value for an integration-test double.
+    ///
+    /// Production callers must use [`Text::new`], which enforces the wire bound
+    /// and alphabet. Test doubles use this only to inject provider data that the
+    /// owner under test must refuse.
+    #[doc(hidden)]
+    pub fn from_unchecked_for_test(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+}
+
 /// A payload digest: `sha256:` and exactly 64 lowercase hex digits
 /// (`x-lanes-alphabet: payload-digest`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

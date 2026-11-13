@@ -54,8 +54,8 @@ hv_integration_test(
         "sqlite",
     ],
     deps = [
-        "//crates/hv-contracts:hv-contracts",
-        "//crates/hv-inference:hv-inference",
+        "//crates/hv-contracts:hv-contracts_hv",
+        "//crates/hv-inference:hv-inference_hv",
     ],
     data = [
         "//:Cargo.toml",

@@ -562,7 +562,7 @@ mod tests {
             "session": "rk_session_1"
         }))
         .unwrap();
-        request.messages = messages;
+        request.messages = messages.try_into().unwrap();
         request
     }
 

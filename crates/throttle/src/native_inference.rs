@@ -1753,7 +1753,7 @@ impl Drop for HeadGuard {
 /// carry within [`INFERENCE_EVENT_LINE_MAX_BYTES`]: an existing
 /// `exec.exit_reasons` value, not retryable (the same call would produce the
 /// same event). Aggregate retention has its own typed refusal row below.
-pub const LINE_BOUND_REASON: &str = "stream_interrupted";
+pub const LINE_BOUND_REASON: &str = "event_too_large";
 
 /// The `Failed` reason for a stream that crosses either aggregate retention
 /// setting. The bound detail stays in the refusal log; the wire reason is the
@@ -1822,7 +1822,7 @@ impl Emitter {
     fn refuse(&mut self, refused: LineTooLarge) {
         warn_line_bound(refused);
         self.failed.get_or_insert(InferenceEvent::Failed {
-            reason: LINE_BOUND_REASON.to_owned(),
+            reason: hv_contracts::ident::Name::new(LINE_BOUND_REASON).expect("static refusal name"),
             retryable: false,
         });
         self.cut = true;
@@ -1833,7 +1833,8 @@ impl Emitter {
     fn refuse_retention(&mut self, exceeded: stream::RetentionExceeded) {
         warn_stream_retention(exceeded, &self.request_id);
         self.failed.get_or_insert(InferenceEvent::Failed {
-            reason: STREAM_RETENTION_REASON.to_owned(),
+            reason: hv_contracts::ident::Name::new(STREAM_RETENTION_REASON)
+                .expect("static refusal name"),
             retryable: false,
         });
         self.cut = true;
@@ -2056,12 +2057,14 @@ pub fn failed_response(
         Some(refused) => {
             warn_line_bound(refused);
             InferenceEvent::Failed {
-                reason: LINE_BOUND_REASON.to_owned(),
+                reason: hv_contracts::ident::Name::new(LINE_BOUND_REASON)
+                    .expect("static refusal name"),
                 retryable: false,
             }
         }
         None => InferenceEvent::Failed {
-            reason: format!("upstream_status_{}", status.as_u16()),
+            reason: hv_contracts::ident::Name::new(&format!("upstream_status_{}", status.as_u16()))
+                .expect("HTTP status is a bounded integer"),
             retryable: status.is_server_error(),
         },
     };
