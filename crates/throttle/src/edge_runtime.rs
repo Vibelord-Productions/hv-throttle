@@ -1442,12 +1442,15 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
 
         // A unix-only boot (VIBE-3029 C6) opens no control plane: nothing in the
         // personal profile dials it, and its port stays a declared value.
+        // The control plane's configuration: management endpoints with
+        // visibility into ALL accounts, from the same typed composition root
+        // as the provider views; the serve host arg is the sole runtime
+        // override. Built on every boot (the heartbeat below reads it); only
+        // the listener is a TCP choice.
+        let mut control_config = config_builder.control_config();
+        control_config.server.host = host.to_owned();
         if tcp_listeners == TcpListeners::Bind {
-            // Spawn the control plane — management endpoints with visibility into ALL
-            // accounts. Same typed composition root as the provider views; the serve host
-            // arg is the sole runtime override.
-            let mut control_config = config_builder.control_config();
-            control_config.server.host = host.to_owned();
+            // Spawn the control plane.
             // N1 fail-closed: never open a shared (non-loopback) control port without a
             // resolvable auth token. Loopback always boots; a shared bind auto-uses the
             // managed-local token (auto-provisioned), so an already-`share`d daemon still
