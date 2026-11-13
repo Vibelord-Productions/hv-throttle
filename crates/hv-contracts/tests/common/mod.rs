@@ -1502,6 +1502,7 @@ pub fn responses() -> Vec<(String, Response)> {
             capabilities: names(&["threads", "turns", "requests", "events", "pages"]),
             max_body_bytes: BODY_MAX as u64,
             pages: true,
+            schema: None,
         }),
         ResultBody::ThreadStart(ThreadResult {
             thread: bare_thread(),
