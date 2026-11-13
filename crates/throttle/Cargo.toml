@@ -160,6 +160,11 @@ throttle-providers = { path = "../throttle-providers" }
 tempfile = "3"
 tokio = { version = "1", features = ["full", "test-util"] }
 reqwest = { version = "0.12", features = ["stream", "json", "rustls-tls"], default-features = false }
+
+[[test]]
+name = "owner_selection_parity"
+required-features = ["test-support"]
+
 # Durable write-path benchmark: JSON whole-file rewrite versus redb per-key
 # writes. It requires the opt-in redb backend.
 [[bench]]
@@ -203,7 +208,7 @@ required-features = ["sqlite"]
 # against a mock upstream (BEY-7522 wave 1 PR 3): reasoning custody is SQLite.
 [[test]]
 name = "native_inference_route"
-required-features = ["sqlite"]
+required-features = ["sqlite", "test-support"]
 
 # hv.inference/1 on the team server's remote listener (team wave PR 5): the
 # remote mount, its gate and the request record, with an admission double.
@@ -364,6 +369,19 @@ required-features = ["sqlite", "heavy"]
 name = "native_inference_durability"
 required-features = ["sqlite", "test-support"]
 
+# Content-free legacy admission replay; no store is required.
+[[test]]
+name = "admission_trace_replay"
+
+# HV-TRR-10 loopback scripted-stream contract.
+[[test]]
+name = "mock_upstream_contract"
+required-features = ["sqlite", "test-support"]
+
 [[test]]
 name = "doctor_config_checks_characterization"
 required-features = ["sqlite"]
+
+# HV-TRR-41: classify the recorded provider-response corpus through the wire seam.
+[[test]]
+name = "wire_verdicts_corpus"

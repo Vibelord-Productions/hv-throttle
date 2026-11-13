@@ -8,14 +8,15 @@
 
 mod graph_fixtures;
 
+use std::cmp::Ordering;
 use std::fs;
 use std::path::Path;
 
 use graph_fixtures::*;
-use hv_contracts::graph::fact::{GRAPH_FACT_MAX_BYTES, ObservedFact};
+use hv_contracts::graph::fact::{FactSource, GRAPH_FACT_MAX_BYTES, ObservedFact};
 use hv_contracts::graph::feed::*;
 use hv_contracts::graph::seal::*;
-use hv_contracts::graph::vocab::{FactKind, GRAPH_VOCAB_REVISION};
+use hv_contracts::graph::vocab::{Authority, FactKind, GRAPH_VOCAB_REVISION};
 use hv_contracts::ident::{BoundError, BoundedVec, Generation, Revision};
 use hv_contracts::model::WireEnum;
 use hv_contracts::ports::store::{
@@ -345,7 +346,7 @@ fn a_seal_digest_is_deterministic_and_covers_every_member() {
     changes.push(changed);
     let mut changed = seal.clone();
     let mut marks = changed.watermarks.clone().into_inner();
-    marks[0].store.owner_epoch = OwnerEpoch(2);
+    marks[0].store.as_mut().unwrap().owner_epoch = OwnerEpoch(2);
     changed.watermarks = BoundedVec::new(marks).unwrap();
     changes.push(changed);
     for changed in changes {
@@ -406,11 +407,20 @@ fn a_seal_that_contradicts_itself_is_refused() {
         resealed(seal).check(),
         Err(SealError::DuplicateSource { .. })
     ));
+    // Another creation of the same store is another source too.
+    let mut seal = graph_fixtures::seal();
+    let mut marks = seal.watermarks.clone().into_inner();
+    let mut next = marks[0].clone();
+    next.store.as_mut().unwrap().creation =
+        hv_contracts::ports::store::StoreCreation::new("fedcba9876543210fedcba9876543210").unwrap();
+    marks.push(next);
+    seal.watermarks = BoundedVec::new(marks).unwrap();
+    assert_eq!(resealed(seal).check(), Ok(()));
     // Another incarnation of the same store is another source.
     let mut seal = graph_fixtures::seal();
     let mut marks = seal.watermarks.clone().into_inner();
     let mut next = marks[0].clone();
-    next.store.incarnation = StoreGeneration(2);
+    next.store.as_mut().unwrap().incarnation = StoreGeneration(2);
     marks.push(next);
     seal.watermarks = BoundedVec::new(marks).unwrap();
     assert_eq!(resealed(seal).check(), Ok(()));
@@ -450,20 +460,24 @@ fn a_seal_that_contradicts_itself_is_refused() {
 #[test]
 fn the_worst_case_seal_fits_one_store_record() {
     let widest_store = hv_contracts::ports::store::StoreIdentity {
+        creation: hv_contracts::ports::store::StoreCreation::new(
+            "0123456789abcdef0123456789abcdef",
+        )
+        .unwrap(),
         store_id: hv_contracts::ports::store::StoreId::new(&"s".repeat(128)).unwrap(),
         incarnation: StoreGeneration(u64::MAX),
         owner_epoch: OwnerEpoch(u64::MAX),
     };
     let mark = Watermark {
         authority: hv_contracts::graph::vocab::Authority::Throttle,
-        store: widest_store,
+        store: Some(widest_store),
         cursor: Some(cursor(&"c".repeat(OUTBOX_CURSOR_MAX_BYTES))),
         completeness: Completeness::SnapshotComplete,
     };
     let marks: Vec<Watermark> = (0..SEAL_SOURCES_MAX)
         .map(|index| {
             let mut mark = mark.clone();
-            mark.store.incarnation = StoreGeneration(u64::MAX - index as u64);
+            mark.store.as_mut().unwrap().incarnation = StoreGeneration(u64::MAX - index as u64);
             mark
         })
         .collect();
@@ -505,4 +519,198 @@ fn the_worst_case_seal_fits_one_store_record() {
     // A provider version is a token: no escapes, so its size is its bytes.
     assert!(ProviderVersion::new("v\n1").is_err());
     assert!(ProviderVersion::new("v 1").is_err());
+}
+
+// ------------------------------------------------- never-read sources (C4)
+
+#[test]
+fn a_never_read_source_names_no_store_and_only_as_not_started() {
+    let seal = seal();
+    assert_eq!(seal.check(), Ok(()));
+    let throttle = &seal.watermarks[1];
+    assert_eq!(throttle.store, None);
+    assert_eq!(throttle.completeness, Completeness::NotStarted);
+    let json = serde_json::to_value(&seal).unwrap();
+    assert_eq!(json["watermarks"][1]["store"], serde_json::Value::Null);
+    assert_eq!(
+        serde_json::from_value::<ProjectionSeal>(json.clone()).unwrap(),
+        seal
+    );
+    // The member is present on the wire, as null; an absent one is refused.
+    let mut absent = json;
+    absent["watermarks"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("store");
+    assert!(serde_json::from_value::<ProjectionSeal>(absent).is_err());
+
+    // Every other completeness needs a store.
+    for completeness in [
+        Completeness::SnapshotComplete,
+        Completeness::TailThrough,
+        Completeness::Gapped,
+        Completeness::SnapshotInProgress,
+        Completeness::Unavailable,
+    ] {
+        let mut seal = graph_fixtures::seal();
+        let mut marks = seal.watermarks.clone().into_inner();
+        marks[1].completeness = completeness;
+        marks[1].cursor = matches!(
+            completeness,
+            Completeness::SnapshotComplete | Completeness::TailThrough | Completeness::Gapped
+        )
+        .then(|| cursor("000001"));
+        seal.watermarks = BoundedVec::new(marks).unwrap();
+        assert_eq!(
+            resealed(seal).check(),
+            Err(SealError::Watermark {
+                authority: Authority::Throttle,
+                store_id: None
+            }),
+            "{completeness} with no store"
+        );
+    }
+    // Not started still has no cursor, with or without a store.
+    let mut seal = graph_fixtures::seal();
+    let mut marks = seal.watermarks.clone().into_inner();
+    marks[1].cursor = Some(cursor("000001"));
+    seal.watermarks = BoundedVec::new(marks).unwrap();
+    assert!(matches!(
+        resealed(seal).check(),
+        Err(SealError::Watermark { store_id: None, .. })
+    ));
+    // Two never-read sources are not one source listed twice.
+    let mut seal = graph_fixtures::seal();
+    let mut marks = seal.watermarks.clone().into_inner();
+    let mut other = marks[1].clone();
+    other.authority = Authority::Lanes;
+    marks.push(other);
+    seal.watermarks = BoundedVec::new(marks).unwrap();
+    assert_eq!(resealed(seal).check(), Ok(()));
+}
+
+// ------------------------------------------------------ cursor order (C4)
+
+/// A feed whose owner orders its cursors as decimal numbers, the way an
+/// owner with a numeric commit order would.
+struct Numbered;
+
+impl FactFeed for Numbered {
+    fn read(&self, _after: Option<&OutboxCursor>, _limit: u32) -> Result<OutboxPage, FeedError> {
+        Err(FeedError::NotAuthorized)
+    }
+
+    fn snapshot(
+        &self,
+        _after: Option<&SnapshotCursor>,
+        _limit: u32,
+    ) -> Result<SnapshotPage, FeedError> {
+        Err(FeedError::NotAuthorized)
+    }
+
+    fn cursor_order(&self, a: &OutboxCursor, b: &OutboxCursor) -> Option<Ordering> {
+        let a: u64 = a.as_str().parse().ok()?;
+        let b: u64 = b.as_str().parse().ok()?;
+        Some(a.cmp(&b))
+    }
+}
+
+fn cut(at: &str) -> FactSource {
+    FactSource {
+        store: store(),
+        cursor: cursor(at),
+    }
+}
+
+#[test]
+fn a_seal_covers_a_cut_only_by_the_owners_order() {
+    let seal = seal();
+    // The service watermark is tail_through 000042 of store().
+    assert_eq!(seal.watermarks[0].cursor, Some(cursor("000042")));
+    let unordered: &dyn FactFeed = &OneFact;
+    assert_eq!(
+        unordered.cursor_order(&cursor("000001"), &cursor("000002")),
+        None,
+        "the default order compares nothing"
+    );
+
+    // An equal cursor is covered without asking the owner.
+    for feed in [unordered, &Numbered as &dyn FactFeed] {
+        assert_eq!(
+            seal.cut_coverage(&cut("000042"), feed),
+            CutCoverage::Covered
+        );
+    }
+    // A cut the owner orders at or below the seal's cursor is covered, one
+    // after it is not, and one it cannot order is unknown, never covered.
+    assert_eq!(
+        seal.cut_coverage(&cut("000041"), &Numbered),
+        CutCoverage::Covered
+    );
+    assert_eq!(
+        seal.cut_coverage(&cut("000043"), &Numbered),
+        CutCoverage::NotCovered
+    );
+    assert_eq!(
+        seal.cut_coverage(&cut("000041"), unordered),
+        CutCoverage::Unknown
+    );
+    assert_eq!(
+        seal.cut_coverage(&cut("c-41"), &Numbered),
+        CutCoverage::Unknown
+    );
+    assert!(!CutCoverage::Unknown.is_covered());
+    assert!(!CutCoverage::NotCovered.is_covered());
+    assert!(CutCoverage::Covered.is_covered());
+
+    // Another incarnation of the store, or a store the seal does not name,
+    // is not covered.
+    let mut other = cut("000041");
+    other.store.incarnation = StoreGeneration(2);
+    assert_eq!(
+        seal.cut_coverage(&other, &Numbered),
+        CutCoverage::NotCovered
+    );
+    // Another creation of the same store id and incarnation is another
+    // source, so the seal's watermark does not cover it.
+    let mut recreated = cut("000041");
+    recreated.store.creation =
+        hv_contracts::ports::store::StoreCreation::new("fedcba9876543210fedcba9876543210").unwrap();
+    let observed = seal.cut_coverage(&recreated, &Numbered);
+    println!("cut from another creation of the sealed store: {observed:?}");
+    assert_eq!(observed, CutCoverage::NotCovered);
+    let mut unnamed = cut("000041");
+    unnamed.store.store_id = hv_contracts::ports::store::StoreId::new("hv-inference-1").unwrap();
+    assert_eq!(
+        seal.cut_coverage(&unnamed, &Numbered),
+        CutCoverage::NotCovered
+    );
+    // The owner epoch is not compared.
+    let mut epoch = cut("000041");
+    epoch.store.owner_epoch = OwnerEpoch(9);
+    assert_eq!(seal.cut_coverage(&epoch, &Numbered), CutCoverage::Covered);
+
+    // A watermark that claims no complete coverage covers no cut, even
+    // past it.
+    for completeness in [Completeness::Gapped, Completeness::Unavailable] {
+        let mut gapped = graph_fixtures::seal();
+        let mut marks = gapped.watermarks.clone().into_inner();
+        marks[0].completeness = completeness;
+        gapped.watermarks = BoundedVec::new(marks).unwrap();
+        let gapped = resealed(gapped);
+        assert_eq!(gapped.check(), Ok(()));
+        assert_eq!(
+            gapped.cut_coverage(&cut("000041"), &Numbered),
+            CutCoverage::NotCovered,
+            "{completeness}"
+        );
+    }
+
+    let docs = module_docs("feed.rs");
+    assert!(
+        docs.contains(
+            "Seals and read bases treat `None` as \"coverage unknown\", never as covered"
+        ),
+        "feed.rs docs lack the unknown-order rule"
+    );
 }

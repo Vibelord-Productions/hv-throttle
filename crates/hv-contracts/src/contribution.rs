@@ -27,6 +27,13 @@
 //! RKT-PL-2). A command contribution points at an existing ActionId and
 //! cannot define one. A hook result carries a decision, never an effect.
 //!
+//! Hook events have one enum, the hook port's: `ports::hooks::HookEvent` is
+//! the engine's contract (Rocket!'s ruling). A manifest's [`HookEvent`] is an
+//! alias table onto it: manifest words that decode to the port's events
+//! through [`HookEvent::port_event`], its one definition. The two compaction
+//! words decode to the port's compaction events, and the port events no word
+//! reaches are [`ENGINE_ONLY_PORT_EVENTS`].
+//!
 //! Compaction hooks (correction X9 of the architecture lock) are a class of
 //! their own: [`HookClass::Compaction`] at [`HookEvent::PreCompaction`] or
 //! [`HookEvent::PostCompaction`], and nowhere else. A compaction hook observes,
@@ -44,6 +51,7 @@ use crate::command;
 use crate::ident::{Generation, ShortText, is_payload_digest};
 use crate::model::{ModelRef, RequestClass};
 use crate::ports::capability::ToolDescriptor;
+use crate::ports::hooks::HookEvent as PortHookEvent;
 
 /// The tools the profile agent may use: the contract value
 /// `profile_agent.tools` of the Rocket! settings registry (bw-tools
@@ -110,6 +118,36 @@ pub const RESERVED_SLASH_WORDS: &[&str] = &[
 
 /// The profile agent's name.
 const PROFILE_AGENT: &str = "profile";
+
+/// The closed roles of proposal producers (A62). Context selection stays native.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrategyRole {
+    /// Propose a decomposition of work.
+    Decomposition,
+    /// Propose the resources work touches.
+    Footprint,
+    /// Propose conflicts between candidates.
+    ConflictDetection,
+    /// Propose groups of candidates.
+    CandidateGrouping,
+    /// Propose diagnostic checks.
+    DiagnosticSelection,
+    /// Propose the order of retrieval results.
+    RetrievalRanking,
+}
+
+impl StrategyRole {
+    /// Every admitted role, in contract order.
+    pub const ALL: [Self; 6] = [
+        Self::Decomposition,
+        Self::Footprint,
+        Self::ConflictDetection,
+        Self::CandidateGrouping,
+        Self::DiagnosticSelection,
+        Self::RetrievalRanking,
+    ];
+}
 
 /// The tier a contribution runs at (PRD section 5B.13).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -231,6 +269,15 @@ impl ContributionKind {
 /// Why a contribution is refused.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ContributionError {
+    /// A strategy producer cannot run at the script tier.
+    #[error("strategy_tier")]
+    StrategyTier,
+    /// This engine-hosted kind cannot produce a strategy proposal.
+    #[error("strategy_role")]
+    StrategyRole,
+    /// A strategy tool must declare read.
+    #[error("strategy_effect")]
+    StrategyEffect,
     /// The tier does not allow the kind.
     #[error("tier {tier:?} does not allow {kind:?}")]
     TierForbids {
@@ -349,6 +396,9 @@ pub struct ContributionHeader {
     pub digest: String,
     /// The tier it runs at.
     pub tier: Tier,
+    /// Optional proposal role. It grants no owner authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<StrategyRole>,
 }
 
 impl ContributionHeader {
@@ -444,31 +494,40 @@ impl CommandContribution {
     }
 }
 
-/// When a hook runs (PRD section 5B.13). The two compaction events take
-/// only [`HookClass::Compaction`] (correction X9).
+/// When a hook runs, as a manifest word (PRD section 5B.13).
+///
+/// The engine's one hook event enum is `ports::hooks::HookEvent` (Rocket!'s
+/// ruling). These words are aliases that decode to it through
+/// [`HookEvent::port_event`], the one alias table. The wire words are kept,
+/// so existing manifests still parse. The two compaction events take only
+/// [`HookClass::Compaction`] (correction X9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookEvent {
-    /// Before a tool call.
+    /// Before a tool call: the port's `pre_tool_use`.
     PreTool,
-    /// After a tool call.
+    /// After a tool call: the port's `post_tool_use`.
     PostTool,
-    /// At a turn boundary.
+    /// At a turn boundary, when the model ends a turn: the port's `stop`.
     Turn,
-    /// At a session boundary.
+    /// At a session boundary. The port has no session event, so no hook runs
+    /// for this word ([`PortEvent::Unmapped`]).
     Session,
     /// Before a compaction's summary call, once the pre-compaction branch is
     /// journaled (PRD RKT-CM-3). A hook may steer the summary. Its input
     /// carries only references and counts: the pre-compaction branch's head
     /// record id, item counts by kind, byte totals, the compaction reason
-    /// (`manual`, `auto` or `resume`) and the pinned constraints' ids. It
-    /// never carries span or summary bytes (L17).
+    /// (rocket.app/1 `CompactionReason`: `threshold`, `manual`, or
+    /// `context_limit`) and the pinned constraints' ids. It
+    /// never carries span or summary bytes (L17). The port's
+    /// `pre_compaction`.
     PreCompaction,
     /// After the validated summary is swapped in (PRD RKT-CM-3). A hook
     /// observes only. Its input carries references and counts, as at
-    /// [`HookEvent::PreCompaction`].
+    /// [`HookEvent::PreCompaction`]. The port's `post_compaction`.
     PostCompaction,
-    /// On a notification.
+    /// On a notification. The port has no notification event, so no hook
+    /// runs for this word ([`PortEvent::Unmapped`]).
     Notification,
 }
 
@@ -488,7 +547,42 @@ impl HookEvent {
     pub fn is_compaction(self) -> bool {
         matches!(self, HookEvent::PreCompaction | HookEvent::PostCompaction)
     }
+
+    /// The hook port event this manifest word decodes to: the one definition
+    /// of the alias table. Each word decodes to exactly one outcome, and
+    /// `tests/contribution.rs` pins the table.
+    pub fn port_event(self) -> PortEvent {
+        match self {
+            HookEvent::PreTool => PortEvent::Event(PortHookEvent::PreToolUse),
+            HookEvent::PostTool => PortEvent::Event(PortHookEvent::PostToolUse),
+            HookEvent::Turn => PortEvent::Event(PortHookEvent::Stop),
+            HookEvent::PreCompaction => PortEvent::Event(PortHookEvent::PreCompaction),
+            HookEvent::PostCompaction => PortEvent::Event(PortHookEvent::PostCompaction),
+            HookEvent::Session | HookEvent::Notification => PortEvent::Unmapped,
+        }
+    }
 }
+
+/// What a manifest hook word decodes to on the engine's hook port
+/// ([`HookEvent::port_event`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PortEvent {
+    /// The port event the word decodes to.
+    Event(PortHookEvent),
+    /// A pending port event: a word whose port event the hook port has not
+    /// added yet. No word decodes to it since Rocket!'s compaction hook point
+    /// added the port's compaction events (RKT-CM-3, correction X9).
+    Pending,
+    /// No port event, and none pending, so the engine runs no hook for the
+    /// word. The word stays so that a manifest naming it still parses, until
+    /// Rocket! rules whether the port gains the event or the word is retired.
+    Unmapped,
+}
+
+/// The port events no manifest word decodes to: engine-only. A package's
+/// hook contribution never runs at them. `user_prompt_submit` is engine-only
+/// so that no package hook reads a person's prompt before it commits.
+pub const ENGINE_ONLY_PORT_EVENTS: &[PortHookEvent] = &[PortHookEvent::UserPromptSubmit];
 
 /// A hook's class. Security, privacy and advisory are the contract value
 /// `hooks.classes` (PRD RKT-SF-1): security and privacy hooks fail closed;
@@ -1041,6 +1135,19 @@ pub fn check_contribution(contribution: &Contribution) -> Result<(), Contributio
     let header = contribution.header();
     header.check()?;
     let kind = contribution.kind();
+    if header.strategy.is_some() {
+        if header.tier == Tier::Script {
+            return Err(ContributionError::StrategyTier);
+        }
+        if !matches!(kind, ContributionKind::Tool | ContributionKind::Workflow) {
+            return Err(ContributionError::StrategyRole);
+        }
+        if let Contribution::Tool(tool) = contribution
+            && tool.descriptor.effect_class != crate::ports::capability::EffectClass::PureRead
+        {
+            return Err(ContributionError::StrategyEffect);
+        }
+    }
     if !header.tier.allows(kind) {
         return Err(ContributionError::TierForbids {
             tier: header.tier,

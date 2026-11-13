@@ -29,7 +29,7 @@ const LANES_FIXTURE: &str = include_str!("fixtures/lanes.settings.json");
 /// The Lanes settings registry manifest the projection is generated from.
 const LANES_MANIFEST: &str = include_str!("../../../docs/contracts/lanes2/manifests/settings.json");
 /// The number of Lanes keys in revision 2 of the registry.
-const LANES_KEYS: usize = 102;
+const LANES_KEYS: usize = 104;
 /// The presentation keys: the Lanes shared preference set.
 const PRESENTATION: &str = "lanes.presentation.";
 
@@ -870,7 +870,17 @@ fn the_lanes_registry_loads_whole() {
         .filter(|d| d.scopes.iter().any(|s| s.as_str() == "machine"))
         .map(|d| d.key.as_str())
         .collect();
-    assert_eq!(machine.len(), 45, "{machine:?}");
+    assert_eq!(machine.len(), 47, "{machine:?}");
+    // BEY-8178: the composed host's hook-ingress deadlines are registered machine keys.
+    for key in [
+        "lanes.host.hook_commit_deadline_ms",
+        "lanes.host.hook_read_deadline_ms",
+    ] {
+        assert!(
+            machine.contains(&key),
+            "{key} is a machine key: {machine:?}"
+        );
+    }
     assert!(
         machine.iter().all(|k| k.starts_with("lanes.host.")),
         "only host keys are machine keys: {machine:?}"
@@ -1130,6 +1140,7 @@ fn a_unit_fits_only_a_numeric_type() {
         Unit::Chars,
         Unit::Items,
         Unit::Operations,
+        Unit::Events,
         Unit::Thousandths,
         Unit::Fraction,
         Unit::Usd,
@@ -1139,9 +1150,15 @@ fn a_unit_fits_only_a_numeric_type() {
         assert!(registry_of(vec![d]).is_ok(), "{unit:?} on an integer");
     }
     assert_eq!(
-        serde_json::to_value([Unit::Hertz, Unit::Chars, Unit::Usd, Unit::Operations])
-            .expect("serialize"),
-        json!(["hertz", "chars", "usd", "operations"])
+        serde_json::to_value([
+            Unit::Hertz,
+            Unit::Chars,
+            Unit::Usd,
+            Unit::Operations,
+            Unit::Events
+        ])
+        .expect("serialize"),
+        json!(["hertz", "chars", "usd", "operations", "events"])
     );
     for unit in [Unit::Chars, Unit::Thousandths] {
         let mut d = typed(json!({ "kind": "text", "max_chars": 8 }), json!("x"));

@@ -1,4 +1,5 @@
-//! Spec 1.14 (f): the export stays inside the lanes2 schema subset, every
+//! Spec 1.14 (f): the export stays inside the lanes2 schema subset plus
+//! Rocket!'s registered reason pattern and annotation, every
 //! wire enum agrees with serde, every fixture validates against its
 //! document, every tagged variant of every document is covered by a
 //! fixture, and the body module never decodes into a dynamic JSON value.
@@ -19,7 +20,8 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 /// The keywords of the subset (lanes2 `validator.rs` `ANNOTATIONS` and
-/// `ASSERTIONS`, less `$ref`, `allOf` and `x-lanes-civil-time`).
+/// `ASSERTIONS`, less `$ref`, `allOf` and `x-lanes-civil-time`), plus
+/// Rocket!'s registered reason pattern and annotation.
 const ALLOWED: &[&str] = &[
     "$schema",
     "$id",
@@ -30,6 +32,8 @@ const ALLOWED: &[&str] = &[
     "required",
     "additionalProperties",
     "enum",
+    "pattern",
+    "x-hv-registered",
     "const",
     "minLength",
     "maxLength",
@@ -42,6 +46,29 @@ const ALLOWED: &[&str] = &[
     "x-lanes-alphabet",
 ];
 
+const REASON_PATTERN: &str = "^[a-z][a-z0-9_]*$";
+
+fn is_reason_word(word: &str) -> bool {
+    let mut bytes = word.bytes();
+    bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+fn registered_reason_schema(map: &serde_json::Map<String, Value>) -> bool {
+    let Some(words) = map.get("x-hv-registered").and_then(Value::as_array) else {
+        return false;
+    };
+    let mut seen = BTreeSet::new();
+    map.get("type").and_then(Value::as_str) == Some("string")
+        && map.get("pattern").and_then(Value::as_str) == Some(REASON_PATTERN)
+        && !map.contains_key("enum")
+        && !words.is_empty()
+        && words.iter().all(|word| {
+            word.as_str()
+                .is_some_and(|word| is_reason_word(word) && seen.insert(word))
+        })
+}
+
 /// Every rule of spec 1.14 (f) that `schema` breaks, with its path.
 fn subset_violations(schema: &Value, path: &str, out: &mut Vec<String>) {
     let Some(map) = schema.as_object() else {
@@ -52,6 +79,11 @@ fn subset_violations(schema: &Value, path: &str, out: &mut Vec<String>) {
         if !ALLOWED.contains(&key.as_str()) {
             out.push(format!("{path}: keyword {key} outside the subset"));
         }
+    }
+    if (map.contains_key("pattern") || map.contains_key("x-hv-registered"))
+        && !registered_reason_schema(map)
+    {
+        out.push(format!("{path}: invalid registered reason schema"));
     }
     match map.get("type").and_then(Value::as_str) {
         Some("object") => {
@@ -76,7 +108,9 @@ fn subset_violations(schema: &Value, path: &str, out: &mut Vec<String>) {
         Some("string") => {
             let fixed = map.contains_key("const") || map.contains_key("enum");
             match map.get("x-lanes-alphabet").and_then(Value::as_str) {
-                None if !fixed => out.push(format!("{path}: string without an alphabet")),
+                None if !fixed && !registered_reason_schema(map) => {
+                    out.push(format!("{path}: string without an alphabet"));
+                }
                 Some(alphabet @ ("token" | "text" | "payload-digest")) => {
                     let bytes = map.get("x-lanes-max-bytes").and_then(Value::as_u64);
                     if bytes.is_none() {
@@ -121,6 +155,11 @@ fn every_document_stays_inside_the_subset() {
     for (name, document) in schema::documents() {
         subset_violations(&document, &name, &mut violations);
     }
+    subset_violations(
+        &hv_contracts::identity::device_grant::schema::document(),
+        "device_grants",
+        &mut violations,
+    );
     assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
 
@@ -156,6 +195,73 @@ fn the_subset_check_catches_planted_violations() {
         );
     }
     assert_eq!(violations.len(), expected.len(), "{violations:?}");
+}
+
+#[test]
+fn the_reason_pattern_keeps_unknown_words_open_and_refuses_malformed_words() {
+    let data_schema = ErrorData::schema();
+    let reason_schema = &data_schema["properties"]["reason"];
+    let mut violations = Vec::new();
+    subset_violations(reason_schema, "reason", &mut violations);
+    assert!(violations.is_empty(), "{violations:?}");
+    for word in [
+        "cursor_of_another_thread",
+        "a",
+        "a0__",
+        "future_refusal_word",
+    ] {
+        assert!(valid(reason_schema, &Value::from(word)), "{word}");
+    }
+    for word in ["", "A", "0a", "_a", "a-b", "a\n", "aé"] {
+        assert!(!valid(reason_schema, &Value::from(word)), "{word:?}");
+    }
+    assert!(!ERROR_REASONS.contains(&"future_refusal_word"));
+    let value = serde_json::json!({
+        "reason": "future_refusal_word",
+        "generation": null,
+        "revision": null,
+        "operation_id": null,
+    });
+    let data: ErrorData = serde_json::from_value(value.clone()).expect("an open Name reader");
+    assert_eq!(data.reason.as_str(), "future_refusal_word");
+    assert_eq!(serde_json::to_value(data).unwrap(), value);
+    assert!(valid(&data_schema, &value));
+}
+
+#[test]
+fn the_subset_refuses_invalid_registered_reason_schemas() {
+    let good = ErrorData::schema()["properties"]["reason"].clone();
+    let mut cases = Vec::new();
+    for words in [
+        serde_json::json!([]),
+        serde_json::json!(["word", "word"]),
+        serde_json::json!(["Not_a_word"]),
+        serde_json::json!([1]),
+        serde_json::json!("word"),
+    ] {
+        let mut bad = good.clone();
+        bad["x-hv-registered"] = words;
+        cases.push(bad);
+    }
+    for key in ["pattern", "x-hv-registered"] {
+        let mut bad = good.clone();
+        bad.as_object_mut().unwrap().remove(key);
+        cases.push(bad);
+    }
+    for (key, value) in [
+        ("pattern", serde_json::json!(".*")),
+        ("enum", serde_json::json!(["word"])),
+        ("x-unknown", serde_json::json!(["word"])),
+    ] {
+        let mut bad = good.clone();
+        bad[key] = value;
+        cases.push(bad);
+    }
+    for bad in cases {
+        let mut violations = Vec::new();
+        subset_violations(&bad, "reason", &mut violations);
+        assert!(!violations.is_empty(), "accepted {bad}");
+    }
 }
 
 fn wire_enum_agrees<E>()
@@ -387,6 +493,13 @@ fn check_string(
     path: &str,
     errors: &mut Vec<String>,
 ) {
+    if let Some(pattern) = map.get("pattern") {
+        if pattern.as_str() != Some(REASON_PATTERN) {
+            errors.push(format!("{path}: unsupported pattern {pattern}"));
+        } else if !is_reason_word(text) {
+            errors.push(format!("{path}: outside its pattern"));
+        }
+    }
     let chars = text.chars().count() as u64;
     if let Some(min) = map.get("minLength").and_then(Value::as_u64)
         && chars < min
@@ -767,6 +880,133 @@ fn the_validator_refuses_what_the_decoder_refuses() {
         .expect("body")
         .remove("client");
     assert!(!valid(&request, &missing));
+}
+
+fn device_grant_fixtures() -> [&'static str; 5] {
+    [
+        include_str!("fixtures/identity/device_grant/empty.json"),
+        include_str!("fixtures/identity/device_grant/granted.json"),
+        include_str!("fixtures/identity/device_grant/withheld.not_granted_at_pairing.json"),
+        include_str!("fixtures/identity/device_grant/withheld.team_policy.json"),
+        include_str!("fixtures/identity/device_grant/withheld.revoked.json"),
+    ]
+}
+
+#[test]
+fn every_device_grant_fixture_validates_against_the_export() {
+    let schema = hv_contracts::identity::device_grant::schema::document();
+    for fixture in device_grant_fixtures() {
+        hv_contracts::identity::device_grant::decode(fixture.as_bytes()).expect("fixture decodes");
+        let instance = serde_json::from_str(fixture).expect("fixture JSON");
+        let mut errors = Vec::new();
+        validate(&schema, &instance, "device_grant", &mut errors);
+        assert!(errors.is_empty(), "{fixture}: {}", errors.join("; "));
+    }
+}
+
+#[test]
+fn device_grant_wire_enums_agree_with_serde_and_the_schema() {
+    wire_enum_agrees::<hv_contracts::identity::device_grant::DeviceGrantId>();
+    wire_enum_agrees::<hv_contracts::identity::device_grant::DeviceGrantWithheldReason>();
+}
+
+fn schema_refuses_device_grant(schema: &Value, instance: &Value, case: &str) {
+    assert!(
+        !valid(schema, instance),
+        "device grant schema accepted {case}: {instance}"
+    );
+    let bytes = serde_json::to_vec(instance).expect("encode mutation");
+    assert!(
+        hv_contracts::identity::device_grant::decode(&bytes).is_err(),
+        "decoder accepted {case}"
+    );
+}
+
+#[test]
+fn device_grant_schema_refuses_expressible_decoder_refusals() {
+    use hv_contracts::identity::device_grant::DeviceGrantId;
+    use serde_json::json;
+
+    let schema = hv_contracts::identity::device_grant::schema::document();
+    let granted: Value = serde_json::from_str(device_grant_fixtures()[1]).unwrap();
+    let withheld: Value = serde_json::from_str(device_grant_fixtures()[4]).unwrap();
+    for (base, pointer, replacement) in [
+        (&granted, "/schema", json!("hypervibe.device-grants/2")),
+        (&granted, "/grants/0", json!("device:future")),
+        (&granted, "/grants/0", json!("DEVICE:INTERACTIVE")),
+        (&withheld, "/withheld/0/grant", json!("device:future")),
+        (&withheld, "/withheld/0/reason", json!("unknown")),
+        (&granted, "/connection/deployment_id", json!("")),
+        (
+            &granted,
+            "/connection/organization_id",
+            json!("x".repeat(37)),
+        ),
+        (&granted, "/connection/connection_id", json!(" ".repeat(36))),
+        (&granted, "/revision", json!(0)),
+        (&granted, "/revision", json!(-1)),
+        (&granted, "/revision", json!(i64::MAX as u64 + 1)),
+        (&granted, "/revision", json!(1.5)),
+        (&granted, "/revision", json!("1")),
+        (&granted, "/revision", Value::Null),
+        (&granted, "/grants", Value::Null),
+        (&granted, "/withheld", Value::Null),
+        (&granted, "/connection", Value::Null),
+        (
+            &granted,
+            "/grants",
+            json!(vec!["device:interactive"; DeviceGrantId::ALL.len() + 1]),
+        ),
+        (
+            &withheld,
+            "/withheld",
+            json!(vec![
+                withheld["withheld"][0].clone();
+                DeviceGrantId::ALL.len() + 1
+            ]),
+        ),
+    ] {
+        let mut mutated = base.clone();
+        *mutated.pointer_mut(pointer).expect("mutation pointer") = replacement;
+        schema_refuses_device_grant(&schema, &mutated, pointer);
+    }
+    for path in ["", "/connection", "/withheld/0"] {
+        let members: Vec<_> = withheld
+            .pointer(path)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        for member in members {
+            let mut missing = withheld.clone();
+            missing
+                .pointer_mut(path)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(&member);
+            schema_refuses_device_grant(&schema, &missing, &format!("{path}: missing {member}"));
+        }
+        let mut extra = withheld.clone();
+        extra
+            .pointer_mut(path)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("extra".to_owned(), json!(true));
+        schema_refuses_device_grant(&schema, &extra, &format!("{path}: unknown member"));
+    }
+    for instance in [Value::Null, json!([]), json!(true)] {
+        schema_refuses_device_grant(&schema, &instance, "non-record");
+    }
+    let mut maximum = granted;
+    maximum["revision"] = json!(i64::MAX);
+    assert!(
+        valid(&schema, &maximum),
+        "maximum revision must validate exactly"
+    );
 }
 
 /// Lines of `source` that name a dynamic JSON value, outside comments.

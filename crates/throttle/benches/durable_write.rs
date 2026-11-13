@@ -21,7 +21,9 @@
 //! Run: `cargo bench --features redb --bench durable_write`
 //! Reports, per backend and per account count: median/mean persist time,
 //! write amplification (bytes serialized-and-committed per mutation), redb
-//! on-disk file growth, and heap allocations + bytes per persist.
+//! on-disk file growth, and heap allocations + bytes per persist. The same
+//! figures follow each table as one `hypervibe-bench-result/1` JSON line per
+//! account count (case `accounts_<n>`), for the perf-lab receipt runner.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::{HashMap, VecDeque};
@@ -271,6 +273,20 @@ fn bench_one(num_accounts: usize, iters: usize) {
     );
     println!(
         "  -- redb on-disk file size: {redb_file_before} B -> {redb_file_after} B (grows in bounded pages, not proportional to state size) --"
+    );
+    // The same figures as one `hypervibe-bench-result/1` line per account
+    // count (the shape of hv-terminal's conversation_paint bench), so a
+    // receipt runner reads them without parsing the table. Reported, never
+    // asserted.
+    println!(
+        "{{\"schema\":\"hypervibe-bench-result/1\",\"bench\":\"durable_write\",\"case\":\"accounts_{num_accounts}\",\
+         \"accounts\":{num_accounts},\"recent_ring\":{MAX_RECENT},\"iters\":{iters},\
+         \"json_persist_median_ns\":{json_med},\"redb_persist_median_ns\":{redb_med},\
+         \"json_bytes_per_persist\":{json_bytes},\"redb_bytes_per_persist\":{redb_committed},\
+         \"whole_blob_bytes\":{full_blob},\"accounts_blob_bytes\":{accounts_blob},\
+         \"json_allocs_per_persist\":{json_allocs},\"json_alloc_bytes_per_persist\":{json_alloc_bytes},\
+         \"redb_allocs_per_persist\":{redb_allocs},\"redb_alloc_bytes_per_persist\":{redb_alloc_bytes},\
+         \"redb_file_bytes_before\":{redb_file_before},\"redb_file_bytes_after\":{redb_file_after}}}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

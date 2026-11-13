@@ -38,10 +38,10 @@ use hv_contracts::conversation::envelope::{
 };
 use hv_contracts::conversation::index::{
     self, AnsweredVia, CloseCause, DecisionKind, INDEX_NOTE_MAX_BYTES,
-    INDEX_OPTION_LABEL_MAX_BYTES, INDEX_ROW_MAX_BYTES, INDEX_TITLE_MAX_BYTES, INDEX_UNAVAILABLE,
-    INVALID_ROW, IndexKey, IndexOption, IndexRow, IndexRowError, IndexRowInvalid, Note,
-    OptionLabel, OptionRole, Phase, Publisher, REVISION_CONFLICT, Republish, TOO_LARGE, Title,
-    clip, judge_republish,
+    INDEX_OPTION_LABEL_MAX_BYTES, INDEX_ROW_INVALID, INDEX_ROW_MAX_BYTES, INDEX_ROW_TOO_LARGE,
+    INDEX_TITLE_MAX_BYTES, INDEX_UNAVAILABLE, IndexKey, IndexOption, IndexRow, IndexRowError,
+    IndexRowInvalid, Note, OptionLabel, OptionRole, Phase, Publisher, REVISION_CONFLICT, Republish,
+    Title, clip, judge_republish,
 };
 use hv_contracts::conversation::schema as decision_schema;
 use hv_contracts::ident::{
@@ -527,6 +527,19 @@ fn compare(
     out: &str,
     subdir: &str,
 ) -> Vec<String> {
+    let before: BTreeMap<_, _> = files
+        .keys()
+        .map(|name| (name.clone(), fs::read_to_string(dir.join(name)).ok()))
+        .collect();
+    let differed = files
+        .iter()
+        .any(|(name, text)| before.get(name).and_then(Option::as_deref) != Some(text));
+    let mode = if std::env::var_os(bless).is_some() {
+        "bless"
+    } else {
+        "check"
+    };
+    eprintln!("conversation decision export: mode={mode} differed={differed}");
     if std::env::var_os(bless).is_some() {
         if dir.exists() {
             for entry in fs::read_dir(dir).expect("read the directory") {
@@ -615,9 +628,8 @@ fn accepted_fixtures_match_their_builders() {
 fn accepted_fixtures_decode_re_encode_and_validate() {
     let policy = policy();
     for (file, golden) in goldens() {
-        let Ok(found) = fs::read_to_string(fixture_dir("accepted").join(file)) else {
-            continue; // accepted_fixtures_match_their_builders reports it
-        };
+        let found = fs::read_to_string(fixture_dir("accepted").join(file))
+            .unwrap_or_else(|error| panic!("{file}: expected golden is missing: {error}"));
         let decoded = golden.decode(found.as_bytes());
         assert_eq!(decoded, golden, "{file}");
         assert_eq!(decoded.text(), found, "{file}: re-encodes to its own bytes");
@@ -646,7 +658,7 @@ fn accepted_fixtures_decode_re_encode_and_validate() {
 /// What a refused fixture is refused for.
 #[derive(Clone, Copy, Debug)]
 enum Expect {
-    /// A rule with this code; a row rule is refused `invalid_row`.
+    /// A rule with this code; a row rule is refused `index_row_invalid`.
     Rule(&'static str),
     /// A decode refusal whose message holds `text`; for a row, the index
     /// answers `refusal`.
@@ -704,42 +716,42 @@ const REFUSED: [(&str, Expect); 22] = [
         "index-row-neither-key-form.json",
         Expect::Decode {
             text: "unknown variant `lane`",
-            refusal: Some(INVALID_ROW),
+            refusal: Some(INDEX_ROW_INVALID),
         },
     ),
     (
         "index-row-routing-null.json",
         Expect::Decode {
             text: "invalid type: null",
-            refusal: Some(INVALID_ROW),
+            refusal: Some(INDEX_ROW_INVALID),
         },
     ),
     (
         "index-row-title-over-bound.json",
         Expect::Decode {
             text: "1025 bytes exceed the 1024-byte bound",
-            refusal: Some(TOO_LARGE),
+            refusal: Some(INDEX_ROW_TOO_LARGE),
         },
     ),
     (
         "index-row-option-label-over-bound.json",
         Expect::Decode {
             text: "65 bytes exceed the 64-byte bound",
-            refusal: Some(TOO_LARGE),
+            refusal: Some(INDEX_ROW_TOO_LARGE),
         },
     ),
     (
         "index-row-options-over-bound.json",
         Expect::Decode {
             text: "33 items exceed the bound of 32",
-            refusal: Some(TOO_LARGE),
+            refusal: Some(INDEX_ROW_TOO_LARGE),
         },
     ),
     (
         "index-row-question-count-over-bound.json",
         Expect::Decode {
             text: "5 is outside 1..=4",
-            refusal: Some(INVALID_ROW),
+            refusal: Some(INDEX_ROW_INVALID),
         },
     ),
     (
@@ -827,10 +839,11 @@ fn schema_of(file: &str) -> Value {
 
 /// Each refused fixture is refused for exactly its named reason: a rule
 /// refusal has a valid shape (the export accepts it, so the rule is the
-/// type's) and a row rule is answered `invalid_row`; a decode refusal is
-/// refused by the export too and answered `too_large` or `invalid_row`; a
-/// conflict is a valid row that an accepted fixture's publish id holds with
-/// other content. The table and the directory list the same files.
+/// type's) and a row rule is answered `index_row_invalid`. A decode refusal
+/// is refused by the export too and answered `index_row_too_large` or
+/// `index_row_invalid`. A conflict is a valid row that an accepted fixture's
+/// publish id holds with other content. The table and the directory list
+/// the same files.
 #[test]
 fn each_refused_fixture_is_refused_for_its_named_reason() {
     let listed: BTreeSet<&str> = REFUSED.iter().map(|(file, _)| *file).collect();
@@ -851,7 +864,7 @@ fn each_refused_fixture_is_refused_for_its_named_reason() {
                 assert_eq!(found, code, "{file}");
                 assert!(valid_shape, "{file}: a rule refusal keeps a valid shape");
                 if file.starts_with("index-row-") {
-                    assert_eq!(row_refusal, Some(INVALID_ROW), "{file}");
+                    assert_eq!(row_refusal, Some(INDEX_ROW_INVALID), "{file}");
                 }
             }
             (Expect::Decode { text, refusal }, Found::Decode(message, row_refusal)) => {
@@ -1081,7 +1094,7 @@ fn fallback_is_offered_or_keep_waiting() {
 
 /// G1 `absent_routing_is_a_local_item`: with no sibling for the prompt at
 /// or below its revision, the item is lane-local; its row omits `routing`,
-/// and a row that spells it `null` is refused `invalid_row`. A sibling
+/// and a row that spells it `null` is refused `index_row_invalid`. A sibling
 /// applies from its revision until a newer one.
 #[test]
 fn absent_routing_is_a_local_item() {
@@ -1107,7 +1120,7 @@ fn absent_routing_is_a_local_item() {
     assert_eq!(index::decode(text.as_bytes()).expect("decode"), local);
     let null = text.replacen('{', "{\"routing\":null,", 1);
     let refused = index::decode(null.as_bytes()).expect_err("null routing");
-    assert_eq!(refused.refusal(), INVALID_ROW, "{refused}");
+    assert_eq!(refused.refusal(), INDEX_ROW_INVALID, "{refused}");
 }
 
 /// XC-23 / ruling 25: the host fills `escalation_cap_s` from policy when
@@ -1414,7 +1427,7 @@ fn each_key_form_has_one_publisher() {
 type PlantedRow = (&'static str, fn() -> IndexRow, &'static str);
 
 /// Prove every row detector: each planted fault is refused by exactly the
-/// rule that names it, answered `invalid_row`, and every valid fixture row
+/// rule that names it, answered `index_row_invalid`, and every valid fixture row
 /// passes.
 #[test]
 fn every_row_detector_bites_on_its_planted_fault() {
@@ -1565,7 +1578,7 @@ fn every_row_detector_bites_on_its_planted_fault() {
         assert_eq!(refused.code(), code, "{case}");
         assert_eq!(
             IndexRowError::Invalid(refused).refusal(),
-            INVALID_ROW,
+            INDEX_ROW_INVALID,
             "{case}"
         );
         assert!(
@@ -1597,9 +1610,11 @@ fn every_row_detector_bites_on_its_planted_fault() {
 /// The row's bounds: the title, each option label, `blocks` and `effect`
 /// have their registered limits inside the row bound, the options and the
 /// question count keep pull request 149's limits, and each over-bound value
-/// is refused on decode, answered `too_large` for a length or a count.
+/// is refused on decode, answered `index_row_too_large` for a length or a count.
 #[test]
 fn the_row_keeps_its_limits() {
+    assert_eq!(INDEX_ROW_TOO_LARGE, "index_row_too_large");
+    assert_eq!(INDEX_ROW_INVALID, "index_row_invalid");
     assert_eq!(INDEX_ROW_MAX_BYTES, 16 * 1024);
     assert_eq!(
         (
@@ -1621,19 +1636,29 @@ fn the_row_keeps_its_limits() {
         assert!(decode(&value).is_ok(), "{member} at its limit");
         value[member] = json!("t".repeat(limit + 1));
         let refused = decode(&value).expect_err(member);
-        assert_eq!(refused.refusal(), TOO_LARGE, "{member}: {refused}");
+        assert_eq!(
+            refused.refusal(),
+            INDEX_ROW_TOO_LARGE,
+            "{member}: {refused}"
+        );
     }
     let mut value = base.clone();
     value["options"][0]["label"] = json!("l".repeat(INDEX_OPTION_LABEL_MAX_BYTES));
     assert!(decode(&value).is_ok());
     value["options"][0]["label"] = json!("l".repeat(INDEX_OPTION_LABEL_MAX_BYTES + 1));
-    assert_eq!(decode(&value).expect_err("label").refusal(), TOO_LARGE);
+    assert_eq!(
+        decode(&value).expect_err("label").refusal(),
+        INDEX_ROW_TOO_LARGE
+    );
     let mut value = base.clone();
     let option = json!({"option_id": "o", "label": "O", "role": null});
     value["options"] = Value::Array(vec![option.clone(); PROMPT_OPTIONS_MAX]);
     assert!(decode(&value).is_ok());
     value["options"] = Value::Array(vec![option; PROMPT_OPTIONS_MAX + 1]);
-    assert_eq!(decode(&value).expect_err("options").refusal(), TOO_LARGE);
+    assert_eq!(
+        decode(&value).expect_err("options").refusal(),
+        INDEX_ROW_TOO_LARGE
+    );
     let mut value = base;
     for (count, accepted) in [(0, false), (1, true), (4, true), (5, false)] {
         value["question_count"] = json!(count);
@@ -1641,7 +1666,11 @@ fn the_row_keeps_its_limits() {
             Ok(_) => assert!(accepted, "question_count {count}"),
             Err(refused) => {
                 assert!(!accepted, "question_count {count}");
-                assert_eq!(refused.refusal(), INVALID_ROW, "question_count {count}");
+                assert_eq!(
+                    refused.refusal(),
+                    INDEX_ROW_INVALID,
+                    "question_count {count}"
+                );
             }
         }
     }
@@ -1650,7 +1679,7 @@ fn the_row_keeps_its_limits() {
 
 /// A row with every member at its limit and no character JSON escapes fits
 /// the row bound; the same row with texts JSON must escape does not, and is
-/// refused `too_large` naming the bound by both the encoder and the
+/// refused `index_row_too_large` naming the bound by both the encoder and the
 /// decoder.
 #[test]
 fn a_full_row_fits_the_row_bound_and_a_larger_one_is_too_large() {
@@ -1663,7 +1692,7 @@ fn a_full_row_fits_the_row_bound_and_a_larger_one_is_too_large() {
     );
     let escaped = worst_row('"');
     let refused = index::encode(&escaped).expect_err("escaped texts grow past the bound");
-    assert_eq!(refused.refusal(), TOO_LARGE);
+    assert_eq!(refused.refusal(), INDEX_ROW_TOO_LARGE);
     assert!(
         refused
             .to_string()

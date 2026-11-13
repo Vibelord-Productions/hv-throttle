@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ident::OperationId;
+use crate::ident::{BoundedVec, Id, LIST_MAX, OperationId, ShortText};
 use crate::model::wire_enum;
 use crate::ports::policy::Layer;
 
@@ -27,6 +27,10 @@ wire_enum! {
         UserPromptSubmit = "user_prompt_submit",
         /// When the model ends a turn.
         Stop = "stop",
+        /// Before the summary call, after the checkpoint commits.
+        PreCompaction = "pre_compaction",
+        /// After the validated summary replaces the active span.
+        PostCompaction = "post_compaction",
     }
 }
 
@@ -41,7 +45,39 @@ wire_enum! {
         Privacy = "privacy",
         /// Warns and continues.
         Advisory = "advisory",
+        /// Contributes nothing on failure and never vetoes compaction.
+        Compaction = "compaction",
     }
+}
+
+wire_enum! {
+    /// Why compaction runs, shared with `rocket.app/1` (PRD RKT-CM-3).
+    pub enum CompactionReason {
+        /// The context passed its threshold.
+        Threshold = "threshold",
+        /// On request (`/compact`).
+        Manual = "manual",
+        /// A call exceeded the context window: compact, then retry.
+        ContextLimit = "context_limit",
+    }
+}
+
+/// Compaction hook metadata (X9). Span and summary text never cross this port.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompactionInput {
+    /// Why compaction runs, using the conversation protocol's vocabulary.
+    pub reason: CompactionReason,
+    /// The thread's record id.
+    pub thread: Id,
+    /// The committed pre-compaction branch's head record id.
+    pub pre_compaction_head: Id,
+    /// The number of items in the span.
+    pub item_count: u64,
+    /// The span's total bytes.
+    pub byte_count: u64,
+    /// The pinned constraints' record ids, without their content.
+    pub pinned_constraints: BoundedVec<Id, LIST_MAX>,
 }
 
 /// One hook, as a resolved setting gives it.
@@ -138,6 +174,10 @@ pub enum HookInput {
         /// How many stop hooks blocked this turn so far.
         stop_count: u32,
     },
+    /// Before the summary call. Only this event accepts a steer.
+    PreCompaction(CompactionInput),
+    /// After the validated summary is in place. Observation only.
+    PostCompaction(CompactionInput),
 }
 
 impl HookInput {
@@ -148,6 +188,8 @@ impl HookInput {
             HookInput::PostToolUse { .. } => HookEvent::PostToolUse,
             HookInput::UserPromptSubmit { .. } => HookEvent::UserPromptSubmit,
             HookInput::Stop { .. } => HookEvent::Stop,
+            HookInput::PreCompaction(_) => HookEvent::PreCompaction,
+            HookInput::PostCompaction(_) => HookEvent::PostCompaction,
         }
     }
 }
@@ -192,6 +234,12 @@ pub enum HookOutcome {
     },
     /// The hook ran past its timeout.
     TimedOut,
+    /// Propose instructions for the summary call, at pre-compaction only.
+    /// The engine applies the registered aggregate byte budget (X9).
+    Steer {
+        /// Non-empty instructions, bounded by the contract text ceiling.
+        instructions: ShortText,
+    },
 }
 
 /// A running hook, as the node names it. Opaque to the engine.

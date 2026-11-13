@@ -202,7 +202,10 @@ wire_enum! {
         /// Serve at the newest seal; coverage says how far it reaches.
         LatestSeal = "latest_seal",
         /// Serve only at a seal that covers the required source cut;
-        /// otherwise the result is unavailable.
+        /// otherwise the result is unavailable. A component is covered only
+        /// when [`crate::graph::seal::ProjectionSeal::cut_coverage`] says
+        /// so: a cursor the owner cannot order against the seal's is
+        /// coverage unknown, reported `below_required_cut`, never covered.
         RequireCut = "require_cut",
     }
 }
@@ -242,7 +245,7 @@ pub struct ProductCall<P> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DerivedReadRequest {
-    /// The product's typed parameters, tagged by the product's ActionId in
+    /// The product's typed parameters, tagged by the product's id in
     /// `product`.
     pub parameters: ProductParameters,
     /// The product revision ([`PRODUCT_REVISION`]).
@@ -333,10 +336,10 @@ wire_enum! {
     pub enum ReadStatusReason {
         /// Refused: the caller is not authorized. §8
         /// `authority_forbidden`; do not resend without new authority.
-        Unauthorized = "unauthorized",
+        Unauthorized = "graph_read_not_granted",
         /// Refused: the request does not decode or check. §8
         /// `profile_unqualified`; fix the request.
-        Malformed = "malformed",
+        Malformed = "graph_request_malformed",
         /// Refused: the continuation's binding no longer holds. §8
         /// `revision_conflict`; restart at a new cut, without the
         /// continuation.

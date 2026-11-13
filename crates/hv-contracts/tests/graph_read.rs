@@ -405,6 +405,67 @@ fn a_request_agrees_with_itself_or_is_refused() {
     assert!(matches!(wrong.check(), Err(ReadError::Bound { .. })));
 }
 
+/// The registry's ActionId grammar, as `build/check-docs.mjs` spells it:
+/// `/^(action|command|workflow)(\.[a-z0-9]+(-[a-z0-9]+)*)+$/`.
+/// This checks the same grammar by hand, so the crate needs no regex.
+fn is_registry_action_id(id: &str) -> bool {
+    let Some((head, rest)) = id.split_once('.') else {
+        return false;
+    };
+    matches!(head, "action" | "command" | "workflow") && rest.split('.').all(is_segment)
+}
+
+/// One `[a-z0-9]+(-[a-z0-9]+)*` segment of an ActionId.
+fn is_segment(segment: &str) -> bool {
+    segment.split('-').all(is_word)
+}
+
+/// One `[a-z0-9]+` word of a segment.
+fn is_word(word: &str) -> bool {
+    let lower_or_digit = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    !word.is_empty() && word.bytes().all(lower_or_digit)
+}
+
+#[test]
+fn each_product_action_id_is_its_product_id_after_command() {
+    // The grammar check refuses what check-docs.mjs refuses.
+    for good in ["action.setup", "command.agent-team.show", "workflow.code"] {
+        assert!(is_registry_action_id(good), "{good}");
+    }
+    for bad in [
+        "command.bad_id",
+        "command..exec",
+        "command.Exec",
+        "command.-exec",
+        "command.exec-",
+        "command",
+        "pane.help",
+    ] {
+        assert!(!is_registry_action_id(bad), "{bad}");
+    }
+    assert_eq!(ACTION_ID_PREFIX, "command.");
+    assert_eq!(
+        ProductId::ALL
+            .iter()
+            .map(|product| product.action_id())
+            .collect::<Vec<_>>(),
+        [
+            "command.graph.work.explain",
+            "command.graph.cost.explain",
+            "command.graph.context.discover"
+        ]
+    );
+    for product in ProductId::ALL {
+        let action_id = product.action_id();
+        assert_eq!(
+            action_id.strip_prefix(ACTION_ID_PREFIX),
+            Some(product.wire()),
+            "{action_id}"
+        );
+        assert!(is_registry_action_id(action_id), "{action_id}");
+    }
+}
+
 #[test]
 fn each_product_has_one_spelling() {
     assert_eq!(
@@ -413,9 +474,9 @@ fn each_product_has_one_spelling() {
             .map(|product| product.wire())
             .collect::<Vec<_>>(),
         [
-            "graph.explain_work",
-            "graph.explain_cost",
-            "graph.context_refs"
+            "graph.work.explain",
+            "graph.cost.explain",
+            "graph.context.discover"
         ]
     );
     let run_attempt = RunAttemptId::parse("run-1#2").unwrap();
@@ -437,7 +498,7 @@ fn each_product_has_one_spelling() {
         value,
         json!({
             "parameters": {
-                "product": "graph.explain_cost",
+                "product": "graph.cost.explain",
                 "scope": {"by": "run_attempt", "run_attempt": "run-1#2"}
             },
             "product_revision": 1,
@@ -458,13 +519,14 @@ fn each_product_has_one_spelling() {
         serde_json::from_value::<DerivedReadRequest>(value.clone()).unwrap(),
         request
     );
-    // An unknown product, the short spelling, an untyped blob and a plain
-    // run id are refused.
+    // An unknown product, the short spelling, the spelling before registry
+    // 0.16, an untyped blob and a plain run id are refused.
     for parameters in [
         json!({"product": "graph.query"}),
         json!({"product": "explain_cost", "scope": {"by": "operation", "operation_id": OPERATION}}),
+        json!({"product": "graph.explain_cost", "scope": {"by": "operation", "operation_id": OPERATION}}),
         json!({"sql": "select 1"}),
-        json!({"product": "graph.explain_cost", "scope": {"by": "run_attempt", "run_attempt": "run-1"}}),
+        json!({"product": "graph.cost.explain", "scope": {"by": "run_attempt", "run_attempt": "run-1"}}),
     ] {
         let mut wrong = value.clone();
         wrong["parameters"] = parameters.clone();
@@ -522,7 +584,7 @@ fn a_context_anchor_is_a_tagged_enum() {
         let value = serde_json::to_value(&parameters).unwrap();
         assert_eq!(
             value,
-            json!({"product": "graph.context_refs", "anchor": wire})
+            json!({"product": "graph.context.discover", "anchor": wire})
         );
         assert_eq!(
             serde_json::from_value::<ProductParameters>(value).unwrap(),
@@ -539,7 +601,7 @@ fn a_context_anchor_is_a_tagged_enum() {
         json!({"by": "commission_and_session", "commission": "cm-0001"}),
         json!({"by": "commission_and_session", "session": SESSION}),
     ] {
-        let value = json!({"product": "graph.context_refs", "anchor": anchor});
+        let value = json!({"product": "graph.context.discover", "anchor": anchor});
         assert!(
             serde_json::from_value::<ProductParameters>(value).is_err(),
             "{anchor}"
@@ -597,8 +659,8 @@ fn a_complete_result_is_complete() {
 #[test]
 fn every_non_serving_status_has_a_typed_reason() {
     let refusals = [
-        (ReadStatusReason::Unauthorized, "unauthorized"),
-        (ReadStatusReason::Malformed, "malformed"),
+        (ReadStatusReason::Unauthorized, "graph_read_not_granted"),
+        (ReadStatusReason::Malformed, "graph_request_malformed"),
         (ReadStatusReason::StaleContinuation, "stale_continuation"),
         (ReadStatusReason::ProductRevision, "product_revision"),
         (ReadStatusReason::Bounds, "bounds"),
@@ -847,6 +909,10 @@ fn the_byte_bound_covers_the_whole_result() {
     // The worst-case envelope: every list at its bound, every string at its
     // byte bound, every number at its widest, and no row.
     let widest_store = StoreIdentity {
+        creation: hv_contracts::ports::store::StoreCreation::new(
+            "0123456789abcdef0123456789abcdef",
+        )
+        .unwrap(),
         store_id: StoreId::new(&"s".repeat(128)).unwrap(),
         incarnation: hv_contracts::ports::store::Generation(u64::MAX),
         owner_epoch: OwnerEpoch(u64::MAX),
@@ -920,9 +986,11 @@ fn explain_cost_uses_the_run_receipt_money_types() {
     let unknown = LineCost::Unknown {
         reason: UnknownReason::NotPriced,
     };
+    // The money sums of bare costs, lines that carry no token counts.
+    let money = |costs: &[LineCost]| CostTotals::of_costs(costs.iter().map(|cost| (cost, None)));
     // No line known: every sum is null, not zero, and the total is
     // incomplete.
-    let total = CostTotals::of_costs(&[unknown, pending]).unwrap();
+    let total = money(&[unknown, pending]).unwrap();
     assert_eq!(total.settled_micros, None);
     assert_eq!(total.estimated_micros, None);
     assert_eq!(total.unknown_lines, 2);
@@ -930,7 +998,7 @@ fn explain_cost_uses_the_run_receipt_money_types() {
 
     // Conservative and held amounts are estimates: never added to the
     // settled sum.
-    let mixed = CostTotals::of_costs(&[
+    let mixed = money(&[
         settled(100),
         estimated(40, EstimateBasis::Conservative),
         estimated(5_000, EstimateBasis::Held),
@@ -944,10 +1012,10 @@ fn explain_cost_uses_the_run_receipt_money_types() {
     assert!(mixed.complete);
 
     // A measured zero is a known zero; an overflow is refused.
-    let zero = CostTotals::of_costs(&[settled(0)]).unwrap();
+    let zero = money(&[settled(0)]).unwrap();
     assert_eq!(zero.settled_micros, Some(MicroDollars(0)));
     assert!(matches!(
-        CostTotals::of_costs(&[settled(u64::MAX), settled(1)]),
+        money(&[settled(u64::MAX), settled(1)]),
         Err(ReceiptError::Overflow)
     ));
 
@@ -979,6 +1047,10 @@ fn explain_cost_uses_the_run_receipt_money_types() {
         Some(MicroDollars(5_000))
     );
     assert_eq!(totals.pending_liability.settled_micros, None);
+    // ExplainCost's lines carry no token counts: the token total is
+    // unknown, never zero.
+    assert_eq!(totals.cash.tokens, None);
+    assert_eq!(totals.pending_liability.tokens, None);
 
     let rows = vec![
         ExplainCostRow::Line(lines[0].clone()),
@@ -1010,8 +1082,8 @@ fn explain_cost_uses_the_run_receipt_money_types() {
 #[test]
 fn every_status_reason_maps_to_its_section_8_refusal_class() {
     let expected = [
-        ("unauthorized", "refused", "authority_forbidden"),
-        ("malformed", "refused", "profile_unqualified"),
+        ("graph_read_not_granted", "refused", "authority_forbidden"),
+        ("graph_request_malformed", "refused", "profile_unqualified"),
         ("stale_continuation", "refused", "revision_conflict"),
         ("product_revision", "refused", "profile_unqualified"),
         ("bounds", "refused", "profile_unqualified"),
@@ -1054,7 +1126,7 @@ fn product_rows_carry_pointers_not_content() {
     let value = serde_json::to_value(&row).unwrap();
     assert_eq!(
         value["pointer"]["subject"],
-        json!({"authority": "rocket", "family": "rocket.context_snapshot", "id": "subj-0001"})
+        json!({"authority": "rocket", "family": "rocket.context_snapshot", "id": "manifest-1"})
     );
     assert_eq!(value["pointer"]["sequence"], json!({"occurrence": 7}));
     let mut with_content = value.clone();

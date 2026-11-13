@@ -78,6 +78,7 @@ use crate::ident::{
     BoundedVec, Content, Digest, Generation, Id, LIST_MAX, Label, Limit, Name, Opaque, OperationId,
     PAGE_MAX_ITEMS, PROMPT_OPTIONS_MAX, Revision, ShortText, TABLE_COLUMNS_MAX,
 };
+use crate::identity::{PrincipalKind, PrincipalRef};
 use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
 
 use crate::ports::checkout::GitObjectId;
@@ -228,6 +229,7 @@ wire_enum_schemas!(
     CancelReason,
     CloseMode,
     BackgroundOwnerState,
+    super::method::ThreadAttention,
     DecisionKind,
     OptionRole,
     ResultDecision,
@@ -996,7 +998,33 @@ impl WireSchema for ResultRequest {
             required::<BoundedVec<Label, LIST_MAX>>("limitations"),
             required::<ResultCost>("cost"),
             required_nullable::<ContentRef>("diff"),
+            required::<PrincipalRef>("producer"),
+            required_nullable::<PrincipalRef>("receiver"),
         ])
+    }
+}
+
+/// A principal reference (`hv_contracts::identity::PrincipalRef`), as the
+/// Result card names its producer and its receiver.
+impl WireSchema for PrincipalRef {
+    fn schema() -> Value {
+        object(vec![
+            required::<PrincipalKind>("kind"),
+            required::<Id>("id"),
+            required::<Id>("org"),
+        ])
+    }
+}
+
+/// The kind of a principal (`hv_contracts::identity::PrincipalKind`), in
+/// its wire order.
+impl WireSchema for PrincipalKind {
+    fn schema() -> Value {
+        let names: Vec<Value> = PrincipalKind::ALL
+            .iter()
+            .map(|kind| Value::from(kind.as_str()))
+            .collect();
+        json!({ "type": "string", "enum": names })
     }
 }
 
@@ -1600,7 +1628,14 @@ impl WireSchema for RpcError {
 impl WireSchema for ErrorData {
     fn schema() -> Value {
         object(vec![
-            required::<Name>("reason"),
+            required_schema(
+                "reason",
+                json!({
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]*$",
+                    "x-hv-registered": super::rpc::ERROR_REASONS,
+                }),
+            ),
             required_nullable::<Generation>("generation"),
             required_nullable::<Revision>("revision"),
             required_nullable::<OperationId>("operation_id"),
@@ -1661,6 +1696,7 @@ impl WireSchema for ThreadSummary {
             required::<u64>("item_count"),
             required::<u64>("last_activity_unix_ms"),
             required::<u32>("open_requests"),
+            required::<super::method::ThreadAttention>("attention"),
             required_nullable::<BackgroundOwnerState>("owner_state"),
         ])
     }
