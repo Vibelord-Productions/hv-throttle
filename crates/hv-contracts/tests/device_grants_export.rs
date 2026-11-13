@@ -22,13 +22,22 @@ fn write(dir: &Path, text: &str) {
 fn checked_in_device_grants_export_matches_the_generated_schema() {
     let dir = export_dir();
     let expected = render(&schema::document());
+    let path = dir.join(schema::FILE_NAME);
+    let found_before = fs::read_to_string(&path).ok();
+    let differed = found_before.as_deref() != Some(expected.as_str());
+    let mode = if std::env::var_os("HV_SCHEMA_BLESS").is_some() {
+        "bless"
+    } else {
+        "check"
+    };
+    eprintln!("device grant schema: mode={mode} differed={differed}");
     if std::env::var_os("HV_SCHEMA_BLESS").is_some() {
         write(&dir, &expected);
     }
     if let Some(out) = std::env::var_os("HV_SCHEMA_OUT") {
         write(&Path::new(&out).join("device-grants"), &expected);
     }
-    let found = fs::read_to_string(dir.join(schema::FILE_NAME))
+    let found = fs::read_to_string(path)
         .expect("device grant schema missing; bless with HV_SCHEMA_BLESS=1");
     assert_eq!(
         found, expected,

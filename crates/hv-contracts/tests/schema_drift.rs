@@ -49,6 +49,19 @@ fn checked_in_export_matches_the_generated_documents() {
         27,
         "twenty-five documents, the presentation value and DIGEST"
     );
+    let before: BTreeMap<_, _> = files
+        .keys()
+        .map(|name| (name.clone(), fs::read_to_string(dir.join(name)).ok()))
+        .collect();
+    let differed = files
+        .iter()
+        .any(|(name, text)| before.get(name).and_then(Option::as_deref) != Some(text));
+    let mode = if std::env::var_os("HV_SCHEMA_BLESS").is_some() {
+        "bless"
+    } else {
+        "check"
+    };
+    eprintln!("conversation schema export: mode={mode} differed={differed}");
     if std::env::var_os("HV_SCHEMA_BLESS").is_some() {
         if dir.exists() {
             for entry in fs::read_dir(&dir).expect("read the export directory") {
