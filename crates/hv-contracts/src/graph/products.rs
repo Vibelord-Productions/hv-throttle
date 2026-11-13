@@ -1,21 +1,24 @@
 //! The v1 read products of the built-in `hypervibe.graph` package: their
-//! ActionIds, typed parameters and row types (SPEC-GL GL-08, "Bounded read
-//! products"; L23 Q9 and Q10).
+//! product ids, ActionIds, typed parameters and row types (SPEC-GL GL-08,
+//! "Bounded read products"; L23 Q9 and Q10).
 //!
-//! | ActionId | Parameters | Rows |
+//! | Product id | Parameters | Rows |
 //! | --- | --- | --- |
-//! | `graph.explain_work` | [`ExplainWorkParams`]: a commission and, optionally, its revision | [`ExplainWorkRow`]: the commission, its run attempts, tool attempts, jobs, candidates, verdicts and dispositions at the cut |
-//! | `graph.explain_cost` | [`ExplainCostParams`]: a commission, run attempt or operation | [`ExplainCostRow`]: one line per physical attempt with cash, allocation and pending liability kept apart, then the totals |
-//! | `graph.context_refs` | [`ContextRefsParams`]: a commission, a session, or a session and one of its turns | [`ContextRefRow`]: ranked references to snapshots, injections, reasoning blocks, candidates, verdicts and artifacts |
+//! | `graph.work.explain` | [`ExplainWorkParams`]: a commission and, optionally, its revision | [`ExplainWorkRow`]: the commission, its run attempts, tool attempts, jobs, candidates, verdicts and dispositions at the cut |
+//! | `graph.cost.explain` | [`ExplainCostParams`]: a commission, run attempt or operation | [`ExplainCostRow`]: one line per physical attempt with cash, allocation and pending liability kept apart, then the totals |
+//! | `graph.context.discover` | [`ContextRefsParams`]: a commission, a session, or a session and one of its turns | [`ContextRefRow`]: ranked references to snapshots, injections, reasoning blocks, candidates, verdicts and artifacts |
 //!
 //! Every row carries an [`EvidencePointer`] (the subject, its revision or
 //! occurrence and the fact id) and metadata, never content: a caller fetches
 //! exact evidence from its owner. "No path found" is unknown unless the
 //! coverage proves the relevant population complete.
 //!
-//! Each product has one spelling, its ActionId: [`ProductParameters`] is
+//! Each product has one spelling, its product id: [`ProductParameters`] is
 //! tagged by it in `product`, for example
-//! `{"product": "graph.explain_work", "commission": …, "revision": null}`.
+//! `{"product": "graph.work.explain", "commission": …, "revision": null}`.
+//! The product's ActionId in the command registry is its product id after
+//! [`ACTION_ID_PREFIX`], for example `command.graph.work.explain`
+//! ([`ProductId::action_id`]).
 //!
 //! ExplainCost keeps cash, allocation and pending liability as three
 //! separate costs on every line and three separate totals. The money types
@@ -57,18 +60,34 @@ use crate::run_receipt::{AttemptState, CostTotals, JobPurpose, JobState, LineCos
 pub const PRODUCT_REVISION: u32 = 1;
 
 wire_enum! {
-    /// The v1 products, spelled as their ActionIds.
+    /// The v1 products, spelled as their product ids.
     pub enum ProductId {
         /// Explain one piece of work.
-        ExplainWork = "graph.explain_work",
+        ExplainWork = "graph.work.explain",
         /// Explain the cost of one piece of work.
-        ExplainCost = "graph.explain_cost",
+        ExplainCost = "graph.cost.explain",
         /// List context references for a commission or a session.
-        ContextRefs = "graph.context_refs",
+        ContextRefs = "graph.context.discover",
     }
 }
 
-/// `graph.explain_work`'s parameters.
+/// What comes before a product id in its command-registry ActionId.
+pub const ACTION_ID_PREFIX: &str = "command.";
+
+impl ProductId {
+    /// The product's ActionId in the command registry: its product id after
+    /// [`ACTION_ID_PREFIX`]. The ActionId follows the registry's ActionId
+    /// grammar, which `build/check-docs.mjs` checks.
+    pub const fn action_id(self) -> &'static str {
+        match self {
+            ProductId::ExplainWork => "command.graph.work.explain",
+            ProductId::ExplainCost => "command.graph.cost.explain",
+            ProductId::ContextRefs => "command.graph.context.discover",
+        }
+    }
+}
+
+/// `graph.work.explain`'s parameters.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExplainWorkParams {
@@ -80,7 +99,7 @@ pub struct ExplainWorkParams {
     pub revision: Option<Revision>,
 }
 
-/// What `graph.explain_cost` explains. The wire form is
+/// What `graph.cost.explain` explains. The wire form is
 /// `{"by": "commission", "commission": …}`, `{"by": "run_attempt",
 /// "run_attempt": …}` or `{"by": "operation", "operation_id": …}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,7 +122,7 @@ pub enum CostScope {
     },
 }
 
-/// `graph.explain_cost`'s parameters.
+/// `graph.cost.explain`'s parameters.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExplainCostParams {
@@ -111,7 +130,7 @@ pub struct ExplainCostParams {
     pub scope: CostScope,
 }
 
-/// What `graph.context_refs` anchors on. The wire form is
+/// What `graph.context.discover` anchors on. The wire form is
 /// `{"by": "commission", "commission": …}`, `{"by": "session", "session": …}`,
 /// `{"by": "commission_and_session", "commission": …, "session": …}` or
 /// `{"by": "session_and_turn", "session": …, "turn": …}`. A session can serve
@@ -147,7 +166,7 @@ pub enum ContextAnchor {
     },
 }
 
-/// `graph.context_refs`'s parameters.
+/// `graph.context.discover`'s parameters.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextRefsParams {
@@ -155,19 +174,18 @@ pub struct ContextRefsParams {
     pub anchor: ContextAnchor,
 }
 
-/// A product's typed parameters, tagged by the product's ActionId in
-/// `product`.
+/// A product's typed parameters, tagged by the product's id in `product`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "product")]
 pub enum ProductParameters {
-    /// `graph.explain_work`.
-    #[serde(rename = "graph.explain_work")]
+    /// `graph.work.explain`.
+    #[serde(rename = "graph.work.explain")]
     ExplainWork(ExplainWorkParams),
-    /// `graph.explain_cost`.
-    #[serde(rename = "graph.explain_cost")]
+    /// `graph.cost.explain`.
+    #[serde(rename = "graph.cost.explain")]
     ExplainCost(ExplainCostParams),
-    /// `graph.context_refs`.
-    #[serde(rename = "graph.context_refs")]
+    /// `graph.context.discover`.
+    #[serde(rename = "graph.context.discover")]
     ContextRefs(ContextRefsParams),
 }
 
@@ -213,7 +231,7 @@ pub struct EvidencePointer {
     pub fact_id: Digest,
 }
 
-/// One row of `graph.explain_work`, tagged by `row`.
+/// One row of `graph.work.explain`, tagged by `row`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "row", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExplainWorkRow {
@@ -281,7 +299,7 @@ pub enum ExplainWorkRow {
     },
 }
 
-/// One cost line of `graph.explain_cost`: one physical attempt, usage fact
+/// One cost line of `graph.cost.explain`: one physical attempt, usage fact
 /// or hold, with its three bases kept apart.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -306,7 +324,7 @@ pub struct CostLineRow {
     pub pending_liability: LineCost,
 }
 
-/// The totals of `graph.explain_cost`: one run-receipt
+/// The totals of `graph.cost.explain`: one run-receipt
 /// [`CostTotals`] per column, the three columns apart.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -340,7 +358,7 @@ impl ExplainCostTotals {
     }
 }
 
-/// One row of `graph.explain_cost`, tagged by `row`. The totals row comes
+/// One row of `graph.cost.explain`, tagged by `row`. The totals row comes
 /// once, on the last page, and covers every line of every page at the same
 /// read token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -386,7 +404,7 @@ wire_enum! {
     }
 }
 
-/// One row of `graph.context_refs`: a ranked reference, never the content.
+/// One row of `graph.context.discover`: a ranked reference, never the content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextRefRow {
@@ -406,9 +424,9 @@ pub struct ContextRefRow {
     pub tokens: Option<u64>,
 }
 
-/// `graph.explain_work`'s result.
+/// `graph.work.explain`'s result.
 pub type ExplainWorkResult = DerivedReadResult<ExplainWorkRow>;
-/// `graph.explain_cost`'s result.
+/// `graph.cost.explain`'s result.
 pub type ExplainCostResult = DerivedReadResult<ExplainCostRow>;
-/// `graph.context_refs`'s result.
+/// `graph.context.discover`'s result.
 pub type ContextRefsResult = DerivedReadResult<ContextRefRow>;
