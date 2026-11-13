@@ -8,14 +8,18 @@
 //! It parses the manifest (unknown fields are refused), runs
 //! [`ReleaseSet::check_unsigned`], then reads every artifact from
 //! `ARTIFACT_DIR/sha256-<hex>` and compares the file's sha256 with the digest
-//! the manifest names. The packaging recipe, `build/release-set.mjs`, runs it
+//! the manifest names. Each shipped settings layer (revision 3, S6) is read
+//! beside the manifest and checked by
+//! [`hv_contracts::installation::check_settings_layer`]: its digest and its
+//! `hypervibe.settings-layer/1` envelope. The packaging recipe,
+//! `build/release-set.mjs`, runs it
 //! (`docs/operations/release-packaging.md`). Exit 0 accepted, 1 refused,
 //! 2 usage.
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use hv_contracts::installation::{ReleaseSet, SHA256_DIGEST_PREFIX};
+use hv_contracts::installation::{ReleaseSet, SHA256_DIGEST_PREFIX, check_settings_layer};
 use sha2::{Digest, Sha256};
 
 fn check(manifest: &Path, artifacts: &Path) -> Result<ReleaseSet, String> {
@@ -49,6 +53,12 @@ fn check(manifest: &Path, artifacts: &Path) -> Result<ReleaseSet, String> {
             ));
         }
     }
+    let dir = manifest.parent().unwrap_or(Path::new("."));
+    for layer in &set.settings_layers {
+        let path = dir.join(&layer.file);
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        check_settings_layer(layer, &bytes)?;
+    }
     Ok(set)
 }
 
@@ -61,9 +71,10 @@ fn main() -> ExitCode {
     match check(Path::new(manifest), Path::new(artifacts)) {
         Ok(set) => {
             println!(
-                "release set {} accepted: unsigned, resolved, {} artifact digest(s) match their files",
+                "release set {} accepted: unsigned, resolved, {} artifact digest(s) match their files, {} settings layer(s) checked",
                 set.id,
-                set.artifacts.len()
+                set.artifacts.len(),
+                set.settings_layers.len()
             );
             for closure in &set.closures {
                 if let Some(digest) = set.closure_digest(&closure.deployment_profile) {
