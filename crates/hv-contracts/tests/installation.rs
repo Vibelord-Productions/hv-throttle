@@ -952,6 +952,7 @@ fn every_a32_exit_has_exactly_one_ending() {
     assert_eq!(seen.len(), 7);
 }
 
+// req: EXP-FR-34
 #[test]
 fn a_refusal_after_any_change_is_never_3_or_5() {
     for kind in [
