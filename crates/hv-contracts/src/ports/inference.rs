@@ -2053,6 +2053,8 @@ wire_enum! {
         OauthNotAllowedForOrganization = "oauth_not_allowed_for_organization",
         /// The requested recording is not a readable Anthropic SSE fixture.
         RecordingInvalid = "recording_invalid",
+        /// The recorded provider has no response left for another request.
+        RecordingExhausted = "recording_exhausted",
 
         /// The call carries reasoning parts or a reasoning control, and the
         /// family has only a translated route that would drop the
@@ -2692,6 +2694,9 @@ pub struct CatalogDocument {
     pub revision: CatalogRevision,
     /// The models.
     pub models: BoundedVec<CatalogModel, CATALOG_MODELS_MAX>,
+    /// The model named by the connected recorded account, when one exists.
+    #[serde(default)]
+    pub default_model: Option<ModelRef>,
 }
 
 /// One qualified model of the [`CatalogDocument`], as `hv-inference` serves
