@@ -520,9 +520,18 @@ fn a_state_owner_may_name_the_deployment_profiles_that_hold_its_store() {
         .iter()
         .position(|owner| owner.store == "inference-postgres")
         .expect("the example declares inference-postgres");
-    assert!(set.state_owners[row].deployment_profiles.is_none());
-    assert!(set.state_owners[row].applies_to("integrated-local"));
-    let wire = serde_json::to_value(&set.state_owners[row]).expect("serialize");
+    // The example scopes the team-only store to the team profiles.
+    assert_eq!(
+        set.state_owners[row].deployment_profiles.as_deref(),
+        Some(&["team-server".to_owned(), "hosted-server".to_owned()][..])
+    );
+    assert!(!set.state_owners[row].applies_to("integrated-local"));
+
+    let mut every = set.clone();
+    every.state_owners[row].deployment_profiles = None;
+    every.check_unsigned().expect("an unscoped row");
+    assert!(every.state_owners[row].applies_to("integrated-local"));
+    let wire = serde_json::to_value(&every.state_owners[row]).expect("serialize");
     assert!(
         wire.get("deployment_profiles").is_none(),
         "absence is omitted: {wire}"
