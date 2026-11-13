@@ -19108,7 +19108,19 @@ fn uses_generic_openai_refresh(account: &crate::config::AccountConfig) -> bool {
 /// so broker-leased accounts are categorically excluded. Their sole writer is
 /// the broker lease lifecycle (proactive renewal plus request-path re-lease).
 fn uses_background_provider_refresh(account: &crate::config::AccountConfig) -> bool {
-    account.broker_lease.is_none()
+    account.broker_lease.is_none() && !is_recorded_account(account)
+}
+
+/// A recorded account (BEY-8436 S5) replays one daemon-owned recording, one
+/// response per request. It has no provider to refresh or probe, and any
+/// background call (the startup rate-limit prefetch, recovery) would consume
+/// a recorded response before the run that the recording answers.
+fn is_recorded_account(account: &crate::config::AccountConfig) -> bool {
+    matches!(
+        &account.credential,
+        Some(crate::credential::Credential::Apikey { key })
+            if key == crate::credential::RECORDED_MARKER
+    )
 }
 
 fn background_provider_recovery_account<'a>(
@@ -33744,6 +33756,39 @@ credential_source = "none"
         account
     }
 
+    // req: GOAL-25 (S5): a recorded account is never probed or refreshed in
+    // the background; a startup prefetch consumed the recording's only
+    // response after a daemon restart (VM job c6f, hv-integrate-1).
+    #[test]
+    fn a_recorded_account_has_no_background_provider_refresh() {
+        let mut account = crate::config::AccountConfig {
+            name: "recorded".to_owned(),
+            plan_type: "recorded".to_owned(),
+            provider: Provider::Anthropic,
+            credential: Some(crate::credential::Credential::Apikey {
+                key: crate::credential::RECORDED_MARKER.to_owned(),
+            }),
+            broker_lease: None,
+            upstream_url: Some("http://127.0.0.1:1".to_owned()),
+            model: Some("claude-sonnet-4-6".to_owned()),
+            fable_subscription_share: crate::config::DEFAULT_FABLE_SUBSCRIPTION_SHARE,
+            billing_target: Default::default(),
+            fable_credit_budget_usd: None,
+            on_credit_cap: Default::default(),
+            team_id: None,
+        };
+        assert!(
+            !uses_background_provider_refresh(&account),
+            "OBSERVED the recorded account in the background refresh set; EXPECTED it excluded"
+        );
+        account.credential = Some(crate::credential::Credential::Apikey {
+            key: "sk-ant-api03-not-a-recording".to_owned(),
+        });
+        assert!(
+            uses_background_provider_refresh(&account),
+            "OBSERVED an API-key account excluded; EXPECTED only the recorded marker to opt out"
+        );
+    }
     #[tokio::test]
     async fn startup_prefetch_profiles_past_due_and_skips_inference() {
         use axum::{routing::get, routing::post, Json, Router};
