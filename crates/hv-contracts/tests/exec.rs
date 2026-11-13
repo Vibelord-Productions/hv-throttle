@@ -128,41 +128,9 @@ fn table_problems(table: &[Row]) -> Vec<String> {
 
 #[test]
 fn every_reason_has_one_row_and_the_row_holds() {
-    assert_eq!(
-        ExitReason::ALL
-            .iter()
-            .map(|reason| reason.wire())
-            .collect::<BTreeSet<_>>(),
-        BTreeSet::from([
-            "binding_refused",
-            "budget_refused",
-            "cancelled",
-            "client_not_admitted",
-            "composition_refused",
-            "config_invalid",
-            "durability_failed",
-            "event_too_large",
-            "inference_refused",
-            "messages_too_many",
-            "output_failed",
-            "output_schema_unmet",
-            "output_schema_unsatisfiable",
-            "pinned_route_unavailable",
-            "pool_refused",
-            "registry_disabled",
-            "run_active",
-            "session_live",
-            "session_name_taken",
-            "stream_interrupted",
-            "throttle_unreachable",
-            "tool_call_too_large",
-            "tool_spec_too_large",
-            "tools_too_many",
-            "unresolved_effects",
-            "validation_failed",
-            "writer_fenced",
-        ])
-    );
+    let table_reasons: BTreeSet<_> = TABLE.iter().map(|(reason, _, _)| reason.wire()).collect();
+    let enum_reasons: BTreeSet<_> = ExitReason::ALL.iter().map(|reason| reason.wire()).collect();
+    assert_eq!(table_reasons, enum_reasons);
     assert_eq!(table_problems(TABLE), Vec::<String>::new());
 }
 
@@ -462,33 +430,30 @@ fn every_registry_reason_and_code_has_a_variant() {
         .iter()
         .map(|word| word.as_str().expect("word"))
         .collect();
-    assert_eq!(
-        reasons.iter().copied().collect::<BTreeSet<_>>(),
-        BTreeSet::from([
-            "binding_refused",
-            "budget_refused",
-            "client_not_admitted",
-            "composition_refused",
-            "event_too_large",
-            "inference_refused",
-            "messages_too_many",
-            "output_schema_unmet",
-            "output_schema_unsatisfiable",
-            "pinned_route_unavailable",
-            "pool_refused",
-            "session_name_taken",
-            "stream_interrupted",
-            "throttle_unreachable",
-            "tool_call_too_large",
-            "tool_spec_too_large",
-            "tools_too_many",
-            "unresolved_effects",
-        ])
-    );
     let outcome_exits = values["exec.outcome_exits"]["values"]
         .as_object()
         .expect("outcome exits");
-    assert_eq!(outcome_exits.len(), 8);
+    let registry_reasons: BTreeSet<_> = reasons.iter().copied().collect();
+    let outcome_words: BTreeSet<_> = outcome_exits.keys().map(String::as_str).collect();
+    let enum_reasons: BTreeSet<_> = ExitReason::ALL.iter().map(|reason| reason.wire()).collect();
+    let expected_registry_reasons: BTreeSet<_> = enum_reasons
+        .difference(&outcome_words)
+        .copied()
+        .filter(|word| *word != "cancelled")
+        .collect();
+    let expected_outcome_words: BTreeSet<_> = enum_reasons
+        .difference(&registry_reasons)
+        .copied()
+        .filter(|word| *word != "cancelled")
+        .collect();
+    assert_eq!(reasons.len(), 18, "the registry has eighteen reasons");
+    assert_eq!(
+        outcome_exits.len(),
+        8,
+        "the registry has eight outcome exits"
+    );
+    assert_eq!(registry_reasons, expected_registry_reasons);
+    assert_eq!(outcome_words, expected_outcome_words);
     let mut sourced = BTreeSet::new();
     for word in &reasons {
         assert!(

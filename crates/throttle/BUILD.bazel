@@ -236,6 +236,7 @@ hv_build_script(
         "monitor",
         "sqlite",
         "swarm",
+        "test-support",
     ],
     data = ["Cargo.toml"],
     tags = [
@@ -350,6 +351,7 @@ hv_library(
         "monitor",
         "sqlite",
         "swarm",
+        "test-support",
     ],
     deps = [
         "//crates/hv-contracts:hv-contracts_hv",
@@ -381,6 +383,7 @@ hv_build_script(
         "monitor",
         "sqlite",
         "swarm",
+        "test-support",
     ],
     data = ["Cargo.toml"],
     tags = [
@@ -496,6 +499,7 @@ hv_library(
         "monitor",
         "sqlite",
         "swarm",
+        "test-support",
     ],
     deps = [
         "//crates/hv-contracts:hv-contracts_hv_all",
