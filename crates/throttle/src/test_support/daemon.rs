@@ -539,7 +539,8 @@ mod tests {
         let stored = handle
             .custody()
             .lookup(reference.as_str(), &fixture.key, crate::state::now_ms_pub())
-            .expect("the seeded block is readable");
+            .expect("the seeded block is readable")
+            .expect("the seeded block is held");
         assert_eq!(stored, fixture.bytes);
         tokio::time::timeout(DAEMON_IO_TIMEOUT, handle.kill())
             .await
