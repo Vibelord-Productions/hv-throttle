@@ -307,6 +307,46 @@ pub struct WorkScope {
     pub session: NativeSessionId,
 }
 
+/// The producer's candidate claim. Work derives the verification case itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateRef {
+    /// The completed producing attempt of this commission.
+    pub attempt: AttemptId,
+    /// The committed candidate digest.
+    pub digest: GitObjectId,
+    /// The full Git ref naming that digest.
+    pub candidate_ref: crate::eval::CandidateRef,
+}
+
+wire_enum! {
+    /// Scoped proposal details, owned by hypervibe-service. These are not refusals.
+    pub enum UnverifiableReason {
+        /// No resolved check was sealed.
+        NoCheckSealed = "no_check_sealed",
+        /// No inventory repository was sealed.
+        NoRepositorySealed = "no_repository_sealed",
+        /// No base commit was sealed.
+        NoBaseSealed = "no_base_sealed",
+    }
+}
+
+/// The recorded proposal's result. An unverifiable candidate is still recorded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Proposed {
+    /// Work recorded exactly one verification attempt with the candidate.
+    VerificationRequested {
+        /// The verification attempt, stable across repeated proposals.
+        attempt: AttemptId,
+    },
+    /// The sealed task lacks an input; no verification attempt was scheduled.
+    Unverifiable {
+        /// The first missing input, in check, repository, base order.
+        reason: UnverifiableReason,
+    },
+}
+
 /// What an attempt runs, one variant per native tool that reaches a port,
 /// plus MCP and opaque calls; adjacently tagged (`kind`, `body`). Pure
 /// reads (`read`, `ls`, `glob`, `grep`) may go through either port: through
@@ -322,6 +362,15 @@ pub struct WorkScope {
     deny_unknown_fields
 )]
 pub enum AttemptPayload {
+    /// A Work-derived verification case and the sealed contract's verifier.
+    /// Reactor must check that the ref names the digest, the candidate descends
+    /// from the sealed base, and source_revision equals the candidate.
+    Verification {
+        /// The complete case derived from recorded inputs.
+        case: crate::eval::EvalCase,
+        /// The named independent verifier; executor identity is evidence only.
+        verifier: PrincipalRef,
+    },
     /// `read`: a pure read.
     Read(ReadArgs),
     /// `ls`: a pure read.
@@ -396,14 +445,20 @@ impl AttemptPayload {
         }
     }
 
-    /// The one canonical arguments digest, `sha256:<hex>`: of the typed
-    /// arguments for a native tool ([`ToolArguments::digest`], the compact
-    /// JSON of the argument struct with members in declaration order), of
-    /// the raw argument text for an MCP or an opaque call. The engine
-    /// computes it before it admits a call and the executor recomputes it
-    /// before it runs one, through this function only.
+    /// The canonical arguments digest, `sha256:<hex>`.
+    ///
+    /// Native tools hash their argument struct as compact JSON in declaration
+    /// order ([`ToolArguments::digest`]). MCP and opaque calls hash raw argument text.
+    /// Verification hashes the complete case and named verifier as compact JSON.
+    /// Producers and executors use this function to bind the admitted payload.
     pub fn arguments_digest(&self) -> String {
         let typed = match self {
+            AttemptPayload::Verification { case, verifier } => {
+                return text_digest(
+                    &serde_json::to_string(&(case, verifier))
+                        .expect("verification contract values encode"),
+                );
+            }
             AttemptPayload::Read(args) => ToolArguments::Read(args.clone()),
             AttemptPayload::Ls(args) => ToolArguments::Ls(args.clone()),
             AttemptPayload::Glob(args) => ToolArguments::Glob(args.clone()),
@@ -754,6 +809,11 @@ pub struct AttemptReceipt {
     pub arguments_digest: Option<String>,
     /// The effect digest the attempt carried, when it carried one.
     pub effect_digest: Option<String>,
+    /// The tool descriptor revision that admitted the attempt, as recorded on
+    /// its [`AttemptSpec`], so the engine compares it on replay (A11, WP-10).
+    /// Absent when the attempt carried no descriptor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descriptor: Option<DescriptorRef>,
     /// The isolation mechanism the executor ran the attempt under: the same
     /// word as the declared [`ExecutionContext::isolation`] (`none` in
     /// wave 1: no OS boundary).
@@ -1113,6 +1173,21 @@ wire_enum! {
 /// The Work port (decision A21). Every call is synchronous and returns at
 /// once; the engine polls [`WorkPort::status`] instead of waiting.
 pub trait WorkPort {
+    /// Record a candidate and schedule its verification in one commit.
+    /// The caller must be the full principal of its completed producing attempt.
+    /// Repeating the same attempt and digest returns the original result without
+    /// scheduling. The first recorded Git ref remains pinned, even if a repeat
+    /// supplies another ref naming that digest.
+    /// Another candidate while any verification is open or the current candidate
+    /// is pending is refused with `candidate_pending`. This preserves the current
+    /// evidence and prevents concurrent verification after an early rejection. Missing sealed inputs record an unverifiable candidate.
+    fn propose(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+        candidate: CandidateRef,
+    ) -> Result<Proposed, WorkError>;
+
     /// Seal a new commission. A revision mints a new id and records the prior
     /// id in `revision_of`; it never edits the prior commission in place.
     /// The same operation and payload return the same id without new work.
@@ -1170,12 +1245,16 @@ pub trait WorkPort {
     /// Read an attempt's status.
     fn status(&mut self, attempt: &AttemptId) -> Result<AttemptStatus, WorkError>;
 
-    /// The current candidate of `commission` in `scope`, with its verdict
-    /// and the receiver's disposition ([`CandidateVerdict`], whose
-    /// documentation holds the field rules). `Ok(None)` means the
-    /// commission has no candidate yet. An unknown commission, and one
-    /// another scope holds, are both [`WorkError::NotFound`], so the answer
-    /// leaks nothing (the rule of [`WorkPort::lookup`]).
+    /// The current candidate of `commission` in `scope`, with its recorded
+    /// verdict and the receiver's disposition ([`CandidateVerdict`], whose
+    /// documentation holds the field rules). `Ok(None)` means no candidate
+    /// has a completed typed verification yet. A legacy verification record
+    /// without that typed verdict refuses with `verdict_unrecorded`; Work
+    /// never invents the case, base, or executor evidence. An accepted
+    /// disposition without a typed verdict uses the same refusal. An unknown
+    /// commission, and one another scope holds, are both
+    /// [`WorkError::NotFound`], so the answer leaks nothing (the rule of
+    /// [`WorkPort::lookup`]).
     fn verdict(
         &mut self,
         scope: &WorkScope,

@@ -73,10 +73,11 @@
 //!   section 4): work, inference and the model catalog, policy,
 //!   capabilities, hooks, the generic inbox, session identity, the context
 //!   store, settings reads and writes, instruction documents, the checkout
-//!   owner and the control store; the inference port carries message parts with
-//!   inline attachments, opaque reasoning by reference, request controls
-//!   with their receipt and typed inference refusals, and its one catalogue
-//!   read port serves the catalogue document;
+//!   owner, the control store and Throttle's envelope vault for credential
+//!   values; the inference port carries message parts with inline attachments,
+//!   opaque reasoning by reference, request controls with their receipt and
+//!   typed inference refusals, and its one catalogue read port serves the
+//!   catalogue document;
 //! * [`build`], the finite build job contracts (HV-REACTOR-03, BEY-7489):
 //!   validated ids, the full BuildCTL job state union, the custody identity,
 //!   the store/epoch/sequence cursor with the event page, the cancel and
@@ -90,8 +91,8 @@
 //! * [`graph`], the GraphLake contracts (L23, HV-47): the closed graph
 //!   vocabulary and its kind table, the `GraphFact` envelope every owner
 //!   outbox carries, the `FactFeed` port, the `ProjectionSeal`, and the
-//!   derived-read envelope with the v1 products `graph.explain_work`,
-//!   `graph.explain_cost` and `graph.context_refs`, and the observatory's
+//!   derived-read envelope with the v1 products `graph.work.explain`,
+//!   `graph.cost.explain` and `graph.context.discover`, and the observatory's
 //!   backend-neutral `GraphStore` protocol in [`graph::store`] (C2,
 //!   BEY-7715), whose 15-case conformance suite the cargo feature
 //!   `conformance` compiles;

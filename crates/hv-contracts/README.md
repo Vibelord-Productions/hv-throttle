@@ -50,6 +50,25 @@ registry's 17 effect words its class. `tests/effect.rs` checks every
 projection over every class and that every effect word in
 `docs/brand/command-registry.json` has a row.
 
+## Device grant documents
+
+`identity::device_grant` defines `hypervibe.device-grants/1` and its read errors.
+The export is [device_grants.schema.json](schema/device-grants/device_grants.schema.json),
+rendered by `identity::device_grant::schema::document`.
+`tests/device_grants_export.rs` checks export drift.
+`tests/schema_subset.rs` checks the lanes2 subset and validates all five fixtures.
+Every member is required, including empty `grants` and `withheld` lists.
+Both list bounds follow `DeviceGrantId::ALL.len()`.
+
+The decoder also checks canonical UUID grammar, duplicate JSON members,
+unique and disjoint grant ids, and the aggregate byte bound.
+The subset cannot express those checks.
+`tests/device_grants.rs` compares the service contract's grant table with
+`DeviceGrantId::ALL` and refuses a missing table or an empty table.
+To regenerate the export through buildctl, run
+`HV_SCHEMA_BLESS=1 HV_SCHEMA_OUT=$BUILD_ARTIFACT_DIR cargo test -p hv-contracts --test device_grants_export`.
+Copy the fetched `device-grants/device_grants.schema.json` into the export directory.
+
 ## Control command documents
 
 `control` holds feature-free wire types for the local `command.config.show`
@@ -167,6 +186,27 @@ An agent definition names actions, never MCP servers: its MCP subset is the
 `external.mcp` ActionIds in its tools (RKT-CF-6).
 `docs/architecture/rocket-interfaces.md` indexes every Rocket! interface, its
 owner and its state.
+
+`ports::secrets` is Throttle's envelope vault for credential values
+(`SecretVaultPort`: seal, open for a scope, rotate the KEK, wipe). It names
+the closed kinds and providers of migration 0034, the custody-version-1
+row-identity binding with a pure `SecretBinding::aad`, the open scopes a
+kind may leave custody for, and `KekSource`, which takes a KEK's name and
+refuses its bytes. `tests/ports_secrets.rs` pins the binding byte for byte
+and reads 0034's CHECKs; `throttle-platform`'s `custody::EnvelopeVault`
+implements the port and is proven against the imported envelope there.
+
+`ports::lease` is Throttle's metadata-only credential lease owner port. It
+refuses requests above an eight-hour ceiling. Each implementation declares
+`LeaseLimits` with `default <= max <= ceiling`; an undeclared default is
+fifteen minutes. Requests above the implementation's maximum are refused.
+Google declares a 600-second default and maximum, retaining its
+established horizon. The port carries no value: a
+`LeaseRecord`'s `material` is a zero-sized `Redacted` marker with no serde
+implementation. Its timestamps are caller-supplied Unix milliseconds, so the pure
+contract reads no clock. `LeaseScope` and `LeaseState` are closed enums, and
+`LeasePort::list` takes the shared bounded page limit and an optional opaque
+continuation from the preceding page.
 
 ## Package identities and the run pin
 
@@ -400,8 +440,8 @@ engine client, transport or async runtime.
   and digest. `ProjectionSeal::cut_coverage` says whether a seal covers one
   component of a required source cut, given the owner's order.
 - `graph::read` and `graph::products` are the derived-read envelope and
-  the v1 products `graph.explain_work`, `graph.explain_cost` and
-  `graph.context_refs`, whose rows carry pointers and coverage, never
+  the v1 products `graph.work.explain`, `graph.cost.explain` and
+  `graph.context.discover`, whose rows carry pointers and coverage, never
   content. Money has one home: line costs are the run receipt's
   `LineCost` (extended with the `conservative` and `held` estimate bases
   and the `pending_settlement` unknown reason) and totals its `CostTotals`. A tool call (`ProductCall`) carries only parameters and a sealed
