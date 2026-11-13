@@ -38,13 +38,24 @@ impl RecordedUpstream {
     /// once each, in file order. A recording that does not split into
     /// responses is refused as `InvalidData`.
     pub async fn start(bytes: Vec<u8>) -> Result<Self, std::io::Error> {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await;
+        Self::start_with_listener(bytes, listener).await
+    }
+
+    /// Start the replay server on a caller-provided listener result. The
+    /// split keeps binding as an explicit seam for custody tests without
+    /// consuming real ports to inject a provider-unreachable start failure.
+    pub async fn start_with_listener(
+        bytes: Vec<u8>,
+        listener: Result<TcpListener, std::io::Error>,
+    ) -> Result<Self, std::io::Error> {
         let responses: Vec<Vec<u8>> = split_responses(&bytes)
             .map_err(|reason| std::io::Error::new(std::io::ErrorKind::InvalidData, reason))?
             .into_iter()
             .map(<[u8]>::to_vec)
             .collect();
         let count = responses.len();
-        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        let listener = listener?;
         let addr = listener.local_addr()?;
         let url = format!("http://{addr}");
         let responses = Arc::new(responses);
