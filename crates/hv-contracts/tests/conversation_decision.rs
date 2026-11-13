@@ -527,6 +527,19 @@ fn compare(
     out: &str,
     subdir: &str,
 ) -> Vec<String> {
+    let before: BTreeMap<_, _> = files
+        .keys()
+        .map(|name| (name.clone(), fs::read_to_string(dir.join(name)).ok()))
+        .collect();
+    let differed = files
+        .iter()
+        .any(|(name, text)| before.get(name).and_then(Option::as_deref) != Some(text));
+    let mode = if std::env::var_os(bless).is_some() {
+        "bless"
+    } else {
+        "check"
+    };
+    eprintln!("conversation decision export: mode={mode} differed={differed}");
     if std::env::var_os(bless).is_some() {
         if dir.exists() {
             for entry in fs::read_dir(dir).expect("read the directory") {
@@ -615,9 +628,8 @@ fn accepted_fixtures_match_their_builders() {
 fn accepted_fixtures_decode_re_encode_and_validate() {
     let policy = policy();
     for (file, golden) in goldens() {
-        let Ok(found) = fs::read_to_string(fixture_dir("accepted").join(file)) else {
-            continue; // accepted_fixtures_match_their_builders reports it
-        };
+        let found = fs::read_to_string(fixture_dir("accepted").join(file))
+            .unwrap_or_else(|error| panic!("{file}: expected golden is missing: {error}"));
         let decoded = golden.decode(found.as_bytes());
         assert_eq!(decoded, golden, "{file}");
         assert_eq!(decoded.text(), found, "{file}: re-encodes to its own bytes");
