@@ -5,7 +5,7 @@
 //! its composition root, run as the owner's role user:
 //!
 //! ```text
-//! <root> migration <compat|plan|backup|apply|status|probe> --json
+//! <root> migration <compat|plan|backup|restore|apply|status|probe> --json
 //!   stdin:  one MigrationRequest (at most 64 KiB)
 //!   stdout: one result document (at most 1 MiB); nothing on exit 2
 //!   exit:   0 done, 2 usage, 3 refused with nothing changed,
@@ -58,6 +58,12 @@
 //!   answers `already-applied` with the store identity. Other owners keep
 //!   zero-step semantics; setup sends this confirm call only to the
 //!   control-sqlite and control-postgres chains.
+//!
+//! ## Revisions
+//!
+//! - /1: published shape (A38, hypervibe PR 123), with `owner_epoch` additive.
+//! - BEY-8166: `restore` (`MigrationOp::Restore`, `OpKind::Restore`), `StepResult::check_restore`, and `StoreStatus.content_digest`, additive; integration AR-3 12 Nov 2026.
+//! - H1 v2: `StoreStatus.owner_epoch` is `OwnerEpoch::NEVER_HELD` (0) for a store that exists but that no writer has taken; absent still means the owner could not read its record; integration ruling 12 Nov 2026.
 //!
 //! Sources: the gate-3 contract proposal and the owners' declarations
 //! (hv-service, Throttle, Lanes, Rocket!), pinned by integration's decision.
@@ -182,6 +188,12 @@ pub enum MigrationOp {
     Plan { to_schema: u64 },
     /// Back up before the irreversible boundary, bound to the plan it serves.
     Backup { plan_digest: Digest },
+    /// Restore the store from a reference the owner's own `backup` produced,
+    /// never a caller path, with the writer role stopped. The answer is a
+    /// [`StepResult`] with step id `<store>@restore`: exit 0 means applied or
+    /// already applied, exit 3 refused, and exit 4 unknown. Restore never
+    /// returns `NeedsDecision`; exit 5 keeps its one producer, `apply`.
+    Restore { plan_digest: Digest, backup: Opaque },
     /// One step, idempotent by `step_id`. `answer` replies to a
     /// [`StepOutcome::NeedsDecision`] under the same operation and step.
     Apply {
@@ -202,6 +214,7 @@ impl MigrationOp {
             Self::Compat { .. } => OpKind::Compat,
             Self::Plan { .. } => OpKind::Plan,
             Self::Backup { .. } => OpKind::Backup,
+            Self::Restore { .. } => OpKind::Restore,
             Self::Apply { .. } => OpKind::Apply,
             Self::Status { .. } => OpKind::Status,
             Self::Probe {} => OpKind::Probe,
@@ -216,6 +229,7 @@ pub enum OpKind {
     Compat,
     Plan,
     Backup,
+    Restore,
     Apply,
     Status,
     Probe,
@@ -1061,6 +1075,44 @@ impl StepResult {
         }
     }
 
+    /// Check a restore result against the backup it restores. Refused and
+    /// unknown outcomes remain with the caller, while applied outcomes must
+    /// prove the restored writer schema.
+    pub fn check_restore(&self, backup: &BackupEvidence) -> Result<(), ContractError> {
+        let name = Self::NAME;
+        if self.operation_id != backup.operation_id || self.store != backup.store {
+            return Err(invalid(
+                name,
+                "the restore result belongs to another operation or store",
+            ));
+        }
+        let expected_step = format!("{}@restore", backup.store.as_str());
+        if self.step_id.as_str() != expected_step {
+            return Err(invalid(
+                name,
+                format!("restore step id must be {expected_step}"),
+            ));
+        }
+        match &self.outcome {
+            StepOutcome::Applied { writer_schema }
+            | StepOutcome::AlreadyApplied { writer_schema }
+                if *writer_schema != backup.restore_check.observed_writer_schema =>
+            {
+                Err(invalid(
+                    name,
+                    format!(
+                        "restored schema is {writer_schema}, but the backup observed {}",
+                        backup.restore_check.observed_writer_schema
+                    ),
+                ))
+            }
+            StepOutcome::NeedsDecision { .. } => {
+                Err(invalid(name, "restore never answers with needs-decision"))
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn check_document(&self) -> Result<(), ContractError> {
         if self.store_identity.is_some()
             && !matches!(
@@ -1187,6 +1239,16 @@ pub struct StoreStatus {
         deserialize_with = "crate::ident::present"
     )]
     pub owner_epoch: Option<crate::ports::store::OwnerEpoch>,
+    /// Computed by the owner like [`BackupEvidence::digest`], over the same
+    /// canonical bytes and only while the store is quiescent. Absence means
+    /// unmeasured; a caller must not report a restore as content-verified
+    /// without it. A present null is refused.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub content_digest: Option<Digest>,
     pub last_step: Option<StepResult>,
     /// Step ids planned and not applied.
     pub pending: BoundedVec<Id, LIST_MAX>,
