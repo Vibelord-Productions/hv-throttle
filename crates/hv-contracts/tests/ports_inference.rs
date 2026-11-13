@@ -252,6 +252,7 @@ fn multi_part_messages_round_trip() {
     assert_eq!(one.text(), None);
 }
 
+// req: THR-FR-02
 #[test]
 fn a_reasoning_part_carries_no_payload() {
     // The block stays with Throttle (T12): a payload member is refused.
@@ -367,6 +368,7 @@ fn every_control_names_one_request_controls_field_in_order() {
     );
 }
 
+// req: THR-FR-11
 #[test]
 fn outcomes_carry_the_controls_receipt() {
     let outcome: InferenceOutcome = round_trip("outcome.receipt.json");
@@ -419,6 +421,7 @@ fn the_wrapped_disposition_is_refused() {
     serde_json::from_str::<InferenceOutcome>(&without).expect("decode");
 }
 
+// req: THR-FR-11
 #[test]
 fn an_outcome_without_a_receipt_reads_as_unknown() {
     let outcome: InferenceOutcome =
@@ -433,6 +436,7 @@ fn an_outcome_without_a_receipt_reads_as_unknown() {
     assert_eq!(outcome.usage, with_receipt.usage);
 }
 
+// req: THR-FR-02
 #[test]
 fn opaque_reasoning_carries_a_block_reference() {
     let event: InferenceEvent = round_trip("event.opaque_reasoning.json");
@@ -561,6 +565,7 @@ fn a_redelivery_names_both_requests_and_has_a_closed_bounded_shape() {
     }
 }
 
+// req: THR-FR-108
 #[test]
 fn request_refusal_fixtures_carry_typed_rows_and_bounded_detail() {
     assert!(
@@ -602,6 +607,7 @@ fn request_refusal_fixtures_carry_typed_rows_and_bounded_detail() {
     }
 }
 
+// req: THR-FR-108
 #[test]
 fn request_refused_errors_preserve_the_typed_row_and_detail() {
     let unknown = refused::<InferenceError>("error.request_refused.unknown_row.json");
@@ -2034,6 +2040,7 @@ const ARTEFACT_KINDS: [(ArtefactKind, ProviderApi); 8] = [
     ),
 ];
 
+// req: THR-FR-09
 #[test]
 fn every_wave1_wire_enum_has_its_frozen_table() {
     agrees::<ArtefactKind>();
@@ -2100,6 +2107,7 @@ fn every_wave1_wire_enum_has_its_frozen_table() {
     assert_eq!(wires::<ToolStyle>(), ["native", "none"]);
 }
 
+// req: THR-FR-09
 #[test]
 fn every_provider_artefact_kind_has_its_golden() {
     for (kind, api) in ARTEFACT_KINDS {
@@ -2113,6 +2121,7 @@ fn every_provider_artefact_kind_has_its_golden() {
     assert_eq!(named.len(), ArtefactKind::ALL.len());
 }
 
+// req: THR-FR-09
 #[test]
 fn an_unknown_artefact_kind_and_unknown_members_are_refused() {
     let error = refused::<ProviderArtefact>("artefact.unknown_kind.json");
@@ -2158,6 +2167,7 @@ fn an_unknown_artefact_kind_and_unknown_members_are_refused() {
     assert!(serde_json::from_str::<ProviderArtefact>(&json).is_err());
 }
 
+// req: THR-FR-09
 #[test]
 fn artefacts_attach_to_reasoning_tool_use_and_the_assistant_message() {
     let message: PromptMessage = round_trip("message.assistant_artefacts.json");
@@ -2241,6 +2251,7 @@ fn every_earlier_document_decodes_and_reencodes_unchanged() {
     let _: InferenceEvent = round_trip("event.opaque_reasoning.json");
 }
 
+// req: THR-FR-09
 #[test]
 fn an_absent_artefact_has_one_spelling() {
     // `null` is not a second spelling of an absent artefact.
@@ -2512,6 +2523,7 @@ fn largest_artefact() -> ProviderArtefact {
     }
 }
 
+// req: THR-FR-09
 #[test]
 fn artefact_bearing_documents_fit_their_bounds_at_their_worst() {
     let artefact = largest_artefact();
