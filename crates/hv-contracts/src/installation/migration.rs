@@ -51,6 +51,13 @@
 //! - **Schema 0 is an absent store.** Creating it is a reversible `expand`
 //!   step from 0 to 1, shown in the plan; nothing is created lazily. A store
 //!   with no version marker on disk reads the missing marker as 1.
+//! - **Confirming head is an explicit apply.** At a control chain's head,
+//!   `plan` returns a zero-step plan. Setup then sends `apply` with that plan
+//!   digest and `step_id(store, head)` under the same operation. The owner
+//!   re-derives the zero-step plan, performs no migration or backup, and
+//!   answers `already-applied` with the store identity. Other owners keep
+//!   zero-step semantics; setup sends this confirm call only to the
+//!   control-sqlite and control-postgres chains.
 //!
 //! Sources: the gate-3 contract proposal and the owners' declarations
 //! (hv-service, Throttle, Lanes, Rocket!), pinned by integration's decision.
@@ -64,6 +71,7 @@ use crate::ident::{
     BoundError, BoundedVec, Digest, Id, LIST_MAX, Label, Name, Opaque, OperationId,
     PROMPT_OPTIONS_MAX, ShortText,
 };
+use crate::ports::store::{StoreCreation, StoreId};
 
 macro_rules! migration_contract_version {
     () => {
@@ -920,7 +928,13 @@ impl MigrationResult for BackupEvidence {
     }
 }
 
-/// The answer to `apply`.
+/// The answer to `apply`. `store` names the migration chain, such as
+/// `control-postgres`; `store_identity.store_id` names the configured instance.
+/// `store_identity` is always present, as an object or `null` (FC-T1).
+/// `outcome` reports only whether this call applied the migration step or the
+/// journal already had it. An object reports the identity at the control
+/// chain's head, including when this call repairs a missing identity or reuses
+/// an existing one. Other owners and steps report `null`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StepResult {
@@ -929,6 +943,21 @@ pub struct StepResult {
     pub store: Id,
     pub step_id: Id,
     pub outcome: StepOutcome,
+    /// The identity at head, or `null` when this step does not report one.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub store_identity: Option<StoreIdentityResult>,
+}
+
+/// The store identity established or reused by a successful apply at head.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreIdentityResult {
+    /// The configured store instance id; `StepResult.store` names its chain.
+    pub store_id: StoreId,
+    /// The 128-bit identity, encoded as 32 lowercase hexadecimal characters.
+    pub creation: StoreCreation,
+    /// True only when this call inserted the identity row.
+    pub created: bool,
 }
 
 /// What one step did.
@@ -1033,6 +1062,17 @@ impl StepResult {
     }
 
     fn check_document(&self) -> Result<(), ContractError> {
+        if self.store_identity.is_some()
+            && !matches!(
+                self.outcome,
+                StepOutcome::Applied { .. } | StepOutcome::AlreadyApplied { .. }
+            )
+        {
+            return Err(invalid(
+                Self::NAME,
+                "only a successful apply may report a store identity",
+            ));
+        }
         if let StepOutcome::NeedsDecision { decision } = &self.outcome {
             if decision.options.len() < 2 {
                 return Err(invalid(

@@ -350,12 +350,53 @@ pub struct StoreHead {
     pub commit: Revision,
 }
 
-/// Which store, which incarnation and which owner: named on every outbox
-/// page, so a reader can tell a restored or taken-over store from the one
-/// it read before.
+/// The exact byte length of a store creation in hexadecimal.
+pub const STORE_CREATION_HEX_BYTES: usize = 32;
+
+/// The 32 lowercase hexadecimal characters that identify one store creation.
+/// Adapters mint 128 random bits once; this pure type only validates spelling.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct StoreCreation(Token<STORE_CREATION_HEX_BYTES>);
+
+impl StoreCreation {
+    /// Refuse any spelling other than exactly 32 lowercase hexadecimal characters.
+    pub fn new(value: &str) -> Result<Self, BoundError> {
+        let token = Token::new(value)?;
+        if value.len() != STORE_CREATION_HEX_BYTES
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(BoundError::Alphabet {
+                alphabet: "32 lowercase hexadecimal characters",
+                byte_or_char: "a noncanonical store creation".to_owned(),
+            });
+        }
+        Ok(Self(token))
+    }
+
+    /// The validated spelling.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl<'de> Deserialize<'de> for StoreCreation {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let token = Token::<STORE_CREATION_HEX_BYTES>::deserialize(deserializer)?;
+        Self::new(token.as_str()).map_err(de::Error::custom)
+    }
+}
+
+/// A reader identifies a store by (`store_id`, `creation`, `incarnation`).
+/// A changed creation means a different store even if every other member matches.
+/// Every outbox page also carries the current owner epoch.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreIdentity {
+    /// The random identity minted once for this creation, preserved by restore.
+    pub creation: StoreCreation,
     /// The store.
     pub store_id: StoreId,
     /// Its incarnation: the store [`Generation`], which a restore moves on.
