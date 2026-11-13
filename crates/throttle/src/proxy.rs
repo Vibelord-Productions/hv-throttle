@@ -1477,59 +1477,19 @@ impl From<crate::config::ResolvedBrokerCredential> for LiveCredential {
     }
 }
 
-fn configured_live_credential(account: &crate::config::AccountConfig) -> Option<LiveCredential> {
+pub(crate) fn configured_live_credential(
+    account: &crate::config::AccountConfig,
+) -> Option<LiveCredential> {
     account
         .credential
         .clone()
         .map(|credential| LiveCredential::from_account(account, credential))
 }
 
+pub use crate::recorded_binding::RecordedAccountBinding;
+
 /// Shared live credentials map — can be written to without restarting the proxy.
 pub type LiveCredentials = Arc<RwLock<HashMap<String, LiveCredential>>>;
-
-/// The daemon-owned account that a recorded connect installs at runtime.
-/// The replay server itself stays in the composition root that starts it.
-#[derive(Clone, Default)]
-pub struct RecordedAccountBinding {
-    config: Arc<RwLock<Option<Arc<Config>>>>,
-    base_config: Arc<std::sync::OnceLock<Arc<Config>>>,
-    credentials: Arc<std::sync::OnceLock<LiveCredentials>>,
-}
-
-impl RecordedAccountBinding {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn attach(&self, config: Arc<Config>, credentials: LiveCredentials) {
-        let _ = self.base_config.set(config);
-        let _ = self.credentials.set(credentials);
-    }
-
-    pub async fn install(&self, account: crate::config::AccountConfig) {
-        let Some(base_config) = self.base_config.get() else {
-            return;
-        };
-        let mut config = (**base_config).clone();
-        config
-            .accounts
-            .retain(|entry| entry.name != "setup-placeholder" && entry.name != "recorded");
-        config.accounts.push(account.clone());
-        if let Some(credentials) = self.credentials.get() {
-            if let Some(credential) = configured_live_credential(&account) {
-                credentials
-                    .write()
-                    .await
-                    .insert(account.name.clone(), credential);
-            }
-        }
-        *self.config.write().await = Some(Arc::new(config));
-    }
-
-    pub async fn snapshot(&self) -> Option<Arc<Config>> {
-        self.config.read().await.clone()
-    }
-}
 
 /// Install one broker-proven credential while the live credential map is
 /// write-locked. The credential and its broker-proven actor attribution remain
@@ -19135,19 +19095,7 @@ fn uses_generic_openai_refresh(account: &crate::config::AccountConfig) -> bool {
 /// so broker-leased accounts are categorically excluded. Their sole writer is
 /// the broker lease lifecycle (proactive renewal plus request-path re-lease).
 fn uses_background_provider_refresh(account: &crate::config::AccountConfig) -> bool {
-    account.broker_lease.is_none() && !is_recorded_account(account)
-}
-
-/// A recorded account (BEY-8436 S5) replays one daemon-owned recording, one
-/// response per request. It has no provider to refresh or probe, and any
-/// background call (the startup rate-limit prefetch, recovery) would consume
-/// a recorded response before the run that the recording answers.
-fn is_recorded_account(account: &crate::config::AccountConfig) -> bool {
-    matches!(
-        &account.credential,
-        Some(crate::credential::Credential::Apikey { key })
-            if key == crate::credential::RECORDED_MARKER
-    )
+    account.broker_lease.is_none() && !crate::recorded_binding::is_recorded_account(account)
 }
 
 fn background_provider_recovery_account<'a>(

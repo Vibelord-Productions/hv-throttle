@@ -170,6 +170,7 @@ pub mod quota_observation;
 /// Reasoning custody for the native route: opaque blocks by reference, the
 /// full match rule, retention (BEY-7522 wave 1 PR 3).
 pub mod reasoning_custody;
+pub mod recorded_binding;
 pub(crate) mod refusal_taxonomy;
 pub mod request_lifecycle;
 pub mod request_timing;
