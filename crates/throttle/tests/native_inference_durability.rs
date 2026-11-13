@@ -1,5 +1,6 @@
 //! CP17: the actual local and remote sockets, a committed SQLite witness,
 //! SIGKILL before dispatch, fresh-process replay, and a reordered twin.
+//! HV_TEST_CHILD_DEADLINE_SECS sets the child deadline once per process (default: 30 seconds).
 
 // This harness composes the route and remote test files as modules so the
 // durability detectors run against both ingress paths; each of those files
@@ -50,17 +51,44 @@ fn race_child(path: &str, root: &Path, mode: &str, racer: Option<&str>) -> Child
     command.spawn().unwrap()
 }
 
+fn child_deadline() -> Duration {
+    static DEADLINE: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *DEADLINE.get_or_init(|| {
+        let seconds = match std::env::var("HV_TEST_CHILD_DEADLINE_SECS") {
+            Ok(value) => value
+                .parse::<u64>()
+                .ok()
+                .filter(|seconds| *seconds > 0)
+                .expect("HV_TEST_CHILD_DEADLINE_SECS must be a positive integer of seconds"),
+            Err(std::env::VarError::NotPresent) => 30,
+            Err(std::env::VarError::NotUnicode(_)) => {
+                panic!("HV_TEST_CHILD_DEADLINE_SECS must be a positive integer of seconds")
+            }
+        };
+        Duration::from_secs(seconds)
+    })
+}
+
+fn child_timed_out(label: &str, started: Instant, deadline: Duration) -> ! {
+    panic!(
+        "{label} after {:.1} s (deadline {} s, HV_TEST_CHILD_DEADLINE_SECS)",
+        started.elapsed().as_secs_f64(),
+        deadline.as_secs()
+    );
+}
+
 fn finish(child: &mut Child) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = child_deadline();
+    let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait().unwrap() {
             assert!(status.success(), "proof child: {status}");
             return;
         }
-        if Instant::now() >= deadline {
+        if started.elapsed() >= deadline {
             child.kill().unwrap();
             child.wait().unwrap();
-            panic!("proof child timed out");
+            child_timed_out("proof child timed out", started, deadline);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -80,16 +108,17 @@ fn assert_dispatch_followed_commit(root: &Path) {
 
 fn killed_after_commit(path: &str, root: &Path) {
     let mut process = child(path, root, "pause");
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = child_deadline();
+    let started = Instant::now();
     while !root.join("committed").exists() {
         assert!(
             process.try_wait().unwrap().is_none(),
             "child exited before commit"
         );
-        if Instant::now() >= deadline {
+        if started.elapsed() >= deadline {
             process.kill().unwrap();
             process.wait().unwrap();
-            panic!("no commit acknowledgement");
+            child_timed_out("no commit acknowledgement", started, deadline);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -166,16 +195,17 @@ fn production_dispatch_follows_the_acknowledged_commit() {
 fn a_process_lost_between_listener_record_and_daemon_claim_can_retry_without_duplicate_dispatch() {
     let root = tempfile::tempdir().unwrap();
     let mut process = child("remote", root.path(), "listener_pause");
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = child_deadline();
+    let started = Instant::now();
     while !root.path().join("listener_committed").exists() {
         assert!(
             process.try_wait().unwrap().is_none(),
             "child exited before listener commit"
         );
-        if Instant::now() >= deadline {
+        if started.elapsed() >= deadline {
             process.kill().unwrap();
             process.wait().unwrap();
-            panic!("no listener commit acknowledgement");
+            child_timed_out("no listener commit acknowledgement", started, deadline);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -267,11 +297,56 @@ fn no_release_feature_enables_test_support() {
 }
 
 fn await_proof(label: &str, ready: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = child_deadline();
+    let started = Instant::now();
     while !ready() {
-        assert!(Instant::now() < deadline, "timed out waiting for {label}");
+        if started.elapsed() >= deadline {
+            child_timed_out(&format!("timed out waiting for {label}"), started, deadline);
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn child_deadline_reads_the_knob_and_reports_elapsed_time() {
+    const PROBE: &str = "HV_TEST_CHILD_DEADLINE_PROBE";
+    const KNOB: &str = "HV_TEST_CHILD_DEADLINE_SECS";
+    if std::env::var_os(PROBE).is_none() {
+        // Isolate the environment change and OnceLock from concurrent tests.
+        let mut command = throttle_base::ordinary_child_command(std::env::current_exe().unwrap());
+        let mut process = command
+            .args([
+                "--exact",
+                "child_deadline_reads_the_knob_and_reports_elapsed_time",
+            ])
+            .env(PROBE, "1")
+            .spawn()
+            .unwrap();
+        finish(&mut process);
+        return;
+    }
+
+    struct ScopedEnv(Option<std::ffi::OsString>);
+    impl Drop for ScopedEnv {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(value) => std::env::set_var(KNOB, value),
+                None => std::env::remove_var(KNOB),
+            }
+        }
+    }
+    let _guard = ScopedEnv(std::env::var_os(KNOB));
+    std::env::set_var(KNOB, "1");
+    let panic = std::panic::catch_unwind(|| await_proof("never ready", || false)).unwrap_err();
+    let message = panic.downcast_ref::<String>().unwrap();
+    let elapsed = message
+        .strip_prefix("timed out waiting for never ready after ")
+        .unwrap()
+        .strip_suffix(" s (deadline 1 s, HV_TEST_CHILD_DEADLINE_SECS)")
+        .unwrap()
+        .parse::<f64>()
+        .unwrap();
+    assert!(elapsed >= 1.0, "elapsed time: {message}");
 }
 
 fn custody_rows(root: &Path) -> i64 {
