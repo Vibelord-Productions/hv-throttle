@@ -351,6 +351,16 @@ pub enum ExecPayload {
         /// The effective value of the setting `exec.wait_bound_s`, read at
         /// run time and echoed.
         wait_bound_s: u64,
+        /// The run's commission in Work (S10 ruling A): the id
+        /// `hyper economics cost <run>` takes, under which every model call
+        /// of the run is recorded. Absent for a session composed before runs
+        /// carried one; a present `null` is refused.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::ident::present"
+        )]
+        run: Option<crate::ports::work::CommissionId>,
     },
     /// A durable protocol event. Live deltas appear only when `--stream`
     /// asked for them, without a cursor, as on the socket.
