@@ -65,6 +65,8 @@ pub mod beneath;
 pub mod cgroup;
 pub mod clock;
 pub mod command;
+#[cfg(unix)]
+pub mod fd_flags;
 #[cfg(target_os = "linux")]
 pub mod fd_pass;
 #[cfg(unix)]
