@@ -145,7 +145,7 @@ wire_enum! {
         /// Look up a Work operation by id.
         WorkLookup = "work/lookup",
         /// Read a commission from Work.
-        WorkCommission = "work/commission",
+        WorkCommissionView = "work/commission_view",
         /// Control a submitted Work attempt.
         WorkControl = "work/control",
         /// Read a Work attempt status.
@@ -226,7 +226,7 @@ impl MethodName {
             | MethodName::WorkAdmit
             | MethodName::WorkSubmit
             | MethodName::WorkLookup
-            | MethodName::WorkCommission
+            | MethodName::WorkCommissionView
             | MethodName::WorkControl
             | MethodName::WorkStatus
             | MethodName::WorkVerdict
@@ -417,8 +417,8 @@ pub enum Params {
     #[serde(rename = "work/lookup")]
     WorkLookup(super::work::WorkLookupRequest),
     /// `work/commission`.
-    #[serde(rename = "work/commission")]
-    WorkCommission(super::work::WorkCommissionRequest),
+    #[serde(rename = "work/commission_view")]
+    WorkCommissionView(super::work::WorkCommissionViewRequest),
     /// `work/control`.
     #[serde(rename = "work/control")]
     WorkControl(super::work::WorkControlRequest),
@@ -475,7 +475,7 @@ impl Params {
                 | Self::WorkAdmit(_)
                 | Self::WorkSubmit(_)
                 | Self::WorkLookup(_)
-                | Self::WorkCommission(_)
+                | Self::WorkCommissionView(_)
                 | Self::WorkControl(_)
                 | Self::WorkStatus(_)
                 | Self::WorkVerdict(_)
@@ -525,7 +525,7 @@ impl Params {
             Params::WorkAdmit(_) => MethodName::WorkAdmit,
             Params::WorkSubmit(_) => MethodName::WorkSubmit,
             Params::WorkLookup(_) => MethodName::WorkLookup,
-            Params::WorkCommission(_) => MethodName::WorkCommission,
+            Params::WorkCommissionView(_) => MethodName::WorkCommissionView,
             Params::WorkControl(_) => MethodName::WorkControl,
             Params::WorkStatus(_) => MethodName::WorkStatus,
             Params::WorkVerdict(_) => MethodName::WorkVerdict,
@@ -692,8 +692,8 @@ pub enum ResultBody {
     #[serde(rename = "work/lookup")]
     WorkLookup(super::work::WorkLookupReply),
     /// `work/commission`.
-    #[serde(rename = "work/commission")]
-    WorkCommission(super::work::WorkCommissionReply),
+    #[serde(rename = "work/commission_view")]
+    WorkCommissionView(super::work::WorkCommissionViewReply),
     /// `work/control`.
     #[serde(rename = "work/control")]
     WorkControl(super::work::WorkControlReply),
@@ -782,7 +782,7 @@ impl ResultBody {
             ResultBody::WorkAdmit(_) => MethodName::WorkAdmit,
             ResultBody::WorkSubmit(_) => MethodName::WorkSubmit,
             ResultBody::WorkLookup(_) => MethodName::WorkLookup,
-            ResultBody::WorkCommission(_) => MethodName::WorkCommission,
+            ResultBody::WorkCommissionView(_) => MethodName::WorkCommissionView,
             ResultBody::WorkControl(_) => MethodName::WorkControl,
             ResultBody::WorkStatus(_) => MethodName::WorkStatus,
             ResultBody::WorkVerdict(_) => MethodName::WorkVerdict,

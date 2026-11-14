@@ -151,7 +151,7 @@ request!(WorkLookupRequest {
     scope: WorkScopeRequest,
     operation: OperationId,
 });
-request!(WorkCommissionRequest {
+request!(WorkCommissionViewRequest {
     scope: WorkScopeRequest,
     commission: CommissionId,
 });
@@ -215,7 +215,7 @@ pub type WorkProposeReply = WorkReply<Proposed>;
 pub type WorkAdmitReply = WorkReply<CommissionId>;
 pub type WorkSubmitReply = WorkReply<AttemptId>;
 pub type WorkLookupReply = WorkReply<Lookup>;
-pub type WorkCommissionReply = WorkReply<CommissionView>;
+pub type WorkCommissionViewReply = WorkReply<CommissionView>;
 pub type WorkControlReply = WorkReply<()>;
 pub type WorkStatusReply = WorkReply<AttemptStatus>;
 pub type WorkVerdictReply = WorkReply<Option<CandidateVerdict>>;
@@ -236,8 +236,8 @@ pub enum WorkRequest {
     Submit(WorkSubmitRequest),
     #[serde(rename = "work/lookup")]
     Lookup(WorkLookupRequest),
-    #[serde(rename = "work/commission")]
-    Commission(WorkCommissionRequest),
+    #[serde(rename = "work/commission_view")]
+    CommissionView(WorkCommissionViewRequest),
     #[serde(rename = "work/control")]
     Control(WorkControlRequest),
     #[serde(rename = "work/status")]
