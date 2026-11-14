@@ -506,6 +506,7 @@ fn decision_options_carry_their_roles_and_kinds() {
             DecisionKind::Question,
             DecisionKind::Input,
             DecisionKind::Result,
+            DecisionKind::Commission,
         ]
     );
     let item_kinds = [

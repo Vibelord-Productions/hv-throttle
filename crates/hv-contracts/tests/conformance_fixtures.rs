@@ -759,7 +759,7 @@ fn commission_cards() -> Built {
         16,
         &request,
         ItemStatus::AwaitingApproval,
-        CommissionState::Draft,
+        CommissionState::Draft {},
     );
     let committed = commission_card_of(
         16,

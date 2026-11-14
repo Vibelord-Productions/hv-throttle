@@ -35,9 +35,9 @@ fn card_json(state: &str) -> String {
 
 #[test]
 fn a_draft_commission_card_decodes_and_re_encodes_byte_for_byte() {
-    let json = card_json(r#"{"kind":"draft"}"#);
+    let json = card_json(r#"{"kind":"draft","body":{}}"#);
     let card: CommissionCard = serde_json::from_str(&json).expect("a draft commission card");
-    assert_eq!(card.state, CommissionState::Draft);
+    assert_eq!(card.state, CommissionState::Draft {});
     assert_eq!(
         card.commission.objective.as_str(),
         "Fix the anchor parser so select:: keeps nested anchors, with a regression test."
@@ -76,7 +76,7 @@ fn the_commission_item_kind_and_request_payload_are_spelled_commission() {
     assert_eq!(ItemKind::Commission.wire(), "commission");
     let item = format!(
         r#"{{"kind":"commission","body":{}}}"#,
-        card_json(r#"{"kind":"draft"}"#)
+        card_json(r#"{"kind":"draft","body":{}}"#)
     );
     let body: ItemBody = serde_json::from_str(&item).expect("a commission item body");
     assert!(matches!(body, ItemBody::Commission(_)));
@@ -245,7 +245,7 @@ fn the_card_state_words_are_draft_commissioned_and_superseded_and_never_commit()
     let commission = hv_contracts::ports::work::CommissionId::new("c-7f3a2").unwrap();
     let by = hv_contracts::ports::work::CommissionId::new("c-8b1d4").unwrap();
     let words: Vec<String> = [
-        CommissionState::Draft,
+        CommissionState::Draft {},
         CommissionState::Commissioned {
             commission: commission.clone(),
         },
