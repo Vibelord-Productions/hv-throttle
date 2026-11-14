@@ -217,7 +217,7 @@ pub const USAGE_FACT_COLUMNS: &[ColumnSpec] = &[
     col("basis", Text, true, 6),
     col("turn_key", Text, true, 6),
     col("commission", Text, true, 6),
-    col("commission_id", Text, true, 14),
+    col("commission_id", Text, true, 16),
     col("request_id", Uuid, true, 6),
     col("operation_id", Uuid, true, 6),
     col("settlement_coverage", Text, true, 6),
