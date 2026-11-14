@@ -59,6 +59,7 @@ exports_files(
         "fixtures/web_module/refused/unknown-route.json",
         "fixtures/web_module/refused/wasm-outside-assets.json",
         "graph_fact.rs",
+        "graph_feed_conformance.rs",
         "graph_feed_seal.rs",
         "graph_fixtures/mod.rs",
         "graph_read.rs",
