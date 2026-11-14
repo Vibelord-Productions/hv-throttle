@@ -177,8 +177,7 @@ fn an_enrollment_round_trips_byte_for_byte() {
         enrollment.head,
         HeadState::Branch {
             branch: Label::new("main").expect("a label"),
-            commit: GitObjectId::parse("0123456789abcdef0123456789abcdef01234567")
-                .expect("an oid"),
+            commit: GitObjectId::parse("0123456789abcdef0123456789abcdef01234567").expect("an oid"),
         }
     );
     assert_eq!(
@@ -223,7 +222,14 @@ fn the_nullable_members_take_null_and_nothing_else_empty() {
     let enrollment = decode(&value).expect("null installation, AGENTS.md and recipe");
     assert!(enrollment.installation_id.is_none());
     assert!(enrollment.agents_md.is_none());
-    for name in ["workspace_id", "operation_id", "receipt_id", "root", "head", "dirty"] {
+    for name in [
+        "workspace_id",
+        "operation_id",
+        "receipt_id",
+        "root",
+        "head",
+        "dirty",
+    ] {
         let mut nulled = fixture();
         nulled[name] = Value::Null;
         assert!(decode(&nulled).is_err(), "`{name}` may not be null");
@@ -246,7 +252,8 @@ fn the_schema_word_is_checked_on_decode() {
 
 #[test]
 fn head_states_are_closed() {
-    let detached = json!({"state": "detached", "commit": "0123456789abcdef0123456789abcdef01234567"});
+    let detached =
+        json!({"state": "detached", "commit": "0123456789abcdef0123456789abcdef01234567"});
     let unborn = json!({"state": "unborn", "branch": "main"});
     for head in [&detached, &unborn] {
         let mut value = fixture();
@@ -294,7 +301,11 @@ fn refusals_have_their_words_and_exit_3() {
         ]
     );
     for refusal in EnrollmentRefusal::ALL {
-        assert_eq!(refusal.exit().0, 3, "{refusal} refuses with nothing changed");
+        assert_eq!(
+            refusal.exit().0,
+            3,
+            "{refusal} refuses with nothing changed"
+        );
     }
 }
 

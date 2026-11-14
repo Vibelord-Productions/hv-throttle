@@ -12,8 +12,7 @@ use super::{
 use crate::ident::{Digest, Id, Label, Name, OperationId, ShortText};
 use crate::ports::checkout::GitObjectId;
 use crate::schema::{
-    WireDocument, WireSchema, document, enum_schema, object, required, required_nullable,
-    required_schema,
+    WireDocument, WireSchema, enum_schema, object, required, required_nullable, required_schema,
 };
 
 /// The exported file's name.
@@ -103,5 +102,5 @@ impl WireDocument for WorkspaceEnrollment {
 
 /// The exported document.
 pub fn document() -> Value {
-    document::<WorkspaceEnrollment>().1
+    crate::schema::document::<WorkspaceEnrollment>().1
 }
