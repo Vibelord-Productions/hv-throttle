@@ -232,6 +232,54 @@ fn a_missing_optional_identity_is_not_guessed_or_quarantined() {
 }
 
 #[test]
+fn inference_operation_id_is_optional_but_request_is_required() {
+    for kind in [
+        FactKind::InferenceCallRecorded,
+        FactKind::InferenceAttemptRecorded,
+        FactKind::InferenceUsageRecorded,
+    ] {
+        for with_operation in [true, false] {
+            let mut fact = fact(kind);
+            if !with_operation {
+                fact.ids.operation_id = None;
+            }
+            let valid = fact.check().is_ok() && fact.validate().is_valid();
+            let case = if with_operation { "with" } else { "without" };
+            println!("OPID case={}/{case} valid={valid}", kind.wire());
+            assert!(valid, "{kind} with_operation={with_operation}");
+        }
+
+        let mut missing_request = fact(kind);
+        missing_request.ids = without(missing_request.ids, RequiredId::Request);
+        assert_eq!(
+            missing_request.validate(),
+            quarantined(
+                vec![RequiredId::Request],
+                QuarantineReason::MissingRequiredId
+            ),
+            "{kind} without request"
+        );
+    }
+}
+
+#[test]
+fn optional_operation_id_still_refuses_malformed_or_noncanonical_facts() {
+    let good = to_value(&fact(FactKind::InferenceUsageRecorded));
+    let mut malformed = good;
+    malformed["ids"]["operation_id"] = json!("not-an-operation-id");
+    assert!(from_value(malformed).is_err(), "malformed operation id");
+
+    let mut noncanonical = fact(FactKind::WorkRunAttemptStarted);
+    noncanonical.subject.id = id("RA-0001#01");
+    noncanonical.fact_id = noncanonical.expected_fact_id();
+    assert_eq!(
+        noncanonical.validate(),
+        quarantined(vec![], QuarantineReason::NotCanonicalId),
+        "a non-canonical subject is refused"
+    );
+}
+
+#[test]
 fn contradictions_with_the_row_are_quarantined() {
     // The subject's family is not the kind's.
     let mut fact = fact(FactKind::WorkCommissionAdmitted);
@@ -838,13 +886,13 @@ fn a_refused_request_needs_its_request_not_its_operation() {
         value["payload"],
         json!({"shape": "request_refused", "stage": "admission", "reason": "pool_refused"})
     );
-    // A call keeps its operation required.
+    // A call keeps its request required while its operation is optional.
     let mut call = fact(FactKind::InferenceCallRecorded);
-    call.ids = without(call.ids, RequiredId::OperationId);
+    call.ids = without(call.ids, RequiredId::Request);
     assert_eq!(
         call.validate(),
         quarantined(
-            vec![RequiredId::OperationId],
+            vec![RequiredId::Request],
             QuarantineReason::MissingRequiredId
         )
     );
