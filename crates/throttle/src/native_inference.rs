@@ -508,6 +508,21 @@ pub fn serves_native_route(provider: &Provider) -> bool {
     matches!(provider, Provider::Anthropic | Provider::AnthropicApi)
 }
 
+/// Whether a configured account can serve the native route: an Anthropic
+/// native provider with a credential source that can hold a credential. The
+/// built-in default's placeholder (`credential_source = "none"`) is not an
+/// account a call can use: a request against it answers the typed
+/// `no_account_connected` (THR-FR-55, THR-FR-136), never a capacity
+/// shortage that tells a person to wait. A recorded source counts: the
+/// daemon-owned recording serves the call.
+pub fn account_serves_native_route(provider: &Provider, credential_source: &str) -> bool {
+    serves_native_route(provider)
+        && !matches!(
+            crate::config::CredentialSourceKind::parse(Some(credential_source)),
+            Ok(crate::config::CredentialSourceKind::None)
+        )
+}
+
 /// The principal an admitted connection speaks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativePrincipal {
@@ -2421,6 +2436,27 @@ mod tests {
         ] {
             assert!(!serves_native_route(&foreign), "{foreign:?}");
         }
+    }
+
+    // req: THR-FR-136
+    #[test]
+    fn the_placeholder_account_cannot_serve_the_native_route() {
+        assert!(
+            !account_serves_native_route(&Provider::Anthropic, "none"),
+            "OBSERVED the placeholder counted as a native account; EXPECTED no account connected"
+        );
+        assert!(account_serves_native_route(
+            &Provider::Anthropic,
+            "local-store"
+        ));
+        assert!(account_serves_native_route(
+            &Provider::Anthropic,
+            "recorded"
+        ));
+        assert!(!account_serves_native_route(
+            &Provider::OpenAI,
+            "local-store"
+        ));
     }
 
     #[test]

@@ -21553,11 +21553,9 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             request.catalog_revision,
             snapshot,
         ),
-        native_account: s
-            .config
-            .accounts
-            .iter()
-            .any(|account| native::serves_native_route(&account.provider)),
+        native_account: s.config.accounts.iter().any(|account| {
+            native::account_serves_native_route(&account.provider, &account.credential_source)
+        }),
         principal: &principal.principal,
     };
     let planned = native::plan(&request, &env, entry.as_ref(), &mut |block_ref, key| {
