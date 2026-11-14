@@ -138,6 +138,7 @@ exports_files(
         "src/ports/work.rs",
         "src/ports/work/admission.rs",
         "src/ports/work/commission.rs",
+        "src/ports/work/wire.rs",
         "src/refusal.rs",
         "src/run_receipt/join.rs",
         "src/run_receipt/mod.rs",
