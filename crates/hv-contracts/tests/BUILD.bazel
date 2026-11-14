@@ -58,6 +58,7 @@ exports_files(
         "fixtures/web_module/refused/unknown-member.json",
         "fixtures/web_module/refused/unknown-route.json",
         "fixtures/web_module/refused/wasm-outside-assets.json",
+        "fixtures/workspace/enrollment.json",
         "graph_fact.rs",
         "graph_feed_seal.rs",
         "graph_fixtures/mod.rs",
@@ -113,6 +114,7 @@ exports_files(
         "tools_schema.rs",
         "tools_secret.rs",
         "web_module_parity.rs",
+        "workspace_enrollment.rs",
         "wp15.rs",
     ],
 )
@@ -3566,6 +3568,47 @@ hv_integration_test(
         "fixtures/web_module/refused/unknown-route.json",
         "fixtures/web_module/refused/wasm-outside-assets.json",
         "fixtures/web_module/web-module.example.json",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "workspace_enrollment",
+    package = "crates/hv-contracts",
+    crate_name = "workspace_enrollment",
+    crate_root = "workspace_enrollment.rs",
+    srcs = ["workspace_enrollment.rs"],
+    compile_data = ["fixtures/workspace/enrollment.json"],
+    features = [
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        "//crates/hv-contracts:schema/workspace/workspace_enrollment.schema.json",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "workspace_enrollment__hv_all",
+    package = "crates/hv-contracts",
+    crate_name = "workspace_enrollment",
+    crate_root = "workspace_enrollment.rs",
+    srcs = ["workspace_enrollment.rs"],
+    compile_data = ["fixtures/workspace/enrollment.json"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        "//crates/hv-contracts:schema/workspace/workspace_enrollment.schema.json",
+        ":all_files",
     ],
     size = "medium",
 )

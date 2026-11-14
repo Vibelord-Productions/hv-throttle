@@ -39,6 +39,7 @@ exports_files(
         "conformance/rocket.app/transcript/events.jsonl",
         "conformance/rocket.app/transcript/expect.json",
         "schema/device-grants/device_grants.schema.json",
+        "schema/workspace/workspace_enrollment.schema.json",
         "src/account_identity.rs",
         "src/attempt.rs",
         "src/build/cursor.rs",
@@ -77,6 +78,7 @@ exports_files(
         "src/conversation/rocket_app/strict.rs",
         "src/conversation/rocket_app/telemetry.rs",
         "src/conversation/rocket_app/thread.rs",
+        "src/conversation/rocket_app/work.rs",
         "src/conversation/rocket_app/workflow.rs",
         "src/conversation/schema.rs",
         "src/effect.rs",
@@ -149,6 +151,8 @@ exports_files(
         "src/tools/secret.rs",
         "src/usage.rs",
         "src/web_module.rs",
+        "src/workspace.rs",
+        "src/workspace/schema.rs",
     ],
 )
 
@@ -194,6 +198,9 @@ hv_library(
     crate_name = "hv_contracts",
     crate_root = "src/lib.rs",
     srcs = [":rust_srcs"],
+    compile_data = [
+        "//crates/hv-contracts/tests:fixtures/workspace/enrollment.json",
+    ],
     features = ["conv-rocket-app"],
 )
 
@@ -204,6 +211,9 @@ hv_library(
     crate_name = "hv_contracts",
     crate_root = "src/lib.rs",
     srcs = [":rust_srcs"],
+    compile_data = [
+        "//crates/hv-contracts/tests:fixtures/workspace/enrollment.json",
+    ],
     features = [
         "conv-rocket-app",
         "test-support",
@@ -221,6 +231,9 @@ hv_library(
     crate_name = "hv_contracts",
     crate_root = "src/lib.rs",
     srcs = [":rust_srcs"],
+    compile_data = [
+        "//crates/hv-contracts/tests:fixtures/workspace/enrollment.json",
+    ],
     features = [
         "conformance",
         "conv-rocket-app",
@@ -239,6 +252,9 @@ hv_library(
     crate_name = "hv_contracts",
     crate_root = "src/lib.rs",
     srcs = [":rust_srcs"],
+    compile_data = [
+        "//crates/hv-contracts/tests:fixtures/workspace/enrollment.json",
+    ],
     features = ["conformance"],
     tags = [
         "hv-test-configuration",
@@ -253,6 +269,9 @@ hv_library(
     crate_name = "hv_contracts",
     crate_root = "src/lib.rs",
     srcs = [":rust_srcs"],
+    compile_data = [
+        "//crates/hv-contracts/tests:fixtures/workspace/enrollment.json",
+    ],
     features = [],
     tags = [
         "hv-test-configuration",
@@ -289,6 +308,9 @@ hv_unit_test(
         "conv-rocket-app",
         "test-support",
     ],
+    compile_data = [
+        "//crates/hv-contracts/tests:fixtures/workspace/enrollment.json",
+    ],
     data = [
         "//crates/hv-contracts/tests:all_files",
         ":package_files",
@@ -303,6 +325,9 @@ hv_unit_test(
         "conformance",
         "conv-rocket-app",
         "test-support",
+    ],
+    compile_data = [
+        "//crates/hv-contracts/tests:fixtures/workspace/enrollment.json",
     ],
     data = [
         "//crates/hv-contracts/tests:all_files",
