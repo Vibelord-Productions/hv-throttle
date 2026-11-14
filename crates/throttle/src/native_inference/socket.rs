@@ -30,8 +30,9 @@ use tokio_util::sync::CancellationToken;
 pub use tokio_util::sync::CancellationToken as ShutdownToken;
 
 use super::{
-    accepts_v1, presents_credential, refusal_body, refusal_response, NativeConnection,
-    NativePrincipal, NativeRefusal, NativeServices, CATALOG_PATH, MEDIA_TYPE, NATIVE_ROUTE_PATH,
+    accepts_v1, presents_credential, refusal_body, refusal_response, CredentialLease,
+    CredentialRouteRefusal, NativeConnection, NativePrincipal, NativeRefusal, NativeServices,
+    CATALOG_PATH, CREDENTIAL_LEASE_PATH, ENGINE_TOKEN_PATH, MEDIA_TYPE, NATIVE_ROUTE_PATH,
 };
 
 /// The bounded owner-socket usage read and its journal sibling.
@@ -53,6 +54,98 @@ pub trait NativeAdmission: Send + Sync + 'static {
 
 /// The account path is served only on the native local socket.
 pub const ACCOUNT_CONNECT_PATH: &str = "/hv.inference/1/account/connect";
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CredentialLeaseRequest {
+    schema: String,
+    credential: String,
+    holder: String,
+    #[serde(default)]
+    renew: Option<String>,
+}
+
+fn credential_refusal(refusal: CredentialRouteRefusal) -> Response {
+    let detail = refusal.word();
+    let body = serde_json::to_vec(
+        &hv_contracts::ports::inference::InferenceError::NotAdmitted {
+            reason: detail.to_owned(),
+        },
+    )
+    .unwrap_or_default();
+    let mut response = Response::new(axum::body::Body::from(body));
+    *response.status_mut() = axum::http::StatusCode::from_u16(refusal.status())
+        .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    if matches!(refusal, CredentialRouteRefusal::LeaseUnavailable) {
+        response.headers_mut().insert(
+            axum::http::header::RETRY_AFTER,
+            axum::http::HeaderValue::from_static("1"),
+        );
+        response.headers_mut().insert(
+            "retry-after-ms",
+            axum::http::HeaderValue::from_static("1000"),
+        );
+    }
+    response
+}
+
+async fn credential_lease(request: Request) -> Response {
+    let Some(connection) = request.extensions().get::<NativeConnection>().cloned() else {
+        return credential_refusal(CredentialRouteRefusal::NativePeerNotAdmitted);
+    };
+    if !accepts_v1(request.headers()) {
+        return refusal_response(
+            NativeRefusal::MediaTypeRequired,
+            None,
+            None,
+            "credential lease requires hv.inference/1",
+        );
+    }
+    let bytes = match axum::body::to_bytes(request.into_body(), 32 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(_) => return credential_refusal(CredentialRouteRefusal::LeaseUnavailable),
+    };
+    let body: CredentialLeaseRequest = match serde_json::from_slice(&bytes) {
+        Ok(body) => body,
+        Err(_) => {
+            return refusal_response(
+                NativeRefusal::RequestInvalid,
+                None,
+                None,
+                "invalid credential lease request",
+            )
+        }
+    };
+    if body.schema != "hv.inference.credential.lease/1"
+        || body.credential != "graphlake.service_token"
+    {
+        return refusal_response(
+            NativeRefusal::RequestInvalid,
+            None,
+            None,
+            "credential lease schema or name is invalid",
+        );
+    }
+    let Some(route) = connection.services.credentials.clone() else {
+        return credential_refusal(CredentialRouteRefusal::CredentialAbsent);
+    };
+    match route.lease_credential(&connection.principal, &body.holder, body.renew.as_deref()) {
+        Ok(lease) => {
+            let body = serde_json::to_vec(&lease).unwrap_or_default();
+            let mut response = Response::new(axum::body::Body::from(body));
+            response.headers_mut().insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static(MEDIA_TYPE),
+            );
+            response
+        }
+        Err(refusal) => credential_refusal(refusal),
+    }
+}
 
 /// Connection-local authority supplied by hv-inferenced, never by HTTP fields.
 pub trait AccountConnectSession: Send + Sync + 'static {
@@ -258,6 +351,8 @@ async fn gate(request: Request, next: Next) -> Response {
         && path != ACCOUNT_CONNECT_PATH
         && path != USAGE_PATH
         && path != USAGE_JOURNAL_PATH
+        && path != CREDENTIAL_LEASE_PATH
+        && path != ENGINE_TOKEN_PATH
     {
         return refusal_response(
             NativeRefusal::UnknownPath,
@@ -292,6 +387,14 @@ async fn gate(request: Request, next: Next) -> Response {
             );
         }
     }
+    if path == CREDENTIAL_LEASE_PATH && request.method() != axum::http::Method::POST {
+        return refusal_response(
+            NativeRefusal::UnknownPath,
+            None,
+            None,
+            "the credential lease route is written with POST",
+        );
+    }
     next.run(request).await
 }
 
@@ -311,6 +414,77 @@ async fn refuse_peer(mut stream: tokio::net::UnixStream, detail: String) {
     let _ = stream.shutdown().await;
 }
 
+const ENGINE_TOKEN_HELLO: &[u8] = b"HV-INFERENCE-ENGINE-TOKEN/1 ";
+
+async fn is_engine_token_exchange(stream: &tokio::net::UnixStream) -> bool {
+    let mut marker = [0u8; 64];
+    match stream.peek(&mut marker).await {
+        Ok(size) if size >= ENGINE_TOKEN_HELLO.len() => {
+            marker[..ENGINE_TOKEN_HELLO.len()] == *ENGINE_TOKEN_HELLO
+        }
+        _ => false,
+    }
+}
+
+async fn serve_engine_token_exchange(
+    mut stream: tokio::net::UnixStream,
+    principal: NativePrincipal,
+    services: Arc<NativeServices>,
+) {
+    use tokio::io::AsyncReadExt as _;
+
+    let mut line = vec![0u8; 256];
+    let mut used = 0usize;
+    loop {
+        if used == line.len() {
+            let _ = stream.shutdown().await;
+            return;
+        }
+        let Ok(read) = stream.read(&mut line[used..used + 1]).await else {
+            let _ = stream.shutdown().await;
+            return;
+        };
+        if read == 0 {
+            let _ = stream.shutdown().await;
+            return;
+        }
+        used += read;
+        if line[used - 1] == b'\n' {
+            break;
+        }
+    }
+    let Ok(message) = std::str::from_utf8(&line[..used]) else {
+        let _ = hv_sys::fd_pass::send_data(stream.as_fd(), b"ERR native_peer_not_admitted\n");
+        return;
+    };
+    let Some(role) = message
+        .strip_prefix(std::str::from_utf8(ENGINE_TOKEN_HELLO).unwrap_or_default())
+        .and_then(|role| role.strip_suffix('\n'))
+    else {
+        let _ = hv_sys::fd_pass::send_data(stream.as_fd(), b"ERR native_peer_not_admitted\n");
+        return;
+    };
+    let Some(route) = services.credentials.as_ref() else {
+        let _ = hv_sys::fd_pass::send_data(stream.as_fd(), b"ERR credential_absent\n");
+        return;
+    };
+    let fds = match route.engine_token_fds(&principal, role) {
+        Ok(fds) => fds,
+        Err(refusal) => {
+            let mut answer = String::from("ERR ");
+            answer.push_str(refusal.word());
+            answer.push('\n');
+            let _ = hv_sys::fd_pass::send_data(stream.as_fd(), answer.as_bytes());
+            return;
+        }
+    };
+    if hv_sys::fd_pass::send_data(stream.as_fd(), b"OK\n").is_err() {
+        return;
+    }
+    let _ = hv_sys::fd_pass::send_fd(stream.as_fd(), fds[0].as_fd(), b"a");
+    let _ = hv_sys::fd_pass::send_fd(stream.as_fd(), fds[1].as_fd(), b"b");
+}
+
 /// Serve `app`'s native route on `listener` until `shutdown`.
 pub async fn serve(
     listener: tokio::net::UnixListener,
@@ -321,6 +495,7 @@ pub async fn serve(
 ) -> std::io::Result<()> {
     let gated = app
         .route(ACCOUNT_CONNECT_PATH, axum::routing::post(account_connect))
+        .route(CREDENTIAL_LEASE_PATH, axum::routing::post(credential_lease))
         .route(USAGE_PATH, axum::routing::get(usage_read))
         .route(USAGE_JOURNAL_PATH, axum::routing::get(usage_journal))
         .layer(axum::middleware::from_fn(gate));
@@ -347,6 +522,21 @@ pub async fn serve(
                         continue;
                     }
                 };
+                if is_engine_token_exchange(&stream).await {
+                    let principal = match admission.admit(stream.as_raw_fd()) {
+                        Ok(principal) => principal,
+                        Err(detail) => {
+                            tokio::spawn(refuse_peer(stream, detail));
+                            continue;
+                        }
+                    };
+                    tokio::spawn(serve_engine_token_exchange(
+                        stream,
+                        principal,
+                        services.clone(),
+                    ));
+                    continue;
+                }
                 let principal = match admission.admit(stream.as_raw_fd()) {
                     Ok(principal) => principal,
                     Err(detail) => {

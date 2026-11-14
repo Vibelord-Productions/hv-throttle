@@ -115,6 +115,7 @@ pub fn disable_aggregate_check_for_test() -> AggregateCheckSabotage {
 }
 
 use std::collections::{HashMap, HashSet};
+use std::os::fd::{OwnedFd, RawFd};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -146,11 +147,93 @@ pub const NATIVE_ROUTE_PATH: &str = "/hv.inference/1/infer";
 /// The catalogue document's path on the socket (`GET`).
 pub const CATALOG_PATH: &str = "/hv.inference/1/catalog";
 
+/// The owner-socket route that hands the installed Reactor supervisor two
+/// token slots through `SCM_RIGHTS`.
+pub const ENGINE_TOKEN_PATH: &str = "/hv.inference/1/credential/engine-token";
+
+/// The owner-socket route that gives the installed GraphLake projector a
+/// short-lived bearer lease.
+pub const CREDENTIAL_LEASE_PATH: &str = "/hv.inference/1/credential/lease";
+
 /// The request media type that selects `hv.inference/1`.
 pub const MEDIA_TYPE: &str = "application/vnd.hypervibe.inference.v1+json";
 
 /// The response media type: one event per line.
 pub const EVENT_STREAM_MEDIA_TYPE: &str = "application/x-ndjson";
+
+/// One GraphLake credential lease. The bearer is returned only in this
+/// response and is never written to a journal or log by the owner route.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialLease {
+    /// The wire schema.
+    pub schema: String,
+    /// Stable across renewals.
+    pub lease_id: String,
+    /// The short-lived bearer.
+    pub token: String,
+    /// UTC milliseconds when this answer was issued.
+    pub issued_at: u64,
+    /// UTC milliseconds when the lease expires.
+    pub expires_at: u64,
+    /// UTC milliseconds when the holder should renew.
+    pub renew_after: u64,
+}
+
+/// Refusals owned by the GraphLake credential routes. These words remain
+/// outside the closed inference-call refusal enum because they are route
+/// admission and custody conditions, not model-call refusals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredentialRouteRefusal {
+    /// The owner has not seeded a token.
+    CredentialAbsent,
+    /// The requested holder or role is outside the closed allow-list.
+    HolderNotAdmitted,
+    /// The custody record cannot be read or written now.
+    LeaseUnavailable,
+    /// The connecting process is not the admitted installed peer.
+    NativePeerNotAdmitted,
+}
+
+impl CredentialRouteRefusal {
+    /// The stable refusal word on the owner socket.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::CredentialAbsent => "credential_absent",
+            Self::HolderNotAdmitted => "holder_not_admitted",
+            Self::LeaseUnavailable => "lease_unavailable",
+            Self::NativePeerNotAdmitted => "native_peer_not_admitted",
+        }
+    }
+
+    /// The HTTP status for this refusal.
+    pub const fn status(self) -> u16 {
+        match self {
+            Self::CredentialAbsent | Self::LeaseUnavailable => 503,
+            Self::HolderNotAdmitted | Self::NativePeerNotAdmitted => 403,
+        }
+    }
+}
+
+/// The credential custody owner mounted by hv-inferenced. The route layer
+/// supplies the authenticated principal; the implementation decides whether
+/// that peer is the installed role for this generation.
+pub trait CredentialRoute: std::fmt::Debug + Send + Sync + 'static {
+    /// Return the two writable token slots for an admitted Reactor role.
+    fn engine_token_fds(
+        &self,
+        principal: &NativePrincipal,
+        role: &str,
+    ) -> Result<[OwnedFd; 2], CredentialRouteRefusal>;
+
+    /// Issue or renew a lease for an admitted GraphLake holder.
+    fn lease_credential(
+        &self,
+        principal: &NativePrincipal,
+        holder: &str,
+        renew: Option<&str>,
+    ) -> Result<CredentialLease, CredentialRouteRefusal>;
+}
 
 /// The largest request frame, in bytes: the port's
 /// [`INFERENCE_REQUEST_MAX_BYTES`](hv_contracts::ports::inference::INFERENCE_REQUEST_MAX_BYTES)
@@ -609,6 +692,8 @@ pub struct NativeServices {
     pub operations: Arc<operations::NativeOperations>,
     /// The personal profile's usage writer and owner-socket reader.
     pub usage: Option<Arc<dyn PersonalUsageSink>>,
+    /// GraphLake credential custody and its two owner-socket routes.
+    pub credentials: Option<Arc<dyn CredentialRoute>>,
 }
 
 /// The one writer seam for personal native-route usage facts.
@@ -662,6 +747,7 @@ impl NativeServices {
                 config.operations.settled_max,
             )),
             usage: None,
+            credentials: None,
         }
     }
 }
@@ -688,6 +774,8 @@ pub struct NativeInferenceMount {
     pub store_root: std::path::PathBuf,
     /// The optional personal usage writer mounted by hv-inferenced.
     pub usage: Option<Arc<dyn PersonalUsageSink>>,
+    /// The optional GraphLake credential custody mounted by hv-inferenced.
+    pub credentials: Option<Arc<dyn CredentialRoute>>,
     /// What the binder holds for the socket's lifetime (the root passes
     /// `hv_sys::local_socket`'s path lock); the serve task keeps it until
     /// the socket stops serving.
