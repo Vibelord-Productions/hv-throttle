@@ -109,13 +109,9 @@ pub struct CommissionDefaultsView {
     pub budget: Option<CommissionBudget>,
     /// The deadline, minutes; its instant is fixed at commit.
     pub deadline: CommissionDeadline,
-    /// The recipe with its pin (digest and settings revision), as the card
-    /// carries it.
+    /// The recipe with its pin (digest and settings revision, the one source
+    /// of the revision the defaults were read at), as the card carries it.
     pub recipe: CommissionRecipe,
-    /// The settings profile revision the defaults were read at; `null` when
-    /// the recipe did not come from settings.
-    #[serde(deserialize_with = "crate::ident::nullable")]
-    pub settings_revision: Option<u64>,
     /// The receiver the seal records: the caller's principal (painted `you`
     /// when it matches the attach's own).
     pub receiver: PrincipalRef,

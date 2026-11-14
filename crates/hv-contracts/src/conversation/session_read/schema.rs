@@ -38,7 +38,6 @@ impl WireSchema for CommissionDefaultsView {
             required_nullable::<CommissionBudget>("budget"),
             required::<CommissionDeadline>("deadline"),
             required::<CommissionRecipe>("recipe"),
-            required_nullable::<u64>("settings_revision"),
             required::<PrincipalRef>("receiver"),
             required::<PrincipalRef>("verifier_principal"),
         ])
