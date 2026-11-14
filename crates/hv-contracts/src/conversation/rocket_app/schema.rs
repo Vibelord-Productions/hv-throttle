@@ -211,6 +211,7 @@ wire_enum_schemas!(
     super::item::MessageRole,
     super::item::ApprovalKind,
     super::item::ApprovalDecision,
+    super::request::WithdrawnCode,
     super::thread::TurnState,
     super::outcome::Execution,
     super::outcome::Validation,
