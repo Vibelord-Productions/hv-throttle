@@ -45,6 +45,8 @@ pub const CAPABILITY_MODELS: &str = "model/*";
 /// The capability word that grants `skills/list`, `mcp/status` and
 /// `hooks/list`.
 pub const CAPABILITY_EXTENSIONS: &str = "extensions/*";
+/// The capability word that grants every `work/*` method.
+pub const CAPABILITY_WORK: &str = "work/*";
 /// The capability word that grants the current and accepted schema digests.
 pub const CAPABILITY_SCHEMA_DIGESTS: &str = "schema/digests";
 
@@ -134,6 +136,28 @@ wire_enum! {
         ModelCapabilities = "model/capabilities",
         /// Read run usage (client; capability `usage/read`).
         UsageRead = "usage/read",
+        /// Record a candidate for a commissioned Work item.
+        WorkPropose = "work/propose",
+        /// Admit a commission to Work.
+        WorkAdmit = "work/admit",
+        /// Submit a tool attempt to Work.
+        WorkSubmit = "work/submit",
+        /// Look up a Work operation by id.
+        WorkLookup = "work/lookup",
+        /// Read a commission from Work.
+        WorkCommission = "work/commission",
+        /// Control a submitted Work attempt.
+        WorkControl = "work/control",
+        /// Read a Work attempt status.
+        WorkStatus = "work/status",
+        /// Read a commission's current candidate verdict.
+        WorkVerdict = "work/verdict",
+        /// Record a receiver disposition.
+        WorkRecordDisposition = "work/record_disposition",
+        /// Record a model operation on the current run attempt.
+        WorkRecordInference = "work/record_inference",
+        /// Begin the next commission run attempt.
+        WorkBeginRunAttempt = "work/begin_run_attempt",
         /// List skills (client; capability `extensions/*`).
         SkillsList = "skills/list",
         /// Read MCP server states (client; capability `extensions/*`).
@@ -202,6 +226,17 @@ impl MethodName {
             | MethodName::ConnectionClose
             | MethodName::ReviewStart
             | MethodName::UsageRead => Some(self.wire()),
+            MethodName::WorkPropose
+            | MethodName::WorkAdmit
+            | MethodName::WorkSubmit
+            | MethodName::WorkLookup
+            | MethodName::WorkCommission
+            | MethodName::WorkControl
+            | MethodName::WorkStatus
+            | MethodName::WorkVerdict
+            | MethodName::WorkRecordDisposition
+            | MethodName::WorkRecordInference
+            | MethodName::WorkBeginRunAttempt => Some(CAPABILITY_WORK),
             MethodName::AgentSpawn
             | MethodName::AgentSend
             | MethodName::AgentWait
@@ -237,6 +272,13 @@ impl MethodName {
                 | MethodName::ThreadArchive
                 | MethodName::ThreadUpdate
                 | MethodName::ReviewStart
+                | MethodName::WorkPropose
+                | MethodName::WorkAdmit
+                | MethodName::WorkSubmit
+                | MethodName::WorkControl
+                | MethodName::WorkRecordDisposition
+                | MethodName::WorkRecordInference
+                | MethodName::WorkBeginRunAttempt
                 | MethodName::AgentSpawn
                 | MethodName::AgentSend
                 | MethodName::AgentInterrupt
@@ -367,6 +409,39 @@ pub enum Params {
     /// `usage/read`.
     #[serde(rename = "usage/read")]
     UsageRead(UsageReadParams),
+    /// `work/propose`.
+    #[serde(rename = "work/propose")]
+    WorkPropose(super::work::WorkProposeRequest),
+    /// `work/admit`.
+    #[serde(rename = "work/admit")]
+    WorkAdmit(super::work::WorkAdmitRequest),
+    /// `work/submit`.
+    #[serde(rename = "work/submit")]
+    WorkSubmit(super::work::WorkSubmitRequest),
+    /// `work/lookup`.
+    #[serde(rename = "work/lookup")]
+    WorkLookup(super::work::WorkLookupRequest),
+    /// `work/commission`.
+    #[serde(rename = "work/commission")]
+    WorkCommission(super::work::WorkCommissionRequest),
+    /// `work/control`.
+    #[serde(rename = "work/control")]
+    WorkControl(super::work::WorkControlRequest),
+    /// `work/status`.
+    #[serde(rename = "work/status")]
+    WorkStatus(super::work::WorkStatusRequest),
+    /// `work/verdict`.
+    #[serde(rename = "work/verdict")]
+    WorkVerdict(super::work::WorkVerdictRequest),
+    /// `work/record_disposition`.
+    #[serde(rename = "work/record_disposition")]
+    WorkRecordDisposition(super::work::WorkRecordDispositionRequest),
+    /// `work/record_inference`.
+    #[serde(rename = "work/record_inference")]
+    WorkRecordInference(super::work::WorkRecordInferenceRequest),
+    /// `work/begin_run_attempt`.
+    #[serde(rename = "work/begin_run_attempt")]
+    WorkBeginRunAttempt(super::work::WorkBeginRunAttemptRequest),
     /// `skills/list`.
     #[serde(rename = "skills/list")]
     SkillsList(ThreadScopeParams),
@@ -400,6 +475,24 @@ pub enum Params {
 }
 
 impl Params {
+    /// Whether this is one of the holder-dispatched `work/*` methods.
+    pub fn is_work_method(&self) -> bool {
+        matches!(
+            self,
+            Self::WorkPropose(_)
+                | Self::WorkAdmit(_)
+                | Self::WorkSubmit(_)
+                | Self::WorkLookup(_)
+                | Self::WorkCommission(_)
+                | Self::WorkControl(_)
+                | Self::WorkStatus(_)
+                | Self::WorkVerdict(_)
+                | Self::WorkRecordDisposition(_)
+                | Self::WorkRecordInference(_)
+                | Self::WorkBeginRunAttempt(_)
+        )
+    }
+
     /// The method these parameters belong to.
     pub fn method(&self) -> MethodName {
         match self {
@@ -436,6 +529,17 @@ impl Params {
             Params::ModelList(_) => MethodName::ModelList,
             Params::ModelCapabilities(_) => MethodName::ModelCapabilities,
             Params::UsageRead(_) => MethodName::UsageRead,
+            Params::WorkPropose(_) => MethodName::WorkPropose,
+            Params::WorkAdmit(_) => MethodName::WorkAdmit,
+            Params::WorkSubmit(_) => MethodName::WorkSubmit,
+            Params::WorkLookup(_) => MethodName::WorkLookup,
+            Params::WorkCommission(_) => MethodName::WorkCommission,
+            Params::WorkControl(_) => MethodName::WorkControl,
+            Params::WorkStatus(_) => MethodName::WorkStatus,
+            Params::WorkVerdict(_) => MethodName::WorkVerdict,
+            Params::WorkRecordDisposition(_) => MethodName::WorkRecordDisposition,
+            Params::WorkRecordInference(_) => MethodName::WorkRecordInference,
+            Params::WorkBeginRunAttempt(_) => MethodName::WorkBeginRunAttempt,
             Params::SkillsList(_) => MethodName::SkillsList,
             Params::McpStatus(_) => MethodName::McpStatus,
             Params::HooksList(_) => MethodName::HooksList,
@@ -586,6 +690,39 @@ pub enum ResultBody {
     /// `usage/read`.
     #[serde(rename = "usage/read")]
     UsageRead(UsageReport),
+    /// `work/propose`.
+    #[serde(rename = "work/propose")]
+    WorkPropose(super::work::WorkProposeReply),
+    /// `work/admit`.
+    #[serde(rename = "work/admit")]
+    WorkAdmit(super::work::WorkAdmitReply),
+    /// `work/submit`.
+    #[serde(rename = "work/submit")]
+    WorkSubmit(super::work::WorkSubmitReply),
+    /// `work/lookup`.
+    #[serde(rename = "work/lookup")]
+    WorkLookup(super::work::WorkLookupReply),
+    /// `work/commission`.
+    #[serde(rename = "work/commission")]
+    WorkCommission(super::work::WorkCommissionReply),
+    /// `work/control`.
+    #[serde(rename = "work/control")]
+    WorkControl(super::work::WorkControlReply),
+    /// `work/status`.
+    #[serde(rename = "work/status")]
+    WorkStatus(super::work::WorkStatusReply),
+    /// `work/verdict`.
+    #[serde(rename = "work/verdict")]
+    WorkVerdict(super::work::WorkVerdictReply),
+    /// `work/record_disposition`.
+    #[serde(rename = "work/record_disposition")]
+    WorkRecordDisposition(super::work::WorkRecordDispositionReply),
+    /// `work/record_inference`.
+    #[serde(rename = "work/record_inference")]
+    WorkRecordInference(super::work::WorkRecordInferenceReply),
+    /// `work/begin_run_attempt`.
+    #[serde(rename = "work/begin_run_attempt")]
+    WorkBeginRunAttempt(super::work::WorkBeginRunAttemptReply),
     /// `skills/list`.
     #[serde(rename = "skills/list")]
     SkillsList(SkillsListResult),
@@ -655,6 +792,17 @@ impl ResultBody {
             ResultBody::ModelList(_) => MethodName::ModelList,
             ResultBody::ModelCapabilities(_) => MethodName::ModelCapabilities,
             ResultBody::UsageRead(_) => MethodName::UsageRead,
+            ResultBody::WorkPropose(_) => MethodName::WorkPropose,
+            ResultBody::WorkAdmit(_) => MethodName::WorkAdmit,
+            ResultBody::WorkSubmit(_) => MethodName::WorkSubmit,
+            ResultBody::WorkLookup(_) => MethodName::WorkLookup,
+            ResultBody::WorkCommission(_) => MethodName::WorkCommission,
+            ResultBody::WorkControl(_) => MethodName::WorkControl,
+            ResultBody::WorkStatus(_) => MethodName::WorkStatus,
+            ResultBody::WorkVerdict(_) => MethodName::WorkVerdict,
+            ResultBody::WorkRecordDisposition(_) => MethodName::WorkRecordDisposition,
+            ResultBody::WorkRecordInference(_) => MethodName::WorkRecordInference,
+            ResultBody::WorkBeginRunAttempt(_) => MethodName::WorkBeginRunAttempt,
             ResultBody::SkillsList(_) => MethodName::SkillsList,
             ResultBody::McpStatus(_) => MethodName::McpStatus,
             ResultBody::HooksList(_) => MethodName::HooksList,
