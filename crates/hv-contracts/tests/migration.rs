@@ -197,6 +197,7 @@ fn refused(op: OpKind) -> MigrationRefused {
         op,
         reason: RefusalReason::StoreUnreadable,
         detail: short("key unavailable"),
+        session: None,
     }
 }
 
@@ -1454,6 +1455,7 @@ fn every_document_fits_its_bound_at_its_worst() {
         op: OpKind::Backup,
         reason: RefusalReason::PreconditionFailed,
         detail: text::<TEXT_MAX_BYTES>(),
+        session: None,
     };
     let full_identity = StepResult {
         outcome: StepOutcome::Applied {
