@@ -33,3 +33,21 @@ pub fn duplicate_cloexec(fd: RawFd) -> io::Result<OwnedFd> {
     // SAFETY: the kernel returned a new, owned descriptor.
     Ok(unsafe { OwnedFd::from_raw_fd(duplicate) })
 }
+
+/// Make `target` refer to `source`'s open file, open across `exec`: the
+/// way a caller hands one chosen descriptor to the program a child is
+/// about to run. It calls only `dup2` and `fcntl`, so it may run between
+/// `fork` and `exec`. When the two are the same descriptor, it clears
+/// `FD_CLOEXEC` on it instead.
+pub fn dup_onto(source: RawFd, target: RawFd) -> io::Result<()> {
+    if source == target {
+        return set_cloexec(target, false);
+    }
+    // SAFETY: `dup2` replaces only `target` with a duplicate of the
+    // caller-supplied open descriptor, and the duplicate does not close on
+    // exec.
+    if unsafe { libc::dup2(source, target) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
