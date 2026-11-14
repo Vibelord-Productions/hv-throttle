@@ -272,6 +272,18 @@ mod tests {
     }
 
     #[test]
+    fn unpriced_allow_admits_without_a_hold() {
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(Ledger {
+            row: RunLedger::default(),
+        })));
+        let hold = gate
+            .admit("local", "commission", &budget(100), 0)
+            .expect("allow policy admits an unpriced call");
+        assert_eq!(hold.reserved_micros(), 0);
+        assert_eq!(gate.open_reserved("commission"), 0);
+    }
+
+    #[test]
     fn one_micros_over_refuses_before_dispatch() {
         let gate = Arc::new(RunBudgetGate::new(Arc::new(Ledger {
             row: RunLedger::default(),
@@ -309,6 +321,48 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn restart_counts_settled_facts_only() {
+        let ledger = Arc::new(Ledger {
+            row: RunLedger {
+                settled_micros: 40,
+                ..RunLedger::default()
+            },
+        });
+        let first = Arc::new(RunBudgetGate::new(ledger.clone()));
+        let _first_hold = first
+            .admit("local", "commission", &budget(100), 60)
+            .expect("first daemon admits the remaining ceiling");
+        let restarted = Arc::new(RunBudgetGate::new(ledger));
+        let second_hold = restarted
+            .admit("local", "commission", &budget(100), 60)
+            .expect("restart counts durable facts without the old process hold");
+        assert_eq!(restarted.open_reserved("commission"), 60);
+        drop(second_hold);
+    }
+
+    #[test]
+    fn refusal_state_counts_unpriced_and_unchecked_facts() {
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(Ledger {
+            row: RunLedger {
+                settled_micros: 90,
+                unpriced_calls: 2,
+                unchecked_calls: 3,
+                ..RunLedger::default()
+            },
+        })));
+        let refusal = gate
+            .admit("local", "commission", &budget(100), 11)
+            .expect_err("the settled plus reserved amount exceeds the ceiling");
+        let InferenceError::Capacity { run_budget, .. } = refusal else {
+            panic!("expected a commission budget refusal");
+        };
+        let state = run_budget.expect("figures on a commission budget refusal");
+        assert_eq!(state.settled_micro_usd, MicroDollars(90));
+        assert_eq!(state.reserved_micro_usd, MicroDollars(0));
+        assert_eq!(state.unpriced_calls, 5);
     }
 
     #[test]
