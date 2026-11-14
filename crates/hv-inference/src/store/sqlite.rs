@@ -1731,6 +1731,55 @@ mod tests {
             .collect();
         assert_eq!(seqs, vec![1, 2]);
     }
+
+    #[test]
+    fn facts_for_operations_reads_only_the_named_operations_in_fact_order() {
+        let mut store = migrated();
+        let operation =
+            |n: u32| OperationId::new(&format!("0192a4c2-7d3e-7a10-8b2c-{n:012x}")).unwrap();
+        let fact = |n: u32| {
+            let mut fact = FactRow::new_local(
+                &format!("00000000-0000-4000-8000-{n:012x}"),
+                i64::from(n),
+                "11111111-1111-4111-8111-111111111111",
+                "request",
+                "edge",
+                &format!("local-{n}"),
+            );
+            fact.catalog_revision = Some("0123456789abc".to_owned());
+            fact.operation_id = Some(operation(n).to_string());
+            fact
+        };
+        store
+            .insert_facts(&[fact(1), fact(2), fact(3)])
+            .expect("local facts");
+        let read = store
+            .facts_for_operations("local", &[operation(3), operation(1), operation(9)])
+            .expect("facts");
+        let operations: Vec<String> = read
+            .iter()
+            .map(|record| {
+                record
+                    .operation_id
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(
+            operations,
+            vec![operation(1).to_string(), operation(3).to_string()],
+            "OBSERVED {operations:?}; EXPECTED only the named operations, in fact order"
+        );
+        assert!(store
+            .facts_for_operations("local", &[])
+            .expect("empty")
+            .is_empty());
+        assert!(store
+            .facts_for_operations("local", &[operation(9)])
+            .expect("absent")
+            .is_empty());
+    }
 }
 
 #[cfg(test)]
