@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 
-fn create_memfd(name: &str) -> io::Result<OwnedFd> {
+fn create_memfd(name: &str, noexec_seal: bool) -> io::Result<OwnedFd> {
     let name = CString::new(name)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "memfd name contains NUL"))?;
     let create = |flags: libc::c_uint| {
@@ -21,9 +21,13 @@ fn create_memfd(name: &str) -> io::Result<OwnedFd> {
         })
     };
     let base = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
-    let raw = match create(base | libc::MFD_NOEXEC_SEAL) {
-        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => create(base)?,
-        other => other?,
+    let raw = if noexec_seal {
+        match create(base | libc::MFD_NOEXEC_SEAL) {
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => create(base)?,
+            other => other?,
+        }
+    } else {
+        create(base)?
     };
     // SAFETY: memfd_create returned a fresh descriptor with no other owner.
     Ok(unsafe { OwnedFd::from_raw_fd(raw) })
@@ -33,7 +37,7 @@ fn create_memfd(name: &str) -> io::Result<OwnedFd> {
 ///
 /// The caller chooses the seal set. The descriptor starts with `FD_CLOEXEC`.
 pub fn writable(name: &str) -> io::Result<OwnedFd> {
-    create_memfd(name)
+    create_memfd(name, false)
 }
 
 /// Write all bytes at `offset` without changing the descriptor's file offset.
@@ -128,7 +132,7 @@ impl Seals {
 /// The name is diagnostic only; a name containing NUL is refused.
 /// The caller chooses the bundle format and verifies its digest.
 pub fn sealed(name: &str, bytes: &[u8]) -> io::Result<OwnedFd> {
-    let fd = create_memfd(name)?;
+    let fd = create_memfd(name, true)?;
     let mut file = File::from(fd);
     file.write_all(bytes)?;
     cvt_retry(|| {
