@@ -1082,4 +1082,42 @@ mod tests {
             assert_eq!(joined, original);
         }
     }
+
+    /// VIBE-3045 (a): the summary is the contract's one-line form ("the
+    /// command or an arguments digest"), for a person; never the tool name
+    /// (the renderer prints it) and never the raw arguments JSON.
+    // req: RKT-UX-1
+    #[test]
+    fn tool_call_summary_is_the_command_or_an_arguments_digest() {
+        let patch = "--- note.txt\n+++ note.txt\n@@ -1 +1 @@\n-before\n+after\n";
+        let summary = summarize(
+            "apply_patch",
+            &serde_json::json!({"patch": patch}).to_string(),
+        );
+        assert!(
+            !summary.starts_with("apply_patch"),
+            "OBSERVED summary {summary:?}; EXPECTED no tool name in it (the row prints the name)"
+        );
+        assert!(
+            !summary.contains("{\"") && !summary.contains('\n'),
+            "OBSERVED summary {summary:?}; EXPECTED a digest, not raw JSON, on one line"
+        );
+        assert_eq!(
+            summary, "patch: --- note.txt",
+            "OBSERVED summary {summary:?}; EXPECTED the one string member's first line as the digest"
+        );
+        assert_eq!(
+            summarize("shell", r#"{"cmd":"ls -la src"}"#),
+            "ls -la src",
+            "EXPECTED the command itself"
+        );
+        assert_eq!(
+            summarize(
+                "search",
+                r#"{"query":"fn main","limit":3,"paths":["src","tests"],"exact":true}"#
+            ),
+            "exact: true, limit: 3, paths: [2 items], query: fn main",
+            "EXPECTED every member digested in key order"
+        );
+    }
 }
