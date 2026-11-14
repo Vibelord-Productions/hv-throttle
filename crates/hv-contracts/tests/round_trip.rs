@@ -159,17 +159,28 @@ fn fixtures_cover_every_method_result_and_event() {
             Message::Error(_) => {}
         }
     }
+    // The Work port methods are bound on the socket but exported with the
+    // hv-node contract, not here: their fixtures live with that contract
+    // (coordinator's P3 ruling, 14 November 2026).
     let methods: BTreeSet<MethodName> = MethodName::ALL
         .iter()
         .copied()
-        .filter(|method| *method != MethodName::Event)
+        .filter(|method| *method != MethodName::Event && !method.is_work_port_method())
         .collect();
-    assert_eq!(ItemKind::ALL.len(), 18, "eighteen item kinds");
+    assert_eq!(ItemKind::ALL.len(), 19, "nineteen item kinds");
     assert_eq!(event_kinds.len(), 16, "{event_kinds:?}");
     assert_eq!(
         MethodName::ALL.len(),
-        43,
-        "36 client methods, 6 server requests, 1 notification"
+        56,
+        "36 client methods, 7 server requests, 1 notification, 12 Work port methods"
+    );
+    assert_eq!(
+        MethodName::ALL
+            .iter()
+            .filter(|method| !method.is_work_port_method())
+            .count(),
+        44,
+        "the rocket.app/1 export: 36 client methods, 7 server requests, 1 notification"
     );
     assert_eq!(request_methods, methods);
     assert_eq!(result_methods, methods);
@@ -189,6 +200,70 @@ fn fixtures_cover_every_method_result_and_event() {
         })
         .collect();
     assert_eq!(event_kinds, event_kinds_from_schema, "{event_kinds:?}");
+}
+
+/// P3's Work port methods (`work/*` and `workspace/enroll`) are bound on
+/// the session socket but are not `rocket.app/1` documents: their request
+/// and reply documents are the hv-node Work contract in `ports::work::wire`
+/// and export with it, so the `rocket.app/1` request and response schemas
+/// carry no alternative for them, and they are not input-bearing (peer-
+/// authenticated port calls; the read-only grant keys on
+/// `Params::is_work_method`, apps/hv-agent bridge.rs). `work/result`, the
+/// server request whose answer the client renders, stays in both
+/// (coordinator's P3 ruling, 14 November 2026).
+#[test]
+fn the_work_port_methods_are_bound_but_not_exported() {
+    let exported = |schema: serde_json::Value| -> BTreeSet<String> {
+        schema["oneOf"]
+            .as_array()
+            .expect("method alternatives")
+            .iter()
+            .map(|variant| {
+                variant["properties"]["method"]["const"]
+                    .as_str()
+                    .expect("method const")
+                    .to_owned()
+            })
+            .collect()
+    };
+    let params = exported(Params::schema());
+    let results = exported(ResultBody::schema());
+    let port: Vec<MethodName> = MethodName::ALL
+        .iter()
+        .copied()
+        .filter(|method| method.is_work_port_method())
+        .collect();
+    assert_eq!(
+        port.len(),
+        12,
+        "OBSERVED {port:?}; EXPECTED the twelve Work port methods"
+    );
+    for method in port {
+        assert!(
+            !method.is_input_bearing(),
+            "OBSERVED {method} input-bearing; EXPECTED a Work port method is a port call, not input"
+        );
+        assert!(
+            method.capability().is_some(),
+            "OBSERVED {method} without a capability word; EXPECTED work/* or its own word"
+        );
+        assert!(
+            !params.contains(method.wire()),
+            "OBSERVED {} in the rocket.app/1 request schema; EXPECTED it exported with the hv-node contract",
+            method.wire()
+        );
+        assert!(
+            !results.contains(method.wire()),
+            "OBSERVED {} in the rocket.app/1 response schema; EXPECTED it exported with the hv-node contract",
+            method.wire()
+        );
+    }
+    let result = MethodName::WorkResult;
+    assert!(!result.is_work_port_method() && result.is_server_request());
+    assert!(
+        params.contains(result.wire()) && results.contains(result.wire()),
+        "OBSERVED work/result missing from the rocket.app/1 schemas; EXPECTED the Result card's request to stay a rocket.app/1 document"
+    );
 }
 
 #[test]
@@ -506,6 +581,7 @@ fn decision_options_carry_their_roles_and_kinds() {
             DecisionKind::Question,
             DecisionKind::Input,
             DecisionKind::Result,
+            DecisionKind::Commission,
         ]
     );
     let item_kinds = [
@@ -639,6 +715,7 @@ fn every_added_method_is_a_named_capability() {
         (CAPABILITY_AGENTS, "agent/"),
         (CAPABILITY_WORKFLOWS, "workflow/"),
         (CAPABILITY_MODELS, "model/"),
+        (CAPABILITY_WORK, "work/"),
     ];
     let extensions = [
         MethodName::SkillsList,
@@ -665,7 +742,9 @@ fn every_added_method_is_a_named_capability() {
             assert_eq!(word, method.wire(), "a method's word is its name: {method}");
         }
     }
-    assert_eq!(added, 26);
+    // Twenty-six before the Work socket family; twelve more with `work/*`
+    // (eleven) and `workspace/enroll` (its own word).
+    assert_eq!(added, 38);
     assert_eq!(MethodName::ThreadFork.capability(), Some("thread/fork"));
     assert_eq!(MethodName::AgentSend.capability(), Some("agent/*"));
     assert_eq!(
@@ -673,7 +752,7 @@ fn every_added_method_is_a_named_capability() {
             .iter()
             .filter(|method| method.is_server_request())
             .count(),
-        6
+        7
     );
     for method in [
         MethodName::TurnQueue,

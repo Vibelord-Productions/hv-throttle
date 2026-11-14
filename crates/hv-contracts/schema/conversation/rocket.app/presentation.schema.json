@@ -62,7 +62,8 @@
               "branch_summary",
               "omission",
               "artifact",
-              "result"
+              "result",
+              "commission"
             ],
             "type": "string"
           },
