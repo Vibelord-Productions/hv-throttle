@@ -695,7 +695,6 @@ impl Gate {
         pending: &Pending,
         stamp: &RemoteStamp,
         refusal: NativeRefusal,
-        run_budget: None,
         detail: &str,
     ) -> Response {
         let route = RemoteRoute::Refused {
@@ -1170,7 +1169,6 @@ mod tests {
             let body =
                 serde_json::to_vec(&hv_contracts::ports::inference::InferenceRequestRefusal {
                     refusal: row,
-                    run_budget: None,
                     detail: ShortText::new("request req-original").unwrap(),
                 })
                 .unwrap();
