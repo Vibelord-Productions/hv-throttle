@@ -758,13 +758,22 @@ mod tests {
         (metadata.dev(), metadata.ino())
     }
 
+    /// A helper's printed line without libtest's `test <name> ... ` prefix:
+    /// libtest writes that prefix on the line where the test's own output
+    /// starts, so the first printed record would otherwise not begin the
+    /// line.
+    #[cfg(target_os = "linux")]
+    fn payload(line: &str) -> &str {
+        line.rsplit_once(" ... ").map_or(line, |(_, rest)| rest)
+    }
+
     /// `(fd, device, inode)` for each `HVFD` line a helper printed.
     #[cfg(target_os = "linux")]
     fn printed_descriptors(stdout: &[u8]) -> Vec<(i32, u64, u64)> {
         String::from_utf8(stdout.to_vec())
             .expect("helper output")
             .lines()
-            .filter_map(|line| line.strip_prefix("HVFD "))
+            .filter_map(|line| payload(line).strip_prefix("HVFD "))
             .map(|rest| {
                 let fields: Vec<u64> = rest
                     .split_whitespace()
@@ -846,7 +855,7 @@ mod tests {
         String::from_utf8(stdout.to_vec())
             .expect("driver output")
             .lines()
-            .filter_map(|line| line.strip_prefix("HVINH "))
+            .filter_map(|line| payload(line).strip_prefix("HVINH "))
             .map(|rest| {
                 let fields: Vec<u64> = rest
                     .split_whitespace()
@@ -864,7 +873,7 @@ mod tests {
         String::from_utf8(stdout.to_vec())
             .expect("driver output")
             .lines()
-            .filter_map(|line| line.strip_prefix("HVSPAWN "))
+            .filter_map(|line| payload(line).strip_prefix("HVSPAWN "))
             .map(str::to_owned)
             .collect()
     }
