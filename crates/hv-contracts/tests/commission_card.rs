@@ -17,7 +17,7 @@ use hv_contracts::conversation::rocket_app::{
 };
 
 /// A draft card's terms, as the engine composes them from `/hypercode`.
-const TERMS: &str = r#"{"objective":"Fix the anchor parser so select:: keeps nested anchors, with a regression test.","source":{"repository":null,"base":"3f574290aa1b2c3d4e5f60718293a4b5c6d7e8f9"},"recipe":{"profile":"rust-node","argv":["scripts/check.sh","--fast"]},"budget":{"inference_micro_usd":4000000},"deadline":{"minutes":2880},"receiver":{"kind":"person","id":"usr-host","realm":"local"}}"#;
+const TERMS: &str = r#"{"objective":"Fix the anchor parser so select:: keeps nested anchors, with a regression test.","source":{"repository":null,"base":"3f574290aa1b2c3d4e5f60718293a4b5c6d7e8f9"},"recipe":{"profile":"rust-node","argv":["scripts/check.sh","--fast"]},"budget":{"inference_micro_usd":4000000},"deadline":{"minutes":2880},"receiver":{"kind":"person","id":"usr-host","org":"local"}}"#;
 
 fn card_json(state: &str) -> String {
     format!(

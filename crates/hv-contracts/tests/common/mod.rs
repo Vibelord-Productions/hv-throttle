@@ -1562,6 +1562,7 @@ pub fn responses() -> Vec<(String, Response)> {
             ServerRequestPayload::InputRequest(_) => ResultBody::InputRequest(reply),
             ServerRequestPayload::McpElicitation(_) => ResultBody::McpElicitation(reply),
             ServerRequestPayload::Result(_) => ResultBody::WorkResult(reply),
+            ServerRequestPayload::Commission(_) => ResultBody::WorkCommission(reply),
         });
     }
     for outcome in [
