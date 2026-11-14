@@ -113,7 +113,7 @@ fn every_document_round_trips() {
     assert_eq!(back, verdict);
 }
 
-// req: INT-FR-15
+// req: EV-03, INT-FR-15
 #[test]
 fn outcome_spellings_are_the_four_words() {
     let words: Vec<Value> = Outcome::ALL
@@ -256,6 +256,7 @@ fn a_run_or_receipt_on_another_commit_is_refused() {
     }
 }
 
+// req: EV-02, HV-07
 #[test]
 fn the_producer_cannot_verify_its_own_candidate() {
     let mut verdict = pass();
@@ -380,6 +381,7 @@ fn missing_evidence_is_never_a_pass() {
     }
 }
 
+// req: HV-07
 #[test]
 fn a_pass_alone_reads_awaiting_acceptance() {
     assert_eq!(Outcome::Pass.reading(), "awaiting acceptance");

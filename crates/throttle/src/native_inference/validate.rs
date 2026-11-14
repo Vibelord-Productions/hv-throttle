@@ -867,6 +867,7 @@ mod tests {
         assert_eq!(open_turn(&text_only), None);
     }
 
+    // req: THR-FR-04
     #[test]
     fn native_inference_open_turn_refuses_and_closed_turn_forwards_without() {
         // Parts: 0 user text, 1 reasoning (closed turn), 2 text, 3 user text,
