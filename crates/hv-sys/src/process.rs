@@ -395,7 +395,7 @@ fn file_identity(fd: RawFd) -> std::io::Result<(libc::dev_t, libc::ino_t)> {
 
 #[cfg(unix)]
 fn hand_over_in_child(
-    descriptors: &mut Vec<(OwnedFd, RawFd)>,
+    descriptors: &mut [(OwnedFd, RawFd)],
     guards: &[TargetGuard],
     min_relocation: RawFd,
 ) -> std::io::Result<()> {
@@ -936,6 +936,10 @@ mod tests {
         );
         let _ = std::fs::remove_file(&first_path);
         let _ = std::fs::remove_file(&second_path);
+        eprintln!(
+            "driver output:\n{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
         let seen = printed_descriptors(&output.stdout);
         let inherited = printed_inheritable(&output.stdout);
         eprintln!("handover child descriptors {seen:?}; inheritable in the driver {inherited:?}");
@@ -980,6 +984,7 @@ mod tests {
         let second = std::fs::File::open(std::env::var_os("HV_SYS_HANDOVER_B").expect("b"))
             .expect("second source");
         let mut inherited = inheritable_files();
+        print_descriptors("HVDRIVER");
         let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
         command
             .args([
@@ -1097,6 +1102,10 @@ mod tests {
         let _ = std::fs::remove_file(&existing_path);
         let _ = std::fs::remove_file(&handed_path);
         assert!(output.status.success(), "helper failed: {output:?}");
+        eprintln!(
+            "relocation output:\n{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
         let seen = printed_descriptors(&output.stdout);
         eprintln!("relocation inspector descriptors {seen:?}");
         assert!(
@@ -1129,6 +1138,7 @@ mod tests {
 
         let handed_path = std::env::var_os("HV_SYS_RELOCATE_PATH").expect("handed path");
         let handed = std::fs::File::open(handed_path).expect("handed source");
+        print_descriptors("HVDRIVER");
         let helper = std::env::current_exe().expect("test binary");
         let mut command = std::process::Command::new(helper);
         command
@@ -1160,6 +1170,13 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn print_open_descriptors() {
+        print_descriptors("HVFD");
+    }
+
+    /// Print `PREFIX fd device inode` and `HVLINK fd target` for every open
+    /// descriptor above standard error (the link lines are diagnostics).
+    #[cfg(target_os = "linux")]
+    fn print_descriptors(prefix: &str) {
         use std::os::unix::fs::MetadataExt as _;
         let entries: Vec<_> = std::fs::read_dir("/proc/self/fd")
             .expect("fd directory")
@@ -1178,7 +1195,10 @@ mod tests {
             let Ok(metadata) = std::fs::metadata(entry.path()) else {
                 continue;
             };
-            println!("HVFD {fd} {} {}", metadata.dev(), metadata.ino());
+            println!("{prefix} {fd} {} {}", metadata.dev(), metadata.ino());
+            if let Ok(link) = std::fs::read_link(entry.path()) {
+                println!("HVLINK {prefix} {fd} {}", link.display());
+            }
         }
     }
 
