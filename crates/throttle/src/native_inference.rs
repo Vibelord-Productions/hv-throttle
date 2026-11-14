@@ -115,7 +115,7 @@ pub fn disable_aggregate_check_for_test() -> AggregateCheckSabotage {
 }
 
 use std::collections::{HashMap, HashSet};
-use std::os::fd::{OwnedFd, RawFd};
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::time::Duration;
 
