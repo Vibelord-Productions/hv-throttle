@@ -677,6 +677,19 @@ wire_enum! {
     }
 }
 
+/// [`CostLine::order_key`]'s key: kind (inference before job), whether the usage fact is missing, the fact's
+/// sequence, whether the send time is missing, the send time, then the operation and request ids (or a job's
+/// purpose and id). Rule 6 of run-receipt/1 revision 2; the tuple's order is the sort order.
+type OrderKey<'a> = (
+    u8,
+    bool,
+    Option<u64>,
+    bool,
+    Option<i64>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
 impl CostLine {
     /// The line's cost.
     pub fn cost(&self) -> &LineCost {
@@ -700,17 +713,7 @@ impl CostLine {
     /// whose fact has not arrived) follow by the journal row's send time: a fact line carries no send time
     /// (`sent_at_us` is null there), so there is no common clock to interleave them. The operation and
     /// request ids break ties. Jobs follow by purpose, then job id. Plain and JSON print lines in this order.
-    fn order_key(
-        &self,
-    ) -> (
-        u8,
-        bool,
-        Option<u64>,
-        bool,
-        Option<i64>,
-        Option<&str>,
-        Option<&str>,
-    ) {
+    fn order_key(&self) -> OrderKey<'_> {
         match self {
             CostLine::Inference {
                 operation_id,
