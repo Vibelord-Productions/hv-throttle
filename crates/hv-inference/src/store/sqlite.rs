@@ -87,6 +87,8 @@ const READ_FACT_SEQ: &str =
 const ADVANCE_FACT_SEQ: &str =
     "UPDATE hv_inference_fact_seq_cursors SET next_seq = ?2 WHERE scope_key = ?1";
 
+// The numeric no-op on `fact_seq` keeps result order while preventing SQLite
+// from choosing the scope/order index and filtering operation ids row by row.
 const FACTS_FOR_OPERATIONS_SQL: &str = "SELECT fact_seq, operation_id, request_id, request_class,
                     coalesce(served_model, model), input_tokens, output_tokens,
                     cache_read_tokens, cache_write_tokens, settled_cost_micros,
@@ -95,7 +97,7 @@ const FACTS_FOR_OPERATIONS_SQL: &str = "SELECT fact_seq, operation_id, request_i
                FROM hv_inference_usage_facts
               WHERE scope_key = ?1
                 AND operation_id IN (SELECT value FROM json_each(?2))
-              ORDER BY fact_seq";
+              ORDER BY fact_seq + 0";
 
 const DELETE_REQUEST_CLASS_DAY: &str =
     "DELETE FROM hv_inference_request_class_daily WHERE organization_id = ?1 AND bucket_date = ?2";
