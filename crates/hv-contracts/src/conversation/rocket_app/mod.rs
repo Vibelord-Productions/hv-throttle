@@ -67,6 +67,7 @@ pub mod schema;
 mod strict;
 pub mod telemetry;
 pub mod thread;
+pub mod work;
 pub mod workflow;
 
 pub use crate::ident::*;
@@ -89,6 +90,7 @@ pub use result::*;
 pub use rpc::*;
 pub use telemetry::*;
 pub use thread::*;
+pub use work::*;
 pub use workflow::*;
 
 /// The registered protocol id (harness model HC-3 item 3; PRD section 5B.12).
