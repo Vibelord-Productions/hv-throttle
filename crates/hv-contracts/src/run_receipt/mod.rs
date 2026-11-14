@@ -677,6 +677,20 @@ wire_enum! {
     }
 }
 
+/// The key [`CostLine::order_key`] sorts by: line class (inference 0, job 1),
+/// then for an inference line whether it has no `fact_seq`, the `fact_seq`,
+/// whether it has no send time, the send time, the operation id and the
+/// request id; a job line fills the class, its purpose order and its id.
+type OrderKey<'a> = (
+    u8,
+    bool,
+    Option<u64>,
+    bool,
+    Option<i64>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
 impl CostLine {
     /// The line's cost.
     pub fn cost(&self) -> &LineCost {
@@ -700,17 +714,7 @@ impl CostLine {
     /// whose fact has not arrived) follow by the journal row's send time: a fact line carries no send time
     /// (`sent_at_us` is null there), so there is no common clock to interleave them. The operation and
     /// request ids break ties. Jobs follow by purpose, then job id. Plain and JSON print lines in this order.
-    fn order_key(
-        &self,
-    ) -> (
-        u8,
-        bool,
-        Option<u64>,
-        bool,
-        Option<i64>,
-        Option<&str>,
-        Option<&str>,
-    ) {
+    fn order_key(&self) -> OrderKey<'_> {
         match self {
             CostLine::Inference {
                 operation_id,
