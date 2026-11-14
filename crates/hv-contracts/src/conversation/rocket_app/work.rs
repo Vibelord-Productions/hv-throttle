@@ -105,7 +105,7 @@ impl AttemptSpecRequest {
         Self {
             operation_id: spec.operation_id.clone(),
             session: spec.scope.session.clone(),
-            generation: spec.generation.clone(),
+            generation: spec.generation,
             thread: spec.thread.clone(),
             turn: spec.turn.clone(),
             call_id: spec.call_id.clone(),
@@ -225,6 +225,9 @@ pub type WorkBeginRunAttemptReply = WorkReply<()>;
 
 /// The wire-level request family. This is useful to the holder before it
 /// dispatches to the method-specific JSON-RPC variant.
+// `Submit` carries the whole attempt spec by value; the family is decoded
+// once per request and never stored, so the size spread is not worth a box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "body", deny_unknown_fields)]
 pub enum WorkRequest {

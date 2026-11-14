@@ -302,6 +302,9 @@ impl MethodName {
 /// A request's parameters, adjacently tagged (`method`, `body`). The six
 /// server-request variants each require a payload of their own kind; the
 /// codec refuses any other (`DecodeError::MethodMismatch`).
+// `WorkSubmit` carries the whole attempt spec by value (P3); one request is
+// decoded, dispatched and dropped, so the size spread is not worth a box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "body", deny_unknown_fields)]
 pub enum Params {
