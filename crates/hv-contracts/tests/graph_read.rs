@@ -1116,7 +1116,7 @@ fn every_status_reason_maps_to_its_section_8_refusal_class() {
 #[test]
 fn product_rows_carry_pointers_not_content() {
     let row = ContextRefRow {
-        pointer: pointer(FactKind::RocketContextSnapshotSealed),
+        pointer: pointer(FactKind::CtxSnapshotSealed),
         kind: ContextRefKind::Snapshot,
         rank: 1,
         reason: ContextReason::SameSession,
@@ -1126,9 +1126,9 @@ fn product_rows_carry_pointers_not_content() {
     let value = serde_json::to_value(&row).unwrap();
     assert_eq!(
         value["pointer"]["subject"],
-        json!({"authority": "rocket", "family": "rocket.context_snapshot", "id": "manifest-1"})
+        json!({"authority": "service", "family": "ctx.snapshot", "id": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"})
     );
-    assert_eq!(value["pointer"]["sequence"], json!({"occurrence": 7}));
+    assert_eq!(value["pointer"]["sequence"], json!({"revision": 3}));
     let mut with_content = value.clone();
     with_content["text"] = json!("the snapshot's text");
     assert!(serde_json::from_value::<ContextRefRow>(with_content).is_err());
