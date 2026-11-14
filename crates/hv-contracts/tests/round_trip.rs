@@ -639,6 +639,7 @@ fn every_added_method_is_a_named_capability() {
         (CAPABILITY_AGENTS, "agent/"),
         (CAPABILITY_WORKFLOWS, "workflow/"),
         (CAPABILITY_MODELS, "model/"),
+        (CAPABILITY_WORK, "work/"),
     ];
     let extensions = [
         MethodName::SkillsList,
@@ -665,7 +666,9 @@ fn every_added_method_is_a_named_capability() {
             assert_eq!(word, method.wire(), "a method's word is its name: {method}");
         }
     }
-    assert_eq!(added, 26);
+    // Twenty-six before the Work socket family; twelve more with `work/*`
+    // (eleven) and `workspace/enroll` (its own word).
+    assert_eq!(added, 38);
     assert_eq!(MethodName::ThreadFork.capability(), Some("thread/fork"));
     assert_eq!(MethodName::AgentSend.capability(), Some("agent/*"));
     assert_eq!(

@@ -194,7 +194,9 @@ impl MethodName {
     /// set (the ten client methods of the first cut, the server requests and
     /// the notification), which needs none. A method's word is its own name,
     /// except that one word grants a whole family: `agent/*`, `workflow/*`,
-    /// `model/*`, and `extensions/*` for skills, MCP status and hooks.
+    /// `model/*`, `work/*` for the Work socket methods (J11, option B), and
+    /// `extensions/*` for skills, MCP status and hooks. `workspace/enroll`
+    /// is its own word: one method, no family.
     pub fn capability(self) -> Option<&'static str> {
         match self {
             MethodName::Initialize
@@ -235,7 +237,7 @@ impl MethodName {
             | MethodName::WorkRecordDisposition
             | MethodName::WorkRecordInference
             | MethodName::WorkBeginRunAttempt => Some(CAPABILITY_WORK),
-            MethodName::WorkspaceEnroll => Some(CAPABILITY_WORK),
+            MethodName::WorkspaceEnroll => Some(self.wire()),
             MethodName::AgentSpawn
             | MethodName::AgentSend
             | MethodName::AgentWait
