@@ -1002,6 +1002,7 @@ fn a_disposition_names_the_receipts_candidate() {
 
 /// Not checked is not a pass: only a `pass` verdict passes, and a missing
 /// verdict is `null` on the wire, a member the decoder requires.
+// req: HV-07
 #[test]
 fn not_checked_is_not_a_pass() {
     let mut records = run(vec![attempt(1, &[])]);
