@@ -189,7 +189,7 @@ fn decide(
                     Some(State::Unknown) => Custody::EffectUnknown,
                     _ => Custody::RecordOnly,
                 },
-            })
+            });
         }
         Ok(None) => {}
     }

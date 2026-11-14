@@ -26,7 +26,7 @@ use hv_contracts::ports::inference::{
     Control, InferenceRequest, InlineBlob, OptionScalar, Part, PromptRole, RequestControls,
     ServiceTier, ToolChoice, ToolSpec,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::validate::Plan;
 

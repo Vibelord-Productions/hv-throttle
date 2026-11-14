@@ -38,17 +38,17 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{header, HeaderValue};
+use axum::http::{HeaderValue, header};
 use axum::response::Response;
 use futures_util::StreamExt as _;
 use hv_contracts::ports::inference::InferenceRequest;
 use hv_inference::store::fact::FactRow;
 use hv_inference::store::is_canonical_uuid;
 use hv_inference::team_budget::{
-    cost_of, Basis, BudgetRefusal, BudgetRow, Cost, Coverage, Hold, ObservedAttempt,
+    Basis, BudgetRefusal, BudgetRow, Cost, Coverage, Hold, ObservedAttempt, cost_of,
 };
 
-use super::{NativeAttempt, NativeRouteContext, CAPACITY_STATUS};
+use super::{CAPACITY_STATUS, NativeAttempt, NativeRouteContext};
 
 /// The future a [`TeamBudgetGate`] method returns.
 pub type GateFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -562,12 +562,10 @@ mod tests {
             ))
             .unwrap();
         let mut models = document.models.into_inner();
-        models[0].aliases =
-            hv_contracts::ident::BoundedVec::new(vec![hv_contracts::ident::Name::new(
-                "alias-only",
-            )
-            .unwrap()])
-            .unwrap();
+        models[0].aliases = hv_contracts::ident::BoundedVec::new(vec![
+            hv_contracts::ident::Name::new("alias-only").unwrap(),
+        ])
+        .unwrap();
         document.models = hv_contracts::ident::BoundedVec::new(models).unwrap();
         document
     }
@@ -831,8 +829,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn provider_attempts_before_a_capacity_refusal_are_recorded_as_unknown_cost_attempt_facts(
-    ) {
+    async fn provider_attempts_before_a_capacity_refusal_are_recorded_as_unknown_cost_attempt_facts()
+     {
         let gate = Arc::new(RecordingGate::default());
         let context = context();
         let mut held = TeamHold::new(gate.clone(), hold(), context.clone(), call());
@@ -867,8 +865,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn provider_attempts_before_a_hang_up_before_the_head_are_recorded_as_unknown_cost_attempt_facts(
-    ) {
+    async fn provider_attempts_before_a_hang_up_before_the_head_are_recorded_as_unknown_cost_attempt_facts()
+     {
         let gate = Arc::new(RecordingGate::default());
         let context = context();
         let mut held = TeamHold::new(gate.clone(), hold(), context.clone(), call());
@@ -918,8 +916,8 @@ mod tests {
         let call = call();
         assert!(call.attempts.is_empty());
         assert!(attempt_facts(&call, &Cost::Unknown).is_empty());
-        assert!(call
-            .facts(
+        assert!(
+            call.facts(
                 &hold(),
                 &Cost::Known {
                     micros: 0,
@@ -928,6 +926,7 @@ mod tests {
                 DEPLOYMENT,
                 5
             )
-            .is_empty());
+            .is_empty()
+        );
     }
 }

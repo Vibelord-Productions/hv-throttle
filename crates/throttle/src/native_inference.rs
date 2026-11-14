@@ -90,9 +90,9 @@ pub mod team_budget;
 pub mod usage;
 mod validate;
 
-pub use render::{render, RenderError, Rendered};
-pub use stream::{line, lines, LineTooLarge, SseDecoder, Step, StreamLimits};
-pub use validate::{open_turn, plan, set_controls, Env, Plan, Refusal, NATIVE_POOL};
+pub use render::{RenderError, Rendered, render};
+pub use stream::{LineTooLarge, SseDecoder, Step, StreamLimits, line, lines};
+pub use validate::{Env, NATIVE_POOL, Plan, Refusal, open_turn, plan, set_controls};
 
 /// A test-only guard that disables the native stream's aggregate retention
 /// check until it is dropped. The release build has no such switch.
@@ -118,19 +118,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use hv_contracts::ident::{BoundedVec, Id, Name, ShortText};
 use hv_contracts::model::{Engine, ModelRef};
 use hv_contracts::ports::inference::{
-    AttemptCostBasis, AttemptFact, AttemptOwner, CapacityCause, CapacityClass, CapacityScope,
-    Control, ControlsReceipt, CostBasisKind, InferenceError, InferenceEvent, InferenceOutcome,
-    InferenceRefusal, InferenceRequest, InferenceRequestRefusal, NativeCounters, QuotaMovement,
-    QuotaMovements, QuotaWindow, ReasoningDisposition, RedeliveredContent, RefusedControl,
-    ReplayDisposition, ServedRoute, Settlement, SettlementStatus, Usage, CONTROLS_MAX,
-    INFERENCE_EVENT_LINE_MAX_BYTES, REASONING_DISPOSITIONS_MAX,
+    AttemptCostBasis, AttemptFact, AttemptOwner, CONTROLS_MAX, CapacityCause, CapacityClass,
+    CapacityScope, Control, ControlsReceipt, CostBasisKind, INFERENCE_EVENT_LINE_MAX_BYTES,
+    InferenceError, InferenceEvent, InferenceOutcome, InferenceRefusal, InferenceRequest,
+    InferenceRequestRefusal, NativeCounters, QuotaMovement, QuotaMovements, QuotaWindow,
+    REASONING_DISPOSITIONS_MAX, ReasoningDisposition, RedeliveredContent, RefusedControl,
+    ReplayDisposition, ServedRoute, Settlement, SettlementStatus, Usage,
 };
 use parking_lot::Mutex;
 use sha2::Digest as _;
@@ -593,7 +593,7 @@ pub struct NativeServices {
 }
 
 /// The one writer seam for personal native-route usage facts.
-pub trait PersonalUsageSink: Send + Sync + 'static {
+pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
     /// Persist one completed native call without changing its outcome.
     fn record(
         &self,
@@ -1047,11 +1047,17 @@ pub fn operation_response(
         }
         Decision::DurableInCustody => (
             NativeRefusal::OperationInCustody,
-            format!("operation {} is in durable custody; no dispatch occurred", identity.operation_id),
+            format!(
+                "operation {} is in durable custody; no dispatch occurred",
+                identity.operation_id
+            ),
         ),
         Decision::DurableConflict => (
             NativeRefusal::OperationConflict,
-            format!("operation {} has a prior request with another payload digest; no dispatch occurred", identity.operation_id),
+            format!(
+                "operation {} has a prior request with another payload digest; no dispatch occurred",
+                identity.operation_id
+            ),
         ),
         Decision::RecordUnavailable => (
             NativeRefusal::RecordUnavailable,

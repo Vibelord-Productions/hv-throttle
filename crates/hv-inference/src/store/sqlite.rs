@@ -16,25 +16,25 @@ use std::path::Path;
 use hv_contracts::ident::{Id, Name, OperationId};
 use hv_contracts::model::RequestClass;
 use hv_contracts::money::MicroDollars;
-use hv_contracts::ports::inference::{CapacityClass, Usage};
+use hv_contracts::ports::inference::Usage;
 use hv_contracts::run_receipt::{
-    CapacityBasis, Settlement, UsageRecord, Valuation, RUN_RECEIPT_LINES_MAX,
+    CapacityBasis, RUN_RECEIPT_LINES_MAX, Settlement, UsageRecord, Valuation,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{
-    ffi, params, params_from_iter, Connection, OpenFlags, OptionalExtension, TransactionBehavior,
+    Connection, OpenFlags, OptionalExtension, TransactionBehavior, ffi, params, params_from_iter,
 };
 
-use super::catalogue::{named_checks_in_sql, Catalogue, ColumnShape, TableShape};
+use super::catalogue::{Catalogue, ColumnShape, TableShape, named_checks_in_sql};
 use super::client::{RequestClose, RequestJournalRow, SignAuditRow};
-use super::fact::{validate_uuids, FactDimensions, FactRow, Value};
+use super::fact::{FactDimensions, FactRow, Value, validate_uuids};
 use super::migrations::{self, Dialect, JournalRow, WRITER_SCHEMA};
-use super::request::{request_column_names, AdmissionRow, IntrospectionVerdictRow, RequestRow};
+use super::request::{AdmissionRow, IntrospectionVerdictRow, RequestRow, request_column_names};
 use super::rollup::{
-    day_bounds_us, limit_for, GrainCounts, RequestClassDailyRow, RequestClassRead, ROW_PIN,
+    GrainCounts, ROW_PIN, RequestClassDailyRow, RequestClassRead, day_bounds_us, limit_for,
 };
 use super::sql::insert_sql;
-use super::{now_ms, require_uuid, MigrationRefusal, Refusal, StoreError};
+use super::{MigrationRefusal, Refusal, StoreError, now_ms, require_uuid};
 
 // The team usage read (team wave PR 8): the snapshot, the audit row and the
 // quota readings, in their own file.
@@ -1785,7 +1785,10 @@ mod sql_identifier_tests {
             actual.replace('"', ""),
             previous_insert("hv_inference_usage_facts", &columns)
         );
-        assert_eq!(actual, "INSERT INTO \"hv_inference_usage_facts\" (\"id\", \"at\", \"small\", \"medium\", \"large\", \"label\", \"flag\") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)");
+        assert_eq!(
+            actual,
+            "INSERT INTO \"hv_inference_usage_facts\" (\"id\", \"at\", \"small\", \"medium\", \"large\", \"label\", \"flag\") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
+        );
     }
 
     #[test]

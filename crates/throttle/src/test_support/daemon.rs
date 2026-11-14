@@ -12,20 +12,20 @@ use axum::Router;
 use hv_contracts::ident::Id;
 use hv_contracts::model::Engine;
 use hv_contracts::ports::inference::{CatalogDocument, CatalogRevision};
-use throttle_base::product::{RuntimePaths, PRODUCTION_IDENTITY};
 use throttle_base::ManagedLocalClientTokens;
+use throttle_base::product::{PRODUCTION_IDENTITY, RuntimePaths};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{AccountConfig, Config, ServerConfig};
 use crate::credential::Credential;
 use crate::model_catalog::{Modality, ModelCapabilities, ModelDeclaration, ModelLimits};
+use crate::native_inference::NativeServices;
 use crate::native_inference::operations::NativeOperations;
 use crate::native_inference::socket::NativeAdmission;
-use crate::native_inference::NativeServices;
 use crate::oauth::OAuthCredential;
 use crate::provider::Provider;
 use crate::proxy::Runtime;
-use crate::reasoning_custody::{CustodyKey, CustodyLimits, ReasoningCustody, FILE_NAME};
+use crate::reasoning_custody::{CustodyKey, CustodyLimits, FILE_NAME, ReasoningCustody};
 use crate::state::StateStore;
 use crate::usage_fact::{UsageFact, UsageFactSink};
 
@@ -316,7 +316,6 @@ pub async fn start_daemon(spec: DaemonSpec) -> DaemonHandle {
                 custody: Some(serve_custody),
                 team_budget: None,
                 operations: serve_operations,
-                usage: None,
                 usage: None,
             }),
             serve_shutdown,

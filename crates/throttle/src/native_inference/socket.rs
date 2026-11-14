@@ -18,10 +18,10 @@
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
+use axum::Router;
 use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
-use axum::Router;
 use tokio::io::AsyncWriteExt as _;
 use tokio_util::sync::CancellationToken;
 
@@ -30,8 +30,8 @@ use tokio_util::sync::CancellationToken;
 pub use tokio_util::sync::CancellationToken as ShutdownToken;
 
 use super::{
-    accepts_v1, presents_credential, refusal_body, refusal_response, NativeConnection,
-    NativePrincipal, NativeRefusal, NativeServices, CATALOG_PATH, MEDIA_TYPE, NATIVE_ROUTE_PATH,
+    CATALOG_PATH, MEDIA_TYPE, NATIVE_ROUTE_PATH, NativeConnection, NativePrincipal, NativeRefusal,
+    NativeServices, accepts_v1, presents_credential, refusal_body, refusal_response,
 };
 
 /// The bounded owner-socket usage read and its journal sibling.
@@ -98,7 +98,7 @@ async fn account_connect(request: Request) -> Response {
                 None,
                 None,
                 "account message exceeds its bound",
-            )
+            );
         }
     };
     let body = zeroize::Zeroizing::new(bytes.to_vec());
@@ -111,7 +111,7 @@ async fn account_connect(request: Request) -> Response {
                     None,
                     None,
                     "invalid account message",
-                )
+                );
             }
         };
     let response = session.0.handle(message).await;
@@ -165,7 +165,7 @@ async fn usage_read(request: Request) -> Response {
                 None,
                 None,
                 "usage read operation ids are invalid or exceed the run receipt bound",
-            )
+            );
         }
     };
     let Some(sink) = connection.services.usage.clone() else {
@@ -219,7 +219,7 @@ async fn usage_journal(request: Request) -> Response {
                 None,
                 None,
                 "usage journal operation ids are invalid or exceed the run receipt bound",
-            )
+            );
         }
     };
     let Some(sink) = connection.services.usage.clone() else {
