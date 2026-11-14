@@ -410,6 +410,15 @@ fn a_seal_that_contradicts_itself_is_refused() {
         resealed(seal).check(),
         Err(SealError::DuplicateSource { .. })
     ));
+    // Another creation of the same store is another source too.
+    let mut seal = graph_fixtures::seal();
+    let mut marks = seal.watermarks.clone().into_inner();
+    let mut next = marks[0].clone();
+    next.store.as_mut().unwrap().creation =
+        hv_contracts::ports::store::StoreCreation::new("fedcba9876543210fedcba9876543210").unwrap();
+    marks.push(next);
+    seal.watermarks = BoundedVec::new(marks).unwrap();
+    assert_eq!(resealed(seal).check(), Ok(()));
     // Another incarnation of the same store is another source.
     let mut seal = graph_fixtures::seal();
     let mut marks = seal.watermarks.clone().into_inner();
@@ -454,6 +463,10 @@ fn a_seal_that_contradicts_itself_is_refused() {
 #[test]
 fn the_worst_case_seal_fits_one_store_record() {
     let widest_store = hv_contracts::ports::store::StoreIdentity {
+        creation: hv_contracts::ports::store::StoreCreation::new(
+            "0123456789abcdef0123456789abcdef",
+        )
+        .unwrap(),
         store_id: hv_contracts::ports::store::StoreId::new(&"s".repeat(128)).unwrap(),
         incarnation: StoreGeneration(u64::MAX),
         owner_epoch: OwnerEpoch(u64::MAX),
@@ -677,6 +690,14 @@ fn a_seal_covers_a_cut_only_by_the_owners_order() {
         seal.cut_coverage(&other, &Numbered),
         CutCoverage::NotCovered
     );
+    // Another creation of the same store id and incarnation is another
+    // source, so the seal's watermark does not cover it.
+    let mut recreated = cut("000041");
+    recreated.store.creation =
+        hv_contracts::ports::store::StoreCreation::new("fedcba9876543210fedcba9876543210").unwrap();
+    let observed = seal.cut_coverage(&recreated, &Numbered);
+    println!("cut from another creation of the sealed store: {observed:?}");
+    assert_eq!(observed, CutCoverage::NotCovered);
     let mut unnamed = cut("000041");
     unnamed.store.store_id = hv_contracts::ports::store::StoreId::new("hv-inference-1").unwrap();
     assert_eq!(

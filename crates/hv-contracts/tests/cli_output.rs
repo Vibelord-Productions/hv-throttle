@@ -319,6 +319,7 @@ fn metadata_bounds_accept_maximum_and_refuse_one_over() {
     assert!(serde_json::from_value::<CliEnvelope<Data>>(wire).is_err());
 }
 
+// req: EXP-FR-39
 #[test]
 fn write_line_is_compact_json_with_one_newline() {
     let mut out = Vec::new();
@@ -373,6 +374,7 @@ fn every_registered_command_round_trips_through_both_decoders() {
     }
 }
 
+// req: EXP-FR-39
 #[test]
 fn a_refusal_kind_is_the_refusal_code_spelling() {
     use hv_contracts::refusal::RefusalCode;

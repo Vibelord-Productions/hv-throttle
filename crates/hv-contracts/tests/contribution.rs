@@ -49,6 +49,7 @@ fn header(id: &str, tier: Tier) -> ContributionHeader {
         version: 1,
         digest: DIGEST.to_owned(),
         tier,
+        strategy: None,
     }
 }
 
@@ -787,5 +788,40 @@ fn a_compaction_hook_continues_or_steers_only() {
     assert_eq!(
         forbidden_keys(&serde_json::to_value(&keep).unwrap(), CONTROL_KEYS),
         Vec::<String>::new()
+    );
+}
+
+#[test]
+fn strategy_tier_registration() {
+    use hv_contracts::contribution::StrategyRole;
+    use hv_contracts::ports::capability::EffectClass;
+    for role in StrategyRole::ALL {
+        let mut tool = ToolContribution {
+            header: header("pkg/strategy", Tier::Script),
+            descriptor: ToolDescriptor::conservative("strategy", "Propose a plan."),
+        };
+        tool.descriptor.effect_class = EffectClass::PureRead;
+        assert!(check_contribution(&Contribution::Tool(tool.clone())).is_ok());
+        tool.header.strategy = Some(role);
+        assert_eq!(
+            check_contribution(&Contribution::Tool(tool.clone())),
+            Err(ContributionError::StrategyTier)
+        );
+        tool.header.tier = Tier::Process;
+        assert!(check_contribution(&Contribution::Tool(tool.clone())).is_ok());
+        let encoded = serde_json::to_value(&tool).unwrap();
+        let decoded: ToolContribution = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(decoded, tool);
+        let mut unknown = encoded;
+        unknown["header"]["strategy"] = serde_json::json!("context_selection");
+        assert!(serde_json::from_value::<ToolContribution>(unknown).is_err());
+        tool.descriptor.effect_class = EffectClass::External;
+        assert_eq!(
+            check_contribution(&Contribution::Tool(tool)),
+            Err(ContributionError::StrategyEffect)
+        );
+    }
+    println!(
+        "FR-131: Tier::Script strategy refused as strategy_tier; ordinary script tools still register"
     );
 }
