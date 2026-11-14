@@ -86,6 +86,7 @@ exports_files(
         "src/graph/feed.rs",
         "src/graph/feed/conformance.rs",
         "src/graph/feed/conformance/memory.rs",
+        "src/graph/feed/wire.rs",
         "src/graph/mod.rs",
         "src/graph/products.rs",
         "src/graph/read.rs",
@@ -151,6 +152,7 @@ exports_files(
         "src/tools/secret.rs",
         "src/usage.rs",
         "src/web_module.rs",
+        "src/wire.rs",
     ],
 )
 
@@ -199,9 +201,9 @@ hv_library(
     features = ["conv-rocket-app"],
 )
 
-# Test-scoped: the library as configuration `hv_all` compiles it.
+# Test-scoped: the library as configuration `hv` compiles it.
 hv_library(
-    name = "hv-contracts_hv_all",
+    name = "hv-contracts_hv",
     package = "crates/hv-contracts",
     crate_name = "hv_contracts",
     crate_root = "src/lib.rs",
@@ -247,14 +249,7 @@ hv_library(
 hv_doc_test(
     name = "hv-contracts_doc_test",
     package = "crates/hv-contracts",
-    crate = "//crates/hv-contracts:hv-contracts",
-    features = ["conv-rocket-app"],
-)
-
-hv_doc_test(
-    name = "hv-contracts_doc_test__hv_all",
-    package = "crates/hv-contracts",
-    crate = "//crates/hv-contracts:hv-contracts_hv_all",
+    crate = "//crates/hv-contracts:hv-contracts_hv",
     features = [
         "conformance",
         "conv-rocket-app",
@@ -264,18 +259,7 @@ hv_doc_test(
 hv_unit_test(
     name = "hv-contracts_test",
     package = "crates/hv-contracts",
-    crate = "//crates/hv-contracts:hv-contracts",
-    features = ["conv-rocket-app"],
-    data = [
-        "//crates/hv-contracts/tests:all_files",
-        ":package_files",
-    ],
-)
-
-hv_unit_test(
-    name = "hv-contracts_test__hv_all",
-    package = "crates/hv-contracts",
-    crate = "//crates/hv-contracts:hv-contracts_hv_all",
+    crate = "//crates/hv-contracts:hv-contracts_hv",
     features = [
         "conformance",
         "conv-rocket-app",
@@ -295,26 +279,11 @@ hv_binary(
         ":rust_srcs",
         "examples/release_set_check.rs",
     ],
-    features = ["conv-rocket-app"],
-    deps = ["//crates/hv-contracts:hv-contracts"],
-    dev = True,
-    tags = ["hv-test-configuration"],
-)
-
-hv_binary(
-    name = "release_set_check_example__hv_all",
-    package = "crates/hv-contracts",
-    crate_name = "release_set_check",
-    crate_root = "examples/release_set_check.rs",
-    srcs = [
-        ":rust_srcs",
-        "examples/release_set_check.rs",
-    ],
     features = [
         "conformance",
         "conv-rocket-app",
     ],
-    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
     dev = True,
     tags = ["hv-test-configuration"],
 )
