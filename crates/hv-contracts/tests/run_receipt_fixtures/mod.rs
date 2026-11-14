@@ -170,6 +170,7 @@ pub fn read(facts: Vec<UsageRecord>) -> UsageRead {
     UsageRead {
         usage_generation: hv_contracts::ident::Generation(0),
         facts_through: facts.iter().map(|fact| fact.fact_seq).max().unwrap_or(0),
+        facts_scope: name("local"),
         facts,
     }
 }
@@ -320,6 +321,7 @@ pub fn incomplete_run() -> Records {
     let usage = UsageRead {
         usage_generation: hv_contracts::ident::Generation(0),
         facts_through: 40,
+        facts_scope: name("local"),
         facts: vec![
             fact(11, 11, Some(96_000), Some(96_000)),
             unpriced,

@@ -667,6 +667,11 @@ pub fn usage_read(document: &TeamUsageDocument, member: &MemberUsage) -> UsageRe
     UsageRead {
         usage_generation: hv_contracts::ident::Generation(0),
         facts_through: document.facts_through,
+        // The team document's facts count within the team's organization
+        // scope (run-receipt/1 revision 2: the receipt carries it as
+        // `facts_through.scope`); its id is a token, so it is a scope word.
+        facts_scope: Name::new(document.team.as_str())
+            .expect("a team id is a token and so a scope word"),
         facts,
     }
 }
