@@ -28,6 +28,12 @@ pub const MAX_ACCOUNT_RECORD_BYTES: usize = 4_096;
 /// A daemon-owned replay server for one validated Anthropic Messages SSE file.
 pub struct RecordedUpstream {
     url: String,
+    /// The per-start replay key (VIBE-3092 K10): the listener is a loopback
+    /// TCP socket any local process can reach, so a request must carry this
+    /// key as `x-api-key` or it is refused 401 and consumes no answer. The
+    /// daemon binds the key as the recorded account's credential, so the
+    /// forwarder sends it and nothing else does.
+    key: String,
     served: Arc<AtomicUsize>,
     responses: usize,
     task: tokio::task::JoinHandle<()>,
@@ -58,6 +64,8 @@ impl RecordedUpstream {
         let listener = listener?;
         let addr = listener.local_addr()?;
         let url = format!("http://{addr}");
+        let key = format!("recorded-{}", uuid::Uuid::new_v4().simple());
+        let key_for_task = key.clone();
         let responses = Arc::new(responses);
         let served = Arc::new(AtomicUsize::new(0));
         let served_for_task = Arc::clone(&served);
@@ -65,7 +73,25 @@ impl RecordedUpstream {
             let app = axum::Router::new().fallback(move |request: Request| {
                 let responses = Arc::clone(&responses);
                 let served = Arc::clone(&served_for_task);
+                let key = key_for_task.clone();
                 async move {
+                    // The key first: an unkeyed request learns nothing and
+                    // consumes nothing (VIBE-3092 K10).
+                    let presented = request
+                        .headers()
+                        .get("x-api-key")
+                        .and_then(|value| value.to_str().ok());
+                    if presented != Some(key.as_str()) {
+                        return Response::builder()
+                            .status(StatusCode::UNAUTHORIZED)
+                            .header("content-type", "application/json")
+                            .header("x-throttle-refusal", "recorded_key_required")
+                            .body(Body::from(
+                                br#"{"refusal":"recorded_key_required","detail":"the replay listener answers only the daemon that connected the recording"}"#
+                                    .as_slice(),
+                            ))
+                            .expect("recorded 401");
+                    }
                     if request.uri().path() != "/v1/messages" {
                         return Response::builder()
                             .status(StatusCode::NOT_FOUND)
@@ -104,10 +130,16 @@ impl RecordedUpstream {
         });
         Ok(Self {
             url,
+            key,
             served,
             responses: count,
             task,
         })
+    }
+
+    /// The per-start replay key a request must present as `x-api-key`.
+    pub fn key(&self) -> &str {
+        &self.key
     }
 
     /// The loopback URL to use as an account's `upstream_url`.
@@ -306,6 +338,7 @@ mod tests {
         let client = reqwest::Client::new();
         let first = client
             .post(format!("{}/v1/messages", server.url()))
+            .header("x-api-key", server.key())
             .send()
             .await
             .unwrap();
@@ -313,6 +346,7 @@ mod tests {
         assert_eq!(first.bytes().await.unwrap().as_ref(), bytes.as_slice());
         let second = client
             .post(format!("{}/v1/messages", server.url()))
+            .header("x-api-key", server.key())
             .send()
             .await
             .unwrap();
@@ -396,6 +430,7 @@ mod tests {
         }
         let third = client
             .post(format!("{}/v1/messages", server.url()))
+            .header("x-api-key", server.key())
             .send()
             .await
             .unwrap();
