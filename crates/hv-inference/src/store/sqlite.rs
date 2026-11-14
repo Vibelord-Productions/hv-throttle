@@ -388,30 +388,28 @@ impl SqliteStore {
         if operations.is_empty() {
             return Ok(Vec::new());
         }
-        let placeholders = (0..operations.len())
-            .map(|index| format!("?{}", index + 2))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT fact_seq, operation_id, request_id, request_class,
+        // Static SQL: the operation ids travel as one JSON array parameter
+        // and `json_each` unnests them, so no SQL text is assembled from the
+        // ask (decision L25.6 (b)); the bound above keeps the array small.
+        let operations_json = serde_json::to_string(
+            &operations
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|error| StoreError::InvalidInput(error.to_string()))?;
+        let sql = "SELECT fact_seq, operation_id, request_id, request_class,
                     coalesce(served_model, model), input_tokens, output_tokens,
                     cache_read_tokens, cache_write_tokens, settled_cost_micros,
                     list_cost_micros, basis, settlement_coverage,
                     catalog_revision, capacity_class, team_id
                FROM hv_inference_usage_facts
-              WHERE scope_key = ?1 AND operation_id IN ({placeholders})
-              ORDER BY fact_seq"
-        );
-        let mut values = Vec::with_capacity(operations.len() + 1);
-        values.push(SqlValue::Text(scope.to_owned()));
-        values.extend(
-            operations
-                .iter()
-                .map(|operation| SqlValue::Text(operation.to_string())),
-        );
-        let mut statement = self.conn.prepare(&sql).map_err(map_err)?;
+              WHERE scope_key = ?1
+                AND operation_id IN (SELECT value FROM json_each(?2))
+              ORDER BY fact_seq";
+        let mut statement = self.conn.prepare(sql).map_err(map_err)?;
         let rows = statement
-            .query_map(params_from_iter(values), read_usage_record)
+            .query_map(rusqlite::params![scope, operations_json], read_usage_record)
             .map_err(map_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(map_err)?;
