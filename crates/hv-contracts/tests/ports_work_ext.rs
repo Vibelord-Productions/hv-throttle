@@ -2802,12 +2802,20 @@ fn a_finished_commission_is_refused_commission_closed() {
 
 #[test]
 fn the_commission_refusal_words_and_their_place_in_work_error() {
-    // The two words, frozen, in their order.
+    // The three words, frozen, in their order: `already_ended` joined with
+    // WorkPort::end_run_attempt (VIBE-3084, its J13 row).
     let words: Vec<&str> = CommissionRefusal::ALL
         .iter()
         .map(|refusal| refusal.wire())
         .collect();
-    assert_eq!(words, ["commission_not_admitted", "commission_closed"]);
+    assert_eq!(
+        words,
+        [
+            "commission_not_admitted",
+            "commission_closed",
+            "already_ended"
+        ]
+    );
     for refusal in CommissionRefusal::ALL {
         let error = WorkError::Commission(*refusal);
         let value = serde_json::to_value(&error).unwrap();
@@ -2825,6 +2833,7 @@ fn the_commission_refusal_words_and_their_place_in_work_error() {
         ("commission", "closed"),
         ("commission", "already_decided"),
         ("disposition", "commission_closed"),
+        ("disposition", "already_ended"),
     ] {
         assert!(
             serde_json::from_value::<WorkError>(json!({ member: word })).is_err(),
