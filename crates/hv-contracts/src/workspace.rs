@@ -30,19 +30,23 @@
 //! - `symlink:` and the lowercase hex SHA-256 of the link's target bytes; the
 //!   link is never followed;
 //! - `deleted`, when nothing is at the path;
-//! - `submodule:` and the commit the submodule's work tree has checked out.
+//! - `submodule:` and the commit the submodule's work tree has checked out;
+//!   uncommitted edits inside a submodule do not move the digest. A folder
+//!   that is not its own repository's root is no submodule: its path reads
+//!   `deleted`, and its files are inputs of their own.
 //!
 //! The lines are sorted by the path's unescaped bytes. The digest is
 //! `sha256:` and the lowercase hex SHA-256 of `hypervibe.dirty-inputs/1\n`
 //! followed by the lines. A clean checkout has count 0 and the digest of the
-//! header alone. The observer enforces two registered settings:
-//! `workspace.enroll.max_dirty_inputs`, the count (proposed default 10000;
-//! [`EnrollmentRefusal::TooManyDirtyInputs`]), and
-//! `workspace.enroll.max_dirty_input_bytes`, one file's size (proposed
-//! default 67108864, 64 MiB; [`EnrollmentRefusal::DirtyInputTooLarge`]).
-//! Their rows join the client settings registry that `hyper` reads,
-//! `apps/hv-agent/settings/client.settings.json`, when the observer lands;
-//! until then no build enforces them.
+//! header alone. The observer enforces two settings, to be registered with
+//! the handler: `workspace.enroll.max_dirty_inputs`, the count (proposed
+//! default 10000; [`EnrollmentRefusal::TooManyDirtyInputs`]), and
+//! `workspace.enroll.max_dirty_input_bytes`, one file's size, which bounds
+//! the root's AGENTS.md too (proposed default 67108864, 64 MiB;
+//! [`EnrollmentRefusal::DirtyInputTooLarge`]). Their rows join the client
+//! settings registry that `hyper` reads,
+//! `apps/hv-agent/settings/client.settings.json`; until then no build
+//! enforces them.
 //!
 //! **The workspace id rule, `hypervibe.workspace-id/1`.** `ws-` and the first
 //! 32 lowercase hex digits of the SHA-256 of `hypervibe.workspace-id/1\n`,
@@ -52,9 +56,12 @@
 //! adding the same checkout again answers the same workspace within one
 //! installation, or within none.
 //!
-//! This module defines the document and the two rules. It reads no
-//! checkout: the observer is `hv-node-runtime`'s checkout owner, and the
-//! record's owner is hv-control's workspace module.
+//! This module defines the document, the two rules and the record port
+//! ([`WorkspaceRecords`]). It reads no checkout: the observer is
+//! `hv-node-runtime`'s checkout owner, and the record's owner is
+//! hv-control's workspace module. Where that owner's store runs, and so
+//! which implementation `hyper` holds, is decision D1's to answer; until
+//! then no shipped build has one.
 
 use std::fmt;
 
@@ -314,7 +321,14 @@ pub fn dirty_input_line(input: &DirtyInput) -> Vec<u8> {
 }
 
 fn digest_of(bytes: &[u8]) -> Digest {
-    let text = format!("sha256:{}", hex::encode(Sha256::digest(bytes)));
+    sha256_digest(Sha256::digest(bytes).into())
+}
+
+/// The record's spelling of a SHA-256: `sha256:` and 64 lowercase hex
+/// digits. An observer that streams a file through the hash hands over the
+/// raw 32 bytes, so the spelling lives here only.
+pub fn sha256_digest(hash: [u8; 32]) -> Digest {
+    let text = format!("sha256:{}", hex::encode(hash));
     Digest::new(&text).unwrap_or_else(|_| unreachable!("sha256: and 64 hex digits is a digest"))
 }
 
@@ -361,4 +375,61 @@ pub fn workspace_id(installation: Option<&Id>, root: &[u8]) -> Id {
 /// The digest an AGENTS.md file or link target reads as.
 pub fn agents_md_digest(bytes: &[u8]) -> Digest {
     digest_of(bytes)
+}
+
+/// What [`WorkspaceRecords::record`] answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Recorded {
+    /// Whether this enrollment created the workspace's record (`false`: a
+    /// record for the same workspace id was there already).
+    pub created: bool,
+}
+
+/// Why an enrollment was not recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkspaceRecordError {
+    /// The record's store could not be reached; nothing was written.
+    Unavailable(String),
+    /// The operation id was recorded before with another enrollment;
+    /// nothing was written.
+    OperationConflict,
+    /// The write may or may not have happened; a retry with the same
+    /// operation id answers which.
+    Unknown(String),
+}
+
+impl fmt::Display for WorkspaceRecordError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable(detail) => {
+                write!(f, "the workspace records are unavailable: {detail}")
+            }
+            Self::OperationConflict => {
+                f.write_str("the operation id was used for another enrollment")
+            }
+            Self::Unknown(detail) => {
+                write!(f, "the enrollment may or may not be recorded: {detail}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for WorkspaceRecordError {}
+
+/// The workspace records (S14): where an enrollment is kept so that other
+/// commands can read it. Idempotent by the enrollment's operation id: the
+/// same operation with the same enrollment answers its first outcome again
+/// and writes nothing; with another enrollment it is
+/// [`WorkspaceRecordError::OperationConflict`]. The record carries the
+/// installation identity, never a session (the graph access domain).
+pub trait WorkspaceRecords {
+    /// Record `enrollment`.
+    ///
+    /// # Errors
+    ///
+    /// [`WorkspaceRecordError`].
+    fn record(
+        &mut self,
+        enrollment: &WorkspaceEnrollment,
+    ) -> Result<Recorded, WorkspaceRecordError>;
 }
