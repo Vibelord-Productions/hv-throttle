@@ -118,8 +118,8 @@ pub struct CommissionTerms {
     deny_unknown_fields
 )]
 pub enum CommissionState {
-    /// Composed, nothing runs until it is committed.
-    Draft,
+    /// Composed, nothing runs until it is committed (`{"kind":"draft","body":{}}`).
+    Draft {},
     /// Sealed in Work under `commission`.
     Commissioned { commission: CommissionId },
     /// Was commissioned, then revised: `by` is the new commission.

@@ -1,0 +1,31 @@
+{
+  "claims": [
+    "C10"
+  ],
+  "client_render_cases": [],
+  "final_turn_state": "completed",
+  "gaps": [],
+  "hidden_text": [],
+  "items": [
+    {
+      "actions": [
+        "item.expand",
+        "item.copy",
+        "approval.answer"
+      ],
+      "collapsed_by_default": false,
+      "item": "i-16",
+      "kind": "commission",
+      "must_hide": [],
+      "must_show": [
+        "Fix the anchor parser",
+        "rust-node",
+        "c-7f3a2"
+      ],
+      "risk_flags": [],
+      "status": "completed",
+      "status_role": null
+    }
+  ],
+  "stream": "commission_cards"
+}
