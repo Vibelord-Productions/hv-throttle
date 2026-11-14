@@ -317,7 +317,6 @@ pub async fn start_daemon(spec: DaemonSpec) -> DaemonHandle {
                 team_budget: None,
                 operations: serve_operations,
                 usage: None,
-                usage: None,
             }),
             serve_shutdown,
         )

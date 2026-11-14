@@ -575,7 +575,7 @@ impl NativePrincipal {
 }
 
 /// The services every connection of the socket shares.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct NativeServices {
     /// Reasoning custody; `None` fails closed (no reference is issued and
     /// every reasoning part is refused).
@@ -590,6 +590,19 @@ pub struct NativeServices {
     pub operations: Arc<operations::NativeOperations>,
     /// The personal profile's usage writer and owner-socket reader.
     pub usage: Option<Arc<dyn PersonalUsageSink>>,
+}
+
+impl std::fmt::Debug for NativeServices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The usage sink is a trait object with no `Debug` of its own: its
+        // presence is what a reader needs.
+        f.debug_struct("NativeServices")
+            .field("custody", &self.custody)
+            .field("team_budget", &self.team_budget)
+            .field("operations", &self.operations)
+            .field("usage", &self.usage.as_ref().map(|_| "PersonalUsageSink"))
+            .finish()
+    }
 }
 
 /// The one writer seam for personal native-route usage facts.

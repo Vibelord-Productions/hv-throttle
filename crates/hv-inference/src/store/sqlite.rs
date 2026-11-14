@@ -16,7 +16,7 @@ use std::path::Path;
 use hv_contracts::ident::{Id, Name, OperationId};
 use hv_contracts::model::RequestClass;
 use hv_contracts::money::MicroDollars;
-use hv_contracts::ports::inference::{CapacityClass, Usage};
+use hv_contracts::ports::inference::Usage;
 use hv_contracts::run_receipt::{
     CapacityBasis, Settlement, UsageRecord, Valuation, RUN_RECEIPT_LINES_MAX,
 };
