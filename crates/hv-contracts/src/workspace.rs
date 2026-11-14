@@ -52,9 +52,12 @@
 //! adding the same checkout again answers the same workspace within one
 //! installation, or within none.
 //!
-//! This module defines the document and the two rules. It reads no
-//! checkout: the observer is `hv-node-runtime`'s checkout owner, and the
-//! record's owner is hv-control's workspace module.
+//! This module defines the document, the two rules and the record port
+//! ([`WorkspaceRecords`]). It reads no checkout: the observer is
+//! `hv-node-runtime`'s checkout owner, and the record's owner is
+//! hv-control's workspace module. Where that owner's store runs, and so
+//! which implementation `hyper` holds, is decision D1's to answer; until
+//! then no shipped build has one.
 
 use std::fmt;
 
@@ -361,4 +364,61 @@ pub fn workspace_id(installation: Option<&Id>, root: &[u8]) -> Id {
 /// The digest an AGENTS.md file or link target reads as.
 pub fn agents_md_digest(bytes: &[u8]) -> Digest {
     digest_of(bytes)
+}
+
+/// What [`WorkspaceRecords::record`] answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Recorded {
+    /// Whether this enrollment created the workspace's record (`false`: a
+    /// record for the same workspace id was there already).
+    pub created: bool,
+}
+
+/// Why an enrollment was not recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkspaceRecordError {
+    /// The record's store could not be reached; nothing was written.
+    Unavailable(String),
+    /// The operation id was recorded before with another enrollment;
+    /// nothing was written.
+    OperationConflict,
+    /// The write may or may not have happened; a retry with the same
+    /// operation id answers which.
+    Unknown(String),
+}
+
+impl fmt::Display for WorkspaceRecordError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable(detail) => {
+                write!(f, "the workspace records are unavailable: {detail}")
+            }
+            Self::OperationConflict => {
+                f.write_str("the operation id was used for another enrollment")
+            }
+            Self::Unknown(detail) => {
+                write!(f, "the enrollment may or may not be recorded: {detail}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for WorkspaceRecordError {}
+
+/// The workspace records (S14): where an enrollment is kept so that other
+/// commands can read it. Idempotent by the enrollment's operation id: the
+/// same operation with the same enrollment answers its first outcome again
+/// and writes nothing; with another enrollment it is
+/// [`WorkspaceRecordError::OperationConflict`]. The record carries the
+/// installation identity, never a session (the graph access domain).
+pub trait WorkspaceRecords {
+    /// Record `enrollment`.
+    ///
+    /// # Errors
+    ///
+    /// [`WorkspaceRecordError`].
+    fn record(
+        &mut self,
+        enrollment: &WorkspaceEnrollment,
+    ) -> Result<Recorded, WorkspaceRecordError>;
 }
