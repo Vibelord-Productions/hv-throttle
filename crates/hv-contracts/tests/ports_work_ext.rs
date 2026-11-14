@@ -2980,6 +2980,22 @@ fn task_spec_budget_and_deadline_are_optional_sealed_terms() {
     assert!(serde_json::from_value::<TaskSpec>(least).is_ok());
 }
 
+/// AR-3: the budget type cannot hold a value its own decoder refuses. Zero
+/// does not construct; a positive amount constructs, reads back and keeps
+/// the wire form `{"inference_micro_usd": n}`.
+#[test]
+fn a_commission_budget_cannot_be_zero_in_code_either() {
+    use hv_contracts::money::MicroDollars;
+    use hv_contracts::ports::work::CommissionBudget;
+
+    assert_eq!(CommissionBudget::new(MicroDollars(0)), None);
+    let budget = CommissionBudget::new(MicroDollars(2_500_000)).expect("positive");
+    assert_eq!(budget.inference_micro_usd(), MicroDollars(2_500_000));
+    let wire = serde_json::to_value(budget).unwrap();
+    assert_eq!(wire, json!({ "inference_micro_usd": 2_500_000 }));
+    assert_eq!(serde_json::from_value::<CommissionBudget>(wire).unwrap(), budget);
+}
+
 #[test]
 fn commission_admission_wire_goldens_and_refusals() {
     use hv_contracts::ident::ID_MAX_BYTES;
