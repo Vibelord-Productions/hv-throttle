@@ -163,6 +163,7 @@ fn an_option_set_without_accept_or_with_cancel_is_refused() {
     }
 }
 
+// req: EV-03
 #[test]
 fn a_card_without_a_verdict_needs_its_unverified_reason() {
     let missing = VerdictSummary {

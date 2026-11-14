@@ -276,11 +276,18 @@ pub const OPERATIONS: &[Operation] = &[
 ];
 
 /// The contract product spelling of a boot's declared identity; `None` for
-/// an identity that is neither product (none exists today).
+/// an identity whose product is neither.
+///
+/// The spelling is a property of the PRODUCT the boot embodies, which
+/// `ProductIdentity::app_name` names, never of the process: a root that runs
+/// the classic edge runtime under its own process name, environment prefix,
+/// pidfile, token domain and ports (hv-inferenced, `apps/hv-inferenced`) is
+/// still the classic product on the lane bus. Whole-identity equality here
+/// refused every such boot before it bound a listener (BEY-8418).
 pub fn product_kind(identity: &ProductIdentity) -> Option<&'static str> {
-    if *identity == PRODUCTION_IDENTITY {
+    if identity.app_name == PRODUCTION_IDENTITY.app_name {
         Some(PRODUCT_CLASSIC)
-    } else if *identity == RC_IDENTITY {
+    } else if identity.app_name == RC_IDENTITY.app_name {
         Some(PRODUCT_RC)
     } else {
         None
@@ -1896,6 +1903,33 @@ mod tests {
     fn product_kinds_are_the_frozen_contract_spellings() {
         assert_eq!(product_kind(&PRODUCTION_IDENTITY), Some("throttle_classic"));
         assert_eq!(product_kind(&RC_IDENTITY), Some("throttle_rc"));
+    }
+
+    /// BEY-8418: a root that embodies the classic product under its own
+    /// process identity (hv-inferenced's shape: the classic `app_name`, every
+    /// other field its own) binds as `throttle_classic`; an identity whose
+    /// product is neither still has no spelling.
+    #[test]
+    fn product_kind_follows_the_product_not_the_process() {
+        let own_process = ProductIdentity {
+            process_name: "hv-inferenced",
+            env_prefix: "HV_INFERENCED_",
+            pidfile_name: "hv-inferenced.pid",
+            client_token_domain: "hv-inferenced-client",
+            ..PRODUCTION_IDENTITY
+        };
+        assert_ne!(own_process, PRODUCTION_IDENTITY);
+        assert_eq!(product_kind(&own_process), Some("throttle_classic"));
+        let rc_own_process = ProductIdentity {
+            process_name: "hv-inferenced-rc",
+            ..RC_IDENTITY
+        };
+        assert_eq!(product_kind(&rc_own_process), Some("throttle_rc"));
+        let neither = ProductIdentity {
+            app_name: "not-a-product",
+            ..PRODUCTION_IDENTITY
+        };
+        assert_eq!(product_kind(&neither), None);
         assert_eq!(
             (PRODUCT_CLASSIC, PRODUCT_RC),
             ("throttle_classic", "throttle_rc")

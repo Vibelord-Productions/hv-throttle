@@ -8,6 +8,9 @@ use zeroize::Zeroize;
 
 use crate::oauth::OAuthCredential;
 
+/// Fixed public token used by a recorded account. It is not a credential.
+pub const RECORDED_MARKER: &str = "recorded:no-secret";
+
 // ---------------------------------------------------------------------------
 // Credential enum
 // ---------------------------------------------------------------------------
@@ -69,6 +72,10 @@ impl Drop for Credential {
 }
 
 impl Credential {
+    /// Whether this API-key-shaped value is the daemon's public recording marker.
+    pub fn is_recorded(&self) -> bool {
+        matches!(self, Credential::Apikey { key } if key == RECORDED_MARKER)
+    }
     /// Borrow the inner OAuth credential, or `None` for an API key.
     pub fn as_oauth(&self) -> Option<&OAuthCredential> {
         match self {
@@ -140,6 +147,7 @@ impl Credential {
     pub fn masked_display(&self) -> String {
         match self {
             Credential::Oauth(inner) => inner.email.clone().unwrap_or_else(|| "oauth".to_owned()),
+            Credential::Apikey { key } if key == RECORDED_MARKER => "recorded".to_owned(),
             Credential::Apikey { key } | Credential::KimiApiKey { key, .. } => {
                 let tail = &key[key.len().saturating_sub(4)..];
                 format!("···{tail}")
@@ -258,6 +266,16 @@ mod tests {
         assert_eq!(with_email.masked_display(), "me@x.io");
         let without_email: Credential = oauth(None, "r").into();
         assert_eq!(without_email.masked_display(), "oauth");
+    }
+
+    #[test]
+    fn recorded_marker_is_typed_and_never_displayed_as_a_secret() {
+        let marker = Credential::Apikey {
+            key: RECORDED_MARKER.to_owned(),
+        };
+        assert!(marker.is_recorded());
+        assert_eq!(marker.masked_display(), "recorded");
+        assert!(!format!("{marker:?}").contains(RECORDED_MARKER));
     }
 
     #[test]
