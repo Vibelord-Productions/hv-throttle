@@ -62,8 +62,8 @@ pub mod admission;
 mod commission;
 
 pub use commission::{
-    AcceptanceContract, CommissionAdmission, CommissionBudget, CommissionDeadline,
-    CommissionState, CommissionView, TaskSpec,
+    AcceptanceContract, CommissionAdmission, CommissionBudget, CommissionDeadline, CommissionState,
+    CommissionView, TaskSpec,
 };
 
 use std::fmt;

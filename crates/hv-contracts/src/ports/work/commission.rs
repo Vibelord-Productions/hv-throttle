@@ -137,7 +137,9 @@ pub struct CommissionDeadline {
 
 /// A budget's amount, refusing zero: a commission with nothing to spend
 /// states no budget instead.
-fn positive_micro_usd<'de, D: Deserializer<'de>>(deserializer: D) -> Result<MicroDollars, D::Error> {
+fn positive_micro_usd<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<MicroDollars, D::Error> {
     let micros = MicroDollars::deserialize(deserializer)?;
     if micros.0 == 0 {
         return Err(D::Error::custom(
