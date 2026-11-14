@@ -10,8 +10,8 @@
 //! mock keeps its scripted failure modes in `tests/support/mock_upstream`.
 
 use std::sync::{
-    Arc,
     atomic::{AtomicUsize, Ordering},
+    Arc,
 };
 
 use axum::body::Body;
