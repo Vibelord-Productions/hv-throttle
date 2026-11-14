@@ -29,6 +29,13 @@ pub struct Thread {
     /// The effort new turns use, unless a turn names its own.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub effort: Option<Name>,
+    /// The role the session runs under, a word of the harness's role
+    /// vocabulary registered on the `session.role` setting (`control`,
+    /// `implement`, `review`, `research`, `mechanical`, `fast`, `oracle`);
+    /// `null` when nothing named one, as for a plain `hyper exec` session
+    /// (VIBE-3043; the engine fills it at thread start).
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub role: Option<Name>,
     /// Creation time, milliseconds since the Unix epoch.
     pub created_at_unix_ms: u64,
     /// The head of the active branch of the item tree (PRD RKT-RT-7).

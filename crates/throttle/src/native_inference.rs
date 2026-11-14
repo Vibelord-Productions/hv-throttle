@@ -246,6 +246,7 @@ pub const REFUSALS: &[NativeRefusalRow] = &[
     site(503, "native_record_unavailable", Final),
     site(409, "operation_conflict", Final),
     site(409, "operation_in_custody", Final),
+    site(400, "usage_operations_too_many", Final),
     site(422, "stream_retention_exceeded", Final),
 ];
 
@@ -281,6 +282,9 @@ pub enum NativeRefusal {
     /// its effect unknown, or on the durable record only. No second dispatch
     /// (L24 A02, DUR-14).
     OperationInCustody,
+    /// The usage read contains more operation ids than a run receipt can
+    /// carry. The owner refuses the request instead of truncating it.
+    UsageOperationsTooMany,
 }
 
 impl NativeRefusal {
@@ -303,6 +307,7 @@ impl NativeRefusal {
             Self::RecordUnavailable => "native_record_unavailable",
             Self::OperationConflict => "operation_conflict",
             Self::OperationInCustody => "operation_in_custody",
+            Self::UsageOperationsTooMany => "usage_operations_too_many",
         }
     }
 
@@ -360,6 +365,9 @@ pub fn refusal_error(
         | NativeRefusal::CredentialPresented
         | NativeRefusal::MediaTypeRequired
         | NativeRefusal::RequestTooLarge => InferenceError::NotAdmitted {
+            reason: format!("{}: {detail}", refusal.code()),
+        },
+        NativeRefusal::UsageOperationsTooMany => InferenceError::NotAdmitted {
             reason: format!("{}: {detail}", refusal.code()),
         },
     }
@@ -500,6 +508,21 @@ pub fn serves_native_route(provider: &Provider) -> bool {
     matches!(provider, Provider::Anthropic | Provider::AnthropicApi)
 }
 
+/// Whether a configured account can serve the native route: an Anthropic
+/// native provider that holds a credential (a resolved one, the recorded
+/// source's marker included) or a broker lease. The built-in default's
+/// placeholder (`credential_source = "none"`, loaded with no credential and
+/// no lease) is not an account a call can use: a request against it
+/// answers the typed `no_account_connected` (THR-FR-55, THR-FR-136), never
+/// a capacity shortage that tells a person to wait.
+pub fn account_serves_native_route(
+    provider: &Provider,
+    has_credential: bool,
+    has_broker_lease: bool,
+) -> bool {
+    serves_native_route(provider) && (has_credential || has_broker_lease)
+}
+
 /// The principal an admitted connection speaks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativePrincipal {
@@ -580,6 +603,36 @@ pub struct NativeServices {
     /// refused. One per daemon, shared by the local socket and the remote
     /// listener.
     pub operations: Arc<operations::NativeOperations>,
+    /// The personal profile's usage writer and owner-socket reader.
+    pub usage: Option<Arc<dyn PersonalUsageSink>>,
+}
+
+/// The one writer seam for personal native-route usage facts.
+pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
+    /// Persist one completed native call without changing its outcome.
+    fn record(
+        &self,
+        identity: &NativeIdentity,
+        request: &InferenceRequest,
+        outcome: &InferenceOutcome,
+    );
+
+    /// Read usage facts for the admitted scope.
+    fn read(
+        &self,
+        _scope: &str,
+        _operations: &[hv_contracts::ident::OperationId],
+    ) -> Result<hv_contracts::run_receipt::UsageReadDocument, String> {
+        Err("usage reader is unavailable".to_owned())
+    }
+
+    /// Read client-journal rows for the admitted scope.
+    fn journal(
+        &self,
+        _operations: &[hv_contracts::ident::OperationId],
+    ) -> Result<hv_contracts::run_receipt::UsageJournalRead, String> {
+        Err("usage journal reader is unavailable".to_owned())
+    }
 }
 
 impl NativeServices {
@@ -594,6 +647,7 @@ impl NativeServices {
             operations: Arc::new(operations::NativeOperations::new(
                 config.operations.settled_max,
             )),
+            usage: None,
         }
     }
 }
@@ -618,6 +672,8 @@ pub struct NativeInferenceMount {
     pub admission: Arc<dyn socket::NativeAdmission>,
     /// The directory that holds `reasoning-custody.sqlite`.
     pub store_root: std::path::PathBuf,
+    /// The optional personal usage writer mounted by hv-inferenced.
+    pub usage: Option<Arc<dyn PersonalUsageSink>>,
     /// What the binder holds for the socket's lifetime (the root passes
     /// `hv_sys::local_socket`'s path lock); the serve task keeps it until
     /// the socket stops serving.
@@ -1932,6 +1988,10 @@ fn report_settled(
 /// `Attempt`, the terminal), which an identical repeat is answered with; the
 /// content lines are not kept. A stream dropped before its end leaves the
 /// operation's effect unknown.
+// Eight parameters: the personal usage sink (S10) joined the route context,
+// custody, claim and limits the dispatch already passes through; a struct
+// would only rename the seam.
+#[allow(clippy::too_many_arguments)]
 pub fn stream_response(
     upstream: Response,
     request: InferenceRequest,
@@ -1939,6 +1999,7 @@ pub fn stream_response(
     custody: Option<Arc<ReasoningCustody>>,
     principal: String,
     claim: operations::OperationClaim,
+    usage: Option<Arc<dyn PersonalUsageSink>>,
     limits: StreamLimits,
 ) -> Response {
     let mut emitter = Emitter {
@@ -2016,13 +2077,25 @@ pub fn stream_response(
         }
         let terminal = match emitter.failed.take() {
             Some(failed) => failed,
-            None if decoder.stopped() => InferenceEvent::Completed(outcome(
-                &request,
-                &decoder,
-                &context,
-                &attempts,
-                crate::state::now_ms_pub(),
-            )),
+            None if decoder.stopped() => {
+                let completed = outcome(
+                    &request,
+                    &decoder,
+                    &context,
+                    &attempts,
+                    crate::state::now_ms_pub(),
+                );
+                if let Some(sink) = usage.clone() {
+                    let identity = context.identity().clone();
+                    let request_for_sink = request.clone();
+                    let outcome_for_sink = completed.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        sink.record(&identity, &request_for_sink, &outcome_for_sink)
+                    })
+                    .await;
+                }
+                InferenceEvent::Completed(completed)
+            }
             None => InferenceEvent::Interrupted,
         };
         let last = match emitter.encode(&terminal) {
@@ -2363,6 +2436,26 @@ mod tests {
         ] {
             assert!(!serves_native_route(&foreign), "{foreign:?}");
         }
+    }
+
+    // req: THR-FR-136
+    #[test]
+    fn the_placeholder_account_cannot_serve_the_native_route() {
+        assert!(
+            !account_serves_native_route(&Provider::Anthropic, false, false),
+            "OBSERVED the placeholder counted as a native account; EXPECTED no account connected"
+        );
+        assert!(account_serves_native_route(
+            &Provider::Anthropic,
+            true,
+            false
+        ));
+        assert!(account_serves_native_route(
+            &Provider::Anthropic,
+            false,
+            true
+        ));
+        assert!(!account_serves_native_route(&Provider::OpenAI, true, false));
     }
 
     #[test]

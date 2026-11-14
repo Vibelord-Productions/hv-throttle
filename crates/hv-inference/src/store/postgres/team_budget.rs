@@ -366,7 +366,7 @@ impl PgStore {
         require_uuid("organization", &hold.organization_id)?;
         for fact in facts {
             validate_uuids(fact)?;
-            if fact.organization_id != hold.organization_id {
+            if fact.organization_id.as_deref() != Some(hold.organization_id.as_str()) {
                 return Err(StoreError::InvalidInput(
                     "a settlement's facts belong to its hold's organization".to_owned(),
                 ));

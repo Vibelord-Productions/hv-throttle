@@ -557,16 +557,54 @@ fn delta_steps(text: &str, form: Option<ReasoningForm>) -> Vec<Step> {
     }
 }
 
-/// A one-line form of a tool call, bounded on character boundaries.
-fn summarize(tool: &str, arguments: &str) -> String {
-    let flat: String = arguments
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let mut summary = format!("{tool} {flat}");
+/// The one-line form of a tool call for a person (the contract's
+/// `ToolBody.summary`: "the command or an arguments digest"): the `command`
+/// (or `cmd`) member's first line when the arguments carry one, otherwise
+/// every top-level member in key order as `key: digest` (a string's first
+/// line, numbers and bools verbatim, `[n items]`, `{n keys}`), bounded on
+/// character boundaries. Never the tool name (the renderer prints it) and
+/// never the raw JSON (VIBE-3045). The tool name is kept in the signature
+/// for the call sites; the form does not use it.
+fn summarize(_tool: &str, arguments: &str) -> String {
+    const VALUE_MAX_CHARS: usize = 48;
+    fn first_line(text: &str) -> String {
+        let line = text.lines().next().unwrap_or("").trim();
+        let mut out: String = line
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(VALUE_MAX_CHARS)
+            .collect();
+        if line.chars().count() > VALUE_MAX_CHARS {
+            out.push('…');
+        }
+        out
+    }
+    fn digest(value: &serde_json::Value) -> String {
+        match value {
+            serde_json::Value::String(text) => first_line(text),
+            serde_json::Value::Array(items) => format!("[{} items]", items.len()),
+            serde_json::Value::Object(members) => format!("{{{} keys}}", members.len()),
+            other => other.to_string(),
+        }
+    }
+    let summary = match serde_json::from_str::<serde_json::Value>(arguments) {
+        Ok(serde_json::Value::Object(members)) => {
+            match members.get("command").or_else(|| members.get("cmd")) {
+                Some(serde_json::Value::String(command)) => first_line(command),
+                _ => members
+                    .iter()
+                    .map(|(key, value)| format!("{key}: {}", digest(value)))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            }
+        }
+        Ok(other) => digest(&other),
+        Err(_) => first_line(arguments),
+    };
     if summary.chars().count() > SUMMARY_MAX_CHARS {
-        summary = summary.chars().take(SUMMARY_MAX_CHARS - 1).collect();
-        summary.push('~');
+        let mut cut: String = summary.chars().take(SUMMARY_MAX_CHARS - 1).collect();
+        cut.push('~');
+        return cut;
     }
     summary
 }
@@ -778,7 +816,7 @@ mod tests {
                     call_id: Id::new("toolu_01").unwrap(),
                     tool: Name::new("shell").unwrap(),
                     arguments: ToolCallArguments::new(r#"{"cmd":"ls"}"#).unwrap(),
-                    summary: Label::new(r#"shell {"cmd":"ls"}"#).unwrap(),
+                    summary: Label::new("ls").unwrap(),
                 }),
                 Step::Stop,
             ]
@@ -1081,5 +1119,43 @@ mod tests {
             }
             assert_eq!(joined, original);
         }
+    }
+
+    /// VIBE-3045 (a): the summary is the contract's one-line form ("the
+    /// command or an arguments digest"), for a person; never the tool name
+    /// (the renderer prints it) and never the raw arguments JSON.
+    // req: RKT-UX-1
+    #[test]
+    fn tool_call_summary_is_the_command_or_an_arguments_digest() {
+        let patch = "--- note.txt\n+++ note.txt\n@@ -1 +1 @@\n-before\n+after\n";
+        let summary = summarize(
+            "apply_patch",
+            &serde_json::json!({"patch": patch}).to_string(),
+        );
+        assert!(
+            !summary.starts_with("apply_patch"),
+            "OBSERVED summary {summary:?}; EXPECTED no tool name in it (the row prints the name)"
+        );
+        assert!(
+            !summary.contains("{\"") && !summary.contains('\n'),
+            "OBSERVED summary {summary:?}; EXPECTED a digest, not raw JSON, on one line"
+        );
+        assert_eq!(
+            summary, "patch: --- note.txt",
+            "OBSERVED summary {summary:?}; EXPECTED the one string member's first line as the digest"
+        );
+        assert_eq!(
+            summarize("shell", r#"{"cmd":"ls -la src"}"#),
+            "ls -la src",
+            "EXPECTED the command itself"
+        );
+        assert_eq!(
+            summarize(
+                "search",
+                r#"{"query":"fn main","limit":3,"paths":["src","tests"],"exact":true}"#
+            ),
+            "exact: true, limit: 3, paths: [2 items], query: fn main",
+            "EXPECTED every member digested in key order"
+        );
     }
 }

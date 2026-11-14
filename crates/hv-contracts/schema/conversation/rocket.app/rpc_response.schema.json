@@ -279,6 +279,20 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "role": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "title": {
                       "oneOf": [
                         {
@@ -301,6 +315,7 @@
                     "title",
                     "model",
                     "effort",
+                    "role",
                     "created_at_unix_ms",
                     "head",
                     "active_turn",
@@ -503,6 +518,20 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "role": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "title": {
                       "oneOf": [
                         {
@@ -525,6 +554,7 @@
                     "title",
                     "model",
                     "effort",
+                    "role",
                     "created_at_unix_ms",
                     "head",
                     "active_turn",
@@ -4706,6 +4736,20 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "role": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "title": {
                       "oneOf": [
                         {
@@ -4728,6 +4772,7 @@
                     "title",
                     "model",
                     "effort",
+                    "role",
                     "created_at_unix_ms",
                     "head",
                     "active_turn",
@@ -5650,6 +5695,20 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "role": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "title": {
                       "oneOf": [
                         {
@@ -5672,6 +5731,7 @@
                     "title",
                     "model",
                     "effort",
+                    "role",
                     "created_at_unix_ms",
                     "head",
                     "active_turn",
@@ -5931,6 +5991,20 @@
                             "minimum": 0,
                             "type": "integer"
                           },
+                          "role": {
+                            "oneOf": [
+                              {
+                                "maxLength": 64,
+                                "minLength": 1,
+                                "type": "string",
+                                "x-lanes-alphabet": "token",
+                                "x-lanes-max-bytes": 64
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "title": {
                             "oneOf": [
                               {
@@ -5953,6 +6027,7 @@
                           "title",
                           "model",
                           "effort",
+                          "role",
                           "created_at_unix_ms",
                           "head",
                           "active_turn",
@@ -6170,6 +6245,20 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "role": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "title": {
                       "oneOf": [
                         {
@@ -6192,6 +6281,7 @@
                     "title",
                     "model",
                     "effort",
+                    "role",
                     "created_at_unix_ms",
                     "head",
                     "active_turn",
@@ -10373,6 +10463,20 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "role": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "title": {
                       "oneOf": [
                         {
@@ -10395,6 +10499,7 @@
                     "title",
                     "model",
                     "effort",
+                    "role",
                     "created_at_unix_ms",
                     "head",
                     "active_turn",
@@ -10599,6 +10704,20 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "role": {
+                      "oneOf": [
+                        {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string",
+                          "x-lanes-alphabet": "token",
+                          "x-lanes-max-bytes": 64
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "title": {
                       "oneOf": [
                         {
@@ -10621,6 +10740,7 @@
                     "title",
                     "model",
                     "effort",
+                    "role",
                     "created_at_unix_ms",
                     "head",
                     "active_turn",
