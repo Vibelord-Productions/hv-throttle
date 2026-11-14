@@ -184,10 +184,16 @@ request!(WorkBeginRunAttemptRequest {
 pub enum WorkReply<T> {
     /// The Work owner committed or read the value.
     #[serde(rename = "ok")]
-    Ok(T),
+    Ok {
+        /// The exact WorkPort answer.
+        value: T,
+    },
     /// The Work owner refused or could not answer.
     #[serde(rename = "error")]
-    Error(WorkError),
+    Error {
+        /// The exact WorkPort refusal.
+        error: WorkError,
+    },
 }
 
 impl<T> WorkReply<T> {
@@ -195,8 +201,8 @@ impl<T> WorkReply<T> {
     /// refusal word.
     pub fn from_result(result: Result<T, WorkError>) -> Self {
         match result {
-            Ok(value) => Self::Ok(value),
-            Err(error) => Self::Error(error),
+            Ok(value) => Self::Ok { value },
+            Err(error) => Self::Error { error },
         }
     }
 }

@@ -2308,7 +2308,13 @@ impl<T: WireSchema> WireSchema for WorkReply<T> {
         tagged(
             "kind",
             "body",
-            vec![("ok", T::schema()), ("error", work_value())],
+            vec![
+                ("ok", object(vec![required::<T>("value")])),
+                (
+                    "error",
+                    object(vec![required_schema("error", work_value())]),
+                ),
+            ],
         )
     }
 }
