@@ -250,7 +250,6 @@ impl Notification {
 /// A message is built once and moved into the codec, so the size difference
 /// between the event-carrying notification and the other frames is not
 /// worth an allocation per event.
-#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     /// A request.
