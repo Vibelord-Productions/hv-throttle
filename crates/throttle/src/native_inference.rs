@@ -617,6 +617,19 @@ pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
         outcome: &InferenceOutcome,
     );
 
+    /// Persist one interrupted native call (the provider's stream ended
+    /// before its end): the usage seen so far, unknown where none was seen,
+    /// never absent, so a receipt can show a call the provider bills
+    /// (VIBE-3092 K6). `served_model` is the model the stream named, when it
+    /// got that far.
+    fn record_interrupted(
+        &self,
+        identity: &NativeIdentity,
+        request: &InferenceRequest,
+        served_model: Option<&str>,
+        usage: &Usage,
+    );
+
     /// Read usage facts for the admitted scope.
     fn read(
         &self,
@@ -2096,7 +2109,26 @@ pub fn stream_response(
                 }
                 InferenceEvent::Completed(completed)
             }
-            None => InferenceEvent::Interrupted,
+            None => {
+                // An interrupted call leaves its fact too (VIBE-3092 K6):
+                // the usage the stream carried, unknown where it did not.
+                if let Some(sink) = usage.clone() {
+                    let identity = context.identity().clone();
+                    let request_for_sink = request.clone();
+                    let served = decoder.served_model().map(str::to_owned);
+                    let seen = decoder.usage();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        sink.record_interrupted(
+                            &identity,
+                            &request_for_sink,
+                            served.as_deref(),
+                            &seen,
+                        )
+                    })
+                    .await;
+                }
+                InferenceEvent::Interrupted
+            }
         };
         let last = match emitter.encode(&terminal) {
             Some(bytes) => bytes,
