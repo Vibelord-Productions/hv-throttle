@@ -171,14 +171,20 @@ pub const MIGRATIONS: &[Migration] = &[
         sqlite: include_str!("../../migrations/sqlite/0013_local_fact_scope.sql"),
         postgres: include_str!("../../migrations/postgres/0013_local_fact_scope.sql"),
     },
+    Migration {
+        version: 14,
+        slug: "facts_commission_index",
+        sqlite: include_str!("../../migrations/sqlite/0014_facts_commission_index.sql"),
+        postgres: include_str!("../../migrations/postgres/0014_facts_commission_index.sql"),
+    },
 ];
 
 /// The writer schema this build moves a store to: the highest pair.
 pub const WRITER_SCHEMA: u64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
 const _: () = assert!(
-    WRITER_SCHEMA == 13,
-    "0001..0013 set the writer schema to 13"
+    WRITER_SCHEMA == 14,
+    "0001..0014 set the writer schema to 14"
 );
 
 /// One journal row as an adapter read it.

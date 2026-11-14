@@ -217,6 +217,7 @@ pub const USAGE_FACT_COLUMNS: &[ColumnSpec] = &[
     col("basis", Text, true, 6),
     col("turn_key", Text, true, 6),
     col("commission", Text, true, 6),
+    col("commission_id", Text, true, 14),
     col("request_id", Uuid, true, 6),
     col("operation_id", Uuid, true, 6),
     col("settlement_coverage", Text, true, 6),
@@ -753,6 +754,12 @@ pub const INDEX_ADDITIONS: &[(&str, &str, &[&str], u64)] = &[
         "facts_organization_operation_request_ix",
         &["organization_id", "operation_id", "request_id"],
         9,
+    ),
+    (
+        "usage_facts",
+        "facts_scope_commission_key",
+        &["scope_key", "commission_id"],
+        14,
     ),
 ];
 
