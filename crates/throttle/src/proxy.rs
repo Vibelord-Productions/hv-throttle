@@ -21554,7 +21554,11 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             snapshot,
         ),
         native_account: s.config.accounts.iter().any(|account| {
-            native::account_serves_native_route(&account.provider, &account.credential_source)
+            native::account_serves_native_route(
+                &account.provider,
+                account.credential.is_some(),
+                account.broker_lease.is_some(),
+            )
         }),
         principal: &principal.principal,
     };
