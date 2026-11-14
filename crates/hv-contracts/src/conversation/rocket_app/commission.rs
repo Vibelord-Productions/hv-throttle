@@ -14,20 +14,22 @@
 //! `commission_sealed`, and a revision is a new commission with a new id;
 //! the old card stays as it was, marked superseded by the new one.
 //!
-//! The terms mirror the registry's commission document one to one
-//! (`objective`, `recipe {profile, argv}`, `budget {inference_micro_usd}`,
-//! `deadline {minutes}`, `receiver`), plus `source {repository, base}` from
-//! the workspace, so one mapping serves both paths.
+//! The terms mirror the registry's commission document (`objective`,
+//! `recipe {profile, argv}`, `deadline {minutes}`) plus `source {repository,
+//! base}` from the workspace. The budget and the receiver are sealed at
+//! commit and never cross this protocol: `rocket.app/1` carries no economics
+//! word and no principal outside the Result card (the boundary gates), so the
+//! engine seals the installation's budget default and the person who drafted
+//! the card, and Lanes shows both beside the card from its own sources.
 
 use serde::{Deserialize, Serialize};
 
 use super::ids::RequestId;
 use super::request::{DecisionOption, OptionRole};
 use crate::ident::{BoundedVec, Generation, LIST_MAX, Name, OperationId, Revision, ShortText};
-use crate::identity::PrincipalRef;
 use crate::model::{WireEnum, wire_enum};
 use crate::ports::checkout::GitObjectId;
-use crate::ports::work::{CommissionBudget, CommissionDeadline, CommissionId};
+use crate::ports::work::{CommissionDeadline, CommissionId};
 
 /// Where the commissioned work starts: an optional repository name and the
 /// base commit the workspace was at when the draft was composed.
@@ -63,12 +65,8 @@ pub struct CommissionTerms {
     pub source: CommissionSource,
     /// The check that verifies it.
     pub recipe: CommissionRecipe,
-    /// The inference budget, positive.
-    pub budget: CommissionBudget,
     /// The deadline, positive minutes.
     pub deadline: CommissionDeadline,
-    /// Who decides on the result.
-    pub receiver: PrincipalRef,
 }
 
 /// What the card is: a draft, commissioned under its id, or superseded by a

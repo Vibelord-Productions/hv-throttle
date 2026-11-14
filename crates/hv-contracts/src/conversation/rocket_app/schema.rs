@@ -555,15 +555,6 @@ impl WireSchema for ResultCard {
     }
 }
 
-impl WireSchema for crate::ports::work::CommissionBudget {
-    fn schema() -> Value {
-        object(vec![required_schema(
-            "inference_micro_usd",
-            json!({ "type": "integer", "minimum": 1 }),
-        )])
-    }
-}
-
 impl WireSchema for crate::ports::work::CommissionDeadline {
     fn schema() -> Value {
         object(vec![required_schema(
@@ -597,9 +588,7 @@ impl WireSchema for CommissionTerms {
             required::<ShortText>("objective"),
             required::<CommissionSource>("source"),
             required::<CommissionRecipe>("recipe"),
-            required::<crate::ports::work::CommissionBudget>("budget"),
             required::<crate::ports::work::CommissionDeadline>("deadline"),
-            required::<PrincipalRef>("receiver"),
         ])
     }
 }
