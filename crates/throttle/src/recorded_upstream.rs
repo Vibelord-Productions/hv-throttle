@@ -10,8 +10,8 @@
 //! mock keeps its scripted failure modes in `tests/support/mock_upstream`.
 
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 use axum::body::Body;
@@ -322,6 +322,31 @@ mod tests {
             "recording_exhausted"
         );
         assert!(server.consumed());
+    }
+
+    /// VIBE-3092 K10: the replay listener is a loopback TCP socket any local
+    /// process can reach; a request that does not carry the daemon's replay
+    /// key must be refused and must consume no recorded answer.
+    #[tokio::test]
+    async fn a_request_without_the_replay_key_is_refused_and_consumes_nothing() {
+        let bytes = include_bytes!("../tests/golden/in_anthropic_stream.sse").to_vec();
+        let server = RecordedUpstream::start(bytes).await.unwrap();
+        let client = reqwest::Client::new();
+        let unkeyed = client
+            .post(format!("{}/v1/messages", server.url()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            unkeyed.status(),
+            reqwest::StatusCode::UNAUTHORIZED,
+            "OBSERVED status {} for a request without the replay key; EXPECTED 401, the recording is the daemon's",
+            unkeyed.status()
+        );
+        assert!(
+            !server.consumed() && server.responses() > 0,
+            "OBSERVED the unkeyed request consumed a recorded answer; EXPECTED none consumed"
+        );
     }
 
     // req: THR-FR-137 (S6: a two-turn recording replays one turn per request)
