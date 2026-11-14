@@ -441,6 +441,7 @@ mod tests {
         for turn in 1..=2 {
             let response = client
                 .post(format!("{}/v1/messages", server.url()))
+                .header("x-api-key", server.key())
                 .send()
                 .await
                 .unwrap();
