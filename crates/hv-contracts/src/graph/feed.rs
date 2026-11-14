@@ -70,6 +70,9 @@ use core::cmp::Ordering;
 #[cfg(feature = "conformance")]
 pub mod conformance;
 
+// The owner-socket transport's wire, `hv.graph.feed/1`, sans IO.
+pub mod wire;
+
 use serde::{Deserialize, Serialize};
 
 use crate::graph::fact::GRAPH_FACT_MAX_BYTES;

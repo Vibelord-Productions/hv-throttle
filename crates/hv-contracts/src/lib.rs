@@ -142,3 +142,4 @@ pub mod settings;
 pub mod tools;
 pub mod usage;
 pub mod web_module;
+pub mod wire;
