@@ -627,26 +627,105 @@ mod tests {
         );
     }
 
-    /// The handoff owns private close-on-exec duplicates, so only the two
-    /// requested files reach the re-executed test process.
+    /// A new empty scratch file for one descriptor test, so its device and
+    /// inode cannot be confused with anything the job environment passes on.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn handed_over_descriptors_are_the_only_new_ones_across_exec() {
-        use std::os::fd::AsFd as _;
-        use std::os::unix::fs::MetadataExt as _;
-
-        let first = std::fs::File::open("/dev/null").expect("first source");
-        let second_path = std::env::temp_dir().join(format!(
-            "hv-sys-handover-{}-{}",
+    fn scratch_file(label: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "hv-sys-{label}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("clock")
                 .as_nanos()
         ));
-        let second = std::fs::File::create(&second_path).expect("second source");
-        let first_stat = std::fs::metadata("/dev/null").expect("first metadata");
-        let second_stat = std::fs::metadata(&second_path).expect("second metadata");
+        std::fs::File::create(&path).expect("scratch file");
+        path
+    }
+
+    /// A file's `(device, inode)`.
+    #[cfg(target_os = "linux")]
+    fn file_id(path: &std::path::Path) -> (u64, u64) {
+        use std::os::unix::fs::MetadataExt as _;
+        let metadata = std::fs::metadata(path).expect("file metadata");
+        (metadata.dev(), metadata.ino())
+    }
+
+    /// `(fd, device, inode)` for each `HVFD` line a helper printed.
+    #[cfg(target_os = "linux")]
+    fn printed_descriptors(stdout: &[u8]) -> Vec<(i32, u64, u64)> {
+        String::from_utf8(stdout.to_vec())
+            .expect("helper output")
+            .lines()
+            .filter_map(|line| line.strip_prefix("HVFD "))
+            .map(|rest| {
+                let fields: Vec<u64> = rest
+                    .split_whitespace()
+                    .map(|field| field.parse().expect("a number"))
+                    .collect();
+                assert_eq!(fields.len(), 3, "HVFD line: {rest}");
+                (
+                    i32::try_from(fields[0]).expect("fd number"),
+                    fields[1],
+                    fields[2],
+                )
+            })
+            .collect()
+    }
+
+    /// The `(device, inode)` of every descriptor above standard error that
+    /// this test process holds without close-on-exec: what any child inherits
+    /// whatever the hand-over does (a job environment may pass some on). Read
+    /// from `/proc/self/fdinfo`, whose `flags` are octal.
+    #[cfg(target_os = "linux")]
+    fn inheritable_files() -> std::collections::BTreeSet<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt as _;
+        let entries: Vec<_> = std::fs::read_dir("/proc/self/fd")
+            .expect("fd directory")
+            .filter_map(Result::ok)
+            .collect();
+        let mut files = std::collections::BTreeSet::new();
+        for entry in entries {
+            let name = entry.file_name();
+            let Some(fd) = name.to_str().and_then(|name| name.parse::<i32>().ok()) else {
+                continue;
+            };
+            if fd <= 2 {
+                continue;
+            }
+            let Ok(info) = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")) else {
+                continue;
+            };
+            let flags = info
+                .lines()
+                .find_map(|line| line.strip_prefix("flags:"))
+                .and_then(|flags| u64::from_str_radix(flags.trim(), 8).ok());
+            let cloexec = u64::try_from(libc::O_CLOEXEC).expect("O_CLOEXEC");
+            if flags.is_none_or(|flags| flags & cloexec != 0) {
+                continue;
+            }
+            if let Ok(metadata) = std::fs::metadata(entry.path()) {
+                files.insert((metadata.dev(), metadata.ino()));
+            }
+        }
+        files
+    }
+
+    /// The hand-over passes exactly the requested files, each once and on
+    /// its target. Every other descriptor the re-executed child sees is one
+    /// this process already lets any child inherit, so no private duplicate
+    /// crosses.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn handed_over_descriptors_are_the_only_new_ones_across_exec() {
+        use std::os::fd::AsFd as _;
+
+        let first_path = scratch_file("handover-a");
+        let second_path = scratch_file("handover-b");
+        let first = std::fs::File::open(&first_path).expect("first source");
+        let second = std::fs::File::open(&second_path).expect("second source");
+        let (first_file, second_file) = (file_id(&first_path), file_id(&second_path));
+        let mut inherited = inheritable_files();
         let helper = std::env::current_exe().expect("test binary");
         let mut command = std::process::Command::new(helper);
         command
@@ -660,107 +739,76 @@ mod tests {
             .hand_over_descriptors(&[(first.as_fd(), 3), (second.as_fd(), 4)])
             .expect("register handover");
         let output = command.output().expect("handover helper");
+        inherited.extend(inheritable_files());
+        let _ = std::fs::remove_file(&first_path);
         let _ = std::fs::remove_file(&second_path);
         assert!(output.status.success(), "helper failed: {output:?}");
-        let text = String::from_utf8(output.stdout).expect("helper output");
-        let mut descriptors = Vec::new();
-        for line in text.lines().filter(|line| line.starts_with("HVFD ")) {
-            let mut fields = line.split_whitespace();
-            assert_eq!(fields.next(), Some("HVFD"));
-            let fd = fields
-                .next()
-                .expect("fd")
-                .parse::<i32>()
-                .expect("fd number");
-            let device = fields
-                .next()
-                .expect("device")
-                .parse::<u64>()
-                .expect("device");
-            let inode = fields.next().expect("inode").parse::<u64>().expect("inode");
-            descriptors.push((fd, device, inode));
+        let seen = printed_descriptors(&output.stdout);
+        eprintln!("handover child descriptors {seen:?}; inheritable here {inherited:?}");
+        assert!(
+            seen.contains(&(3, first_file.0, first_file.1)),
+            "fd 3 is not the first handed file: {seen:?}"
+        );
+        assert!(
+            seen.contains(&(4, second_file.0, second_file.1)),
+            "fd 4 is not the second handed file: {seen:?}"
+        );
+        for file in [first_file, second_file] {
+            assert_eq!(
+                seen.iter()
+                    .filter(|(_, device, inode)| (*device, *inode) == file)
+                    .count(),
+                1,
+                "a handed file crossed more than once: {seen:?}"
+            );
         }
-        descriptors.sort_unstable();
-        assert_eq!(
-            descriptors.len(),
-            2,
-            "unexpected descriptors: {descriptors:?}"
-        );
-        assert_eq!(descriptors[0].0, 3);
-        assert_eq!(descriptors[1].0, 4);
-        assert_eq!(
-            (descriptors[0].1, descriptors[0].2),
-            (first_stat.dev(), first_stat.ino()),
-        );
-        assert_eq!(
-            (descriptors[1].1, descriptors[1].2),
-            (second_stat.dev(), second_stat.ino()),
+        let unexpected: Vec<_> = seen
+            .iter()
+            .filter(|(fd, device, inode)| {
+                *fd != 3 && *fd != 4 && !inherited.contains(&(*device, *inode))
+            })
+            .collect();
+        assert!(
+            unexpected.is_empty(),
+            "descriptors crossed that this process does not let children inherit: {unexpected:?}"
         );
     }
 
-    /// The relocation leg protects an inheritable descriptor that already
-    /// occupies target 3 before the handoff callback runs.
+    /// The relocation leg keeps an inheritable descriptor that already
+    /// occupies target 3 before the hand-over: after exec it is open at
+    /// another number, and 3 holds the handed file.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_descriptor_already_on_a_target_is_relocated_not_lost() {
-        use std::os::unix::fs::MetadataExt as _;
-
-        let existing_stat = std::fs::metadata("/dev/null").expect("existing metadata");
-        let handed_path = std::env::temp_dir().join(format!(
-            "hv-sys-relocate-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
-        std::fs::File::create(&handed_path).expect("handed source");
+        let existing_path = scratch_file("relocate-existing");
+        let handed_path = scratch_file("relocate-handed");
+        let (existing_file, handed_file) = (file_id(&existing_path), file_id(&handed_path));
         let helper = std::env::current_exe().expect("test binary");
         let mut command = std::process::Command::new("sh");
         command
             .args([
                 "-c",
-                "exec 3</dev/null; exec \"$1\" --exact process::tests::relocate_exec_helper --nocapture --test-threads=1",
+                "exec 3<\"$2\"; exec \"$1\" --exact process::tests::relocate_exec_helper --nocapture --test-threads=1",
                 "sh",
             ])
             .arg(helper)
+            .arg(&existing_path)
             .env("HV_SYS_RELOCATE_HELPER", "1")
             .env("HV_SYS_RELOCATE_PATH", &handed_path);
         let output = command.output().expect("relocation helper");
-        let handed_stat = std::fs::metadata(&handed_path).expect("handed metadata");
+        let _ = std::fs::remove_file(&existing_path);
         let _ = std::fs::remove_file(&handed_path);
         assert!(output.status.success(), "helper failed: {output:?}");
-        let text = String::from_utf8(output.stdout).expect("helper output");
-        let mut handed_target = None;
-        let mut relocated_existing = false;
-        for line in text.lines().filter(|line| line.starts_with("HVFD ")) {
-            let mut fields = line.split_whitespace();
-            let _ = fields.next();
-            let fd = fields
-                .next()
-                .expect("fd")
-                .parse::<i32>()
-                .expect("fd number");
-            let device = fields
-                .next()
-                .expect("device")
-                .parse::<u64>()
-                .expect("device");
-            let inode = fields.next().expect("inode").parse::<u64>().expect("inode");
-            if fd == 3 {
-                handed_target = Some((device, inode));
-            } else if (device, inode) == (existing_stat.dev(), existing_stat.ino()) {
-                relocated_existing = true;
-            }
-        }
-        assert_eq!(
-            handed_target,
-            Some((handed_stat.dev(), handed_stat.ino())),
-            "the handed descriptor did not occupy target 3"
+        let seen = printed_descriptors(&output.stdout);
+        eprintln!("relocation inspector descriptors {seen:?}");
+        assert!(
+            seen.contains(&(3, handed_file.0, handed_file.1)),
+            "the handed descriptor did not occupy target 3: {seen:?}"
         );
         assert!(
-            relocated_existing,
-            "the old target descriptor was lost instead of being relocated"
+            seen.iter()
+                .any(|(fd, device, inode)| *fd != 3 && (*device, *inode) == existing_file),
+            "the descriptor that sat on target 3 was lost instead of relocated: {seen:?}"
         );
     }
 
@@ -828,7 +876,10 @@ mod tests {
             if fd <= 2 {
                 continue;
             }
-            let metadata = std::fs::metadata(entry.path()).expect("fd metadata");
+            // The listing's own descriptor is closed by now: skip it.
+            let Ok(metadata) = std::fs::metadata(entry.path()) else {
+                continue;
+            };
             println!("HVFD {fd} {} {}", metadata.dev(), metadata.ino());
         }
     }
