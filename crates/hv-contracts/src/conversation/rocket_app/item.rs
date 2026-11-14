@@ -463,6 +463,7 @@ impl ItemBody {
             ItemBody::Omission(_) => ItemKind::Omission,
             ItemBody::Artifact(_) => ItemKind::Artifact,
             ItemBody::Result(_) => ItemKind::Result,
+            ItemBody::Commission(_) => ItemKind::Commission,
         }
     }
 }
