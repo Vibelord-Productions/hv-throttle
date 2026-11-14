@@ -66,6 +66,10 @@
 
 use core::cmp::Ordering;
 
+/// Producer qualification and the in-memory reference, enabled for adapter tests.
+#[cfg(feature = "conformance")]
+pub mod conformance;
+
 use serde::{Deserialize, Serialize};
 
 use crate::graph::fact::GRAPH_FACT_MAX_BYTES;
@@ -184,6 +188,12 @@ fn check_facts(facts: &[OutboxFact], limit: u32) -> Result<(), FeedError> {
 /// Why a feed read failed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FeedError {
+    /// The requested page limit is outside `1..=OUTBOX_PAGE_MAX_FACTS`.
+    #[error("fact feed: invalid page limit {limit}")]
+    InvalidLimit {
+        /// The refused limit.
+        limit: u32,
+    },
     /// The store cannot serve a read now. The reader retries later; nothing
     /// is read as empty.
     #[error("fact feed unavailable: {reason}")]
@@ -217,12 +227,16 @@ pub trait FactFeed {
     /// retained fact of the current incarnation when `None`. A cursor below
     /// the retained floor, or of another incarnation, answers a page with
     /// `resync_required` whose `next` is the floor.
+    /// A zero limit or one above [`OUTBOX_PAGE_MAX_FACTS`] is
+    /// [`FeedError::InvalidLimit`].
     fn read(&self, after: Option<&OutboxCursor>, limit: u32) -> Result<OutboxPage, FeedError>;
 
     /// The snapshot: at most `limit` current-state facts after `after`, from
     /// the start of a new snapshot at a new consistent read point when
     /// `None`. The owner generates the facts from its records; it does not
     /// replay its outbox.
+    /// A zero limit or one above [`OUTBOX_PAGE_MAX_FACTS`] is
+    /// [`FeedError::InvalidLimit`].
     fn snapshot(
         &self,
         after: Option<&SnapshotCursor>,

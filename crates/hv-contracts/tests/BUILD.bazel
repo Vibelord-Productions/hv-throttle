@@ -59,6 +59,7 @@ exports_files(
         "fixtures/web_module/refused/unknown-route.json",
         "fixtures/web_module/refused/wasm-outside-assets.json",
         "graph_fact.rs",
+        "graph_feed_conformance.rs",
         "graph_feed_seal.rs",
         "graph_fixtures/mod.rs",
         "graph_read.rs",
@@ -1156,6 +1157,39 @@ hv_integration_test(
         "conformance",
         "conv-rocket-app",
         "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "graph_feed_conformance",
+    package = "crates/hv-contracts",
+    crate_name = "graph_feed_conformance",
+    crate_root = "graph_feed_conformance.rs",
+    srcs = ["graph_feed_conformance.rs"],
+    features = ["conv-rocket-app"],
+    deps = ["//crates/hv-contracts:hv-contracts"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "graph_feed_conformance__hv_all",
+    package = "crates/hv-contracts",
+    crate_name = "graph_feed_conformance",
+    crate_root = "graph_feed_conformance.rs",
+    srcs = ["graph_feed_conformance.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
     ],
     deps = ["//crates/hv-contracts:hv-contracts_hv_all"],
     data = [
