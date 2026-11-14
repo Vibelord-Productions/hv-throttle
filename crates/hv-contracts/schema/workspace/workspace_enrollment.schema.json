@@ -1,0 +1,236 @@
+{
+  "$id": "workspace_enrollment.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "agents_md": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "digest": {
+              "maxLength": 71,
+              "minLength": 71,
+              "type": "string",
+              "x-lanes-alphabet": "payload-digest",
+              "x-lanes-max-bytes": 71
+            },
+            "kind": {
+              "enum": [
+                "file",
+                "symlink"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "digest"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "dirty": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "digest": {
+          "maxLength": 71,
+          "minLength": 71,
+          "type": "string",
+          "x-lanes-alphabet": "payload-digest",
+          "x-lanes-max-bytes": 71
+        }
+      },
+      "required": [
+        "count",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "head": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "branch": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "text",
+              "x-lanes-max-bytes": 256
+            },
+            "commit": {
+              "maxLength": 64,
+              "minLength": 40,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 64
+            },
+            "state": {
+              "const": "branch"
+            }
+          },
+          "required": [
+            "state",
+            "branch",
+            "commit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "commit": {
+              "maxLength": 64,
+              "minLength": 40,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 64
+            },
+            "state": {
+              "const": "detached"
+            }
+          },
+          "required": [
+            "state",
+            "commit"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "branch": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "text",
+              "x-lanes-max-bytes": 256
+            },
+            "state": {
+              "const": "unborn"
+            }
+          },
+          "required": [
+            "state",
+            "branch"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "installation_id": {
+      "oneOf": [
+        {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+          "x-lanes-alphabet": "token",
+          "x-lanes-max-bytes": 128
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "observed_unix_ms": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "operation_id": {
+      "maxLength": 36,
+      "minLength": 36,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 36
+    },
+    "receipt_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
+    },
+    "recipe": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "digest": {
+              "maxLength": 71,
+              "minLength": 71,
+              "type": "string",
+              "x-lanes-alphabet": "payload-digest",
+              "x-lanes-max-bytes": 71
+            },
+            "id": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 128
+            },
+            "version": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string",
+              "x-lanes-alphabet": "token",
+              "x-lanes-max-bytes": 64
+            }
+          },
+          "required": [
+            "id",
+            "version",
+            "digest"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "root": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "text",
+      "x-lanes-max-bytes": 4096
+    },
+    "schema": {
+      "const": "hypervibe.workspace-enrollment/1",
+      "type": "string"
+    },
+    "workspace_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string",
+      "x-lanes-alphabet": "token",
+      "x-lanes-max-bytes": 128
+    }
+  },
+  "required": [
+    "schema",
+    "workspace_id",
+    "installation_id",
+    "operation_id",
+    "receipt_id",
+    "root",
+    "head",
+    "dirty",
+    "agents_md",
+    "recipe",
+    "observed_unix_ms"
+  ],
+  "title": "Workspace enrollment (hypervibe.workspace-enrollment/1)",
+  "type": "object"
+}
