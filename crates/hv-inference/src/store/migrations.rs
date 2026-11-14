@@ -165,14 +165,20 @@ pub const MIGRATIONS: &[Migration] = &[
         sqlite: include_str!("../../migrations/sqlite/0012_spent_jti.sql"),
         postgres: include_str!("../../migrations/postgres/0012_spent_jti.sql"),
     },
+    Migration {
+        version: 13,
+        slug: "local_fact_scope",
+        sqlite: include_str!("../../migrations/sqlite/0013_local_fact_scope.sql"),
+        postgres: include_str!("../../migrations/postgres/0013_local_fact_scope.sql"),
+    },
 ];
 
 /// The writer schema this build moves a store to: the highest pair.
 pub const WRITER_SCHEMA: u64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
 const _: () = assert!(
-    WRITER_SCHEMA == 12,
-    "0001..0012 set the writer schema to 12"
+    WRITER_SCHEMA == 13,
+    "0001..0013 set the writer schema to 13"
 );
 
 /// One journal row as an adapter read it.
@@ -324,13 +330,13 @@ mod tests {
             let all = pending(dialect, &[], WRITER_SCHEMA).expect("plan");
             assert_eq!(
                 all.iter().map(|m| m.version).collect::<Vec<_>>(),
-                vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+                vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
             );
-            let journal: Vec<JournalRow> = (1..=12).map(|v| row(v, dialect)).collect();
+            let journal: Vec<JournalRow> = (1..=WRITER_SCHEMA).map(|v| row(v, dialect)).collect();
             assert!(pending(dialect, &journal, WRITER_SCHEMA)
                 .expect("plan")
                 .is_empty());
-            assert_eq!(writer_schema(&journal), 12);
+            assert_eq!(writer_schema(&journal), WRITER_SCHEMA);
             let partial = pending(dialect, &journal[..1], 2).expect("plan");
             assert_eq!(
                 partial.iter().map(|m| m.version).collect::<Vec<_>>(),

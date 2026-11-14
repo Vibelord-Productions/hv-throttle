@@ -21742,6 +21742,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
         custody,
         principal.principal,
         claim,
+        connection.services.usage.clone(),
         native::StreamLimits {
             retained_bytes_max: s.config.inference().stream.retained_bytes_max,
             events_max: s.config.inference().stream.events_max,
