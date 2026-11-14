@@ -1,8 +1,9 @@
 //! Child-process OS primitives.
 //!
-//! [`ChildCommandExt`] installs the three reviewed pre-exec operations on a
+//! [`ChildCommandExt`] installs the four reviewed pre-exec operations on a
 //! [`std::process::Command`] that its owner has already constructed: a new
-//! session, the parent-death signal and an inherited liveness descriptor. None
+//! session, the parent-death signal, an inherited liveness descriptor and
+//! fixed descriptor hand-over. None
 //! of them accepts a caller callback, and none reads or edits the child's
 //! environment. A Tokio command reaches the same operations through
 //! `tokio::process::Command::as_std_mut`, because Tokio's `pre_exec` installs
@@ -137,6 +138,9 @@ fn signal_process_group(pgid: u32, signal: libc::c_int) -> std::io::Result<()> {
     Err(error)
 }
 
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+
 /// The reviewed pre-exec primitives of a child command, implemented for
 /// [`std::process::Command`].
 ///
@@ -179,6 +183,17 @@ pub trait ChildCommandExt {
     /// pre-exec operation only clears CLOEXEC on a private duplicate; it cannot
     /// edit environment custody or run a caller-provided callback.
     fn inherit_liveness_lock(&mut self, file: &std::fs::File) -> std::io::Result<&mut Self>;
+
+    /// Hand private descriptors to the child on the requested targets. The
+    /// targets must be above standard error, unique, and no more than four.
+    /// The callback relocates inherited targets before it installs the private
+    /// duplicates, so an inheritable descriptor already on a target survives.
+    /// Register this operation after [`Self::inherit_liveness_lock`], because
+    /// pre-exec callbacks run in registration order.
+    fn hand_over_descriptors(
+        &mut self,
+        descriptors: &[(BorrowedFd<'_>, RawFd)],
+    ) -> std::io::Result<&mut Self>;
 }
 
 #[cfg(unix)]
@@ -251,6 +266,120 @@ impl ChildCommandExt for std::process::Command {
         }
         Ok(self)
     }
+
+    fn hand_over_descriptors(
+        &mut self,
+        descriptors: &[(BorrowedFd<'_>, RawFd)],
+    ) -> std::io::Result<&mut Self> {
+        if descriptors.len() > 4 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "at most four descriptors can be handed over",
+            ));
+        }
+        let mut max_target = 2;
+        for (index, (_, target)) in descriptors.iter().enumerate() {
+            if *target <= 2 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "descriptor targets must be above standard error",
+                ));
+            }
+            if descriptors[..index]
+                .iter()
+                .any(|(_, previous)| previous == target)
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "descriptor targets must be unique",
+                ));
+            }
+            max_target = max_target.max(*target);
+        }
+        let min_relocation = max_target.checked_add(1).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "descriptor target is too large",
+            )
+        })?;
+        let mut private = descriptors
+            .iter()
+            .map(|(source, target)| {
+                crate::fd_flags::duplicate_cloexec(source.as_raw_fd()).map(|fd| (fd, *target))
+            })
+            .collect::<std::io::Result<Vec<_>>>()?;
+        use std::os::unix::process::CommandExt as _;
+        // SAFETY: the callback uses only fcntl, dup2 and close on descriptors
+        // captured before fork. It allocates nothing and touches no Rust
+        // runtime state between fork and exec.
+        unsafe { self.pre_exec(move || hand_over_in_child(&mut private, min_relocation)) };
+        Ok(self)
+    }
+}
+
+#[cfg(unix)]
+fn hand_over_in_child(
+    descriptors: &mut Vec<(OwnedFd, RawFd)>,
+    min_relocation: RawFd,
+) -> std::io::Result<()> {
+    // First move every inheritable target out of the way. The new copy is
+    // intentionally inheritable; it preserves the descriptor across exec.
+    for (_, target) in descriptors.iter() {
+        // SAFETY: F_GETFD reads flags from the target descriptor only.
+        let flags = unsafe { libc::fcntl(*target, libc::F_GETFD) };
+        if flags == -1 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EBADF) {
+                continue;
+            }
+            return Err(error);
+        }
+        // handover-relocate-inheritable-target
+        if flags & libc::FD_CLOEXEC == 0 {
+            // SAFETY: F_DUPFD duplicates only the open target descriptor and
+            // selects a free descriptor above every requested target.
+            let relocated = unsafe { libc::fcntl(*target, libc::F_DUPFD, min_relocation) };
+            if relocated == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: the target was just observed open and is not standard
+            // input, output, or error by the parent validation above.
+            if unsafe { libc::close(*target) } == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+    }
+
+    // A private duplicate can itself have landed on a target. Move it above
+    // all targets while it is still close-on-exec, then let OwnedFd close the
+    // old number when the replacement is dropped.
+    for index in 0..descriptors.len() {
+        let private_raw = descriptors[index].0.as_raw_fd();
+        if !descriptors.iter().any(|(_, target)| *target == private_raw) {
+            continue;
+        }
+        let private = &mut descriptors[index].0;
+        // SAFETY: F_DUPFD_CLOEXEC duplicates only the private descriptor and
+        // keeps the replacement close-on-exec.
+        let relocated =
+            unsafe { libc::fcntl(private.as_raw_fd(), libc::F_DUPFD_CLOEXEC, min_relocation) };
+        if relocated == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: fcntl returned a fresh descriptor owned by this callback.
+        let replacement = unsafe { OwnedFd::from_raw_fd(relocated) };
+        let old = std::mem::replace(private, replacement);
+        drop(old);
+    }
+
+    for (private, target) in descriptors.iter() {
+        // SAFETY: dup2 copies the private descriptor onto the validated
+        // target and leaves it open across exec.
+        if unsafe { libc::dup2(private.as_raw_fd(), *target) } == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -523,15 +652,12 @@ mod tests {
         command
             .args([
                 "--exact",
-                "handover_exec_helper",
+                "process::tests::handover_exec_helper",
                 "--nocapture",
                 "--test-threads=1",
             ])
             .env("HV_SYS_HANDOVER_HELPER", "1")
-            .hand_over_descriptors(&[
-                (first.as_fd(), 3),
-                (second.as_fd(), 4),
-            ])
+            .hand_over_descriptors(&[(first.as_fd(), 3), (second.as_fd(), 4)])
             .expect("register handover");
         let output = command.output().expect("handover helper");
         let _ = std::fs::remove_file(&second_path);
@@ -541,13 +667,25 @@ mod tests {
         for line in text.lines().filter(|line| line.starts_with("HVFD ")) {
             let mut fields = line.split_whitespace();
             assert_eq!(fields.next(), Some("HVFD"));
-            let fd = fields.next().expect("fd").parse::<i32>().expect("fd number");
-            let device = fields.next().expect("device").parse::<u64>().expect("device");
+            let fd = fields
+                .next()
+                .expect("fd")
+                .parse::<i32>()
+                .expect("fd number");
+            let device = fields
+                .next()
+                .expect("device")
+                .parse::<u64>()
+                .expect("device");
             let inode = fields.next().expect("inode").parse::<u64>().expect("inode");
             descriptors.push((fd, device, inode));
         }
         descriptors.sort_unstable();
-        assert_eq!(descriptors.len(), 2, "unexpected descriptors: {descriptors:?}");
+        assert_eq!(
+            descriptors.len(),
+            2,
+            "unexpected descriptors: {descriptors:?}"
+        );
         assert_eq!(descriptors[0].0, 3);
         assert_eq!(descriptors[1].0, 4);
         assert_eq!(
@@ -565,12 +703,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_descriptor_already_on_a_target_is_relocated_not_lost() {
-        use std::os::fd::{AsFd as _, AsRawFd as _};
         use std::os::unix::fs::MetadataExt as _;
 
-        let source = std::fs::File::open("/dev/null").expect("inheritable source");
-        assert_eq!(source.as_raw_fd(), 3, "the single-purpose helper must have a free fd 3");
-        set_cloexec(source.as_raw_fd(), false).expect("make target inheritable");
         let existing_stat = std::fs::metadata("/dev/null").expect("existing metadata");
         let handed_path = std::env::temp_dir().join(format!(
             "hv-sys-relocate-{}-{}",
@@ -580,49 +714,53 @@ mod tests {
                 .expect("clock")
                 .as_nanos()
         ));
-        let handed = std::fs::File::create(&handed_path).expect("handed source");
+        std::fs::File::create(&handed_path).expect("handed source");
         let helper = std::env::current_exe().expect("test binary");
-        let mut command = std::process::Command::new(helper);
+        let mut command = std::process::Command::new("sh");
         command
             .args([
-                "--exact",
-                "relocate_exec_helper",
-                "--nocapture",
-                "--test-threads=1",
+                "-c",
+                "exec 3</dev/null; exec \"$1\" --exact process::tests::relocate_exec_helper --nocapture --test-threads=1",
+                "sh",
             ])
+            .arg(helper)
             .env("HV_SYS_RELOCATE_HELPER", "1")
-            .hand_over_descriptors(&[
-                (handed.as_fd(), 4),
-            ])
-            .expect("register handover");
+            .env("HV_SYS_RELOCATE_PATH", &handed_path);
         let output = command.output().expect("relocation helper");
         let handed_stat = std::fs::metadata(&handed_path).expect("handed metadata");
         let _ = std::fs::remove_file(&handed_path);
         assert!(output.status.success(), "helper failed: {output:?}");
         let text = String::from_utf8(output.stdout).expect("helper output");
-        let mut target_three = None;
-        let mut target_four = None;
+        let mut handed_target = None;
+        let mut relocated_existing = false;
         for line in text.lines().filter(|line| line.starts_with("HVFD ")) {
             let mut fields = line.split_whitespace();
             let _ = fields.next();
-            let fd = fields.next().expect("fd").parse::<i32>().expect("fd number");
-            let device = fields.next().expect("device").parse::<u64>().expect("device");
+            let fd = fields
+                .next()
+                .expect("fd")
+                .parse::<i32>()
+                .expect("fd number");
+            let device = fields
+                .next()
+                .expect("device")
+                .parse::<u64>()
+                .expect("device");
             let inode = fields.next().expect("inode").parse::<u64>().expect("inode");
             if fd == 3 {
-                target_three = Some((device, inode));
-            } else if fd == 4 {
-                target_four = Some((device, inode));
+                handed_target = Some((device, inode));
+            } else if (device, inode) == (existing_stat.dev(), existing_stat.ino()) {
+                relocated_existing = true;
             }
         }
         assert_eq!(
-            target_three,
-            Some((existing_stat.dev(), existing_stat.ino())),
-            "the old target descriptor was lost"
-        );
-        assert_eq!(
-            target_four,
+            handed_target,
             Some((handed_stat.dev(), handed_stat.ino())),
-            "the handed descriptor is missing"
+            "the handed descriptor did not occupy target 3"
+        );
+        assert!(
+            relocated_existing,
+            "the old target descriptor was lost instead of being relocated"
         );
     }
 
@@ -641,14 +779,47 @@ mod tests {
         if std::env::var_os("HV_SYS_RELOCATE_HELPER").is_none() {
             return;
         }
+        use std::os::fd::AsFd as _;
+
+        let handed_path = std::env::var_os("HV_SYS_RELOCATE_PATH").expect("handed path");
+        let handed = std::fs::File::open(handed_path).expect("handed source");
+        let helper = std::env::current_exe().expect("test binary");
+        let mut command = std::process::Command::new(helper);
+        command
+            .args([
+                "--exact",
+                "process::tests::relocate_exec_inspector",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("HV_SYS_RELOCATE_INSPECTOR", "1")
+            .hand_over_descriptors(&[(handed.as_fd(), 3)])
+            .expect("register handover");
+        let output = command.output().expect("relocation inspector");
+        assert!(output.status.success(), "inspector failed: {output:?}");
+        print!(
+            "{}",
+            String::from_utf8(output.stdout).expect("inspector output")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn relocate_exec_inspector() {
+        if std::env::var_os("HV_SYS_RELOCATE_INSPECTOR").is_none() {
+            return;
+        }
         print_open_descriptors();
     }
 
     #[cfg(target_os = "linux")]
     fn print_open_descriptors() {
         use std::os::unix::fs::MetadataExt as _;
-        for entry in std::fs::read_dir("/proc/self/fd").expect("fd directory") {
-            let entry = entry.expect("fd entry");
+        let entries: Vec<_> = std::fs::read_dir("/proc/self/fd")
+            .expect("fd directory")
+            .map(|entry| entry.expect("fd entry"))
+            .collect();
+        for entry in entries {
             let fd = entry
                 .file_name()
                 .to_string_lossy()
@@ -661,7 +832,6 @@ mod tests {
             println!("HVFD {fd} {} {}", metadata.dev(), metadata.ino());
         }
     }
-
 
     #[test]
     fn kill_process_group_refuses_this_group_init_and_out_of_range_ids() {

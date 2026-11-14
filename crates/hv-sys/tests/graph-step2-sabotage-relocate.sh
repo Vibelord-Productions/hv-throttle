@@ -7,7 +7,7 @@ mkdir -p "$out"
 source_file=crates/hv-sys/src/process.rs
 backup="$out/$(basename "$source_file").original"
 cp "$source_file" "$backup"
-test_name=a_descriptor_already_on_a_target_is_relocated_not_lost
+test_name=process::tests::a_descriptor_already_on_a_target_is_relocated_not_lost
 restore() { cp "$backup" "$source_file"; }
 trap restore EXIT
 run_detector() { cargo test --locked -p hv-sys --lib "$test_name" -- --exact --nocapture; }
@@ -25,7 +25,7 @@ needle = '''        // handover-relocate-inheritable-target
 '''
 assert s.count(needle) == 1
 p.write_text(s.replace(needle, '''        // handover-relocate-inheritable-target
-        if false { // sabotage: an inheritable target is overwritten
+        if flags & libc::FD_CLOEXEC != 0 { // sabotage: skip inheritable relocation
 '''))
 PY2
 cmp -s "$backup" "$source_file" && { echo "graph-step2-sabotage-relocate: fault was not applied" >&2; exit 1; }
