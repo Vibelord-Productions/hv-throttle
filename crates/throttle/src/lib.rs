@@ -6,6 +6,9 @@
 pub mod account_identity;
 pub mod account_refusals;
 mod admission_owner;
+#[cfg(feature = "test-support")]
+pub mod admission_selector;
+#[cfg(not(feature = "test-support"))]
 mod admission_selector;
 mod anthropic_refusal;
 mod anthropic_replay;
@@ -133,6 +136,8 @@ pub mod monitor;
 /// (BEY-7522 wave 1 PR 3): validator, render, SSE tap, socket admission seam.
 pub mod native_inference;
 pub mod notify;
+#[cfg(feature = "recorded-upstream")]
+pub mod recorded_upstream;
 pub use throttle_providers::oauth;
 pub mod inference_outcome;
 /// Lanes 2.0 INT-06 aggregate project paid ceiling (plan lane D5): one
@@ -165,6 +170,7 @@ pub mod quota_observation;
 /// Reasoning custody for the native route: opaque blocks by reference, the
 /// full match rule, retention (BEY-7522 wave 1 PR 3).
 pub mod reasoning_custody;
+pub mod recorded_binding;
 pub(crate) mod refusal_taxonomy;
 pub mod request_lifecycle;
 pub mod request_timing;

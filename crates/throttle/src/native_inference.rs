@@ -223,6 +223,7 @@ pub const REFUSALS: &[NativeRefusalRow] = &[
     site(400, "code_not_accepted", Final),
     site(400, "no_code", Final),
     site(403, "oauth_not_allowed_for_organization", Final),
+    site(422, "recording_invalid", Final),
     site(422, "reasoning_route_unavailable", Final),
     site(422, "reasoning_block_unavailable", EngineOnceInOpenTurn),
     site(422, "control_unsupported_by_model", Final),
@@ -2000,6 +2001,7 @@ mod tests {
         }
     }
 
+    // req: THR-FR-108
     #[test]
     fn native_inference_refusal_rows_are_one_status_per_code() {
         let mut codes = std::collections::BTreeSet::new();
@@ -2312,14 +2314,24 @@ mod tests {
         // key fails here, and a later key-adding PR edits this list.
         let expected_keys = [
             "inference.account.connect.confirmation_ttl_s",
+            "inference.admission.burst_rpm_limit",
             "inference.allowed_peer_uids",
             "inference.client.journal_retention",
             "inference.identity.session_lease",
+            "inference.ingress.parse_workers",
+            "inference.ingress.retained_bytes",
             "inference.native_route",
             "inference.operations.settled_max",
+            "inference.overflow.client_shards",
+            "inference.overflow.max_in_flight",
+            "inference.overflow.spill_after_ms",
             "inference.reasoning_block_max_bytes",
             "inference.reasoning_block_retention",
             "inference.reasoning_blocks_max_count",
+            "inference.recorded.account_file",
+            "inference.recorded.max_account_record_bytes",
+            "inference.recorded.max_bytes",
+            "inference.recorded.recordings_directory",
             "inference.remote.enabled",
             "inference.remote.forward_peer_uid",
             "inference.remote.introspection_socket",
@@ -2332,6 +2344,14 @@ mod tests {
             "inference.remote.settings_poll_interval",
             "inference.remote.settings_timeout",
             "inference.remote.socket_path",
+            "inference.runtime.admission",
+            "inference.runtime.attempts",
+            "inference.runtime.control_workers",
+            "inference.runtime.data_workers",
+            "inference.runtime.engine_ingest",
+            "inference.runtime.persist",
+            "inference.runtime.release_at",
+            "inference.runtime.stream_tap",
             "inference.socket_path",
             "inference.stream.events_max",
             "inference.stream.retained_bytes_max",
@@ -2392,6 +2412,27 @@ mod tests {
         assert_eq!(
             integer("inference.account.connect.confirmation_ttl_s"),
             widen(confirmation_range)
+        );
+        assert_eq!(
+            descriptor("inference.recorded.account_file").default,
+            serde_json::json!("recorded.json")
+        );
+        assert_eq!(
+            descriptor("inference.recorded.max_account_record_bytes").default,
+            serde_json::json!(4096)
+        );
+        assert_eq!(
+            integer("inference.recorded.max_account_record_bytes"),
+            (1, 4096)
+        );
+        assert_eq!(
+            descriptor("inference.recorded.max_bytes").default,
+            serde_json::json!(1_048_576)
+        );
+        assert_eq!(integer("inference.recorded.max_bytes"), (1, 1_048_576));
+        assert_eq!(
+            descriptor("inference.recorded.recordings_directory").default,
+            serde_json::json!("recordings")
         );
         let operations = descriptor("inference.operations.settled_max");
         assert_eq!(

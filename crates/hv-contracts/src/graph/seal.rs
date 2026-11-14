@@ -351,15 +351,17 @@ impl ProjectionSeal {
 
     /// Whether the seal covers `cut`, one component of a required source
     /// cut, given `feed`, the feed of the cut's store, for its cursor order
-    /// ([`CutCoverage`]). The seal's watermark for the cut's store and
-    /// incarnation is the one compared; the owner epoch is not, since it
+    /// ([`CutCoverage`]). The seal's watermark for the cut's store, its
+    /// creation and its incarnation is the one compared; the owner epoch is not, since it
     /// fences writers and leaves the incarnation's cursor order as it is. An
     /// equal cursor is covered without asking the feed. The answer is only
     /// as good as the seal: [`ProjectionSeal::check`] it first.
     pub fn cut_coverage<F: FactFeed + ?Sized>(&self, cut: &FactSource, feed: &F) -> CutCoverage {
         let mark = self.watermarks.iter().find(|mark| {
             mark.store.as_ref().is_some_and(|store| {
-                store.store_id == cut.store.store_id && store.incarnation == cut.store.incarnation
+                store.store_id == cut.store.store_id
+                    && store.creation == cut.store.creation
+                    && store.incarnation == cut.store.incarnation
             })
         });
         let Some(mark) = mark else {
@@ -398,6 +400,7 @@ impl ProjectionSeal {
                 let twice = self.watermarks[..index].iter().any(|earlier| {
                     earlier.store.as_ref().is_some_and(|earlier| {
                         earlier.store_id == store.store_id
+                            && earlier.creation == store.creation
                             && earlier.incarnation == store.incarnation
                     })
                 });

@@ -8,6 +8,11 @@ load("//bazel:rust.bzl", "hv_integration_test")
 
 package(default_visibility = ["//visibility:public"])
 
+# Files other packages' generated targets name by label.
+exports_files(
+    ["nofile.rs"],
+)
+
 # Every tracked file of this directory: libraries include fixtures from
 # here and tests read them at run time. Files git ignores are never inputs.
 filegroup(

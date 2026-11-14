@@ -184,6 +184,8 @@ pub const PARAMETER_DOMAIN_MAX_VALUES: usize = 256;
 /// The most entries a text format's `forbidden` or `forbidden_prefixes` list
 /// may have.
 pub const TEXT_FORMAT_MAX_ENTRIES: usize = 64;
+/// The most prefixes a descriptor may mark as run-only.
+pub const RUN_ONLY_PREFIXES_MAX: usize = 64;
 
 /// A registry key: two to [`KEY_MAX_SEGMENTS`] dot-separated segments. A
 /// segment is literal, a lowercase ASCII letter followed by lowercase
@@ -1117,6 +1119,17 @@ pub struct SettingDescriptor {
     /// How two concurrent edits of the value at one layer combine.
     #[serde(default, skip_serializing_if = "is_default")]
     pub edit_merge: EditMerge,
+    /// Text prefixes whose values are legal only in the run scope. The rule
+    /// is descriptor-driven so every key can use it without a key-name test.
+    /// `hypervibe.settings-registry/1` revision 1: optional, omitted when
+    /// absent; a present `null` is refused (one encoding, as
+    /// `StateOwner.deployment_profiles`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub run_only_prefixes: Option<Vec<String>>,
     /// For a template key, the domain of each parameter segment, by
     /// parameter name; absent for every other key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1230,6 +1243,7 @@ impl SettingDescriptor {
         self.check_kind()?;
         check_edit_merge(&self.edit_merge, &self.value_type)?;
         check_requirements(&self.requirements)?;
+        check_run_only_prefixes(&self.run_only_prefixes, &self.value_type)?;
         self.check_parameters()?;
         match &self.range_status {
             RangeStatus::Qualified => {}
@@ -1314,6 +1328,44 @@ fn is_line(text: &str) -> bool {
     !text.trim().is_empty()
         && text.chars().count() <= SUMMARY_MAX_CHARS
         && !text.chars().any(char::is_control)
+}
+
+/// Check the descriptor-driven prefixes that reserve text values for runs.
+fn check_run_only_prefixes(
+    prefixes: &Option<Vec<String>>,
+    value_type: &ValueType,
+) -> Result<(), DescriptorError> {
+    let Some(prefixes) = prefixes else {
+        return Ok(());
+    };
+    if !matches!(value_type, ValueType::Text { .. }) {
+        return Err(DescriptorError::RunOnlyPrefixes(
+            "the property needs a text value type".to_owned(),
+        ));
+    }
+    if prefixes.is_empty() {
+        return Err(DescriptorError::RunOnlyPrefixes(
+            "an empty list is refused; omit the member instead".to_owned(),
+        ));
+    }
+    if prefixes.len() > RUN_ONLY_PREFIXES_MAX {
+        return Err(DescriptorError::RunOnlyPrefixes(format!(
+            "the list holds at most {RUN_ONLY_PREFIXES_MAX} prefixes"
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    for prefix in prefixes {
+        if prefix.is_empty()
+            || prefix.chars().count() > CHOICE_MAX_CHARS
+            || prefix.chars().any(char::is_control)
+            || !seen.insert(prefix)
+        {
+            return Err(DescriptorError::RunOnlyPrefixes(
+                "each prefix must be non-empty, bounded, printable, and unique".to_owned(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Check that an edit merge rule, and a join's tie-break, fit the type. Set
@@ -1816,6 +1868,8 @@ pub enum DescriptorError {
     /// A text format whose `forbidden` or `forbidden_prefixes` list is
     /// malformed, repeated or too long.
     Format(String),
+    /// A run-only value prefix list is malformed or does not apply to text.
+    RunOnlyPrefixes(String),
 }
 
 impl fmt::Display for DescriptorError {
@@ -1857,6 +1911,7 @@ impl fmt::Display for DescriptorError {
             Self::Default(why) => write!(f, "default: {why}"),
             Self::Parameters(why) => write!(f, "parameters: {why}"),
             Self::Format(why) => write!(f, "format: {why}"),
+            Self::RunOnlyPrefixes(why) => write!(f, "run_only_prefixes: {why}"),
         }
     }
 }
@@ -2157,6 +2212,23 @@ impl Registry {
         let (key, descriptor) = self.lookup(key)?;
         if !descriptor.allows(scope) {
             return Err(SettingError::Scope { key, scope });
+        }
+        if scope != Scope::Run
+            && descriptor
+                .run_only_prefixes
+                .as_ref()
+                .is_some_and(|prefixes| {
+                    value.as_str().is_some_and(|candidate| {
+                        prefixes.iter().any(|prefix| candidate.starts_with(prefix))
+                    })
+                })
+        {
+            return Err(SettingError::Value {
+                key,
+                error: ValueError::Format(
+                    "values with a run-only prefix are only allowed at run scope".to_owned(),
+                ),
+            });
         }
         descriptor
             .check_value(value)
