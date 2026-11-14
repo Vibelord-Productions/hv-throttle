@@ -415,40 +415,40 @@ pub enum Params {
     UsageRead(UsageReadParams),
     /// `work/propose`.
     #[serde(rename = "work/propose")]
-    WorkPropose(super::work::WorkProposeRequest),
+    WorkPropose(crate::ports::work::wire::WorkProposeRequest),
     /// `work/admit`.
     #[serde(rename = "work/admit")]
-    WorkAdmit(Box<super::work::WorkAdmitRequest>),
+    WorkAdmit(Box<crate::ports::work::wire::WorkAdmitRequest>),
     /// `work/submit`.
     #[serde(rename = "work/submit")]
-    WorkSubmit(Box<super::work::WorkSubmitRequest>),
+    WorkSubmit(Box<crate::ports::work::wire::WorkSubmitRequest>),
     /// `work/lookup`.
     #[serde(rename = "work/lookup")]
-    WorkLookup(super::work::WorkLookupRequest),
+    WorkLookup(crate::ports::work::wire::WorkLookupRequest),
     /// `work/commission`.
     #[serde(rename = "work/commission_view")]
-    WorkCommissionView(super::work::WorkCommissionViewRequest),
+    WorkCommissionView(crate::ports::work::wire::WorkCommissionViewRequest),
     /// `work/control`.
     #[serde(rename = "work/control")]
-    WorkControl(super::work::WorkControlRequest),
+    WorkControl(crate::ports::work::wire::WorkControlRequest),
     /// `work/status`.
     #[serde(rename = "work/status")]
-    WorkStatus(super::work::WorkStatusRequest),
+    WorkStatus(crate::ports::work::wire::WorkStatusRequest),
     /// `work/verdict`.
     #[serde(rename = "work/verdict")]
-    WorkVerdict(super::work::WorkVerdictRequest),
+    WorkVerdict(crate::ports::work::wire::WorkVerdictRequest),
     /// `work/record_disposition`.
     #[serde(rename = "work/record_disposition")]
-    WorkRecordDisposition(super::work::WorkRecordDispositionRequest),
+    WorkRecordDisposition(crate::ports::work::wire::WorkRecordDispositionRequest),
     /// `work/record_inference`.
     #[serde(rename = "work/record_inference")]
-    WorkRecordInference(super::work::WorkRecordInferenceRequest),
+    WorkRecordInference(crate::ports::work::wire::WorkRecordInferenceRequest),
     /// `work/begin_run_attempt`.
     #[serde(rename = "work/begin_run_attempt")]
-    WorkBeginRunAttempt(super::work::WorkBeginRunAttemptRequest),
+    WorkBeginRunAttempt(crate::ports::work::wire::WorkBeginRunAttemptRequest),
     /// `workspace/enroll`.
     #[serde(rename = "workspace/enroll")]
-    WorkspaceEnroll(super::work::WorkspaceEnrollRequest),
+    WorkspaceEnroll(crate::ports::work::wire::WorkspaceEnrollRequest),
     /// `skills/list`.
     #[serde(rename = "skills/list")]
     SkillsList(ThreadScopeParams),
@@ -701,40 +701,40 @@ pub enum ResultBody {
     UsageRead(UsageReport),
     /// `work/propose`.
     #[serde(rename = "work/propose")]
-    WorkPropose(super::work::WorkProposeReply),
+    WorkPropose(crate::ports::work::wire::WorkProposeReply),
     /// `work/admit`.
     #[serde(rename = "work/admit")]
-    WorkAdmit(super::work::WorkAdmitReply),
+    WorkAdmit(crate::ports::work::wire::WorkAdmitReply),
     /// `work/submit`.
     #[serde(rename = "work/submit")]
-    WorkSubmit(super::work::WorkSubmitReply),
+    WorkSubmit(crate::ports::work::wire::WorkSubmitReply),
     /// `work/lookup`.
     #[serde(rename = "work/lookup")]
-    WorkLookup(super::work::WorkLookupReply),
+    WorkLookup(crate::ports::work::wire::WorkLookupReply),
     /// `work/commission`.
     #[serde(rename = "work/commission_view")]
-    WorkCommissionView(super::work::WorkCommissionViewReply),
+    WorkCommissionView(crate::ports::work::wire::WorkCommissionViewReply),
     /// `work/control`.
     #[serde(rename = "work/control")]
-    WorkControl(super::work::WorkControlReply),
+    WorkControl(crate::ports::work::wire::WorkControlReply),
     /// `work/status`.
     #[serde(rename = "work/status")]
-    WorkStatus(super::work::WorkStatusReply),
+    WorkStatus(crate::ports::work::wire::WorkStatusReply),
     /// `work/verdict`.
     #[serde(rename = "work/verdict")]
-    WorkVerdict(super::work::WorkVerdictReply),
+    WorkVerdict(crate::ports::work::wire::WorkVerdictReply),
     /// `work/record_disposition`.
     #[serde(rename = "work/record_disposition")]
-    WorkRecordDisposition(super::work::WorkRecordDispositionReply),
+    WorkRecordDisposition(crate::ports::work::wire::WorkRecordDispositionReply),
     /// `work/record_inference`.
     #[serde(rename = "work/record_inference")]
-    WorkRecordInference(super::work::WorkRecordInferenceReply),
+    WorkRecordInference(crate::ports::work::wire::WorkRecordInferenceReply),
     /// `work/begin_run_attempt`.
     #[serde(rename = "work/begin_run_attempt")]
-    WorkBeginRunAttempt(super::work::WorkBeginRunAttemptReply),
+    WorkBeginRunAttempt(crate::ports::work::wire::WorkBeginRunAttemptReply),
     /// `workspace/enroll`.
     #[serde(rename = "workspace/enroll")]
-    WorkspaceEnroll(super::work::WorkspaceEnrollReply),
+    WorkspaceEnroll(crate::ports::work::wire::WorkspaceEnrollReply),
     /// `skills/list`.
     #[serde(rename = "skills/list")]
     SkillsList(SkillsListResult),

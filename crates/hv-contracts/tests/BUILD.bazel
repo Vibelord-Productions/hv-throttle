@@ -16,6 +16,7 @@ exports_files(
         "build_contracts.rs",
         "checkout.rs",
         "cli_output.rs",
+        "commission_card.rs",
         "common/mod.rs",
         "conformance_fixtures.rs",
         "contract_values/amendments.json",
@@ -30,6 +31,7 @@ exports_files(
         "design_alignment.rs",
         "device_grants.rs",
         "device_grants_export.rs",
+        "edit_answer.rs",
         "effect.rs",
         "env_scrub.rs",
         "eval.rs",
@@ -39,6 +41,7 @@ exports_files(
         "fixtures/lanes.settings.json",
         "fixtures/ports/inference/catalog.capabilities.json",
         "fixtures/ports/inference/request.unset_controls.json",
+        "fixtures/ports/inference/usage.read.json",
         "fixtures/ports/work/commission/admit_new.json",
         "fixtures/ports/work/commission/with_plan.json",
         "fixtures/ports/work/commission/without_plan.json",
@@ -58,6 +61,7 @@ exports_files(
         "fixtures/web_module/refused/unknown-member.json",
         "fixtures/web_module/refused/unknown-route.json",
         "fixtures/web_module/refused/wasm-outside-assets.json",
+        "fixtures/workspace/enrollment.json",
         "graph_fact.rs",
         "graph_feed_conformance.rs",
         "graph_feed_seal.rs",
@@ -116,6 +120,7 @@ exports_files(
         "tools_secret.rs",
         "web_module_parity.rs",
         "wire_a43_vectors.rs",
+        "workspace_enrollment.rs",
         "wp15.rs",
     ],
 )
@@ -236,6 +241,25 @@ hv_integration_test(
     crate_name = "cli_output",
     crate_root = "cli_output.rs",
     srcs = ["cli_output.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "commission_card",
+    package = "crates/hv-contracts",
+    crate_name = "commission_card",
+    crate_root = "commission_card.rs",
+    srcs = ["commission_card.rs"],
     features = [
         "conformance",
         "conv-rocket-app",
@@ -521,6 +545,25 @@ hv_integration_test(
     data = [
         "//crates/hv-contracts:package_files",
         "//crates/hv-contracts:schema/device-grants/device_grants.schema.json",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "edit_answer",
+    package = "crates/hv-contracts",
+    crate_name = "edit_answer",
+    crate_root = "edit_answer.rs",
+    srcs = ["edit_answer.rs"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
         ":all_files",
     ],
     size = "medium",
@@ -1445,7 +1488,9 @@ hv_integration_test(
         "fixtures/ports/work/commission/admit_over_bound.json",
         "fixtures/ports/work/commission/admit_revision.json",
         "fixtures/ports/work/commission/admit_unknown_member.json",
+        "fixtures/ports/work/commission/with_budget_and_deadline.json",
         "fixtures/ports/work/commission/with_plan.json",
+        "fixtures/ports/work/commission/without_plan.json",
     ],
     features = [
         "conformance",
@@ -1954,6 +1999,27 @@ hv_integration_test(
     deps = ["//crates/hv-contracts:hv-contracts_hv"],
     data = [
         "//crates/hv-contracts:package_files",
+        ":all_files",
+    ],
+    size = "medium",
+)
+
+hv_integration_test(
+    name = "workspace_enrollment",
+    package = "crates/hv-contracts",
+    crate_name = "workspace_enrollment",
+    crate_root = "workspace_enrollment.rs",
+    srcs = ["workspace_enrollment.rs"],
+    compile_data = ["fixtures/workspace/enrollment.json"],
+    features = [
+        "conformance",
+        "conv-rocket-app",
+        "test-support",
+    ],
+    deps = ["//crates/hv-contracts:hv-contracts_hv"],
+    data = [
+        "//crates/hv-contracts:package_files",
+        "//crates/hv-contracts:schema/workspace/workspace_enrollment.schema.json",
         ":all_files",
     ],
     size = "medium",
