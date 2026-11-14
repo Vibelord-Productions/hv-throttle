@@ -20,7 +20,7 @@ restore() { cp "$out/schema.rs.original" "$source_file"; }
 trap restore EXIT
 
 run_detectors() {
-  cargo test --locked -p hv-contracts --all-features \
+  cargo test --locked --no-fail-fast -p hv-contracts --all-features \
     --test schema_subset --test schema_drift \
     -- --exact "$detector_enum" "$detector_drift"
 }
