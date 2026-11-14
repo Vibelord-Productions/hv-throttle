@@ -418,7 +418,22 @@ const USAGE_READ_COLUMNS: &[ColumnSpec] = &[
 ];
 
 /// Every table of the store at [`super::WRITER_SCHEMA`].
-pub const TABLES: [TableSpec; 14] = [
+pub const TABLES: [TableSpec; 15] = [
+    TableSpec {
+        name: "owner_epochs",
+        since: 15,
+        columns: &[
+            col("singleton", Int64, false, 15),
+            col("epoch", Int64, false, 15),
+        ],
+        primary_key: Some(("owner_epochs_pkey", &["singleton"])),
+        uniques: &[],
+        indexes: &[],
+        checks: &[
+            ("owner_epochs_singleton_check", 15),
+            ("owner_epochs_epoch_check", 15),
+        ],
+    },
     TableSpec {
         name: "spent_jti",
         since: 12,
