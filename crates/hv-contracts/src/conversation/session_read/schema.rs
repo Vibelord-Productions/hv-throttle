@@ -61,7 +61,7 @@ impl WireSchema for SessionReadRequest {
     }
 }
 
-/// The schema of [`SessionReadResult`]: one alternative per method.
+/// The schema of [`SessionReadResult`](super::SessionReadResult): one alternative per method.
 pub fn result_schema() -> Value {
     serde_json::json!({
         "oneOf": [object(vec![
