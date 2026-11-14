@@ -309,6 +309,12 @@ fn work_cut() -> Value {
     object(vec![("generation", unsigned()), ("commit", unsigned())])
 }
 
+/// The owner's scoped watermark (revision 2): the scope word and the
+/// `fact_seq` read through.
+fn facts_through() -> Value {
+    object(vec![("scope", name()), ("seq", unsigned())])
+}
+
 fn coverage() -> Value {
     object(vec![
         ("usage", wire::<super::AttributionCoverage>()),
@@ -405,7 +411,7 @@ pub fn document() -> Value {
         ("disposition", nullable(disposition())),
         ("work_cut", work_cut()),
         ("usage_generation", unsigned()),
-        ("facts_through", unsigned()),
+        ("facts_through", facts_through()),
         ("coverage", coverage()),
         ("attempts", array(attempt(), RUN_RECEIPT_ATTEMPTS_MAX)),
         ("orphans", array(cost_line(), RUN_RECEIPT_LINES_MAX)),
