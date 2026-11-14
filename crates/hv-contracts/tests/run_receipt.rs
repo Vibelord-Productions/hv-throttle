@@ -177,6 +177,22 @@ fn each_record_maps_to_exactly_one_cost() {
 }
 
 #[test]
+fn line_cost_mapping_agrees_with_the_join_for_every_usage_state() {
+    let cases = [
+        fact(1, 1, Some(7), None),
+        fact(1, 1, None, Some(8)),
+        fact(1, 1, None, None),
+    ];
+    for record in cases {
+        assert_eq!(
+            hv_contracts::run_receipt::join::line_cost(&record),
+            record.cost(),
+            "the producer mapping and join mapping must agree"
+        );
+    }
+}
+
+#[test]
 fn every_nonterminal_job_keeps_unpriced_cost_unknown_without_inventing_an_error() {
     for state in JobState::ALL {
         if state.is_terminal() {

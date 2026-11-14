@@ -29,7 +29,7 @@ pub enum Value<'a> {
 /// caller: `ingested_at` (the insert's clock), `ingest_xid8` (the write
 /// transaction's id in PostgreSQL, the commit sequence in SQLite) and
 /// `fact_seq` (the organization's next watermark, from its cursor row, 0004).
-pub const STORE_ASSIGNED: [&str; 3] = ["ingested_at", "ingest_xid8", "fact_seq"];
+pub const STORE_ASSIGNED: [&str; 4] = ["ingested_at", "ingest_xid8", "fact_seq", "scope_key"];
 
 /// One usage fact, as the edge reports it. `None` is "not reported": SQL
 /// NULL, never a zero or a default class.
@@ -40,7 +40,9 @@ pub struct FactRow {
     /// Microseconds since the Unix epoch, UTC.
     pub occurred_at_us: i64,
     pub deployment_id: String,
-    pub organization_id: String,
+    /// The team organization, or `None` for the personal store's `local`
+    /// counting scope.
+    pub organization_id: Option<String>,
     pub team_id: Option<String>,
     pub user_id: Option<String>,
     pub workspace_id: Option<String>,
@@ -139,7 +141,29 @@ impl FactRow {
             id: id.to_owned(),
             occurred_at_us,
             deployment_id: deployment_id.to_owned(),
-            organization_id: organization_id.to_owned(),
+            organization_id: Some(organization_id.to_owned()),
+            kind: kind.to_owned(),
+            request_count: 1,
+            source: source.to_owned(),
+            source_event_id: source_event_id.to_owned(),
+            ..FactRow::default()
+        }
+    }
+
+    /// A personal fact in the store's reserved `local` counting scope.
+    pub fn new_local(
+        id: &str,
+        occurred_at_us: i64,
+        deployment_id: &str,
+        kind: &str,
+        source: &str,
+        source_event_id: &str,
+    ) -> Self {
+        FactRow {
+            id: id.to_owned(),
+            occurred_at_us,
+            deployment_id: deployment_id.to_owned(),
+            organization_id: None,
             kind: kind.to_owned(),
             request_count: 1,
             source: source.to_owned(),
@@ -161,7 +185,7 @@ impl FactRow {
             ("id", Value::Uuid(Some(&self.id))),
             ("occurred_at", Value::Timestamp(self.occurred_at_us)),
             ("deployment_id", Value::Uuid(Some(&self.deployment_id))),
-            ("organization_id", Value::Uuid(Some(&self.organization_id))),
+            ("organization_id", uuid(&self.organization_id)),
             ("team_id", uuid(&self.team_id)),
             ("user_id", uuid(&self.user_id)),
             ("workspace_id", uuid(&self.workspace_id)),

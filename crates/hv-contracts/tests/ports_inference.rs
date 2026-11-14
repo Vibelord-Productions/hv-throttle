@@ -69,6 +69,37 @@ fn name(text: &str) -> Name {
     Name::new(text).expect("name")
 }
 
+#[test]
+fn usage_read_owner_document_round_trips_with_a_scoped_watermark() {
+    let document: UsageRead = round_trip("usage.read.json");
+    assert_eq!(document.facts_scope.as_str(), "local");
+    assert_eq!(document.facts_through, 1);
+    assert_eq!(document.facts.len(), 1);
+}
+
+#[test]
+fn usage_journal_sibling_round_trips_as_its_own_document() {
+    let document: UsageJournalRead = round_trip("usage.journal.json");
+    assert_eq!(document.records.len(), 1);
+    assert_eq!(
+        document.records[0].operation_id.as_str(),
+        "01890a5d-ac96-774b-bcce-b302099a8057"
+    );
+}
+
+#[test]
+fn usage_documents_refuse_unknown_members() {
+    let json = fixture("usage.read.json").replace(
+        r#"\"facts_scope\":\"local\""#,
+        r#"\"facts_scope\":\"local\",\"extra\":true"#,
+    );
+    let error = serde_json::from_str::<UsageRead>(&json).expect_err("unknown member");
+    assert!(
+        error.to_string().contains("unknown field `extra`"),
+        "{error}"
+    );
+}
+
 /// Replace exactly one occurrence of `from` in `json`.
 fn mutate(json: &str, from: &str, to: &str) -> String {
     assert_eq!(json.matches(from).count(), 1, "{from} occurs once");
