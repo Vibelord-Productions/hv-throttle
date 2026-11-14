@@ -283,6 +283,10 @@ pub struct ModelCatalogSnapshot {
     pub models: Vec<CatalogModel>,
     pub pools: Vec<CatalogPool>,
     pub exclusions: Vec<ModelExclusion>,
+    /// The daemon's optional recorded-account model. This is a catalogue
+    /// projection field and is excluded from the legacy public snapshot.
+    #[serde(skip)]
+    pub default_model: Option<hv_contracts::model::ModelRef>,
 }
 
 impl ModelCatalogConfig {
@@ -682,7 +686,20 @@ fn project(config: &Config, inventory: &discovery::Inventory) -> Result<ModelCat
             row
         })
         .collect();
-    seal(models, pools, exclusions)
+    let mut snapshot = seal(models, pools, exclusions)?;
+    snapshot.default_model = config
+        .accounts
+        .iter()
+        .find(|account| account.name == "recorded")
+        .and_then(|account| account.model.as_deref())
+        .and_then(|model| {
+            Some(hv_contracts::model::ModelRef {
+                pool: hv_contracts::ident::Name::new("claude").ok()?,
+                model: hv_contracts::ident::Name::new(model).ok()?,
+                effort: None,
+            })
+        });
+    Ok(snapshot)
 }
 
 /// The local credential pools a catalog client declared it can bind, from
@@ -753,7 +770,7 @@ pub fn client_view(
     {
         return Ok(None);
     }
-    seal(
+    let mut projected = seal(
         snapshot
             .models
             .iter()
@@ -767,8 +784,9 @@ pub fn client_view(
             .cloned()
             .collect(),
         snapshot.exclusions.clone(),
-    )
-    .map(Some)
+    )?;
+    projected.default_model = snapshot.default_model.clone();
+    Ok(Some(projected))
 }
 
 /// Fill every row's controls, stamp the public revision over the canonical
@@ -805,6 +823,7 @@ fn seal_at(
         models,
         pools,
         exclusions,
+        default_model: None,
     };
     if serde_json::to_vec(&snapshot)?.len() > MAX_PUBLIC_BYTES {
         bail!("public model inventory exceeds 1 MiB");
@@ -1013,6 +1032,7 @@ pub fn catalog_document(snapshot: &ModelCatalogSnapshot) -> Result<port::Catalog
                 port::CATALOG_MODELS_MAX
             )
         })?,
+        default_model: snapshot.default_model.clone(),
     })
 }
 
@@ -2003,6 +2023,7 @@ mod tests {
         }
     }
 
+    // req: THR-FR-22
     #[test]
     fn catalog_document_admitted_matches_what_dispatch_refuses() {
         // Sabotage twins: the detector finds a planted client-class refusal
@@ -2054,6 +2075,7 @@ mod tests {
         }
     }
 
+    // req: THR-FR-22
     #[test]
     fn catalog_document_lists_only_models_the_daemon_can_dispatch() {
         let listed = |config: &Config| -> Vec<String> {

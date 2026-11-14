@@ -119,6 +119,36 @@ pub const RESERVED_SLASH_WORDS: &[&str] = &[
 /// The profile agent's name.
 const PROFILE_AGENT: &str = "profile";
 
+/// The closed roles of proposal producers (A62). Context selection stays native.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrategyRole {
+    /// Propose a decomposition of work.
+    Decomposition,
+    /// Propose the resources work touches.
+    Footprint,
+    /// Propose conflicts between candidates.
+    ConflictDetection,
+    /// Propose groups of candidates.
+    CandidateGrouping,
+    /// Propose diagnostic checks.
+    DiagnosticSelection,
+    /// Propose the order of retrieval results.
+    RetrievalRanking,
+}
+
+impl StrategyRole {
+    /// Every admitted role, in contract order.
+    pub const ALL: [Self; 6] = [
+        Self::Decomposition,
+        Self::Footprint,
+        Self::ConflictDetection,
+        Self::CandidateGrouping,
+        Self::DiagnosticSelection,
+        Self::RetrievalRanking,
+    ];
+}
+
 /// The tier a contribution runs at (PRD section 5B.13).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -239,6 +269,15 @@ impl ContributionKind {
 /// Why a contribution is refused.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ContributionError {
+    /// A strategy producer cannot run at the script tier.
+    #[error("strategy_tier")]
+    StrategyTier,
+    /// This engine-hosted kind cannot produce a strategy proposal.
+    #[error("strategy_role")]
+    StrategyRole,
+    /// A strategy tool must declare read.
+    #[error("strategy_effect")]
+    StrategyEffect,
     /// The tier does not allow the kind.
     #[error("tier {tier:?} does not allow {kind:?}")]
     TierForbids {
@@ -357,6 +396,9 @@ pub struct ContributionHeader {
     pub digest: String,
     /// The tier it runs at.
     pub tier: Tier,
+    /// Optional proposal role. It grants no owner authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<StrategyRole>,
 }
 
 impl ContributionHeader {
@@ -1093,6 +1135,19 @@ pub fn check_contribution(contribution: &Contribution) -> Result<(), Contributio
     let header = contribution.header();
     header.check()?;
     let kind = contribution.kind();
+    if header.strategy.is_some() {
+        if header.tier == Tier::Script {
+            return Err(ContributionError::StrategyTier);
+        }
+        if !matches!(kind, ContributionKind::Tool | ContributionKind::Workflow) {
+            return Err(ContributionError::StrategyRole);
+        }
+        if let Contribution::Tool(tool) = contribution
+            && tool.descriptor.effect_class != crate::ports::capability::EffectClass::PureRead
+        {
+            return Err(ContributionError::StrategyEffect);
+        }
+    }
     if !header.tier.allows(kind) {
         return Err(ContributionError::TierForbids {
             tier: header.tier,

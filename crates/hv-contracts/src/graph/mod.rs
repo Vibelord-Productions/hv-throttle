@@ -30,8 +30,8 @@
 //!   whether it covers a required cut ([`seal::ProjectionSeal::cut_coverage`]);
 //! * [`read`], the [`read::DerivedReadRequest`] and
 //!   [`read::DerivedReadResult`] envelope with its bounds;
-//! * [`products`], the parameters and rows of `graph.explain_work`,
-//!   `graph.explain_cost` and `graph.context_refs`;
+//! * [`products`], the parameters and rows of `graph.work.explain`,
+//!   `graph.cost.explain` and `graph.context.discover`;
 //! * [`store`], the backend-neutral `GraphStore` protocol of the workspace
 //!   context observatory: the [`store::GraphStore`] and
 //!   [`store::GraphStoreTx`] traits, their batch, read and token types, the

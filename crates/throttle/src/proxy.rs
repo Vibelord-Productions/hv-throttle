@@ -454,6 +454,8 @@ pub struct Runtime {
     /// reservations against, so the manifest bounds the process, not each
     /// listener separately. Set by the first app state built.
     ingress: std::sync::OnceLock<Arc<crate::ingress_manifest::IngressGovernor>>,
+    /// Live account binding used by the native route's recorded connect.
+    recorded_account: RecordedAccountBinding,
 }
 
 struct ReservedTaskTracker {
@@ -602,7 +604,17 @@ impl Runtime {
             reserved_tasks: Arc::new(ReservedTaskTracker::new()),
             release_currency: crate::autoupdate::ReleaseCurrencyCache::new(None),
             ingress: std::sync::OnceLock::new(),
+            recorded_account: RecordedAccountBinding::new(),
         }
+    }
+
+    pub fn with_recorded_account(mut self, binding: RecordedAccountBinding) -> Self {
+        self.recorded_account = binding;
+        self
+    }
+
+    pub fn recorded_account(&self) -> RecordedAccountBinding {
+        self.recorded_account.clone()
     }
 
     /// The process-wide ingress governor (INT-09). `[server.ingress]` is a
@@ -1465,12 +1477,16 @@ impl From<crate::config::ResolvedBrokerCredential> for LiveCredential {
     }
 }
 
-fn configured_live_credential(account: &crate::config::AccountConfig) -> Option<LiveCredential> {
+pub(crate) fn configured_live_credential(
+    account: &crate::config::AccountConfig,
+) -> Option<LiveCredential> {
     account
         .credential
         .clone()
         .map(|credential| LiveCredential::from_account(account, credential))
 }
+
+pub use crate::recorded_binding::RecordedAccountBinding;
 
 /// Shared live credentials map — can be written to without restarting the proxy.
 pub type LiveCredentials = Arc<RwLock<HashMap<String, LiveCredential>>>;
@@ -1760,7 +1776,7 @@ fn build_app_state_with_resources_and_telemetry(
         )),
         classifier_circuit,
         classifier_runtime,
-        runtime,
+        runtime: Arc::clone(&runtime),
         status_body_cache: Arc::new(StatusBodyCache::new(STATUS_BODY_CACHE_TTL)),
         status_cache_key: "root".to_owned(),
         // Default composition attaches no edge usage-fact sink; the daemon
@@ -1775,6 +1791,10 @@ fn build_app_state_with_resources_and_telemetry(
         #[cfg(feature = "sqlite")]
         context_ingest: None,
     };
+
+    runtime
+        .recorded_account()
+        .attach(Arc::clone(&app_state.config), Arc::clone(&credentials));
 
     Ok((app_state, credentials))
 }
@@ -19075,7 +19095,7 @@ fn uses_generic_openai_refresh(account: &crate::config::AccountConfig) -> bool {
 /// so broker-leased accounts are categorically excluded. Their sole writer is
 /// the broker lease lifecycle (proactive renewal plus request-path re-lease).
 fn uses_background_provider_refresh(account: &crate::config::AccountConfig) -> bool {
-    account.broker_lease.is_none()
+    account.broker_lease.is_none() && !crate::recorded_binding::is_recorded_account(account)
 }
 
 fn background_provider_recovery_account<'a>(
@@ -21322,6 +21342,15 @@ use crate::translate::{
 /// document PR 2b renders once per projection
 /// (`CachedCatalog::inference_catalog_body`), served only on the native
 /// socket under the `hv.inference/1` media type.
+async fn native_state_with_recorded(s: &AppState) -> AppState {
+    let Some(config) = s.runtime.recorded_account().snapshot().await else {
+        return s.clone();
+    };
+    let mut state = s.clone();
+    state.config = config;
+    state
+}
+
 async fn native_catalog_handler(State(s): State<AppState>, req: Request) -> Response {
     use crate::native_inference::{self as native, NativeRefusal};
     if req.extensions().get::<native::NativeConnection>().is_none() {
@@ -21348,6 +21377,7 @@ async fn native_catalog_handler(State(s): State<AppState>, req: Request) -> Resp
             "accept application/vnd.hypervibe.inference.v1+json",
         );
     }
+    let s = native_state_with_recorded(&s).await;
     let body = s
         .runtime
         .model_catalog
@@ -21422,6 +21452,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             "content-type application/vnd.hypervibe.inference.v1+json",
         );
     }
+    let s = native_state_with_recorded(&s).await;
     let timing = req
         .extensions()
         .get::<crate::request_timing::RequestTiming>()
@@ -33688,6 +33719,39 @@ credential_source = "none"
         account
     }
 
+    // req: THR-FR-137 (S5): a recorded account is never probed or refreshed in
+    // the background; a startup prefetch consumed the recording's only
+    // response after a daemon restart (VM job c6f, hv-integrate-1).
+    #[test]
+    fn a_recorded_account_has_no_background_provider_refresh() {
+        let mut account = crate::config::AccountConfig {
+            name: "recorded".to_owned(),
+            plan_type: "recorded".to_owned(),
+            provider: Provider::Anthropic,
+            credential: Some(crate::credential::Credential::Apikey {
+                key: crate::credential::RECORDED_MARKER.to_owned(),
+            }),
+            broker_lease: None,
+            upstream_url: Some("http://127.0.0.1:1".to_owned()),
+            model: Some("claude-sonnet-4-6".to_owned()),
+            fable_subscription_share: crate::config::DEFAULT_FABLE_SUBSCRIPTION_SHARE,
+            billing_target: Default::default(),
+            fable_credit_budget_usd: None,
+            on_credit_cap: Default::default(),
+            team_id: None,
+        };
+        assert!(
+            !uses_background_provider_refresh(&account),
+            "OBSERVED the recorded account in the background refresh set; EXPECTED it excluded"
+        );
+        account.credential = Some(crate::credential::Credential::Apikey {
+            key: "sk-ant-api03-not-a-recording".to_owned(),
+        });
+        assert!(
+            uses_background_provider_refresh(&account),
+            "OBSERVED an API-key account excluded; EXPECTED only the recorded marker to opt out"
+        );
+    }
     #[tokio::test]
     async fn startup_prefetch_profiles_past_due_and_skips_inference() {
         use axum::{routing::get, routing::post, Json, Router};

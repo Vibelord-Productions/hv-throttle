@@ -221,6 +221,16 @@ pub fn bind(path: &Path) -> io::Result<LocalListener> {
     Ok(LocalListener { listener, lock })
 }
 
+/// An exclusive, non-blocking `flock(2)` on the file at `path` (created with
+/// mode `0600`, never followed through a symlink), held until the returned
+/// lock drops; another holder answers [`std::io::ErrorKind::AddrInUse`], as
+/// [`bind`]'s own path lock does. For a mutual exclusion that needs no
+/// socket: no `sun_path` bound applies to `path`, where [`bind`]'s temporary
+/// socket name adds `.<pid>.tmp` to an already long name.
+pub fn exclusive_lock(path: &Path) -> io::Result<PathLock> {
+    lock_path(path)
+}
+
 /// Open (creating with mode `0600`) the lock file at `path` and take an
 /// exclusive, non-blocking `flock(2)` on it. A lock another descriptor
 /// holds answers [`std::io::ErrorKind::AddrInUse`].
@@ -396,6 +406,54 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         std::fs::symlink_metadata(path).unwrap().mode() & 0o777
+    }
+
+    // exclusive_lock (public since 6a7f962e8; attach's per-session start lock).
+    #[test]
+    fn exclusive_lock_refuses_a_second_holder_with_addr_in_use() {
+        let dir = scratch("xlock-busy");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("start.lock");
+        let first = exclusive_lock(&path).expect("the first holder locks");
+        let second = exclusive_lock(&path);
+        assert_eq!(
+            second.as_ref().map_err(io::Error::kind).err(),
+            Some(io::ErrorKind::AddrInUse),
+            "OBSERVED second lock {second:?}; EXPECTED AddrInUse while the first is held"
+        );
+        drop(first);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exclusive_lock_is_free_again_after_the_holder_drops() {
+        let dir = scratch("xlock-free");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("start.lock");
+        drop(exclusive_lock(&path).expect("the first holder locks"));
+        let again = exclusive_lock(&path);
+        assert!(
+            again.is_ok(),
+            "OBSERVED {again:?}; EXPECTED the path to lock again once the holder dropped"
+        );
+        drop(again);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exclusive_lock_refuses_a_symlink_at_the_path() {
+        let dir = scratch("xlock-link");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("elsewhere");
+        std::fs::write(&target, b"").unwrap();
+        let path = dir.join("start.lock");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let locked = exclusive_lock(&path);
+        assert!(
+            locked.is_err(),
+            "OBSERVED {locked:?}; EXPECTED O_NOFOLLOW to refuse a symlink at the lock path"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
