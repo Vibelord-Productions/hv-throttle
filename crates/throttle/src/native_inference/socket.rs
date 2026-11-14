@@ -78,7 +78,7 @@ async fn account_connect(request: Request) -> Response {
             NativeRefusal::PeerNotAdmitted,
             None,
             None,
-            "account connect requires the daemon owner",
+            "account connect requires the daemon owner's installed hyper",
         );
     };
     if !super::accepts_v1(request.headers()) {
