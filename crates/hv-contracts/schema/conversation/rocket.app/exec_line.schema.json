@@ -65,6 +65,20 @@
                     }
                   ]
                 },
+                "run": {
+                  "oneOf": [
+                    {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string",
+                      "x-lanes-alphabet": "token",
+                      "x-lanes-max-bytes": 128
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "thread": {
                   "maxLength": 128,
                   "minLength": 1,
@@ -89,7 +103,8 @@
                 "turn",
                 "generation",
                 "requested_model",
-                "wait_bound_s"
+                "wait_bound_s",
+                "run"
               ],
               "type": "object"
             },
