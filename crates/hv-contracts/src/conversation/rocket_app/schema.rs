@@ -2232,6 +2232,7 @@ fn exec_payload_schema() -> Value {
                     required::<Generation>("generation"),
                     required_nullable::<ModelRef>("requested_model"),
                     required::<u64>("wait_bound_s"),
+                    required_nullable::<crate::ports::work::CommissionId>("run"),
                 ]),
             ),
             ("event", object(vec![required::<Event>("event")])),
