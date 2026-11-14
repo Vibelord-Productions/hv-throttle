@@ -79,8 +79,7 @@ fn the_commission_item_kind_and_request_payload_are_spelled_commission() {
         serde_json::from_str(&payload).expect("a work/commission payload");
     assert!(matches!(request, ServerRequestPayload::Commission(_)));
     assert_eq!(serde_json::to_string(&request).unwrap(), payload);
-    let options: Vec<String> = request
-        .options()
+    let options: Vec<String> = CommissionDecision::options()
         .into_iter()
         .map(|option| option.id.to_string())
         .collect();

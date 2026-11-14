@@ -1267,6 +1267,7 @@ impl WireSchema for AnswerBody {
                 ),
                 ("result", ResultAnswer::schema()),
                 ("commission", CommissionAnswer::schema()),
+                ("edit", object(vec![required::<ShortText>("instruction")])),
             ],
         )
     }
