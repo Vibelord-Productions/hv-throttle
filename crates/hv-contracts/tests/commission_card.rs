@@ -17,7 +17,7 @@ use hv_contracts::conversation::rocket_app::{
 };
 
 /// A draft card's terms, as the engine composes them from `/hypercode`.
-const TERMS: &str = r#"{"objective":"Fix the anchor parser so select:: keeps nested anchors, with a regression test.","source":{"repository":null,"base":"3f574290aa1b2c3d4e5f60718293a4b5c6d7e8f9"},"recipe":{"profile":"rust-node","argv":["scripts/check.sh","--fast"]},"budget":{"inference_micro_usd":4000000},"deadline":{"minutes":2880},"receiver":{"kind":"person","id":"usr-host","org":"local"}}"#;
+const TERMS: &str = r#"{"objective":"Fix the anchor parser so select:: keeps nested anchors, with a regression test.","source":{"repository":null,"base":"3f574290aa1b2c3d4e5f60718293a4b5c6d7e8f9"},"recipe":{"profile":"rust-node","argv":["scripts/check.sh","--fast"]},"deadline":{"minutes":2880}}"#;
 
 fn card_json(state: &str) -> String {
     format!(
@@ -35,7 +35,6 @@ fn a_draft_commission_card_decodes_and_re_encodes_byte_for_byte() {
         "Fix the anchor parser so select:: keeps nested anchors, with a regression test."
     );
     assert_eq!(card.commission.recipe.profile.as_str(), "rust-node");
-    assert_eq!(card.commission.budget.inference_micro_usd().0, 4_000_000);
     assert_eq!(card.commission.deadline.minutes.get(), 2880);
     let encoded = serde_json::to_string(&card).expect("encode");
     assert_eq!(
@@ -117,12 +116,7 @@ fn the_answer_commits_or_revises_and_nothing_else() {
 }
 
 #[test]
-fn a_zero_budget_or_deadline_is_refused_at_decode() {
-    let zero_budget = TERMS.replace(
-        r#""inference_micro_usd":4000000"#,
-        r#""inference_micro_usd":0"#,
-    );
-    assert!(serde_json::from_str::<CommissionTerms>(&zero_budget).is_err());
+fn a_zero_deadline_is_refused_at_decode() {
     let zero_deadline = TERMS.replace(r#""minutes":2880"#, r#""minutes":0"#);
     assert!(serde_json::from_str::<CommissionTerms>(&zero_deadline).is_err());
 }
