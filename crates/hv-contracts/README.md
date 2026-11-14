@@ -448,7 +448,10 @@ engine client, transport or async runtime.
   `graph.context.discover`, whose rows carry pointers and coverage, never
   content. Money has one home: line costs are the run receipt's
   `LineCost` (extended with the `conservative` and `held` estimate bases
-  and the `pending_settlement` unknown reason) and totals its `CostTotals`. A tool call (`ProductCall`) carries only parameters and a sealed
+  and the `pending_settlement` unknown reason) and totals its `CostTotals`.
+  ExplainCost's totals also carry its acceptance cohort (`AcceptanceCohort`:
+  every run attempt in scope, pending and unknown outcomes apart, and no
+  accepted count while any outcome is unknown). A tool call (`ProductCall`) carries only parameters and a sealed
   continuation token; the host fills the rest. The bounds are the
   registered `graph.read.*` settings (5 s, 1,000 rows, 1 MiB for the whole
   serialized result, 10,000 edges, each also the ceiling), in

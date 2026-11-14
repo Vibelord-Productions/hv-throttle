@@ -5,7 +5,7 @@
 //! | Product id | Parameters | Rows |
 //! | --- | --- | --- |
 //! | `graph.work.explain` | [`ExplainWorkParams`]: a commission and, optionally, its revision | [`ExplainWorkRow`]: the commission, its run attempts, tool attempts, jobs, candidates, verdicts and dispositions at the cut |
-//! | `graph.cost.explain` | [`ExplainCostParams`]: a commission, run attempt or operation | [`ExplainCostRow`]: one line per physical attempt with cash, allocation and pending liability kept apart, then the totals |
+//! | `graph.cost.explain` | [`ExplainCostParams`]: a commission, run attempt or operation | [`ExplainCostRow`]: one line per physical attempt with cash, allocation and pending liability kept apart, one outcome per member of the acceptance cohort, then the totals |
 //! | `graph.context.discover` | [`ContextRefsParams`]: a commission, a session, or a session and one of its turns | [`ContextRefRow`]: ranked references to snapshots, injections, reasoning blocks, candidates, verdicts and artifacts |
 //!
 //! Every row carries an [`EvidencePointer`] (the subject, its revision or
@@ -41,6 +41,17 @@
 //! a total is complete only when no line is unknown. A conservative or held
 //! amount is never added to the settled sum. A line carries no token
 //! counts, so a total's `tokens` is `null` whenever a line adds to it.
+//!
+//! **The acceptance cohort.** ExplainCost also states the denominator of a
+//! cost per accepted result beside its numerator (SPEC-GL GL-11): one
+//! [`CohortMemberRow`] per run attempt in scope, whatever its state, and
+//! the [`AcceptanceCohort`] in the totals. The population is every member,
+//! so a failed, rejected, reworked or pending attempt is never dropped from
+//! the denominator. Where the outcomes come from is a
+//! [`ReceiverCoverage`]: a pending outcome needs the authoritative receiver
+//! source covered at the read basis; with that source behind, or with no
+//! receiver source in the lake (the missing receiver bridge), an outcome is
+//! unknown, and the accepted count is `null`, never a guessed number.
 
 use serde::{Deserialize, Serialize};
 
@@ -324,8 +335,134 @@ pub struct CostLineRow {
     pub pending_liability: LineCost,
 }
 
-/// The totals of `graph.cost.explain`: one run-receipt
-/// [`CostTotals`] per column, the three columns apart.
+wire_enum! {
+    /// Where one member of the acceptance cohort stands at the read basis.
+    pub enum CohortOutcome {
+        /// The receiver accepted the member's candidate.
+        Accepted = "accepted",
+        /// The receiver rejected its candidate, and no later run attempt of
+        /// the same run followed.
+        Rejected = "rejected",
+        /// The receiver rejected its candidate, and a later run attempt of
+        /// the same run reworked it.
+        Reworked = "reworked",
+        /// The run attempt ended without a candidate.
+        NoCandidate = "no_candidate",
+        /// The authoritative source is covered and states that the outcome
+        /// has not arrived: the run attempt is still live, or its candidate
+        /// has no disposition yet. Pending maturity, never a failure.
+        Pending = "pending",
+        /// Not known: the receiver source is behind the read basis or not in
+        /// the lake ([`ReceiverCoverage`]).
+        Unknown = "unknown",
+    }
+}
+
+wire_enum! {
+    /// How far the receiver's dispositions are known at the read basis.
+    pub enum ReceiverCoverage {
+        /// The receiver source (Work's dispositions) is covered: a
+        /// disposition it does not hold has not arrived, so the outcome is
+        /// pending.
+        Covered = "covered",
+        /// The receiver source is in the lake and behind the read basis: an
+        /// absent disposition is unknown.
+        NotCovered = "not_covered",
+        /// The lake has no receiver source: the receiver bridge is missing,
+        /// and every outcome is unknown (throttle-platform's
+        /// `UnavailableOutcomes`).
+        Unavailable = "unavailable",
+    }
+}
+
+/// One member of `graph.cost.explain`'s acceptance cohort: one run attempt
+/// in scope and its outcome.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CohortMemberRow {
+    /// The run attempt's evidence.
+    pub pointer: EvidencePointer,
+    /// The run attempt.
+    pub run_attempt: RunAttemptId,
+    /// The candidate the outcome is about, when the attempt proposed one.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub candidate: Option<GitObjectId>,
+    /// The disposition that decided it, when one is known.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub disposition: Option<EvidencePointer>,
+    /// Where the member stands.
+    pub outcome: CohortOutcome,
+}
+
+/// The acceptance cohort of `graph.cost.explain`: the denominator of a cost
+/// per accepted result, stated with its coverage (SPEC-GL GL-11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptanceCohort {
+    /// How far the receiver's dispositions are known.
+    pub receiver: ReceiverCoverage,
+    /// Every member, whatever its outcome: the only denominator.
+    pub population: u32,
+    /// The accepted members; `null` when any member is unknown, so a floor
+    /// is never shown as the success count. Only this count is withheld,
+    /// because it is the numerator a success rate is built on.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub accepted: Option<u32>,
+    /// The rejected members that no later run attempt reworked.
+    pub rejected: u32,
+    /// The rejected members a later run attempt reworked.
+    pub reworked: u32,
+    /// The members that ended without a candidate.
+    pub no_candidate: u32,
+    /// The members whose outcome has not arrived: pending maturity, kept
+    /// in the population and reported apart.
+    pub pending: u32,
+    /// The members whose outcome is unknown.
+    pub unknown: u32,
+    /// Whether every member's outcome has arrived and is known: no member
+    /// is pending or unknown. Only a complete cohort gives a success rate,
+    /// accepted over population.
+    pub complete: bool,
+}
+
+impl AcceptanceCohort {
+    /// The cohort of `members`, whose outcomes were read with `receiver`.
+    /// A count past `u32` is refused, never saturated.
+    pub fn of(
+        receiver: ReceiverCoverage,
+        members: &[CohortMemberRow],
+    ) -> Result<AcceptanceCohort, ReceiptError> {
+        let mut counts = [0u32; 6];
+        for member in members {
+            let slot = match member.outcome {
+                CohortOutcome::Accepted => 0,
+                CohortOutcome::Rejected => 1,
+                CohortOutcome::Reworked => 2,
+                CohortOutcome::NoCandidate => 3,
+                CohortOutcome::Pending => 4,
+                CohortOutcome::Unknown => 5,
+            };
+            counts[slot] = counts[slot].checked_add(1).ok_or(ReceiptError::Overflow)?;
+        }
+        let [accepted, rejected, reworked, no_candidate, pending, unknown] = counts;
+        Ok(AcceptanceCohort {
+            receiver,
+            population: u32::try_from(members.len()).map_err(|_| ReceiptError::Overflow)?,
+            accepted: (unknown == 0).then_some(accepted),
+            rejected,
+            reworked,
+            no_candidate,
+            pending,
+            unknown,
+            complete: pending == 0 && unknown == 0,
+        })
+    }
+}
+
+/// The totals of `graph.cost.explain`: one run-receipt [`CostTotals`] per
+/// column, the three columns apart, and the acceptance cohort beside them,
+/// so the numerator's cost coverage and the denominator's outcome coverage
+/// are published together.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExplainCostTotals {
@@ -335,14 +472,19 @@ pub struct ExplainCostTotals {
     pub allocation: CostTotals,
     /// Pending liability.
     pub pending_liability: CostTotals,
+    /// The acceptance cohort.
+    pub acceptance: AcceptanceCohort,
 }
 
 impl ExplainCostTotals {
     /// The totals of `lines`, column by column, by the run receipt's rule
-    /// ([`CostTotals::of_costs`]); an overflow is refused, never saturated.
-    /// A line carries no token counts, so each line's counts are unknown and
-    /// a column with a line totals `tokens: null`, never `0`.
-    pub fn of(lines: &[CostLineRow]) -> Result<ExplainCostTotals, ReceiptError> {
+    /// ([`CostTotals::of_costs`]), with the cohort of `members`
+    /// ([`AcceptanceCohort::of`]); an overflow is refused, never saturated.
+    pub fn of(
+        lines: &[CostLineRow],
+        receiver: ReceiverCoverage,
+        members: &[CohortMemberRow],
+    ) -> Result<ExplainCostTotals, ReceiptError> {
         let unknown = Usage::default();
         Ok(ExplainCostTotals {
             cash: CostTotals::of_costs(lines.iter().map(|line| (&line.cash, Some(&unknown))))?,
@@ -354,18 +496,22 @@ impl ExplainCostTotals {
                     .iter()
                     .map(|line| (&line.pending_liability, Some(&unknown))),
             )?,
+            acceptance: AcceptanceCohort::of(receiver, members)?,
         })
     }
 }
 
-/// One row of `graph.cost.explain`, tagged by `row`. The totals row comes
-/// once, on the last page, and covers every line of every page at the same
+/// One row of `graph.cost.explain`, tagged by `row`: the lines, then the
+/// cohort's outcomes, then the totals. The totals row comes once, on the
+/// last page, and covers every line and outcome of every page at the same
 /// read token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "row", rename_all = "snake_case")]
 pub enum ExplainCostRow {
     /// One cost line.
     Line(CostLineRow),
+    /// One member of the acceptance cohort.
+    Outcome(CohortMemberRow),
     /// The totals.
     Totals(ExplainCostTotals),
 }
