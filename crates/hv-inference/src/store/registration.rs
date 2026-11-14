@@ -173,10 +173,10 @@ mod tests {
             assert_eq!(registration.step_kind(6), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(7), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(0), None);
-            for version in 7..=12 {
+            for version in 7..=13 {
                 assert_eq!(registration.step_kind(version), Some(StepKind::Expand));
             }
-            assert_eq!(registration.step_kind(13), None);
+            assert_eq!(registration.step_kind(14), None);
             assert_eq!(registration.migration_digest().len(), 64);
         }
         assert_ne!(
