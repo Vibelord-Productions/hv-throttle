@@ -64,7 +64,11 @@ impl RecordedUpstream {
         let listener = listener?;
         let addr = listener.local_addr()?;
         let url = format!("http://{addr}");
-        let key = format!("recorded-{}", uuid::Uuid::new_v4().simple());
+        let key = format!(
+            "{}{}",
+            crate::credential::REPLAY_KEY_PREFIX,
+            uuid::Uuid::new_v4().simple()
+        );
         let key_for_task = key.clone();
         let responses = Arc::new(responses);
         let served = Arc::new(AtomicUsize::new(0));
