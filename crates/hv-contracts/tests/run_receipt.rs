@@ -697,7 +697,8 @@ fn orphans_are_kept_and_counted() {
 #[test]
 fn the_totals_of_a_mixed_run() {
     let receipt = built(incomplete_run());
-    assert_eq!(receipt.facts_through, 40);
+    assert_eq!(receipt.facts_through.seq, 40);
+    assert_eq!(receipt.facts_through.scope, name("local"));
     let totals: Vec<Value> = receipt
         .attempts
         .iter()
@@ -838,6 +839,69 @@ fn a_receipt_round_trips() {
         let bytes = encode(&receipt).expect("encode");
         assert_eq!(decode(&bytes).expect("decode"), receipt);
     }
+}
+
+/// run-receipt/1 r2: `facts_through` is the scoped watermark `{scope, seq}`,
+/// `scope` exactly the owner's `UsageRead.facts_scope` word (`local` on a
+/// personal store, else the organization id) and `seq` exactly its
+/// `facts_through`; `usage_generation` stays beside it unchanged.
+// req: THR-FR-44
+#[test]
+fn r2_facts_through_is_the_owners_scoped_watermark() {
+    let receipt = built(incomplete_run());
+    let value: Value = serde_json::from_slice(&encode(&receipt).expect("encode")).unwrap();
+    assert_eq!(
+        value["facts_through"],
+        json!({ "scope": "local", "seq": 40 }),
+        "OBSERVED facts_through {}; EXPECTED the object {{scope, seq}} of the owner's read",
+        value["facts_through"]
+    );
+    assert_eq!(value["usage_generation"], json!(0));
+    let back = decode(&serde_json::to_vec(&value).unwrap()).expect("decode");
+    assert_eq!(
+        back.facts_through,
+        FactsThrough {
+            scope: name("local"),
+            seq: 40
+        }
+    );
+}
+
+/// A pre-r2 document, whose `facts_through` is a bare integer, is refused by
+/// the member's name, never read as a scope-less watermark.
+// req: THR-FR-44
+#[test]
+fn r2_a_bare_integer_facts_through_is_refused_by_name() {
+    let receipt = built(incomplete_run());
+    let mut value: Value = serde_json::from_slice(&encode(&receipt).expect("encode")).unwrap();
+    value["facts_through"] = json!(40);
+    let refused = decode(&serde_json::to_vec(&value).unwrap());
+    match refused {
+        Err(ReceiptError::Decode { detail }) => assert!(
+            detail.contains("facts_through") && detail.contains("scope"),
+            "OBSERVED refusal {detail:?}; EXPECTED it to name facts_through and the {{scope, seq}} form"
+        ),
+        other => panic!("OBSERVED {other:?}; EXPECTED a decode refusal naming facts_through"),
+    }
+}
+
+/// Watermarks count within one scope: a receipt read from another scope
+/// neither supersedes nor is superseded, it is refused by name.
+// req: THR-FR-44
+#[test]
+fn r2_a_receipt_from_another_scope_never_supersedes() {
+    let first = assembled(run(vec![attempt(1, &[])]), Vec::new(), Vec::new());
+    let mut elsewhere = first.clone();
+    elsewhere.facts_through.scope = name("org-0123456789abcdef");
+    elsewhere.facts_through.seq += 1;
+    assert!(matches!(
+        elsewhere.supersedes(&first),
+        Err(ReceiptError::WatermarkScopeChanged { .. })
+    ));
+    assert!(matches!(
+        first.supersedes(&elsewhere),
+        Err(ReceiptError::WatermarkScopeChanged { .. })
+    ));
 }
 
 // ------------------------------------------------------------ refusals
@@ -1126,13 +1190,14 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
         UsageRead {
             usage_generation: hv_contracts::ident::Generation(0),
             facts_through: 5,
+            facts_scope: name("local"),
             facts: vec![fact(5, 1, Some(100), None)],
         },
         journal.clone(),
         Vec::new(),
     )
     .expect("the early read assembles");
-    assert_eq!(early.facts_through, 5);
+    assert_eq!(early.facts_through.seq, 5);
     let pending = &early.attempts[0].lines[1];
     assert_eq!(
         *pending,
@@ -1162,6 +1227,7 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
         UsageRead {
             usage_generation: hv_contracts::ident::Generation(0),
             facts_through: 9,
+            facts_scope: name("local"),
             facts: vec![fact(5, 1, Some(100), None), fact(9, 2, None, Some(40))],
         },
         journal.clone(),
@@ -1217,6 +1283,7 @@ fn a_sent_request_stays_pending_until_a_higher_watermark() {
             UsageRead {
                 usage_generation: hv_contracts::ident::Generation(0),
                 facts_through: 4,
+                facts_scope: name("local"),
                 facts: vec![fact(5, 1, Some(100), None)],
             },
             Vec::new(),
@@ -1316,7 +1383,7 @@ fn the_largest_receipt_fits_its_bound() {
     assert_eq!(receipt.attempts.len(), RUN_RECEIPT_ATTEMPTS_MAX);
     assert_eq!(receipt.lines().count(), RUN_RECEIPT_LINES_MAX);
     assert_eq!(receipt.orphans.len(), RUN_RECEIPT_LINES_MAX - listed);
-    assert_eq!(receipt.facts_through, u64::MAX);
+    assert_eq!(receipt.facts_through.seq, u64::MAX);
     assert_eq!(
         receipt.totals.tokens,
         Some(4 * RUN_RECEIPT_LINES_MAX as u64 * counted)
@@ -1971,7 +2038,7 @@ fn the_decoder_refuses_a_forged_receipt() {
 
     // Operations, pending facts and the watermark.
     assert!(matches!(
-        forged(|v| v["facts_through"] = json!(5)),
+        forged(|v| v["facts_through"]["seq"] = json!(5)),
         Err(ReceiptError::FactAboveWatermark { .. })
     ));
     assert!(is_invalid(forged(|v| {
@@ -2612,7 +2679,7 @@ fn r5_refresh_tracks_each_owner_cut() {
         first.supersedes(&changed),
         Err(ReceiptError::WorkCutBehind { .. })
     ));
-    changed.facts_through = 1;
+    changed.facts_through.seq = 1;
     assert!(matches!(
         first.supersedes(&changed),
         Err(ReceiptError::WatermarkBehind { .. })
