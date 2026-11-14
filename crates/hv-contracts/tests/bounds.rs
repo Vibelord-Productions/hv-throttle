@@ -11,7 +11,7 @@ use hv_contracts::conversation::rocket_app::*;
 use serde_json::Value;
 
 fn delta(text: &str) -> Message {
-    Message::Notification(Notification::new(Event {
+    Message::notification(Notification::new(Event {
         cursor: None,
         generation: Generation(1),
         thread: thread_id(),
@@ -682,7 +682,7 @@ fn table_notification(table: TableBody) -> Message {
         body.structured = Some(table);
     }
     let item = common::item(5, ItemStatus::Completed, tool);
-    Message::Notification(Notification::new(Event {
+    Message::notification(Notification::new(Event {
         cursor: Some(common::cursor(1)),
         generation: Generation(1),
         thread: thread_id(),
@@ -817,7 +817,7 @@ fn a_pty_block_inline_chunk_is_bounded_at_one_chunk() {
         );
     }
     let item = common::item(13, ItemStatus::Completed, block);
-    let message = Message::Notification(Notification::new(Event {
+    let message = Message::notification(Notification::new(Event {
         cursor: Some(common::cursor(1)),
         generation: Generation(1),
         thread: thread_id(),

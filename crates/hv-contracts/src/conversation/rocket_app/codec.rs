@@ -235,7 +235,7 @@ pub fn decode(bytes: &[u8], max_body_bytes: usize) -> Result<Message, DecodeErro
                 params: MethodName::Event.to_string(),
             });
         }
-        Ok(Message::Notification(notification))
+        Ok(Message::notification(notification))
     } else if result {
         Ok(Message::Response(typed(bytes)?))
     } else if error {
@@ -279,7 +279,7 @@ pub fn decode_notification(
     max_body_bytes: usize,
 ) -> Result<Notification, DecodeError> {
     match decode(bytes, max_body_bytes)? {
-        Message::Notification(notification) => Ok(notification),
+        Message::Notification(notification) => Ok(*notification),
         other => Err(DecodeError::WrongKind {
             expected: "notification",
             found: other.kind(),
