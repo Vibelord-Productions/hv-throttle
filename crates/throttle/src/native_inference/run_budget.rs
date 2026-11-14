@@ -233,7 +233,9 @@ mod tests {
     use super::*;
 
     #[derive(Debug)]
-    struct Ledger;
+    struct Ledger {
+        row: RunLedger,
+    }
 
     impl PersonalUsageSink for Ledger {
         fn record(
@@ -245,7 +247,7 @@ mod tests {
         }
 
         fn commission_ledger(&self, _scope: &str, _commission: &str) -> Result<RunLedger, String> {
-            Ok(RunLedger::default())
+            Ok(self.row)
         }
     }
 
@@ -258,7 +260,9 @@ mod tests {
 
     #[test]
     fn boundary_equal_is_admitted_and_open_holds_count() {
-        let gate = Arc::new(RunBudgetGate::new(Arc::new(Ledger)));
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(Ledger {
+            row: RunLedger::default(),
+        })));
         let hold = gate
             .admit("local", "commission", &budget(100), 100)
             .unwrap();
@@ -269,7 +273,9 @@ mod tests {
 
     #[test]
     fn one_micros_over_refuses_before_dispatch() {
-        let gate = Arc::new(RunBudgetGate::new(Arc::new(Ledger)));
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(Ledger {
+            row: RunLedger::default(),
+        })));
         let _hold = gate
             .admit("local", "commission", &budget(100), 100)
             .unwrap();
@@ -283,5 +289,43 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn settled_facts_leave_only_the_remaining_ceiling() {
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(Ledger {
+            row: RunLedger {
+                settled_micros: 90,
+                ..RunLedger::default()
+            },
+        })));
+        let refusal = gate
+            .admit("local", "commission", &budget(100), 11)
+            .unwrap_err();
+        assert!(matches!(
+            refusal,
+            InferenceError::Capacity {
+                cause: CapacityCause::CommissionBudget,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn strict_unpriced_policy_refuses_before_a_hold() {
+        let gate = Arc::new(RunBudgetGate::new(Arc::new(Ledger {
+            row: RunLedger::default(),
+        })));
+        let mut strict = budget(100);
+        strict.unpriced = RunUnpriced::Refuse;
+        let refusal = gate.admit("local", "commission", &strict, 0).unwrap_err();
+        assert!(matches!(
+            refusal,
+            InferenceError::Capacity {
+                cause: CapacityCause::CommissionBudget,
+                ..
+            }
+        ));
+        assert_eq!(gate.open_reserved("commission"), 0);
     }
 }
