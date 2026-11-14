@@ -522,6 +522,25 @@ wire_enum! {
         Cancelled = "cancelled",
         /// The executor cannot say what happened.
         Unknown = "unknown",
+        /// The run's deadline passed: a run attempt's recorded ending
+        /// (VIBE-3084).
+        TimedOut = "timed_out",
+        /// The run stopped without ending, as the next resume found it: a
+        /// run attempt's recorded ending (VIBE-3084).
+        Lost = "lost",
+    }
+}
+
+impl From<crate::ports::work::RunAttemptEnding> for AttemptState {
+    fn from(ending: crate::ports::work::RunAttemptEnding) -> Self {
+        use crate::ports::work::RunAttemptEnding;
+        match ending {
+            RunAttemptEnding::Completed => Self::Completed,
+            RunAttemptEnding::Failed => Self::Failed,
+            RunAttemptEnding::Cancelled => Self::Cancelled,
+            RunAttemptEnding::TimedOut => Self::TimedOut,
+            RunAttemptEnding::Lost => Self::Lost,
+        }
     }
 }
 
