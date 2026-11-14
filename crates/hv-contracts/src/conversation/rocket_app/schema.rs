@@ -518,6 +518,7 @@ impl WireSchema for ApprovalBody {
             required_nullable::<Label>("cwd"),
             required_nullable::<Label>("worktree"),
             required_nullable::<crate::tools::effect::IsolationMechanism>("sandbox"),
+            optional::<super::request::WithdrawnCode>("withdrawn"),
             required_nullable::<super::item::ApprovalPolicy>("policy"),
             required_nullable::<Digest>("effect_digest"),
             required_nullable::<super::item::GrantCeiling>("always"),

@@ -356,6 +356,7 @@ pub fn approval_of(n: u32, kind: ApprovalKind, decision: Option<ApprovalDecision
         cwd: None,
         worktree: None,
         sandbox: None,
+        withdrawn: None,
         policy: None,
         effect_digest: None,
         always: None,
