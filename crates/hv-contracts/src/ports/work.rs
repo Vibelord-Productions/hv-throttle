@@ -60,6 +60,7 @@
 
 pub mod admission;
 mod commission;
+pub mod wire;
 
 pub use commission::{
     AcceptanceContract, CommissionAdmission, CommissionState, CommissionView, TaskSpec,

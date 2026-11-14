@@ -69,15 +69,6 @@ use super::result::{
 use super::rpc::{ErrorData, ErrorResponse, JsonRpcTag, Notification, Request, Response, RpcError};
 use super::telemetry::{ClassUsage, Coverage, TokenUsage, UsageReport, UsageView};
 use super::thread::{Lineage, Thread, Turn};
-use super::work::{
-    AttemptSpecRequest, WorkAdmitReply, WorkAdmitRequest, WorkBeginRunAttemptReply,
-    WorkBeginRunAttemptRequest, WorkCommissionViewReply, WorkCommissionViewRequest,
-    WorkControlReply, WorkControlRequest, WorkLookupReply, WorkLookupRequest, WorkProposeReply,
-    WorkProposeRequest, WorkRecordDispositionReply, WorkRecordDispositionRequest,
-    WorkRecordInferenceReply, WorkRecordInferenceRequest, WorkReply, WorkScopeRequest,
-    WorkStatusReply, WorkStatusRequest, WorkSubmitReply, WorkSubmitRequest, WorkVerdictReply,
-    WorkVerdictRequest, WorkspaceEnrollAnswer, WorkspaceEnrollReply, WorkspaceEnrollRequest,
-};
 use super::workflow::{
     PlanBody, PlanStage, StageState, WorkflowRunState, WorkflowRunView, WorkflowSource,
     WorkflowStageBody,
@@ -90,6 +81,15 @@ use crate::ident::{
 use crate::identity::{PrincipalKind, PrincipalRef};
 use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
 use crate::ports::identity::NativeSessionId;
+use crate::ports::work::wire::{
+    AttemptSpecRequest, WorkAdmitReply, WorkAdmitRequest, WorkBeginRunAttemptReply,
+    WorkBeginRunAttemptRequest, WorkCommissionViewReply, WorkCommissionViewRequest,
+    WorkControlReply, WorkControlRequest, WorkLookupReply, WorkLookupRequest, WorkProposeReply,
+    WorkProposeRequest, WorkRecordDispositionReply, WorkRecordDispositionRequest,
+    WorkRecordInferenceReply, WorkRecordInferenceRequest, WorkReply, WorkScopeRequest,
+    WorkStatusReply, WorkStatusRequest, WorkSubmitReply, WorkSubmitRequest, WorkVerdictReply,
+    WorkVerdictRequest, WorkspaceEnrollAnswer, WorkspaceEnrollReply, WorkspaceEnrollRequest,
+};
 use crate::ports::work::{
     AttemptId, AttemptStatus, CandidateVerdict, CommissionAdmission, CommissionView, Lookup,
     Proposed,
