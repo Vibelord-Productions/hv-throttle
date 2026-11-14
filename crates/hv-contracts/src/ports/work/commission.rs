@@ -12,11 +12,15 @@
 //! bounded yet. Bounding them changes stored and wire values, so it waits
 //! for a follow-up that first measures the values stored today.
 
-use serde::{Deserialize, Serialize};
+use std::num::NonZeroU32;
+
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::model::wire_enum;
 
 use crate::identity::PrincipalRef;
+use crate::money::MicroDollars;
 
 use super::admission::AdmissionPlan;
 
@@ -89,6 +93,58 @@ pub struct TaskSpec {
         deserialize_with = "crate::ident::present"
     )]
     pub plan: Option<AdmissionPlan>,
+    /// The commission's inference budget, a sealed term of the commission
+    /// beside its acceptance contract (HV-02; registry 0.16's commission
+    /// document `budget {inference_micro_usd}`). Absent on a spec without
+    /// one, and absent is its one spelling: a present `null` is refused.
+    /// Work seals and shows it; spending against it is the inference
+    /// owner's admission, not this record's.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub budget: Option<CommissionBudget>,
+    /// The commission's deadline, a sealed term (HV-02; the commission
+    /// document's `deadline {minutes}`). It bounds the run, from admission;
+    /// it is not [`AcceptanceContract::decision_timeout_ms`], which bounds
+    /// the receiver's silence after a candidate. Absent is its one
+    /// spelling, as for `budget`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub deadline: Option<CommissionDeadline>,
+}
+
+/// The most a commission's run may spend on inference (HV-02).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommissionBudget {
+    /// Exact micro-dollars, never a float, and positive: zero is refused.
+    #[serde(deserialize_with = "positive_micro_usd")]
+    pub inference_micro_usd: MicroDollars,
+}
+
+/// How long a commission's run may take, from its admission (HV-02).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommissionDeadline {
+    /// Whole minutes, positive.
+    pub minutes: NonZeroU32,
+}
+
+/// A budget's amount, refusing zero: a commission with nothing to spend
+/// states no budget instead.
+fn positive_micro_usd<'de, D: Deserializer<'de>>(deserializer: D) -> Result<MicroDollars, D::Error> {
+    let micros = MicroDollars::deserialize(deserializer)?;
+    if micros.0 == 0 {
+        return Err(D::Error::custom(
+            "budget.inference_micro_usd must be positive",
+        ));
+    }
+    Ok(micros)
 }
 
 wire_enum! {
