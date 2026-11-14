@@ -154,6 +154,11 @@ pub struct UsageRecord {
     pub holder: Option<Id>,
 }
 
+/// Shared usage-cost mapping used by the receipt join and Throttle producers.
+pub fn line_cost(_record: &UsageRecord) -> LineCost {
+    todo!("S10 red test stub")
+}
+
 impl UsageRecord {
     /// The line cost: the settlement when there is one, else the list-price
     /// estimate, else unknown (`not_priced`).

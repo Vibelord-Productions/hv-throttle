@@ -1548,6 +1548,12 @@ mod tests {
             .collect();
         assert_eq!(seqs, vec![1, 2, 3]);
     }
+
+    #[test]
+    fn a_personal_cursor_uses_the_reserved_local_scope() {
+        let store = migrated();
+        assert_eq!(store.fact_seq_cursor("local").expect("local cursor"), None);
+    }
 }
 
 #[cfg(test)]
