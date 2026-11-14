@@ -1141,7 +1141,7 @@ fn streams() -> Vec<(&'static str, Vec<Event>, Expectation)> {
 fn files_of(events: &[Event], expected: &Expectation) -> [(&'static str, String); 2] {
     let mut lines = String::new();
     for event in events {
-        let message = Message::Notification(Notification::new(event.clone()));
+        let message = Message::notification(Notification::new(event.clone()));
         // CONVERSATION_BODY_MAX_BYTES fixture, HC-3 item 4
         let bytes = encode(&message, BODY_MAX).expect("an event encodes");
         lines.push_str(&String::from_utf8(bytes).expect("UTF-8"));
