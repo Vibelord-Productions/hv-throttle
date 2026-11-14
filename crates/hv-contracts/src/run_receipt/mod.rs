@@ -677,10 +677,9 @@ wire_enum! {
     }
 }
 
-/// The key [`CostLine::order_key`] sorts by: line class (inference 0, job 1),
-/// then for an inference line whether it has no `fact_seq`, the `fact_seq`,
-/// whether it has no send time, the send time, the operation id and the
-/// request id; a job line fills the class, its purpose order and its id.
+/// [`CostLine::order_key`]'s key: kind (inference before job), whether the usage fact is missing, the fact's
+/// sequence, whether the send time is missing, the send time, then the operation and request ids (or a job's
+/// purpose and id). Rule 6 of run-receipt/1 revision 2; the tuple's order is the sort order.
 type OrderKey<'a> = (
     u8,
     bool,
