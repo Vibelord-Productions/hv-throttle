@@ -73,7 +73,7 @@ use super::workflow::{
     PlanBody, PlanStage, StageState, WorkflowRunState, WorkflowRunView, WorkflowSource,
     WorkflowStageBody,
 };
-use crate::eval::{Disposition, Outcome, RejectCategory, RejectReason};
+use crate::eval::{Outcome, RejectCategory, RejectReason};
 use crate::ident::{
     BoundedVec, Content, Digest, Generation, Id, LIST_MAX, Label, Limit, Name, Opaque, OperationId,
     PAGE_MAX_ITEMS, PROMPT_OPTIONS_MAX, Revision, ShortText, TABLE_COLUMNS_MAX,
@@ -81,19 +81,6 @@ use crate::ident::{
 use crate::identity::{PrincipalKind, PrincipalRef};
 use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
 use crate::ports::identity::NativeSessionId;
-use crate::ports::work::wire::{
-    AttemptSpecRequest, WorkAdmitReply, WorkAdmitRequest, WorkBeginRunAttemptReply,
-    WorkBeginRunAttemptRequest, WorkCommissionViewReply, WorkCommissionViewRequest,
-    WorkControlReply, WorkControlRequest, WorkLookupReply, WorkLookupRequest, WorkProposeReply,
-    WorkProposeRequest, WorkRecordDispositionReply, WorkRecordDispositionRequest,
-    WorkRecordInferenceReply, WorkRecordInferenceRequest, WorkReply, WorkScopeRequest,
-    WorkStatusReply, WorkStatusRequest, WorkSubmitReply, WorkSubmitRequest, WorkVerdictReply,
-    WorkVerdictRequest, WorkspaceEnrollAnswer, WorkspaceEnrollReply, WorkspaceEnrollRequest,
-};
-use crate::ports::work::{
-    AttemptId, AttemptStatus, CandidateVerdict, CommissionAdmission, CommissionView, Lookup,
-    Proposed,
-};
 
 use crate::ports::checkout::GitObjectId;
 use crate::ports::inference::{ArtefactKind, ReplaySubstitute};
@@ -1271,18 +1258,18 @@ fn params_schema(method: MethodName) -> Option<Value> {
         MethodName::ModelList => ModelListParams::schema(),
         MethodName::ModelCapabilities => ModelCapabilitiesParams::schema(),
         MethodName::UsageRead => UsageReadParams::schema(),
-        MethodName::WorkPropose => WorkProposeRequest::schema(),
-        MethodName::WorkAdmit => WorkAdmitRequest::schema(),
-        MethodName::WorkSubmit => WorkSubmitRequest::schema(),
-        MethodName::WorkLookup => WorkLookupRequest::schema(),
-        MethodName::WorkCommissionView => WorkCommissionViewRequest::schema(),
-        MethodName::WorkControl => WorkControlRequest::schema(),
-        MethodName::WorkStatus => WorkStatusRequest::schema(),
-        MethodName::WorkVerdict => WorkVerdictRequest::schema(),
-        MethodName::WorkRecordDisposition => WorkRecordDispositionRequest::schema(),
-        MethodName::WorkRecordInference => WorkRecordInferenceRequest::schema(),
-        MethodName::WorkBeginRunAttempt => WorkBeginRunAttemptRequest::schema(),
-        MethodName::WorkspaceEnroll => WorkspaceEnrollRequest::schema(),
+        MethodName::WorkPropose
+        | MethodName::WorkAdmit
+        | MethodName::WorkSubmit
+        | MethodName::WorkLookup
+        | MethodName::WorkCommissionView
+        | MethodName::WorkControl
+        | MethodName::WorkStatus
+        | MethodName::WorkVerdict
+        | MethodName::WorkRecordDisposition
+        | MethodName::WorkRecordInference
+        | MethodName::WorkBeginRunAttempt
+        | MethodName::WorkspaceEnroll => return None,
         MethodName::SkillsList | MethodName::McpStatus | MethodName::HooksList => {
             ThreadScopeParams::schema()
         }
@@ -1329,18 +1316,18 @@ fn result_schema(method: MethodName) -> Option<Value> {
         MethodName::ModelList => ModelListResult::schema(),
         MethodName::ModelCapabilities => ModelCapabilities::schema(),
         MethodName::UsageRead => UsageReport::schema(),
-        MethodName::WorkPropose => WorkProposeReply::schema(),
-        MethodName::WorkAdmit => WorkAdmitReply::schema(),
-        MethodName::WorkSubmit => WorkSubmitReply::schema(),
-        MethodName::WorkLookup => WorkLookupReply::schema(),
-        MethodName::WorkCommissionView => WorkCommissionViewReply::schema(),
-        MethodName::WorkControl => WorkControlReply::schema(),
-        MethodName::WorkStatus => WorkStatusReply::schema(),
-        MethodName::WorkVerdict => WorkVerdictReply::schema(),
-        MethodName::WorkRecordDisposition => WorkRecordDispositionReply::schema(),
-        MethodName::WorkRecordInference => WorkRecordInferenceReply::schema(),
-        MethodName::WorkBeginRunAttempt => WorkBeginRunAttemptReply::schema(),
-        MethodName::WorkspaceEnroll => WorkspaceEnrollReply::schema(),
+        MethodName::WorkPropose
+        | MethodName::WorkAdmit
+        | MethodName::WorkSubmit
+        | MethodName::WorkLookup
+        | MethodName::WorkCommissionView
+        | MethodName::WorkControl
+        | MethodName::WorkStatus
+        | MethodName::WorkVerdict
+        | MethodName::WorkRecordDisposition
+        | MethodName::WorkRecordInference
+        | MethodName::WorkBeginRunAttempt
+        | MethodName::WorkspaceEnroll => return None,
         MethodName::SkillsList => SkillsListResult::schema(),
         MethodName::McpStatus => McpStatusResult::schema(),
         MethodName::HooksList => HooksListResult::schema(),
@@ -2257,76 +2244,16 @@ impl WireSchema for HooksListResult {
     }
 }
 
-// Work method family. The method-specific payloads keep the request contract
-// strict at the serde layer; nested Work records retain their native contract
-// schemas and are opaque to this pre-cutover export until the J13 bless.
-fn work_value() -> Value {
-    json!({ "type": "object" })
-}
+// The Work port methods (`MethodName::is_work_port_method`) are bound on
+// the session socket but their documents are the hv-node Work contract in
+// `ports::work::wire`: they are not part of this export, so no schema is
+// derived for them here (coordinator's P3 ruling, 14 November 2026). The
+// `work/result` server request stays: its answer is a `rocket.app/1`
+// document the client renders.
 
 impl WireSchema for NativeSessionId {
     fn schema() -> Value {
         <Opaque as WireSchema>::schema()
-    }
-}
-
-impl WireSchema for WorkScopeRequest {
-    fn schema() -> Value {
-        object(vec![required::<NativeSessionId>("session")])
-    }
-}
-
-macro_rules! work_opaque_schema {
-    ($($ty:ty),* $(,)?) => { $(impl WireSchema for $ty { fn schema() -> Value { work_value() } })* };
-}
-
-work_opaque_schema!(
-    AttemptSpecRequest,
-    WorkProposeRequest,
-    WorkAdmitRequest,
-    WorkSubmitRequest,
-    WorkLookupRequest,
-    WorkCommissionViewRequest,
-    WorkControlRequest,
-    WorkStatusRequest,
-    WorkVerdictRequest,
-    WorkRecordDispositionRequest,
-    WorkRecordInferenceRequest,
-    WorkBeginRunAttemptRequest,
-    WorkspaceEnrollRequest,
-    Proposed,
-    CommissionAdmission,
-    AttemptId,
-    Lookup,
-    CommissionView,
-    AttemptStatus,
-    CandidateVerdict,
-    Disposition,
-    crate::ports::work::WorkError,
-);
-
-impl WireSchema for WorkspaceEnrollAnswer {
-    fn schema() -> Value {
-        object(vec![
-            required::<bool>("created"),
-            required::<Id>("workspace_id"),
-        ])
-    }
-}
-
-impl<T: WireSchema> WireSchema for WorkReply<T> {
-    fn schema() -> Value {
-        tagged(
-            "kind",
-            "body",
-            vec![
-                ("ok", object(vec![required::<T>("value")])),
-                (
-                    "error",
-                    object(vec![required_schema("error", work_value())]),
-                ),
-            ],
-        )
     }
 }
 

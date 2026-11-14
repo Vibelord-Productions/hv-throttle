@@ -256,11 +256,40 @@ impl MethodName {
         }
     }
 
+    /// Whether this method is one of P3's Work port methods (J11, option B):
+    /// the `work/*` family plus `workspace/enroll`, whose documents live in
+    /// `ports::work::wire` as the hv-node Work contract and are bound on the
+    /// session socket by `rocket.app/1` without being part of its schema
+    /// export (coordinator's P3 ruling, 14 November 2026). `work/result`
+    /// is NOT one: it is a server request whose answer the client renders,
+    /// so it stays a `rocket.app/1` document.
+    pub fn is_work_port_method(self) -> bool {
+        matches!(
+            self,
+            MethodName::WorkPropose
+                | MethodName::WorkAdmit
+                | MethodName::WorkSubmit
+                | MethodName::WorkLookup
+                | MethodName::WorkCommissionView
+                | MethodName::WorkControl
+                | MethodName::WorkStatus
+                | MethodName::WorkVerdict
+                | MethodName::WorkRecordDisposition
+                | MethodName::WorkRecordInference
+                | MethodName::WorkBeginRunAttempt
+                | MethodName::WorkspaceEnroll
+        )
+    }
+
     /// Whether a call of this method carries input, so a `read_only`
     /// connection is refused `not_input_owner` before any effect and the
     /// call ends with exactly one terminal disposition (PRD RKT-RT-2;
     /// section 5B.22 rule 3). Every method that carries an operation id and
-    /// changes a thread, an agent or a run is input-bearing.
+    /// changes a thread, an agent or a run is input-bearing. The Work port
+    /// methods ([`MethodName::is_work_port_method`]) are not: they are
+    /// peer-authenticated port calls, not conversation input, and the
+    /// read-only grant keys on `Params::is_work_method` instead
+    /// (coordinator's P3 ruling, 14 November 2026).
     pub fn is_input_bearing(self) -> bool {
         matches!(
             self,
@@ -273,14 +302,6 @@ impl MethodName {
                 | MethodName::ThreadArchive
                 | MethodName::ThreadUpdate
                 | MethodName::ReviewStart
-                | MethodName::WorkPropose
-                | MethodName::WorkAdmit
-                | MethodName::WorkSubmit
-                | MethodName::WorkControl
-                | MethodName::WorkRecordDisposition
-                | MethodName::WorkRecordInference
-                | MethodName::WorkBeginRunAttempt
-                | MethodName::WorkspaceEnroll
                 | MethodName::AgentSpawn
                 | MethodName::AgentSend
                 | MethodName::AgentInterrupt
