@@ -593,7 +593,7 @@ pub struct NativeServices {
 }
 
 /// The one writer seam for personal native-route usage facts.
-pub trait PersonalUsageSink: Send + Sync + 'static {
+pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
     /// Persist one completed native call without changing its outcome.
     fn record(
         &self,
