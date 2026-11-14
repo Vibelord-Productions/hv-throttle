@@ -9,6 +9,8 @@
 //! the goldens and the conformance kit that carry them are integrate's
 //! re-bless at composition.
 
+#![cfg(feature = "conv-rocket-app")]
+
 use hv_contracts::conversation::rocket_app::{
     AnswerBody, CommissionAnswer, CommissionCard, CommissionDecision, CommissionState,
     CommissionTerms, ItemBody, ItemKind, ServerRequestPayload, WireEnum,
