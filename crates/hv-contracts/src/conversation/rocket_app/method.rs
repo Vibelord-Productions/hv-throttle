@@ -152,6 +152,9 @@ wire_enum! {
         McpElicitation = "mcp/elicitation",
         /// Ask to accept or reject a Work result (server request).
         WorkResult = "work/result",
+        /// Commit or revise a commission draft (S15): the server request
+        /// `work/commission`.
+        WorkCommission = "work/commission",
         /// An event of the item stream (notification).
         Event = "event",
     }
@@ -187,6 +190,7 @@ impl MethodName {
             | MethodName::InputRequest
             | MethodName::McpElicitation
             | MethodName::WorkResult
+            | MethodName::WorkCommission
             | MethodName::Event => None,
             MethodName::ThreadFork
             | MethodName::ThreadList
@@ -253,6 +257,7 @@ impl MethodName {
                 | MethodName::InputRequest
                 | MethodName::McpElicitation
                 | MethodName::WorkResult
+                | MethodName::WorkCommission
         )
     }
 }
