@@ -404,6 +404,8 @@ hv_integration_test(
         "//apps/hv-service:Cargo.toml",
         "//apps/hv:Cargo.toml",
         "//apps/throttle-rc:Cargo.toml",
+        "//crates/graphlake-core:Cargo.toml",
+        "//crates/graphlake-wire:Cargo.toml",
         "//crates/hv-bw:Cargo.toml",
         "//crates/hv-capabilities:Cargo.toml",
         "//crates/hv-client:Cargo.toml",
