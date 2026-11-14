@@ -164,12 +164,12 @@ fn fixtures_cover_every_method_result_and_event() {
         .copied()
         .filter(|method| *method != MethodName::Event)
         .collect();
-    assert_eq!(ItemKind::ALL.len(), 18, "eighteen item kinds");
+    assert_eq!(ItemKind::ALL.len(), 19, "nineteen item kinds");
     assert_eq!(event_kinds.len(), 16, "{event_kinds:?}");
     assert_eq!(
         MethodName::ALL.len(),
-        43,
-        "36 client methods, 6 server requests, 1 notification"
+        44,
+        "36 client methods, 7 server requests, 1 notification"
     );
     assert_eq!(request_methods, methods);
     assert_eq!(result_methods, methods);
@@ -506,6 +506,7 @@ fn decision_options_carry_their_roles_and_kinds() {
             DecisionKind::Question,
             DecisionKind::Input,
             DecisionKind::Result,
+            DecisionKind::Commission,
         ]
     );
     let item_kinds = [
@@ -673,7 +674,7 @@ fn every_added_method_is_a_named_capability() {
             .iter()
             .filter(|method| method.is_server_request())
             .count(),
-        6
+        7
     );
     for method in [
         MethodName::TurnQueue,

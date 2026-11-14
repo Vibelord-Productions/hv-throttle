@@ -44,6 +44,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "the rocket.app/1 schema export builds JSON Schema documents",
     ),
     (
+        "crates/hv-contracts/src/conversation/session_read/schema.rs",
+        "S15 r9, Rocket!'s: the hv.session/1 schema export builds JSON Schema documents",
+    ),
+    (
         "crates/hv-contracts/src/conversation/schema.rs",
         "LNS-FR-15 and LNS-FR-16, Lanes': the decision documents' schema export builds JSON Schema documents",
     ),
@@ -58,6 +62,10 @@ const EXEMPT: &[(&str, &str)] = &[
     (
         "crates/hv-contracts/src/identity/device_grant/schema.rs",
         "BEY-8017, the service's: the `hypervibe.device-grants/1` schema export builds JSON Schema documents",
+    ),
+    (
+        "crates/hv-contracts/src/workspace/schema.rs",
+        "HV-01 S14, the service's: the `hypervibe.workspace-enrollment/1` schema export builds JSON Schema documents",
     ),
     (
         "crates/hv-contracts/src/build/job.rs",

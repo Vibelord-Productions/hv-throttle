@@ -21,6 +21,10 @@ use serde_json::{Value, json};
 use super::JSONRPC;
 use super::agent::{AgentCard, ConsequenceClass, Isolation};
 use super::catalog::{ModelCapabilities, ModelEntry};
+use super::commission::{
+    CommissionAnswer, CommissionCard, CommissionDecision, CommissionRecipe, CommissionSource,
+    CommissionState, CommissionTerms,
+};
 use super::conformance::{ConformanceLeg, Expectation, ItemExpectation, Role};
 use super::exec::{ExecLine, ExecResult, ExitReason, HeadlessHandling};
 use super::extensions::{DiscoveryEmptyReason, HookEntry, McpServerStatus, SkillEntry};
@@ -247,6 +251,7 @@ wire_enum_schemas!(
     DecisionKind,
     OptionRole,
     ResultDecision,
+    CommissionDecision,
     PageDirection,
     BranchScope,
     ConsequenceClass,
@@ -373,6 +378,7 @@ impl WireSchema for ItemBody {
                 (ItemKind::Omission.wire(), OmissionBody::schema()),
                 (ItemKind::Artifact.wire(), ArtifactBody::schema()),
                 (ItemKind::Result.wire(), ResultCard::schema()),
+                (ItemKind::Commission.wire(), CommissionCard::schema()),
             ],
         )
     }
@@ -551,6 +557,105 @@ impl WireSchema for ResultCard {
             required::<ResultRequest>("result"),
             required_nullable::<ResultAnswer>("decision"),
         ])
+    }
+}
+
+impl WireSchema for crate::ports::work::CommissionDeadline {
+    fn schema() -> Value {
+        object(vec![required_schema(
+            "minutes",
+            json!({ "type": "integer", "minimum": 1, "maximum": u32::MAX }),
+        )])
+    }
+}
+
+impl WireSchema for CommissionSource {
+    fn schema() -> Value {
+        object(vec![
+            required_nullable::<Name>("repository"),
+            required_nullable::<crate::ports::checkout::GitObjectId>("base"),
+            required_nullable::<crate::workspace::DirtyInputs>("dirty"),
+        ])
+    }
+}
+
+impl WireSchema for crate::ports::work::RecipePin {
+    fn schema() -> Value {
+        object(vec![
+            required::<crate::ident::Digest>("digest"),
+            required_nullable::<u64>("settings_revision"),
+        ])
+    }
+}
+
+impl WireSchema for CommissionRecipe {
+    fn schema() -> Value {
+        object(vec![
+            required::<Name>("profile"),
+            required::<BoundedVec<ShortText, LIST_MAX>>("argv"),
+            required::<crate::ports::work::RecipePin>("pin"),
+        ])
+    }
+}
+
+impl WireSchema for CommissionTerms {
+    fn schema() -> Value {
+        object(vec![
+            required::<ShortText>("objective"),
+            required::<CommissionSource>("source"),
+            required::<CommissionRecipe>("recipe"),
+            required::<crate::ports::work::CommissionDeadline>("deadline"),
+            // Fixed at commit; null on a draft (S15 r8, EXP-FR-40).
+            required_nullable::<u64>("deadline_at_unix_ms"),
+        ])
+    }
+}
+
+impl WireSchema for CommissionState {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![
+                ("draft", empty()),
+                (
+                    "commissioned",
+                    object(vec![required::<crate::ports::work::CommissionId>(
+                        "commission",
+                    )]),
+                ),
+                (
+                    "superseded",
+                    object(vec![
+                        required::<crate::ports::work::CommissionId>("commission"),
+                        required::<crate::ports::work::CommissionId>("by"),
+                    ]),
+                ),
+            ],
+        )
+    }
+}
+
+impl WireSchema for CommissionCard {
+    fn schema() -> Value {
+        object(vec![
+            required::<RequestId>("request"),
+            required::<OperationId>("operation_id"),
+            required::<Revision>("revision"),
+            required::<Generation>("generation"),
+            required::<CommissionTerms>("commission"),
+            required::<CommissionState>("state"),
+        ])
+    }
+}
+
+impl WireSchema for CommissionAnswer {
+    fn schema() -> Value {
+        tagged(
+            "kind",
+            "body",
+            vec![("commit", empty()), ("revise", empty())],
+        )
     }
 }
 
@@ -929,6 +1034,7 @@ fn server_request_payload_schema(only: &[&str]) -> Value {
         (MethodName::InputRequest, InputRequest::schema()),
         (MethodName::McpElicitation, McpElicitation::schema()),
         (MethodName::WorkResult, ResultRequest::schema()),
+        (MethodName::WorkCommission, CommissionTerms::schema()),
     ]
     .into_iter()
     .map(|(method, schema)| (method.wire(), schema))
@@ -1177,6 +1283,8 @@ impl WireSchema for AnswerBody {
                     )]),
                 ),
                 ("result", ResultAnswer::schema()),
+                ("commission", CommissionAnswer::schema()),
+                ("edit", object(vec![required::<ShortText>("instruction")])),
             ],
         )
     }
@@ -1291,7 +1399,8 @@ fn params_schema(method: MethodName) -> Option<Value> {
         | MethodName::ApprovalPermissions
         | MethodName::InputRequest
         | MethodName::McpElicitation
-        | MethodName::WorkResult => server_request(method),
+        | MethodName::WorkResult
+        | MethodName::WorkCommission => server_request(method),
         MethodName::Event => return None,
     })
 }
@@ -1349,7 +1458,8 @@ fn result_schema(method: MethodName) -> Option<Value> {
         | MethodName::ApprovalPermissions
         | MethodName::InputRequest
         | MethodName::McpElicitation
-        | MethodName::WorkResult => Answer::schema(),
+        | MethodName::WorkResult
+        | MethodName::WorkCommission => Answer::schema(),
         MethodName::Event => return None,
     })
 }

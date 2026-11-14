@@ -21,6 +21,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::agent::AgentCard;
+use super::commission::CommissionCard;
 use super::ids::{ItemId, RequestId, ThreadId, TurnId};
 use super::input::BackgroundOwnerState;
 use super::request::{DecisionKind, OptionRole};
@@ -221,6 +222,9 @@ wire_enum! {
         /// A Work result to accept or reject: the item form of a
         /// `work/result` request.
         Result = "result",
+        /// A commission to commit or revise: the item form of a
+        /// `work/commission` request (S15).
+        Commission = "commission",
     }
 }
 
@@ -432,6 +436,9 @@ pub enum ItemBody {
     Artifact(ArtifactBody),
     /// A Result card.
     Result(ResultCard),
+    /// A commission card (S15): the `/hypercode` draft, committed or
+    /// superseded.
+    Commission(CommissionCard),
 }
 
 impl ItemBody {
@@ -456,6 +463,7 @@ impl ItemBody {
             ItemBody::Omission(_) => ItemKind::Omission,
             ItemBody::Artifact(_) => ItemKind::Artifact,
             ItemBody::Result(_) => ItemKind::Result,
+            ItemBody::Commission(_) => ItemKind::Commission,
         }
     }
 }

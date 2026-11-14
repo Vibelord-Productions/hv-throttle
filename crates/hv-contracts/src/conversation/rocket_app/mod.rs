@@ -48,6 +48,7 @@
 pub mod agent;
 pub mod catalog;
 pub mod codec;
+pub mod commission;
 pub mod conformance;
 pub mod exec;
 pub mod extensions;
@@ -73,6 +74,7 @@ pub use crate::ident::*;
 pub use crate::model::{Engine, ModelRef, ReasoningForm, RequestClass, RiskFlag, WireEnum};
 pub use agent::*;
 pub use catalog::*;
+pub use commission::*;
 pub use conformance::*;
 pub use exec::*;
 pub use extensions::*;
