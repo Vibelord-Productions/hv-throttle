@@ -2051,6 +2051,10 @@ wire_enum! {
         NoCode = "no_code",
         /// The account connect attempt was refused: `oauth_not_allowed_for_organization`.
         OauthNotAllowedForOrganization = "oauth_not_allowed_for_organization",
+        /// The requested recording is not a readable Anthropic SSE fixture.
+        RecordingInvalid = "recording_invalid",
+        /// The recorded provider has no response left for another request.
+        RecordingExhausted = "recording_exhausted",
 
         /// The call carries reasoning parts or a reasoning control, and the
         /// family has only a translated route that would drop the
@@ -2690,6 +2694,13 @@ pub struct CatalogDocument {
     pub revision: CatalogRevision,
     /// The models.
     pub models: BoundedVec<CatalogModel, CATALOG_MODELS_MAX>,
+    /// The model named by the connected recorded account, when one exists.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub default_model: Option<ModelRef>,
 }
 
 /// One qualified model of the [`CatalogDocument`], as `hv-inference` serves
@@ -3109,6 +3120,8 @@ wire_enum! {
     pub enum ConnectProvider {
         /// Throttle's own Claude OAuth flow.
         Claude = "claude",
+        /// A local Anthropic SSE recording owned by the daemon.
+        Recorded = "recorded",
     }
 }
 
@@ -3214,12 +3227,28 @@ pub enum AccountConnectMessage {
     Start(AccountConnectStart),
     /// Begin the separately registered paid-key flow.
     StartApiKey(AccountConnectStart),
+    /// Register a local Anthropic SSE recording. This carries no credential
+    /// and is admitted without encrypted custody.
+    StartRecording {
+        /// Absolute path resolved by `hyper` before it reaches the daemon.
+        recording: ShortText,
+    },
     /// Read the outcome of the same operation without repeating its effect.
     Lookup(OperationId),
     /// Confirm presence separately from the secret.
     Confirm(PersonPresentConfirmation),
     /// Complete the confirmed flow.
     Finish(AccountConnectFinish),
+}
+
+wire_enum! {
+    /// The custody statement in an account connection receipt.
+    pub enum AccountConnectCustody {
+        /// The real provider credential is held by encrypted Throttle custody.
+        Encrypted = "Throttle holds it on this machine",
+        /// A recording is public fixture data and carries no secret.
+        Recorded = "recorded",
+    }
 }
 
 /// The custody owner's redacted account projection, shared with account list.
@@ -3267,7 +3296,7 @@ pub struct AccountConnectReceipt {
     /// Account connection does not measure provider capacity.
     pub availability: ShortText,
     /// The credential custodian's statement.
-    pub custody: ShortText,
+    pub custody: AccountConnectCustody,
 }
 
 wire_enum! {

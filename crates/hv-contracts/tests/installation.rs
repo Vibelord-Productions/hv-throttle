@@ -6,7 +6,8 @@ use hv_contracts::installation::{
     ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, Closure, ContractError,
     DoctorReport, DoctorState, Document, ExternalArtifact, InstallationPolicy, KeyPurpose,
     LocalInstallation, NodeBootstrap, Publication, ReadinessResult, ReleaseSet, ReleaseSigning,
-    SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED,
+    SETTINGS_LAYER_SCHEMA, SettingsLayer, SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED,
+    UNSIGNED, check_settings_layer, sha256_digest,
 };
 use serde::de::DeserializeOwned;
 
@@ -574,6 +575,114 @@ fn a_state_owner_may_name_the_deployment_profiles_that_hold_its_store() {
         serde_json::from_value::<hv_contracts::installation::StateOwner>(null).is_err(),
         "a present null is refused"
     );
+}
+
+/// `ReleaseSet.settings_layers` (`hypervibe.release-set/1` revision 3, S6):
+/// at most one shipped product layer per offered profile, at
+/// `settings/<profile>.layer.json`, pinned by digest; omitted when empty.
+/// [`check_settings_layer`] checks a layer's bytes: the digest and the
+/// `hypervibe.settings-layer/1` envelope (scope product, the profile as
+/// subject, keys in the setting-key grammar, no other field).
+#[test]
+fn a_release_set_ships_at_most_one_product_settings_layer_per_profile() {
+    // The example manifest ships Just me's layer, as the release job writes it.
+    let (_, example) = internal_release_set();
+    assert_eq!(
+        example
+            .settings_layers
+            .iter()
+            .map(|layer| (layer.deployment_profile.as_str(), layer.file.as_str()))
+            .collect::<Vec<_>>(),
+        [("integrated-local", "settings/integrated-local.layer.json")]
+    );
+    example.check_unsigned().expect("the example's layer entry");
+    let mut set = example;
+    set.settings_layers.clear();
+    assert!(
+        serde_json::to_value(&set)
+            .expect("serialize")
+            .get("settings_layers")
+            .is_none(),
+        "an empty list is omitted"
+    );
+    let document = serde_json::json!({
+        "schema": SETTINGS_LAYER_SCHEMA,
+        "scope": "product",
+        "subject": "integrated-local",
+        "revision": 1,
+        "values": {"policy.rules": []}
+    });
+    let bytes = serde_json::to_vec(&document).expect("bytes");
+    let layer = SettingsLayer {
+        deployment_profile: "integrated-local".into(),
+        file: SettingsLayer::file_for("integrated-local"),
+        digest: sha256_digest(&bytes),
+    };
+    assert_eq!(layer.file, "settings/integrated-local.layer.json");
+    let mut shipped = set.clone();
+    shipped.settings_layers.push(layer.clone());
+    shipped.check_unsigned().expect("a shipped layer");
+
+    let mut unknown = shipped.clone();
+    unknown.settings_layers[0].deployment_profile = "team-servers".into();
+    unknown.settings_layers[0].file = SettingsLayer::file_for("team-servers");
+    assert!(
+        invalid(unknown.check_unsigned()).contains("is not one of the set's deployment_profiles")
+    );
+    let mut misnamed = shipped.clone();
+    misnamed.settings_layers[0].file = "settings/../integrated-local.layer.json".into();
+    assert!(
+        invalid(misnamed.check_unsigned())
+            .contains("is not \"settings/integrated-local.layer.json\"")
+    );
+    let mut twice = shipped.clone();
+    twice.settings_layers.push(layer.clone());
+    assert!(invalid(twice.check_unsigned()).contains("appears twice"));
+    let mut undigested = shipped.clone();
+    undigested.settings_layers[0].digest = "sha256:ABC".into();
+    assert!(invalid(undigested.check_unsigned()).contains("64 lowercase hex"));
+
+    let checked = check_settings_layer(&layer, &bytes).expect("the shipped layer");
+    assert_eq!(checked.subject, "integrated-local");
+    assert!(
+        check_settings_layer(&layer, b"{}")
+            .expect_err("other bytes")
+            .contains("is not the pinned")
+    );
+    for (field, value, expected) in [
+        (
+            "schema",
+            serde_json::json!("hypervibe.settings-layer/2"),
+            "is not \"hypervibe.settings-layer/1\"",
+        ),
+        ("scope", serde_json::json!("account"), "is not \"product\""),
+        (
+            "subject",
+            serde_json::json!("team-server"),
+            "is not the profile",
+        ),
+        (
+            "values",
+            serde_json::json!({"Policy Rules": []}),
+            "is not a setting key",
+        ),
+        ("extra", serde_json::json!(1), "unknown field"),
+        (
+            "revision",
+            serde_json::json!(0),
+            "revision 0 is not a revision",
+        ),
+    ] {
+        let mut changed = document.clone();
+        changed[field] = value;
+        let bytes = serde_json::to_vec(&changed).expect("bytes");
+        let pinned = SettingsLayer {
+            digest: sha256_digest(&bytes),
+            ..layer.clone()
+        };
+        let refusal = check_settings_layer(&pinned, &bytes).expect_err(field);
+        assert!(refusal.contains(expected), "{field}: {refusal}");
+    }
 }
 
 #[test]

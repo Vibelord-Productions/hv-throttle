@@ -4485,6 +4485,7 @@ pub enum CredentialSourceKind {
     EnvFile,
     WebsiteBroker,
     None,
+    Recorded,
 }
 
 impl CredentialSourceKind {
@@ -4497,6 +4498,7 @@ impl CredentialSourceKind {
             "env-file" => Ok(Self::EnvFile),
             "website-broker" => Ok(Self::WebsiteBroker),
             "none" => Ok(Self::None),
+            "recorded" => Ok(Self::Recorded),
             other => bail!("Unsupported credential_source '{other}'"),
         }
     }
@@ -4508,6 +4510,7 @@ impl CredentialSourceKind {
             Self::EnvFile => "env-file",
             Self::WebsiteBroker => "website-broker",
             Self::None => "none",
+            Self::Recorded => "recorded",
         }
     }
 }
@@ -6794,6 +6797,9 @@ fn load_config_text_with_broker(
                 .and_then(|var| selected_secret(&env_values, var))
                 .map(|key| Credential::Apikey { key }),
             CredentialSourceKind::None => None,
+            CredentialSourceKind::Recorded => Some(Credential::Apikey {
+                key: crate::credential::RECORDED_MARKER.to_owned(),
+            }),
             CredentialSourceKind::LocalStore | CredentialSourceKind::ProviderCli => {
                 legacy_or_local()
             }

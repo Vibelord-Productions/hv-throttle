@@ -223,6 +223,7 @@ pub const REFUSALS: &[NativeRefusalRow] = &[
     site(400, "code_not_accepted", Final),
     site(400, "no_code", Final),
     site(403, "oauth_not_allowed_for_organization", Final),
+    site(422, "recording_invalid", Final),
     site(422, "reasoning_route_unavailable", Final),
     site(422, "reasoning_block_unavailable", EngineOnceInOpenTurn),
     site(422, "control_unsupported_by_model", Final),
@@ -2327,6 +2328,10 @@ mod tests {
             "inference.reasoning_block_max_bytes",
             "inference.reasoning_block_retention",
             "inference.reasoning_blocks_max_count",
+            "inference.recorded.account_file",
+            "inference.recorded.max_account_record_bytes",
+            "inference.recorded.max_bytes",
+            "inference.recorded.recordings_directory",
             "inference.remote.enabled",
             "inference.remote.forward_peer_uid",
             "inference.remote.introspection_socket",
@@ -2407,6 +2412,27 @@ mod tests {
         assert_eq!(
             integer("inference.account.connect.confirmation_ttl_s"),
             widen(confirmation_range)
+        );
+        assert_eq!(
+            descriptor("inference.recorded.account_file").default,
+            serde_json::json!("recorded.json")
+        );
+        assert_eq!(
+            descriptor("inference.recorded.max_account_record_bytes").default,
+            serde_json::json!(4096)
+        );
+        assert_eq!(
+            integer("inference.recorded.max_account_record_bytes"),
+            (1, 4096)
+        );
+        assert_eq!(
+            descriptor("inference.recorded.max_bytes").default,
+            serde_json::json!(1_048_576)
+        );
+        assert_eq!(integer("inference.recorded.max_bytes"), (1, 1_048_576));
+        assert_eq!(
+            descriptor("inference.recorded.recordings_directory").default,
+            serde_json::json!("recordings")
         );
         let operations = descriptor("inference.operations.settled_max");
         assert_eq!(
