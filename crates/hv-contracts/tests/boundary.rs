@@ -172,7 +172,7 @@ fn the_session_read_is_outside_rocket_app_and_its_view_would_be_caught() {
         "OBSERVED a session read document among rocket.app/1's: {names:?}; EXPECTED none"
     );
     let mut found = Vec::new();
-    for (name, document) in session_read::documents() {
+    for (name, document) in session_read::schema::documents() {
         hits(&document, &name, &mut found);
     }
     assert!(
