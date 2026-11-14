@@ -498,6 +498,171 @@ mod tests {
         );
     }
 
+    /// The handoff owns private close-on-exec duplicates, so only the two
+    /// requested files reach the re-executed test process.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn handed_over_descriptors_are_the_only_new_ones_across_exec() {
+        use std::os::fd::AsFd as _;
+        use std::os::unix::fs::MetadataExt as _;
+
+        let first = std::fs::File::open("/dev/null").expect("first source");
+        let second_path = std::env::temp_dir().join(format!(
+            "hv-sys-handover-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let second = std::fs::File::create(&second_path).expect("second source");
+        let first_stat = std::fs::metadata("/dev/null").expect("first metadata");
+        let second_stat = std::fs::metadata(&second_path).expect("second metadata");
+        let helper = std::env::current_exe().expect("test binary");
+        let mut command = std::process::Command::new(helper);
+        command
+            .args([
+                "--exact",
+                "handover_exec_helper",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("HV_SYS_HANDOVER_HELPER", "1")
+            .hand_over_descriptors(&[
+                (first.as_fd(), 3),
+                (second.as_fd(), 4),
+            ])
+            .expect("register handover");
+        let output = command.output().expect("handover helper");
+        let _ = std::fs::remove_file(&second_path);
+        assert!(output.status.success(), "helper failed: {output:?}");
+        let text = String::from_utf8(output.stdout).expect("helper output");
+        let mut descriptors = Vec::new();
+        for line in text.lines().filter(|line| line.starts_with("HVFD ")) {
+            let mut fields = line.split_whitespace();
+            assert_eq!(fields.next(), Some("HVFD"));
+            let fd = fields.next().expect("fd").parse::<i32>().expect("fd number");
+            let device = fields.next().expect("device").parse::<u64>().expect("device");
+            let inode = fields.next().expect("inode").parse::<u64>().expect("inode");
+            descriptors.push((fd, device, inode));
+        }
+        descriptors.sort_unstable();
+        assert_eq!(descriptors.len(), 2, "unexpected descriptors: {descriptors:?}");
+        assert_eq!(descriptors[0].0, 3);
+        assert_eq!(descriptors[1].0, 4);
+        assert_eq!(
+            (descriptors[0].1, descriptors[0].2),
+            (first_stat.dev(), first_stat.ino()),
+        );
+        assert_eq!(
+            (descriptors[1].1, descriptors[1].2),
+            (second_stat.dev(), second_stat.ino()),
+        );
+    }
+
+    /// The relocation leg protects an inheritable descriptor that already
+    /// occupies target 3 before the handoff callback runs.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_descriptor_already_on_a_target_is_relocated_not_lost() {
+        use std::os::fd::{AsFd as _, AsRawFd as _};
+        use std::os::unix::fs::MetadataExt as _;
+
+        let source = std::fs::File::open("/dev/null").expect("inheritable source");
+        assert_eq!(source.as_raw_fd(), 3, "the single-purpose helper must have a free fd 3");
+        set_cloexec(source.as_raw_fd(), false).expect("make target inheritable");
+        let existing_stat = std::fs::metadata("/dev/null").expect("existing metadata");
+        let handed_path = std::env::temp_dir().join(format!(
+            "hv-sys-relocate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let handed = std::fs::File::create(&handed_path).expect("handed source");
+        let helper = std::env::current_exe().expect("test binary");
+        let mut command = std::process::Command::new(helper);
+        command
+            .args([
+                "--exact",
+                "relocate_exec_helper",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("HV_SYS_RELOCATE_HELPER", "1")
+            .hand_over_descriptors(&[
+                (handed.as_fd(), 4),
+            ])
+            .expect("register handover");
+        let output = command.output().expect("relocation helper");
+        let handed_stat = std::fs::metadata(&handed_path).expect("handed metadata");
+        let _ = std::fs::remove_file(&handed_path);
+        assert!(output.status.success(), "helper failed: {output:?}");
+        let text = String::from_utf8(output.stdout).expect("helper output");
+        let mut target_three = None;
+        let mut target_four = None;
+        for line in text.lines().filter(|line| line.starts_with("HVFD ")) {
+            let mut fields = line.split_whitespace();
+            let _ = fields.next();
+            let fd = fields.next().expect("fd").parse::<i32>().expect("fd number");
+            let device = fields.next().expect("device").parse::<u64>().expect("device");
+            let inode = fields.next().expect("inode").parse::<u64>().expect("inode");
+            if fd == 3 {
+                target_three = Some((device, inode));
+            } else if fd == 4 {
+                target_four = Some((device, inode));
+            }
+        }
+        assert_eq!(
+            target_three,
+            Some((existing_stat.dev(), existing_stat.ino())),
+            "the old target descriptor was lost"
+        );
+        assert_eq!(
+            target_four,
+            Some((handed_stat.dev(), handed_stat.ino())),
+            "the handed descriptor is missing"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn handover_exec_helper() {
+        if std::env::var_os("HV_SYS_HANDOVER_HELPER").is_none() {
+            return;
+        }
+        print_open_descriptors();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn relocate_exec_helper() {
+        if std::env::var_os("HV_SYS_RELOCATE_HELPER").is_none() {
+            return;
+        }
+        print_open_descriptors();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn print_open_descriptors() {
+        use std::os::unix::fs::MetadataExt as _;
+        for entry in std::fs::read_dir("/proc/self/fd").expect("fd directory") {
+            let entry = entry.expect("fd entry");
+            let fd = entry
+                .file_name()
+                .to_string_lossy()
+                .parse::<i32>()
+                .expect("fd name");
+            if fd <= 2 {
+                continue;
+            }
+            let metadata = std::fs::metadata(entry.path()).expect("fd metadata");
+            println!("HVFD {fd} {} {}", metadata.dev(), metadata.ino());
+        }
+    }
+
+
     #[test]
     fn kill_process_group_refuses_this_group_init_and_out_of_range_ids() {
         for pgid in [0, 1, u32::MAX] {
