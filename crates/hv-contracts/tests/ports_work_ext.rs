@@ -2984,7 +2984,10 @@ fn a_commission_budget_cannot_be_zero_in_code_either() {
     assert_eq!(budget.inference_micro_usd(), MicroDollars(2_500_000));
     let wire = serde_json::to_value(budget).unwrap();
     assert_eq!(wire, json!({ "inference_micro_usd": 2_500_000 }));
-    assert_eq!(serde_json::from_value::<CommissionBudget>(wire).unwrap(), budget);
+    assert_eq!(
+        serde_json::from_value::<CommissionBudget>(wire).unwrap(),
+        budget
+    );
 }
 
 #[test]
