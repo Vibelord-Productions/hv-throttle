@@ -15,12 +15,19 @@
 //! the old card stays as it was, marked superseded by the new one.
 //!
 //! The terms mirror the registry's commission document (`objective`,
-//! `recipe {profile, argv}`, `deadline {minutes}`) plus `source {repository,
-//! base}` from the workspace. The budget and the receiver are sealed at
-//! commit and never cross this protocol: `rocket.app/1` carries no economics
-//! word and no principal outside the Result card (the boundary gates), so the
-//! engine seals the installation's budget default and the person who drafted
-//! the card, and Lanes shows both beside the card from its own sources.
+//! `recipe {profile, argv, pin}`, `deadline {minutes[, at_unix_ms]}`) plus
+//! `source {repository, base, dirty}` from the workspace. The budget and the
+//! receiver are sealed at commit and never cross this protocol:
+//! `rocket.app/1` carries no economics word and no principal outside the
+//! Result card (the boundary gates), so the engine seals the installation's
+//! budget default and the person who drafted the card, and Lanes shows both
+//! beside the card from its own sources (the coordinator's route (a) on
+//! EXP-FR-40, 14 November 2026). The card's seven facts before Enter are
+//! then: the objective; the source as `‹repository› @ ‹base›` with S14's
+//! `clean`/`dirty`/`workspace not checked` word from `dirty`; the recipe
+//! ending in its pin; the budget, receiver and verifier Lanes composes; and
+//! the deadline, whose instant `at_unix_ms` is fixed at commit (the draft
+//! carries minutes only).
 
 use serde::{Deserialize, Serialize};
 
@@ -29,10 +36,14 @@ use super::request::{DecisionOption, OptionRole};
 use crate::ident::{BoundedVec, Generation, LIST_MAX, Name, OperationId, Revision, ShortText};
 use crate::model::{WireEnum, wire_enum};
 use crate::ports::checkout::GitObjectId;
-use crate::ports::work::{CommissionDeadline, CommissionId};
+use crate::ports::work::{CommissionDeadline, CommissionId, RecipePin};
+use crate::workspace::DirtyInputs;
 
-/// Where the commissioned work starts: an optional repository name and the
-/// base commit the workspace was at when the draft was composed.
+/// Where the commissioned work starts: an optional repository name, the
+/// base commit the workspace was at when the draft was composed, and S14's
+/// dirty-inputs observation of that workspace (EXP-FR-40: the card reads
+/// `clean` for a count of zero, `dirty` otherwise, and `workspace not
+/// checked` when the observation is `null`; never a bare base).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommissionSource {
@@ -42,9 +53,17 @@ pub struct CommissionSource {
     /// The workspace HEAD at draft time; `null` outside a git checkout.
     #[serde(deserialize_with = "crate::ident::nullable")]
     pub base: Option<GitObjectId>,
+    /// The workspace's dirty inputs at draft time, S14's own record
+    /// (`hypervibe.workspace-enrollment/1` `dirty`); `null` when the
+    /// workspace was not checked.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub dirty: Option<DirtyInputs>,
 }
 
-/// The check the verifier runs: the registry's `recipe {profile, argv}`.
+/// The check the verifier runs: the registry's `recipe {profile, argv}`,
+/// pinned by the digest of those two and the settings revision they were
+/// read at (EXP-FR-40: the card ends the recipe with its pin, never
+/// unpinned).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommissionRecipe {
@@ -52,6 +71,21 @@ pub struct CommissionRecipe {
     pub profile: Name,
     /// The command, one argument per element, non-empty.
     pub argv: BoundedVec<ShortText, LIST_MAX>,
+    /// The pin: [`RecipePin::of`] the profile and argv.
+    pub pin: RecipePin,
+}
+
+impl CommissionRecipe {
+    /// The recipe `profile` + `argv`, pinned at `settings_revision` (`None`
+    /// for a recipe that did not come from settings).
+    pub fn pinned(
+        profile: Name,
+        argv: BoundedVec<ShortText, LIST_MAX>,
+        settings_revision: Option<u64>,
+    ) -> CommissionRecipe {
+        let pin = RecipePin::of(&profile, argv.as_slice(), settings_revision);
+        CommissionRecipe { profile, argv, pin }
+    }
 }
 
 /// The terms a commission pins (HV-02): what `/hypercode` drafts and what

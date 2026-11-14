@@ -63,7 +63,7 @@ mod commission;
 
 pub use commission::{
     AcceptanceContract, CommissionAdmission, CommissionBudget, CommissionDeadline, CommissionState,
-    CommissionView, TaskSpec,
+    CommissionView, RecipePin, TaskSpec,
 };
 
 use std::fmt;

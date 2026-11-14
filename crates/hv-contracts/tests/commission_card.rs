@@ -12,12 +12,20 @@
 #![cfg(feature = "conv-rocket-app")]
 
 use hv_contracts::conversation::rocket_app::{
-    AnswerBody, CommissionAnswer, CommissionCard, CommissionDecision, CommissionState,
-    CommissionTerms, ItemBody, ItemKind, ServerRequestPayload, WireEnum,
+    AnswerBody, BoundedVec, CommissionAnswer, CommissionCard, CommissionDecision, CommissionRecipe,
+    CommissionState, CommissionTerms, ItemBody, ItemKind, Name, ServerRequestPayload, ShortText,
+    WireEnum,
 };
+use hv_contracts::ports::work::{CommissionDeadline, RecipePin};
+use hv_contracts::workspace::DirtyInputs;
 
 /// A draft card's terms, as the engine composes them from `/hypercode`.
-const TERMS: &str = r#"{"objective":"Fix the anchor parser so select:: keeps nested anchors, with a regression test.","source":{"repository":null,"base":"3f574290aa1b2c3d4e5f60718293a4b5c6d7e8f9"},"recipe":{"profile":"rust-node","argv":["scripts/check.sh","--fast"]},"deadline":{"minutes":2880}}"#;
+const TERMS: &str = r#"{"objective":"Fix the anchor parser so select:: keeps nested anchors, with a regression test.","source":{"repository":null,"base":"3f574290aa1b2c3d4e5f60718293a4b5c6d7e8f9","dirty":null},"recipe":{"profile":"rust-node","argv":["scripts/check.sh","--fast"],"pin":{"digest":"sha256:f833673e2c3ac8cc8c20393fde437cc631d3059a22843162feb8a63f644c5ad6","settings_revision":17}},"deadline":{"minutes":2880}}"#;
+
+/// The recipe's pin: the SHA-256 of `{"argv":["scripts/check.sh","--fast"],"profile":"rust-node"}`
+/// (compact, sorted keys), read at settings revision 17.
+const RECIPE_DIGEST: &str =
+    "sha256:f833673e2c3ac8cc8c20393fde437cc631d3059a22843162feb8a63f644c5ad6";
 
 fn card_json(state: &str) -> String {
     format!(
@@ -119,4 +127,152 @@ fn the_answer_commits_or_revises_and_nothing_else() {
 fn a_zero_deadline_is_refused_at_decode() {
     let zero_deadline = TERMS.replace(r#""minutes":2880"#, r#""minutes":0"#);
     assert!(serde_json::from_str::<CommissionTerms>(&zero_deadline).is_err());
+}
+
+// ---- S15 r8: the seven facts' wire half (EXP-FR-40, the coordinator's route (a)) ----
+
+#[test]
+fn the_recipe_pin_is_the_digest_of_profile_and_argv_at_the_settings_revision() {
+    // req: EXP-FR-40
+    let argv = BoundedVec::new(vec![
+        ShortText::new("scripts/check.sh").unwrap(),
+        ShortText::new("--fast").unwrap(),
+    ])
+    .unwrap();
+    let pin = RecipePin::of(&Name::new("rust-node").unwrap(), argv.as_slice(), Some(17));
+    assert_eq!(
+        pin.digest.as_str(),
+        RECIPE_DIGEST,
+        "OBSERVED {}; EXPECTED the sha256 of the compact sorted recipe document",
+        pin.digest.as_str()
+    );
+    assert_eq!(pin.settings_revision, Some(17));
+    let pinned = CommissionRecipe::pinned(Name::new("rust-node").unwrap(), argv.clone(), Some(17));
+    assert_eq!(pinned.pin, pin, "pinned() and of() agree");
+    // A file-sourced recipe has the same digest and no settings revision.
+    let from_file = RecipePin::of(&Name::new("rust-node").unwrap(), argv.as_slice(), None);
+    assert_eq!(from_file.digest, pin.digest);
+    assert_eq!(from_file.settings_revision, None);
+    // Another argv is another digest: the pin binds the command, not the name.
+    let other = RecipePin::of(
+        &Name::new("rust-node").unwrap(),
+        &[ShortText::new("scripts/check.sh").unwrap()],
+        Some(17),
+    );
+    assert_ne!(other.digest, pin.digest);
+    // On the wire the pin is always present: an unpinned recipe is refused.
+    let unpinned = TERMS.replace(
+        &format!(r#","pin":{{"digest":"{RECIPE_DIGEST}","settings_revision":17}}"#),
+        "",
+    );
+    assert_ne!(unpinned, TERMS);
+    assert!(
+        serde_json::from_str::<CommissionTerms>(&unpinned).is_err(),
+        "OBSERVED an unpinned recipe decoded; EXPECTED refused (plant: never unpinned)"
+    );
+}
+
+#[test]
+fn the_source_carries_s14s_dirty_inputs_or_null_for_a_workspace_not_checked() {
+    // req: EXP-FR-40
+    let terms: CommissionTerms = serde_json::from_str(TERMS).unwrap();
+    assert_eq!(
+        terms.source.dirty, None,
+        "null reads `workspace not checked`"
+    );
+    let clean = TERMS.replace(
+        r#""dirty":null"#,
+        r#""dirty":{"count":0,"digest":"sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}"#,
+    );
+    let terms: CommissionTerms = serde_json::from_str(&clean).expect("a clean workspace");
+    let dirty: DirtyInputs = terms.source.dirty.clone().expect("observed");
+    assert_eq!(dirty.count, 0, "a count of zero reads `clean`");
+    assert_eq!(serde_json::to_string(&terms).unwrap(), clean);
+    let three = clean.replace(r#""count":0"#, r#""count":3"#);
+    let terms: CommissionTerms = serde_json::from_str(&three).expect("a dirty workspace");
+    assert_eq!(
+        terms.source.dirty.map(|d| d.count),
+        Some(3),
+        "reads `dirty`"
+    );
+    // The member is required: a source with a bare base is refused (plant 5).
+    let bare = TERMS.replace(r#","dirty":null"#, "");
+    assert_ne!(bare, TERMS);
+    assert!(
+        serde_json::from_str::<CommissionTerms>(&bare).is_err(),
+        "OBSERVED a bare base decoded; EXPECTED the dirty member required"
+    );
+}
+
+#[test]
+fn a_draft_deadline_carries_minutes_and_a_sealed_one_its_instant() {
+    // req: EXP-FR-40
+    let draft = CommissionDeadline::minutes(std::num::NonZeroU32::new(2880).unwrap());
+    assert_eq!(
+        serde_json::to_string(&draft).unwrap(),
+        r#"{"minutes":2880}"#,
+        "the draft's spelling is unchanged"
+    );
+    let sealed = draft.sealed_at(1_763_128_800_000);
+    assert_eq!(sealed.minutes.get(), 2880);
+    assert_eq!(
+        sealed.at_unix_ms,
+        Some(1_763_128_800_000 + 2880 * 60_000),
+        "the instant is the commit time plus the minutes"
+    );
+    let bytes = serde_json::to_string(&sealed).unwrap();
+    assert_eq!(bytes, r#"{"minutes":2880,"at_unix_ms":1763301600000}"#);
+    let back: CommissionDeadline = serde_json::from_str(&bytes).unwrap();
+    assert_eq!(back, sealed);
+    // Absent is the one spelling of an unfixed instant: a null is refused.
+    assert!(
+        serde_json::from_str::<CommissionDeadline>(r#"{"minutes":2880,"at_unix_ms":null}"#)
+            .is_err()
+    );
+    // A commissioned card carries the sealed deadline in its terms.
+    let committed = card_json(r#"{"kind":"commissioned","body":{"commission":"c-7f3a2"}}"#)
+        .replace(
+            r#""deadline":{"minutes":2880}"#,
+            r#""deadline":{"minutes":2880,"at_unix_ms":1763301600000}"#,
+        );
+    let card: CommissionCard = serde_json::from_str(&committed).expect("a commissioned card");
+    assert_eq!(card.commission.deadline.at_unix_ms, Some(1_763_301_600_000));
+    assert_eq!(serde_json::to_string(&card).unwrap(), committed);
+}
+
+#[test]
+fn the_card_state_words_are_draft_commissioned_and_superseded_and_never_commit() {
+    // req: EXP-FR-40 (plant 3: `commit` is a wire option id, never a state word)
+    let commission = hv_contracts::ports::work::CommissionId::new("c-7f3a2").unwrap();
+    let by = hv_contracts::ports::work::CommissionId::new("c-8b1d4").unwrap();
+    let words: Vec<String> = [
+        CommissionState::Draft,
+        CommissionState::Commissioned {
+            commission: commission.clone(),
+        },
+        CommissionState::Superseded { commission, by },
+    ]
+    .iter()
+    .map(|state| {
+        serde_json::to_value(state).unwrap()["kind"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    })
+    .collect();
+    assert_eq!(
+        words,
+        ["draft", "commissioned", "superseded"],
+        "OBSERVED {words:?}; EXPECTED the e2e goldens' three state words"
+    );
+    assert!(
+        !words
+            .iter()
+            .any(|word| word == "commit" || word == "committed"),
+        "the option id `commit` is never a state word"
+    );
+    assert!(
+        serde_json::from_str::<CommissionState>(r#"{"kind":"commit"}"#).is_err(),
+        "a state spelled by the option word is refused"
+    );
 }

@@ -706,14 +706,17 @@ fn commission_terms() -> CommissionTerms {
                 )
                 .expect("a git object id"),
             ),
+            dirty: None,
         },
-        recipe: CommissionRecipe {
-            profile: name("rust-node"),
-            argv: BoundedVec::new(vec![short("scripts/check.sh"), short("--fast")]).expect("argv"),
-        },
-        deadline: hv_contracts::ports::work::CommissionDeadline {
-            minutes: std::num::NonZeroU32::new(2880).expect("minutes"),
-        },
+        // Pinned at settings revision 17, as a session composes it.
+        recipe: CommissionRecipe::pinned(
+            name("rust-node"),
+            BoundedVec::new(vec![short("scripts/check.sh"), short("--fast")]).expect("argv"),
+            Some(17),
+        ),
+        deadline: hv_contracts::ports::work::CommissionDeadline::minutes(
+            std::num::NonZeroU32::new(2880).expect("minutes"),
+        ),
     }
 }
 

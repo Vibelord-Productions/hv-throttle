@@ -17,6 +17,7 @@ use std::num::NonZeroU32;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::ident::{Digest, Name, ShortText};
 use crate::model::wire_enum;
 
 use crate::identity::PrincipalRef;
@@ -116,6 +117,51 @@ pub struct TaskSpec {
         deserialize_with = "crate::ident::present"
     )]
     pub deadline: Option<CommissionDeadline>,
+    /// The recipe's pin (EXP-FR-40, S15 r8): the digest of the acceptance
+    /// check's profile and command, and the settings profile revision the
+    /// recipe was read at, sealed with the commission so its card reads the
+    /// recipe as pinned, never as a value that may have moved since. Absent
+    /// on a spec sealed without terms, and absent is its one spelling.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub recipe_pin: Option<RecipePin>,
+}
+
+/// The pin of a commission's recipe (EXP-FR-40): the sealed digest of the
+/// recipe's profile and command, and the registered settings revision the
+/// recipe was read at, `null` for a recipe that came from a commission file
+/// rather than the installation's `commission.recipe` row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipePin {
+    /// `sha256:` and the hex SHA-256 of the recipe's canonical bytes
+    /// ([`RecipePin::of`]).
+    pub digest: Digest,
+    /// The settings profile revision the recipe resolved at; `null` when the
+    /// recipe was not read from settings.
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub settings_revision: Option<u64>,
+}
+
+impl RecipePin {
+    /// The pin of the recipe `profile` + `argv` read at `settings_revision`.
+    /// The digest covers the compact JSON `{"argv":[…],"profile":"…"}` (keys
+    /// in sorted order, no whitespace), so the same recipe always digests
+    /// the same, whichever path composed it.
+    pub fn of(profile: &Name, argv: &[ShortText], settings_revision: Option<u64>) -> RecipePin {
+        let argv = argv.iter().map(ShortText::as_str).collect::<Vec<_>>();
+        let canonical = serde_json::json!({ "argv": argv, "profile": profile.as_str() });
+        let bytes = serde_json::to_vec(&canonical).expect("a recipe serializes");
+        let digest = Digest::new(&crate::installation::sha256_digest(&bytes))
+            .expect("a sha256 digest is a digest");
+        RecipePin {
+            digest,
+            settings_revision,
+        }
+    }
 }
 
 /// The most a commission's run may spend on inference (HV-02). Positive by
@@ -151,6 +197,36 @@ impl CommissionBudget {
 pub struct CommissionDeadline {
     /// Whole minutes, positive.
     pub minutes: NonZeroU32,
+    /// The deadline's instant, Unix milliseconds, fixed at commit (EXP-FR-40,
+    /// S15 r8): the commit time plus the minutes. A draft carries none (the
+    /// draft's spelling is `{minutes}`); the sealed commission and its
+    /// commissioned card carry it, and absent is its one spelling.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub at_unix_ms: Option<u64>,
+}
+
+impl CommissionDeadline {
+    /// A draft deadline of `minutes`, its instant not yet fixed.
+    pub fn minutes(minutes: NonZeroU32) -> CommissionDeadline {
+        CommissionDeadline {
+            minutes,
+            at_unix_ms: None,
+        }
+    }
+
+    /// The deadline sealed at `now`: the same minutes, the instant fixed at
+    /// `now` plus the minutes (saturating at the end of time).
+    pub fn sealed_at(self, now_unix_ms: u64) -> CommissionDeadline {
+        let span = u64::from(self.minutes.get()).saturating_mul(60_000);
+        CommissionDeadline {
+            minutes: self.minutes,
+            at_unix_ms: Some(now_unix_ms.saturating_add(span)),
+        }
+    }
 }
 
 /// A budget's amount, refusing zero: a commission with nothing to spend

@@ -548,10 +548,14 @@ impl WireSchema for ResultCard {
 
 impl WireSchema for crate::ports::work::CommissionDeadline {
     fn schema() -> Value {
-        object(vec![required_schema(
-            "minutes",
-            json!({ "type": "integer", "minimum": 1, "maximum": u32::MAX }),
-        )])
+        object(vec![
+            required_schema(
+                "minutes",
+                json!({ "type": "integer", "minimum": 1, "maximum": u32::MAX }),
+            ),
+            // Fixed at commit; a draft carries none (S15 r8, EXP-FR-40).
+            optional::<u64>("at_unix_ms"),
+        ])
     }
 }
 
@@ -560,6 +564,16 @@ impl WireSchema for CommissionSource {
         object(vec![
             required_nullable::<Name>("repository"),
             required_nullable::<crate::ports::checkout::GitObjectId>("base"),
+            required_nullable::<crate::workspace::DirtyInputs>("dirty"),
+        ])
+    }
+}
+
+impl WireSchema for crate::ports::work::RecipePin {
+    fn schema() -> Value {
+        object(vec![
+            required::<crate::ident::Digest>("digest"),
+            required_nullable::<u64>("settings_revision"),
         ])
     }
 }
@@ -569,6 +583,7 @@ impl WireSchema for CommissionRecipe {
         object(vec![
             required::<Name>("profile"),
             required::<BoundedVec<ShortText, LIST_MAX>>("argv"),
+            required::<crate::ports::work::RecipePin>("pin"),
         ])
     }
 }
