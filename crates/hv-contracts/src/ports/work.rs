@@ -1217,6 +1217,29 @@ wire_enum! {
         /// ([`CandidateVerdict`]), and a rework runs under a new
         /// [`CommissionId`].
         Closed = "commission_closed",
+        /// The run attempt already has a recorded ending, and this is a new
+        /// operation ([`WorkPort::end_run_attempt`]): an ending is recorded
+        /// once, and only its own operation replays it.
+        AlreadyEnded = "already_ended",
+    }
+}
+
+wire_enum! {
+    /// How a run attempt ended, recorded by the session that ran it when
+    /// its turn ends (HV-02, VIBE-3084; [`WorkPort::end_run_attempt`]). A
+    /// killed run records nothing; the next resume's settlement records
+    /// `lost`. The run receipt reads the recorded word.
+    pub enum RunAttemptEnding {
+        /// The turn finished.
+        Completed = "completed",
+        /// The turn ended on an error.
+        Failed = "failed",
+        /// A person or the host cancelled the run.
+        Cancelled = "cancelled",
+        /// The run's deadline passed.
+        TimedOut = "timed_out",
+        /// The run stopped without ending, as the next resume found it.
+        Lost = "lost",
     }
 }
 
@@ -1443,4 +1466,33 @@ pub trait WorkPort {
         commission: &CommissionId,
         operation: &OperationId,
     ) -> Result<(), WorkError>;
+
+    /// Record how the run attempt that `begun_by` began under `commission`
+    /// ended, and answer the ending that stands (HV-02, VIBE-3084). The
+    /// session that ran it calls this when its turn ends; Work writes the
+    /// ending and its `work.run_attempt.ended` fact in one unit.
+    ///
+    /// * Operation replay (rule 1, as for dispositions): `operation` that
+    ///   recorded this ending answers it again with no new write; with
+    ///   another ending it is [`WorkError::Conflicting`].
+    /// * Scope: an unknown commission or attempt, one another scope holds,
+    ///   and an attempt another native session ran are [`WorkError::NotFound`].
+    /// * `already_ended` ([`CommissionRefusal::AlreadyEnded`]): a new
+    ///   operation on an attempt that has an ending. Content never stands in
+    ///   for the operation.
+    ///
+    /// A refusal records nothing. The default answers
+    /// [`WorkError::Unavailable`], so a port that does not record endings
+    /// fails closed; Work's owner implements it.
+    fn end_run_attempt(
+        &mut self,
+        scope: &WorkScope,
+        commission: &CommissionId,
+        begun_by: &OperationId,
+        operation: &OperationId,
+        ending: RunAttemptEnding,
+    ) -> Result<RunAttemptEnding, WorkError> {
+        let _ = (scope, commission, begun_by, operation, ending);
+        Err(WorkError::Unavailable)
+    }
 }

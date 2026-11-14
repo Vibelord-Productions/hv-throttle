@@ -76,6 +76,22 @@ pub fn effective_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// The local principal id of the OS user `uid`: `local:<uid>`, the one
+/// spelling every local-socket owner admits a same-user process under. An
+/// owner seals the peer's credential through this function ([`PeerCred::uid`]
+/// of the connection), and a client names itself through
+/// [`local_principal`], so the two strings agree by construction, never
+/// through an environment variable such as `USER`.
+pub fn principal_for_uid(uid: u32) -> String {
+    format!("local:{uid}")
+}
+
+/// The local principal id of this process: [`principal_for_uid`] of
+/// [`effective_uid`], `local:<effective uid>`.
+pub fn local_principal() -> String {
+    principal_for_uid(effective_uid())
+}
+
 /// A listening socket [`bind`] placed, with the path lock it holds for as
 /// long as it lives.
 #[derive(Debug)]
@@ -406,6 +422,22 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         std::fs::symlink_metadata(path).unwrap().mode() & 0o777
+    }
+
+    /// The local principal id is `local:<effective uid>`, and the id sealed
+    /// for a peer credential carrying this process's uid is the same string.
+    #[test]
+    fn local_principal_is_the_effective_uid_under_the_local_prefix() {
+        let uid = effective_uid();
+        assert_eq!(
+            local_principal(),
+            format!("local:{uid}"),
+            "OBSERVED {}; EXPECTED local:{uid}",
+            local_principal()
+        );
+        assert_eq!(principal_for_uid(uid), local_principal());
+        assert_eq!(principal_for_uid(0), "local:0");
+        assert!(local_principal().starts_with("local:"));
     }
 
     // exclusive_lock (public since 6a7f962e8; attach's per-session start lock).
