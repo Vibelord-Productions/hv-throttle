@@ -1442,6 +1442,7 @@ mod tests {
             "event-21",
         );
         settled.commission_id = Some(commission.to_owned());
+        settled.catalog_revision = Some("0123456789abc".to_owned());
         settled.settled_cost_micros = Some(40);
         let mut unpriced = FactRow::new_local(
             "00000000-0000-4000-8000-000000000022",
@@ -1452,6 +1453,7 @@ mod tests {
             "event-22",
         );
         unpriced.commission_id = Some(commission.to_owned());
+        unpriced.catalog_revision = Some("0123456789abc".to_owned());
         let mut other_scope = FactRow::new(
             "00000000-0000-4000-8000-000000000023",
             3,
@@ -1462,6 +1464,7 @@ mod tests {
             "event-23",
         );
         other_scope.commission_id = Some(commission.to_owned());
+        other_scope.catalog_revision = Some("0123456789abc".to_owned());
         other_scope.settled_cost_micros = Some(900);
         store.insert_fact(&settled).expect("settled");
         store.insert_fact(&unpriced).expect("unpriced");
