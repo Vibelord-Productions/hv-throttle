@@ -3971,8 +3971,8 @@ pub static COMMANDS: &[CommandDescriptor] = &[
     CommandDescriptor {
         id: "command.session.resume",
         path: &["session", "resume"],
-        args: &[Arg::positional("session", true, false)],
-        cli: "hyper session resume <session>",
+        args: &[Arg::positional("session", true, false), Arg::optional_fixed("output", "ndjson")],
+        cli: "hyper session resume <session> [--output ndjson]",
         label: "Resume agent session",
         summary: "Recover a stopped session at its retained checkpoint under the current grant. Reconcile pending effects using their original operation identities before continuing; attachment alone uses session attach.",
         family: "session",
