@@ -50,7 +50,11 @@ pub struct AttemptSpecRequest {
     pub footprint: Option<RequestFootprint>,
     #[serde(default)]
     pub arguments_digest: Option<String>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
     pub context: Option<ExecutionContext>,
     #[serde(default)]
     pub env_refs: Vec<SecretRef>,
