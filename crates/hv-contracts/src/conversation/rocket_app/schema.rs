@@ -809,6 +809,7 @@ impl WireSchema for Thread {
             required_nullable::<Label>("title"),
             required_nullable::<ModelRef>("model"),
             required_nullable::<Name>("effort"),
+            required_nullable::<Name>("role"),
             required::<u64>("created_at_unix_ms"),
             required_nullable::<ItemId>("head"),
             required_nullable::<TurnId>("active_turn"),
