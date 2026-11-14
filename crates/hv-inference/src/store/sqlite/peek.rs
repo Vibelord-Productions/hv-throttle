@@ -15,7 +15,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags};
 
-use crate::store::registration::{CLIENT_JOURNAL, INFERENCE_SQLITE, StoreRegistration};
+use crate::store::registration::{StoreRegistration, CLIENT_JOURNAL, INFERENCE_SQLITE};
 
 /// The reason immutable inspection cannot establish the writer schema.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -62,12 +62,12 @@ use std::os::fd::AsRawFd as _;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
+use axum::Router;
 use futures_util::StreamExt as _;
 use hv_contracts::ident::{OperationId, ShortText};
 use hv_contracts::model::WireEnum as _;
@@ -79,9 +79,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::socket::NativeAdmission;
 use super::{
-    CATALOG_PATH, NATIVE_ROUTE_PATH, NativeConnection, NativePrincipal, NativeRefusal,
-    NativeRefusalRow, NativeServices, REQUEST_MAX_BYTES, accepts_v1, refusal_body,
-    refusal_response, selects_v1,
+    accepts_v1, refusal_body, refusal_response, selects_v1, NativeConnection, NativePrincipal,
+    NativeRefusal, NativeRefusalRow, NativeServices, CATALOG_PATH, NATIVE_ROUTE_PATH,
+    REQUEST_MAX_BYTES,
 };
 
 /// The file every remote-admission refusal is registered against.

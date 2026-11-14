@@ -13,7 +13,7 @@
 //! `catalogue_unknown`, never guessed.
 
 use hv_contracts::ports::inference::{Control, Effort, ModelControls};
-use hv_inference::catalog::controls::{Cell, control_cell};
+use hv_inference::catalog::controls::{control_cell, Cell};
 
 use crate::model_caps;
 use crate::model_catalog::ModelCatalogSnapshot;
@@ -109,7 +109,7 @@ pub fn entry(snapshot: &ModelCatalogSnapshot, pool: &str, model: &str) -> Option
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use hv_inference::catalog::controls::{CatalogLimits, LimitsSource, model_controls};
+    use hv_inference::catalog::controls::{model_controls, CatalogLimits, LimitsSource};
 
     /// The entry PR 2b's builder gives `model` on the table's row.
     pub(crate) fn built(model: &str, output_tokens: u64) -> Entry {

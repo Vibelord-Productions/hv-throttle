@@ -2,15 +2,15 @@
 //! IMMEDIATE transaction reads the snapshot, lets the caller decide, and
 //! writes the read's audit row only when the caller served a document.
 
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 
-use super::{SqliteStore, map_err};
-use crate::store::StoreError;
+use super::{map_err, SqliteStore};
 use crate::store::usage_rows::{
-    FACTS_PIN, PERIOD_PIN, QUOTA_PAIRS_PIN, QuotaObservationRow, REQUESTS_PIN, SnapshotRequest,
-    UsageReadRow, attribution_members, basis, class_tokens, count, ppm, principal, request_class,
-    route, usage,
+    attribution_members, basis, class_tokens, count, ppm, principal, request_class, route, usage,
+    QuotaObservationRow, SnapshotRequest, UsageReadRow, FACTS_PIN, PERIOD_PIN, QUOTA_PAIRS_PIN,
+    REQUESTS_PIN,
 };
+use crate::store::StoreError;
 use crate::usage::allocation::{MeterReading, SubscriptionUse};
 use crate::usage::{BudgetRecord, FactRecord, QuotaEnds, RequestRecord, UsageSnapshot};
 

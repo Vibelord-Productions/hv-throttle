@@ -33,12 +33,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::Response;
 use hv_contracts::ident::Id;
 use hv_contracts::identity::{MembershipRole, PrincipalKind, PrincipalRef};
 use hv_inference::usage::{
-    ReaderScope, TeamUsageDocument, UsageLimits, UsageQuery, UsageRefusal, admit_reader,
+    admit_reader, ReaderScope, TeamUsageDocument, UsageLimits, UsageQuery, UsageRefusal,
 };
 
 use super::{NativeRefusalRow, NativeRetryability};
@@ -251,7 +251,7 @@ mod sqlite_reader {
     use hv_inference::store::sqlite::SqliteStore;
     use hv_inference::store::usage_rows::{SnapshotRequest, UsageReadRow};
     use hv_inference::usage::query::utc_day;
-    use hv_inference::usage::{EconomicsRead, UsageLimits, UsageQuery, UsageRefusal, answer};
+    use hv_inference::usage::{answer, EconomicsRead, UsageLimits, UsageQuery, UsageRefusal};
     use parking_lot::Mutex;
 
     use super::{TeamUsageRead, TeamUsageReader, UsageFuture};
@@ -373,8 +373,8 @@ async fn serve_remote_inner(
     forwarder_uid: u32,
 ) -> Response {
     use super::remote::{
-        RemoteCall, RemoteRefusal, RemoteRefused, presented_bearer, presented_proof,
-        remote_refusal_response,
+        presented_bearer, presented_proof, remote_refusal_response, RemoteCall, RemoteRefusal,
+        RemoteRefused,
     };
     let (Some(bearer), Some(proof)) = (
         presented_bearer(request.headers()),

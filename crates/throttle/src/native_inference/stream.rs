@@ -26,13 +26,13 @@ use std::collections::BTreeMap;
 #[cfg(feature = "test-support")]
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use hv_contracts::ident::{BoundError, CONTENT_MAX_BYTES, Content, Id, Label, Name};
+use hv_contracts::ident::{BoundError, Content, Id, Label, Name, CONTENT_MAX_BYTES};
 use hv_contracts::model::{ModelRef, ReasoningForm};
 use hv_contracts::ports::inference::{
-    INFERENCE_EVENT_LINE_MAX_BYTES, InferenceEvent, TOOL_CALL_ARGUMENTS_MAX_BYTES,
-    ToolCallArguments, Usage,
+    InferenceEvent, ToolCallArguments, Usage, INFERENCE_EVENT_LINE_MAX_BYTES,
+    TOOL_CALL_ARGUMENTS_MAX_BYTES,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// One decoded step. The caller takes one at a time and moves it on, so the
 /// size of a completed event is not worth a box per step (the port's own

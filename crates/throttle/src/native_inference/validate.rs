@@ -39,7 +39,7 @@ use hv_contracts::ports::inference::{
     ServiceTier, StripReason, StrippedControl,
 };
 
-use super::catalog::{Entry, ROUTE_CONTROLS, Verdict};
+use super::catalog::{Entry, Verdict, ROUTE_CONTROLS};
 use crate::reasoning_custody::{CustodyKey, CustodyLookupError};
 
 type CustodyLookup<'a> =
@@ -716,11 +716,10 @@ mod tests {
         );
         let stripped: Vec<Control> = plan.stripped.iter().map(|entry| entry.control).collect();
         assert_eq!(stripped, vec![Control::ToolChoice, Control::Betas]);
-        assert!(
-            plan.stripped
-                .iter()
-                .all(|entry| entry.reason == StripReason::CatalogueUnknown)
-        );
+        assert!(plan
+            .stripped
+            .iter()
+            .all(|entry| entry.reason == StripReason::CatalogueUnknown));
         assert_eq!(plan.upstream_model.as_deref(), Some("claude-sonnet-4-6"));
     }
 
@@ -819,37 +818,29 @@ mod tests {
             family_options: BoundedVec::new(options).unwrap(),
             ..RequestControls::default()
         };
-        assert!(
-            check_family_options(
-                &with(vec![(name("depth"), OptionScalar::Integer(2))]),
-                &declared
-            )
-            .is_ok()
-        );
-        assert!(
-            check_family_options(
-                &with(vec![(name("depth"), OptionScalar::Integer(9))]),
-                &declared
-            )
-            .is_err()
-        );
-        assert!(
-            check_family_options(
-                &with(vec![
-                    (name("depth"), OptionScalar::Integer(2)),
-                    (name("depth"), OptionScalar::Integer(2)),
-                ]),
-                &declared
-            )
-            .is_err()
-        );
-        assert!(
-            check_family_options(
-                &with(vec![(name("depth"), OptionScalar::Bool(true))]),
-                &declared
-            )
-            .is_err()
-        );
+        assert!(check_family_options(
+            &with(vec![(name("depth"), OptionScalar::Integer(2))]),
+            &declared
+        )
+        .is_ok());
+        assert!(check_family_options(
+            &with(vec![(name("depth"), OptionScalar::Integer(9))]),
+            &declared
+        )
+        .is_err());
+        assert!(check_family_options(
+            &with(vec![
+                (name("depth"), OptionScalar::Integer(2)),
+                (name("depth"), OptionScalar::Integer(2)),
+            ]),
+            &declared
+        )
+        .is_err());
+        assert!(check_family_options(
+            &with(vec![(name("depth"), OptionScalar::Bool(true))]),
+            &declared
+        )
+        .is_err());
     }
 
     #[test]
@@ -902,11 +893,10 @@ mod tests {
         let both = request(messages.clone());
         let plan = run(&both, &["rb_closed", "rb_open"]).0.unwrap();
         assert_eq!(plan.held.keys().copied().collect::<Vec<_>>(), vec![1, 4]);
-        assert!(
-            plan.reasoning
-                .iter()
-                .all(|d| matches!(d, ReasoningDisposition::ForwardedVerbatim { .. }))
-        );
+        assert!(plan
+            .reasoning
+            .iter()
+            .all(|d| matches!(d, ReasoningDisposition::ForwardedVerbatim { .. })));
         // The closed turn's block is gone: forwarded without, refused part.
         let plan = run(&both, &["rb_open"]).0.unwrap();
         assert_eq!(plan.held.keys().copied().collect::<Vec<_>>(), vec![4]);

@@ -3,14 +3,14 @@
 //! authority (0006). Every write is one IMMEDIATE transaction, so the single
 //! writer serializes admissions and settlements of a domain.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
-use super::{SqliteStore, insert_facts_in, insert_row, map_err};
-use crate::store::fact::{FactRow, validate_uuids};
-use crate::store::{StoreError, require_uuid};
+use super::{insert_facts_in, insert_row, map_err, SqliteStore};
+use crate::store::fact::{validate_uuids, FactRow};
+use crate::store::{require_uuid, StoreError};
 use crate::team_budget::{
-    Admission, BudgetKind, BudgetPool, BudgetRefusal, BudgetRow, Coverage, FactKeys, Hold,
-    PolicyApplication, settlement_parts, utc_day,
+    settlement_parts, utc_day, Admission, BudgetKind, BudgetPool, BudgetRefusal, BudgetRow,
+    Coverage, FactKeys, Hold, PolicyApplication,
 };
 
 macro_rules! policy_columns {
@@ -565,7 +565,7 @@ fn team_budget_rows_sql() -> &'static str {
 #[cfg(test)]
 mod request_tests {
     use super::*;
-    use crate::team_budget::{AdmissionContext, DAILY_BUDGET_KEY, TeamSettingsDocument};
+    use crate::team_budget::{AdmissionContext, TeamSettingsDocument, DAILY_BUDGET_KEY};
 
     const ORG: &str = "22222222-2222-4222-8222-222222222222";
     const REQUEST: &str = "11111111-1111-4111-8111-111111111111";
@@ -652,11 +652,9 @@ mod request_tests {
             .admit_team_budget_request(ORG, 10, 2, Some(&context(REQUEST)))
             .unwrap();
         let before = store.team_budget_rows(ORG, 1).unwrap();
-        assert!(
-            store
-                .admit_team_budget_request(ORG, 10, 3, Some(&context(REQUEST)))
-                .is_err()
-        );
+        assert!(store
+            .admit_team_budget_request(ORG, 10, 3, Some(&context(REQUEST)))
+            .is_err());
         assert_eq!(store.team_budget_rows(ORG, 1).unwrap(), before);
     }
 
