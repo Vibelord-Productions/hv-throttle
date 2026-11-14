@@ -190,6 +190,13 @@ pub trait ChildCommandExt {
     /// duplicates, so an inheritable descriptor already on a target survives.
     /// Register this operation after [`Self::inherit_liveness_lock`], because
     /// pre-exec callbacks run in registration order.
+    ///
+    /// A target is reserved while free, or its occupant recorded; a target
+    /// that holds anything else at the fork is refused (`EBUSY`): std's
+    /// exec-error channel may be on it, and replacing it would turn a failed
+    /// exec into a successful spawn. The reservations and the private
+    /// duplicates keep the handed files open in the parent until the command
+    /// is dropped, so a caller drops it straight after the spawn.
     fn hand_over_descriptors(
         &mut self,
         descriptors: &[(BorrowedFd<'_>, RawFd)],
@@ -302,6 +309,14 @@ impl ChildCommandExt for std::process::Command {
                 "descriptor target is too large",
             )
         })?;
+        // Guard every target before taking the private duplicates: a free
+        // target is reserved, so none of std's spawn descriptors (its stdio
+        // pipes, its exec-error pipe) can be opened on it; an occupied one
+        // has its file recorded, so the child can tell a changed occupant.
+        let guards = descriptors
+            .iter()
+            .map(|(source, target)| guard_target(source.as_raw_fd(), *target))
+            .collect::<std::io::Result<Vec<_>>>()?;
         let mut private = descriptors
             .iter()
             .map(|(source, target)| {
@@ -309,19 +324,111 @@ impl ChildCommandExt for std::process::Command {
             })
             .collect::<std::io::Result<Vec<_>>>()?;
         use std::os::unix::process::CommandExt as _;
-        // SAFETY: the callback uses only fcntl, dup2 and close on descriptors
-        // captured before fork. It allocates nothing and touches no Rust
-        // runtime state between fork and exec.
-        unsafe { self.pre_exec(move || hand_over_in_child(&mut private, min_relocation)) };
+        // SAFETY: the callback uses only fstat, fcntl, dup2 and close on
+        // descriptors captured before fork. It allocates nothing and touches
+        // no Rust runtime state between fork and exec.
+        unsafe { self.pre_exec(move || hand_over_in_child(&mut private, &guards, min_relocation)) };
         Ok(self)
     }
+}
+
+/// What held a hand-over target when the hand-over was registered.
+#[cfg(unix)]
+enum TargetGuard {
+    /// The target was free: this close-on-exec reservation holds it, in the
+    /// parent until the command is dropped, and in the child until `dup2`.
+    Reserved { _hold: OwnedFd },
+    /// The target was open: the file it held then.
+    Occupied {
+        target: RawFd,
+        device: libc::dev_t,
+        inode: libc::ino_t,
+    },
+}
+
+/// Reserve `target` while it is free, or record the file that holds it.
+#[cfg(unix)]
+fn guard_target(source: RawFd, target: RawFd) -> std::io::Result<TargetGuard> {
+    for _ in 0..4 {
+        // SAFETY: F_DUPFD_CLOEXEC duplicates the caller's open descriptor onto
+        // the lowest free number at or above `target`.
+        let reserved = unsafe { libc::fcntl(source, libc::F_DUPFD_CLOEXEC, target) };
+        if reserved == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: fcntl returned a fresh descriptor that nothing else owns.
+        let reserved = unsafe { OwnedFd::from_raw_fd(reserved) };
+        if reserved.as_raw_fd() == target {
+            return Ok(TargetGuard::Reserved { _hold: reserved });
+        }
+        drop(reserved);
+        match file_identity(target) {
+            Ok((device, inode)) => {
+                return Ok(TargetGuard::Occupied {
+                    target,
+                    device,
+                    inode,
+                });
+            }
+            // Closed meanwhile: try to reserve it again.
+            Err(error) if error.raw_os_error() == Some(libc::EBADF) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::from_raw_os_error(libc::EBUSY))
+}
+
+/// The `(st_dev, st_ino)` of the file `fd` holds. Only `fstat`, so it may run
+/// between fork and exec.
+#[cfg(unix)]
+fn file_identity(fd: RawFd) -> std::io::Result<(libc::dev_t, libc::ino_t)> {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: fstat writes one stat structure for the descriptor into this
+    // stack buffer, and nothing else.
+    if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: fstat returned 0, so it initialised the structure.
+    let stat = unsafe { stat.assume_init() };
+    Ok((stat.st_dev, stat.st_ino))
 }
 
 #[cfg(unix)]
 fn hand_over_in_child(
     descriptors: &mut Vec<(OwnedFd, RawFd)>,
+    guards: &[TargetGuard],
     min_relocation: RawFd,
 ) -> std::io::Result<()> {
+    // Refuse a target whose occupant changed since registration, before any
+    // dup2: std's exec-error pipe may have been opened on a number that was
+    // freed meanwhile, and std still reports through it by number, so the
+    // refusal reaches the parent intact. A reserved target holds the
+    // reservation; an empty one, or one of this closure's private duplicates,
+    // holds nothing anyone needs.
+    // handover-refuse-changed-target
+    for guard in guards {
+        let TargetGuard::Occupied {
+            target,
+            device,
+            inode,
+        } = guard
+        else {
+            continue;
+        };
+        if descriptors
+            .iter()
+            .any(|(private, _)| private.as_raw_fd() == *target)
+        {
+            continue;
+        }
+        match file_identity(*target) {
+            Ok(found) if found == (*device, *inode) => {}
+            Ok(_) => return Err(std::io::Error::from_raw_os_error(libc::EBUSY)),
+            Err(error) if error.raw_os_error() == Some(libc::EBADF) => {}
+            Err(error) => return Err(error),
+        }
+    }
+
     // First move every inheritable target out of the way. The new copy is
     // intentionally inheritable; it preserves the descriptor across exec.
     for (_, target) in descriptors.iter() {
@@ -711,40 +818,127 @@ mod tests {
         files
     }
 
+    /// Run this test binary's `driver` test alone, single-threaded, with
+    /// `flag` set and `vars` in its environment: hand-over cases that need
+    /// exact descriptor numbers run there, away from other tests opening
+    /// and closing files.
+    #[cfg(target_os = "linux")]
+    fn run_driver(
+        driver: &str,
+        flag: &str,
+        vars: &[(&str, &std::path::Path)],
+    ) -> std::process::Output {
+        let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        command
+            .args(["--exact", driver, "--nocapture", "--test-threads=1"])
+            .env(flag, "1");
+        for (name, value) in vars {
+            command.env(name, value);
+        }
+        let output = command.output().expect("driver");
+        assert!(output.status.success(), "{driver} failed: {output:?}");
+        output
+    }
+
+    /// `(device, inode)` for each `HVINH` line a driver printed.
+    #[cfg(target_os = "linux")]
+    fn printed_inheritable(stdout: &[u8]) -> std::collections::BTreeSet<(u64, u64)> {
+        String::from_utf8(stdout.to_vec())
+            .expect("driver output")
+            .lines()
+            .filter_map(|line| line.strip_prefix("HVINH "))
+            .map(|rest| {
+                let fields: Vec<u64> = rest
+                    .split_whitespace()
+                    .map(|field| field.parse().expect("a number"))
+                    .collect();
+                assert_eq!(fields.len(), 2, "HVINH line: {rest}");
+                (fields[0], fields[1])
+            })
+            .collect()
+    }
+
+    /// The spawn results (`HVSPAWN ...`) a driver printed.
+    #[cfg(target_os = "linux")]
+    fn printed_spawns(stdout: &[u8]) -> Vec<String> {
+        String::from_utf8(stdout.to_vec())
+            .expect("driver output")
+            .lines()
+            .filter_map(|line| line.strip_prefix("HVSPAWN "))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Make `target` a placeholder on /dev/null, whatever it held (drivers
+    /// only: a re-executed single-threaded process this test owns), and own
+    /// it, so the caller decides when the number is free again.
+    #[cfg(target_os = "linux")]
+    fn placeholder_on(target: RawFd) -> OwnedFd {
+        let null = std::fs::File::open("/dev/null").expect("/dev/null");
+        // SAFETY: F_DUPFD_CLOEXEC duplicates the open /dev/null descriptor
+        // onto a fresh number at or above 16, away from every target here.
+        let high = unsafe { libc::fcntl(null.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 16) };
+        assert!(
+            high >= 16,
+            "duplicate /dev/null: {}",
+            std::io::Error::last_os_error()
+        );
+        // SAFETY: fcntl returned a fresh descriptor that nothing else owns.
+        let high = unsafe { OwnedFd::from_raw_fd(high) };
+        drop(null);
+        crate::fd_flags::dup_onto(high.as_raw_fd(), target).expect("placeholder");
+        // SAFETY: dup2 just made `target` a descriptor that only this
+        // single-threaded driver holds, and nothing else will close it.
+        unsafe { OwnedFd::from_raw_fd(target) }
+    }
+
+    /// Spawn a program that does not exist, with inherited standard streams
+    /// (so std opens no stdio pipes, only its exec-error pipe), through a
+    /// hand-over of `handed` onto 3 and 4, after `prepare` ran between the
+    /// registration and the spawn. Prints the outcome as an `HVSPAWN` line.
+    #[cfg(target_os = "linux")]
+    fn spawn_missing_program(handed: [&std::fs::File; 2], prepare: impl FnOnce()) {
+        use std::os::fd::AsFd as _;
+        let mut command = std::process::Command::new("/nonexistent/hv-sys-no-such-program");
+        command
+            .stdin(std::process::Stdio::inherit())
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::inherit())
+            .hand_over_descriptors(&[(handed[0].as_fd(), 3), (handed[1].as_fd(), 4)])
+            .expect("register handover");
+        prepare();
+        match command.spawn() {
+            Ok(mut child) => {
+                let status = child.wait().expect("wait");
+                println!("HVSPAWN ok {status}");
+            }
+            Err(error) => println!("HVSPAWN err {}", error.raw_os_error().unwrap_or(-1)),
+        }
+    }
+
     /// The hand-over passes exactly the requested files, each once and on
     /// its target. Every other descriptor the re-executed child sees is one
-    /// this process already lets any child inherit, so no private duplicate
-    /// crosses.
+    /// the driver already lets any child inherit, so no private duplicate or
+    /// reservation crosses.
     #[cfg(target_os = "linux")]
     #[test]
     fn handed_over_descriptors_are_the_only_new_ones_across_exec() {
-        use std::os::fd::AsFd as _;
-
         let first_path = scratch_file("handover-a");
         let second_path = scratch_file("handover-b");
-        let first = std::fs::File::open(&first_path).expect("first source");
-        let second = std::fs::File::open(&second_path).expect("second source");
         let (first_file, second_file) = (file_id(&first_path), file_id(&second_path));
-        let mut inherited = inheritable_files();
-        let helper = std::env::current_exe().expect("test binary");
-        let mut command = std::process::Command::new(helper);
-        command
-            .args([
-                "--exact",
-                "process::tests::handover_exec_helper",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env("HV_SYS_HANDOVER_HELPER", "1")
-            .hand_over_descriptors(&[(first.as_fd(), 3), (second.as_fd(), 4)])
-            .expect("register handover");
-        let output = command.output().expect("handover helper");
-        inherited.extend(inheritable_files());
+        let output = run_driver(
+            "process::tests::handover_exec_driver",
+            "HV_SYS_HANDOVER_DRIVER",
+            &[
+                ("HV_SYS_HANDOVER_A", &first_path),
+                ("HV_SYS_HANDOVER_B", &second_path),
+            ],
+        );
         let _ = std::fs::remove_file(&first_path);
         let _ = std::fs::remove_file(&second_path);
-        assert!(output.status.success(), "helper failed: {output:?}");
         let seen = printed_descriptors(&output.stdout);
-        eprintln!("handover child descriptors {seen:?}; inheritable here {inherited:?}");
+        let inherited = printed_inheritable(&output.stdout);
+        eprintln!("handover child descriptors {seen:?}; inheritable in the driver {inherited:?}");
         assert!(
             seen.contains(&(3, first_file.0, first_file.1)),
             "fd 3 is not the first handed file: {seen:?}"
@@ -770,8 +964,112 @@ mod tests {
             .collect();
         assert!(
             unexpected.is_empty(),
-            "descriptors crossed that this process does not let children inherit: {unexpected:?}"
+            "descriptors crossed that the driver does not let children inherit: {unexpected:?}"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn handover_exec_driver() {
+        if std::env::var_os("HV_SYS_HANDOVER_DRIVER").is_none() {
+            return;
+        }
+        use std::os::fd::AsFd as _;
+        let first = std::fs::File::open(std::env::var_os("HV_SYS_HANDOVER_A").expect("a"))
+            .expect("first source");
+        let second = std::fs::File::open(std::env::var_os("HV_SYS_HANDOVER_B").expect("b"))
+            .expect("second source");
+        let mut inherited = inheritable_files();
+        let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        command
+            .args([
+                "--exact",
+                "process::tests::handover_exec_helper",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("HV_SYS_HANDOVER_HELPER", "1")
+            .hand_over_descriptors(&[(first.as_fd(), 3), (second.as_fd(), 4)])
+            .expect("register handover");
+        let output = command.output().expect("handover helper");
+        inherited.extend(inheritable_files());
+        assert!(output.status.success(), "helper failed: {output:?}");
+        for (device, inode) in &inherited {
+            println!("HVINH {device} {inode}");
+        }
+        print!(
+            "{}",
+            String::from_utf8(output.stdout).expect("helper output")
+        );
+    }
+
+    /// integration's case: targets 3 and 4 are held at registration and
+    /// freed before the spawn, so std's exec-error pipe is opened on them.
+    /// The changed occupant is refused (EBUSY) through the still-intact
+    /// pipe, so the spawn fails visibly instead of a failed exec reading as
+    /// a successful spawn.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_changed_target_occupant_is_refused_before_exec() {
+        let output = run_driver(
+            "process::tests::changed_occupant_driver",
+            "HV_SYS_CHANGED_DRIVER",
+            &[],
+        );
+        let spawns = printed_spawns(&output.stdout);
+        assert_eq!(
+            spawns,
+            [format!("err {}", libc::EBUSY)],
+            "the spawn was not refused with EBUSY"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn changed_occupant_driver() {
+        if std::env::var_os("HV_SYS_CHANGED_DRIVER").is_none() {
+            return;
+        }
+        let placeholders: Vec<OwnedFd> = (3..=6).map(placeholder_on).collect();
+        let first = std::fs::File::open("/dev/zero").expect("first handed file");
+        let second = std::fs::File::open("/dev/zero").expect("second handed file");
+        assert!(first.as_raw_fd() > 6 && second.as_raw_fd() > 6);
+        spawn_missing_program([&first, &second], move || drop(placeholders));
+    }
+
+    /// Targets that are free at registration are reserved, so std's
+    /// exec-error pipe cannot be opened on them: a failed exec still
+    /// reports its own error (NotFound), not EBUSY and not a spawn that
+    /// seemed to succeed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_free_target_is_reserved_so_a_failed_exec_still_reports() {
+        let output = run_driver(
+            "process::tests::free_target_driver",
+            "HV_SYS_FREE_DRIVER",
+            &[],
+        );
+        let spawns = printed_spawns(&output.stdout);
+        assert_eq!(
+            spawns,
+            [format!("err {}", libc::ENOENT)],
+            "the failed exec did not report NotFound"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn free_target_driver() {
+        if std::env::var_os("HV_SYS_FREE_DRIVER").is_none() {
+            return;
+        }
+        let placeholders: Vec<OwnedFd> = (3..=6).map(placeholder_on).collect();
+        let first = std::fs::File::open("/dev/zero").expect("first handed file");
+        let second = std::fs::File::open("/dev/zero").expect("second handed file");
+        assert!(first.as_raw_fd() > 6 && second.as_raw_fd() > 6);
+        // 3..=6 are free before the registration, so 3 and 4 are reserved.
+        drop(placeholders);
+        spawn_missing_program([&first, &second], || {});
     }
 
     /// The relocation leg keeps an inheritable descriptor that already
