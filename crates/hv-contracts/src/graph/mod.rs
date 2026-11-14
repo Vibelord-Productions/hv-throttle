@@ -58,6 +58,7 @@
 pub mod fact;
 pub mod feed;
 pub mod products;
+pub mod projector_settings;
 pub mod read;
 pub mod seal;
 pub mod spelling;
