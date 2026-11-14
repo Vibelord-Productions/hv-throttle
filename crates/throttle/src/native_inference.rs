@@ -84,6 +84,7 @@ pub mod catalog;
 pub mod operations;
 pub mod remote;
 mod render;
+pub mod run_budget;
 pub mod socket;
 mod stream;
 pub mod team_budget;
@@ -467,6 +468,7 @@ pub fn capacity_response(headers: &HeaderMap, detail: &str) -> Response {
         cause: CapacityCause::Pool,
         scope: CapacityScope::Person,
         retry_after_ms,
+        run_budget: None,
         detail: detail_text,
     };
     let body = serde_json::to_vec(&error).unwrap_or_default();
@@ -598,6 +600,8 @@ pub struct NativeServices {
     /// The team budget authority (team wave PR 6). A call of a team
     /// principal is refused, fail closed, when the composition mounted none.
     pub team_budget: Option<team_budget::TeamBudgetMount>,
+    /// The per-commission run-budget authority checked before upstream bytes.
+    pub run_budget: Option<run_budget::RunBudgetMount>,
     /// The operation index (L24 A02): one dispatch per operation while its
     /// original may run, identical repeats reconciled, conflicting payloads
     /// refused. One per daemon, shared by the local socket and the remote
@@ -616,6 +620,15 @@ pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
         request: &InferenceRequest,
         outcome: &InferenceOutcome,
     );
+
+    /// Read settled and unpriced facts for one commission and scope.
+    fn commission_ledger(
+        &self,
+        _scope: &str,
+        _commission_id: &str,
+    ) -> Result<hv_inference::store::fact::RunLedger, String> {
+        Err("commission ledger reader is unavailable".to_owned())
+    }
 
     /// Read usage facts for the admitted scope.
     fn read(
@@ -644,6 +657,7 @@ impl NativeServices {
         Self {
             custody,
             team_budget: None,
+            run_budget: None,
             operations: Arc::new(operations::NativeOperations::new(
                 config.operations.settled_max,
             )),

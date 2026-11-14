@@ -218,6 +218,7 @@ impl RemoteRefusal {
             cause,
             scope,
             retry_after_ms,
+            run_budget: None,
             detail: ShortText::new(detail)
                 .unwrap_or_else(|_| ShortText::new("no capacity").expect("a static text")),
         };
@@ -694,6 +695,7 @@ impl Gate {
         pending: &Pending,
         stamp: &RemoteStamp,
         refusal: NativeRefusal,
+        run_budget: None,
         detail: &str,
     ) -> Response {
         let route = RemoteRoute::Refused {
@@ -1168,6 +1170,7 @@ mod tests {
             let body =
                 serde_json::to_vec(&hv_contracts::ports::inference::InferenceRequestRefusal {
                     refusal: row,
+                    run_budget: None,
                     detail: ShortText::new("request req-original").unwrap(),
                 })
                 .unwrap();
@@ -1207,6 +1210,7 @@ mod tests {
             cause: CapacityCause::Pool,
             scope: CapacityScope::Team,
             retry_after_ms: Some(7_000),
+            run_budget: None,
             detail: ShortText::new("full").unwrap(),
         })
         .unwrap();

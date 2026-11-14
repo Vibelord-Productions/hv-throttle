@@ -713,6 +713,7 @@ fn no_capacity_is_its_own_error() {
             cause: CapacityCause::Pool,
             scope: CapacityScope::Person,
             retry_after_ms: Some(60_000),
+            run_budget: None,
             detail: ShortText::new("5h window full until 16:00 UTC").expect("text"),
         }
     );
@@ -734,6 +735,7 @@ fn a_capacity_refusal_names_its_cause_and_scope() {
             cause: CapacityCause::Budget,
             scope: CapacityScope::Team,
             retry_after_ms: None,
+            run_budget: None,
             detail: ShortText::new("team daily budget reached").expect("text"),
         }
     );
@@ -764,6 +766,7 @@ fn a_capacity_refusal_names_its_cause_and_scope() {
                 cause: *cause,
                 scope: *scope,
                 retry_after_ms: Some(1),
+                run_budget: None,
                 detail: ShortText::new("x").expect("text"),
             };
             let json = serde_json::to_string(&error).expect("encode");
@@ -1688,6 +1691,7 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         controls,
         catalog_revision: CatalogRevision(u64::MAX),
         session: Some(token(0)),
+        run_budget: None,
     };
     decodes_back(&request);
     assert_eq!(size(&request), 397_932);
@@ -1736,6 +1740,7 @@ fn every_new_document_fits_its_bound_at_its_worst() {
         cause: CapacityCause::Concurrency,
         scope: CapacityScope::Person,
         retry_after_ms: Some(u64::MAX),
+        run_budget: None,
         detail: text::<TEXT_MAX_BYTES>(),
     };
     decodes_back(&capacity);
