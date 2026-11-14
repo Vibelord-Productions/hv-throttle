@@ -30,19 +30,23 @@
 //! - `symlink:` and the lowercase hex SHA-256 of the link's target bytes; the
 //!   link is never followed;
 //! - `deleted`, when nothing is at the path;
-//! - `submodule:` and the commit the submodule's work tree has checked out.
+//! - `submodule:` and the commit the submodule's work tree has checked out;
+//!   uncommitted edits inside a submodule do not move the digest. A folder
+//!   that is not its own repository's root is no submodule: its path reads
+//!   `deleted`, and its files are inputs of their own.
 //!
 //! The lines are sorted by the path's unescaped bytes. The digest is
 //! `sha256:` and the lowercase hex SHA-256 of `hypervibe.dirty-inputs/1\n`
 //! followed by the lines. A clean checkout has count 0 and the digest of the
-//! header alone. The observer enforces two registered settings:
-//! `workspace.enroll.max_dirty_inputs`, the count (proposed default 10000;
-//! [`EnrollmentRefusal::TooManyDirtyInputs`]), and
-//! `workspace.enroll.max_dirty_input_bytes`, one file's size (proposed
-//! default 67108864, 64 MiB; [`EnrollmentRefusal::DirtyInputTooLarge`]).
-//! Their rows join the client settings registry that `hyper` reads,
-//! `apps/hv-agent/settings/client.settings.json`, when the observer lands;
-//! until then no build enforces them.
+//! header alone. The observer enforces two settings, to be registered with
+//! the handler: `workspace.enroll.max_dirty_inputs`, the count (proposed
+//! default 10000; [`EnrollmentRefusal::TooManyDirtyInputs`]), and
+//! `workspace.enroll.max_dirty_input_bytes`, one file's size, which bounds
+//! the root's AGENTS.md too (proposed default 67108864, 64 MiB;
+//! [`EnrollmentRefusal::DirtyInputTooLarge`]). Their rows join the client
+//! settings registry that `hyper` reads,
+//! `apps/hv-agent/settings/client.settings.json`; until then no build
+//! enforces them.
 //!
 //! **The workspace id rule, `hypervibe.workspace-id/1`.** `ws-` and the first
 //! 32 lowercase hex digits of the SHA-256 of `hypervibe.workspace-id/1\n`,
@@ -317,7 +321,14 @@ pub fn dirty_input_line(input: &DirtyInput) -> Vec<u8> {
 }
 
 fn digest_of(bytes: &[u8]) -> Digest {
-    let text = format!("sha256:{}", hex::encode(Sha256::digest(bytes)));
+    sha256_digest(Sha256::digest(bytes).into())
+}
+
+/// The record's spelling of a SHA-256: `sha256:` and 64 lowercase hex
+/// digits. An observer that streams a file through the hash hands over the
+/// raw 32 bytes, so the spelling lives here only.
+pub fn sha256_digest(hash: [u8; 32]) -> Digest {
+    let text = format!("sha256:{}", hex::encode(hash));
     Digest::new(&text).unwrap_or_else(|_| unreachable!("sha256: and 64 hex digits is a digest"))
 }
 
