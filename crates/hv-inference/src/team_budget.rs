@@ -1221,6 +1221,7 @@ mod tests {
                 scope,
                 retry_after_ms,
                 detail,
+                ..
             } => {
                 assert_eq!(cause, CapacityCause::Budget);
                 assert_eq!(scope, CapacityScope::Team);
@@ -1249,6 +1250,7 @@ mod tests {
                 scope,
                 retry_after_ms,
                 detail,
+                ..
             } => {
                 assert_eq!(cause, CapacityCause::Pool);
                 assert_eq!(scope, CapacityScope::Team);
