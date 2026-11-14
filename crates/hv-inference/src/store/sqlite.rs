@@ -1386,6 +1386,7 @@ mod tests {
     use crate::store::catalogue::expected;
     use crate::store::migrations::MIGRATIONS;
     use crate::store::vocab::is_client_class;
+    use hv_contracts::ports::store::OwnerEpoch;
 
     const ORG: &str = "22222222-2222-4222-8222-222222222222";
 
@@ -1393,6 +1394,51 @@ mod tests {
         let mut store = SqliteStore::open_in_memory().expect("open");
         store.migrate().expect("migrate");
         store
+    }
+
+    #[test]
+    fn owner_epoch_starts_at_first_and_advances_for_each_writer_take() {
+        let mut store = migrated();
+        assert_eq!(
+            store.owner_epoch().expect("read owner epoch"),
+            OwnerEpoch::FIRST
+        );
+        assert_eq!(
+            store.take_writer_epoch().expect("take first writer epoch"),
+            OwnerEpoch(2)
+        );
+        assert_eq!(
+            store.take_writer_epoch().expect("take second writer epoch"),
+            OwnerEpoch(3)
+        );
+        assert_eq!(
+            store.owner_epoch().expect("read owner epoch"),
+            OwnerEpoch(3)
+        );
+    }
+
+    #[test]
+    fn read_only_owner_epoch_observation_does_not_move_the_record() {
+        let dir = tempfile::tempdir().expect("scratch directory");
+        let path = dir.path().join("inference.sqlite");
+        let mut writer = SqliteStore::open(&path).expect("open writer");
+        writer.migrate().expect("migrate");
+        assert_eq!(
+            writer.take_writer_epoch().expect("take epoch"),
+            OwnerEpoch(2)
+        );
+        drop(writer);
+
+        assert_eq!(
+            super::peek::owner_epoch(&path, crate::store::registration::INFERENCE_SQLITE)
+                .expect("read owner epoch"),
+            OwnerEpoch(2)
+        );
+        let reopened = SqliteStore::open(&path).expect("reopen writer");
+        assert_eq!(
+            reopened.owner_epoch().expect("read owner epoch"),
+            OwnerEpoch(2)
+        );
     }
 
     #[test]
