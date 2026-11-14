@@ -199,6 +199,30 @@ pub use join::{
     derive_error,
 };
 
+/// The scoped watermark returned by the owner socket's usage read. The
+/// existing run-receipt join keeps its numeric sequence for compatibility;
+/// the owner document carries this additive scope member beside it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageReadDocument {
+    /// The usage store generation.
+    pub usage_generation: Generation,
+    /// The numeric sequence reached by this read.
+    pub facts_through: u64,
+    /// The organization UUID or the reserved `local` store scope.
+    pub facts_scope: Name,
+    /// Facts in sequence order.
+    pub facts: BoundedVec<UsageRecord, RUN_RECEIPT_LINES_MAX>,
+}
+
+/// The sibling journal route's response document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageJournalRead {
+    /// The sent records for the requested operation ids.
+    pub records: BoundedVec<JournalRecord, RUN_RECEIPT_LINES_MAX>,
+}
+
 /// The consistent Work-store cut used to compose a receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

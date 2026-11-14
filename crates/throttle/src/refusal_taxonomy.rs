@@ -1492,6 +1492,7 @@ mod tests {
         // ruling (item 5) and the in-custody refusal of a repeat.
         (409, "operation_conflict", "src/native_inference.rs"),
         (409, "operation_in_custody", "src/native_inference.rs"),
+        (400, "usage_operations_too_many", "src/native_inference.rs"),
         (422, "stream_retention_exceeded", "src/native_inference.rs"),
     ];
 

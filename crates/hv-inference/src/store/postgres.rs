@@ -236,6 +236,11 @@ impl PgStore {
         let Some(first) = facts.first() else {
             return Ok(0);
         };
+        let Some(first_organization) = first.organization_id.as_deref() else {
+            return Err(StoreError::InvalidInput(
+                "personal facts use the SQLite local store".to_owned(),
+            ));
+        };
         for fact in facts {
             validate_uuids(fact)?;
             if fact.organization_id != first.organization_id {
@@ -247,11 +252,11 @@ impl PgStore {
         let tx = self.client.transaction().await.map_err(map_err)?;
         tx.execute(
             "SELECT set_config('app.current_org', $1, true)",
-            &[&first.organization_id],
+            &[&first_organization],
         )
         .await
         .map_err(map_err)?;
-        insert_facts_in(&tx, &first.organization_id, facts).await?;
+        insert_facts_in(&tx, first_organization, facts).await?;
         tx.commit().await.map_err(map_err)?;
         Ok(facts.len())
     }
