@@ -106,7 +106,7 @@ impl AttemptSpecRequest {
         Self {
             operation_id: spec.operation_id.clone(),
             session: spec.scope.session.clone(),
-            generation: spec.generation.clone(),
+            generation: spec.generation,
             thread: spec.thread.clone(),
             turn: spec.turn.clone(),
             call_id: spec.call_id.clone(),
@@ -246,9 +246,9 @@ pub enum WorkRequest {
     #[serde(rename = "work/propose")]
     Propose(WorkProposeRequest),
     #[serde(rename = "work/admit")]
-    Admit(WorkAdmitRequest),
+    Admit(Box<WorkAdmitRequest>),
     #[serde(rename = "work/submit")]
-    Submit(WorkSubmitRequest),
+    Submit(Box<WorkSubmitRequest>),
     #[serde(rename = "work/lookup")]
     Lookup(WorkLookupRequest),
     #[serde(rename = "work/commission_view")]
