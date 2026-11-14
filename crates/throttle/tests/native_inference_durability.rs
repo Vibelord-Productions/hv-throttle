@@ -156,6 +156,7 @@ fn a_process_lost_between_commit_and_dispatch_leaves_the_row_and_no_model_call_r
     killed_after_commit("remote", root.path());
 }
 
+// req: THR-FR-120
 #[test]
 fn a_fresh_process_answers_a_committed_operation_from_the_durable_record_without_dispatch() {
     for path in ["local", "remote"] {
@@ -169,6 +170,7 @@ fn a_fresh_process_answers_a_committed_operation_from_the_durable_record_without
     }
 }
 
+// req: THR-FR-120
 #[test]
 fn a_failed_record_commit_refuses_typed_and_never_dispatches() {
     for path in ["local", "remote"] {
@@ -181,6 +183,7 @@ fn a_failed_record_commit_refuses_typed_and_never_dispatches() {
     }
 }
 
+// req: THR-FR-120
 #[test]
 fn production_dispatch_follows_the_acknowledged_commit() {
     for path in ["local", "remote"] {
@@ -233,6 +236,7 @@ fn a_process_lost_between_listener_record_and_daemon_claim_can_retry_without_dup
     assert_dispatch_followed_commit(root.path());
 }
 
+// req: THR-FR-120
 #[test]
 fn sabotage_dispatching_before_the_row_commit_turns_the_test_red() {
     for path in ["local", "remote"] {

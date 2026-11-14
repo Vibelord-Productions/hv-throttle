@@ -41,22 +41,90 @@ wire_enum! {
     }
 }
 
-wire_enum! {
-    /// Why no device grant record can be returned. No raw store error is carried.
-    pub enum DeviceGrantReadError {
-        /// No record exists for this connection, or the connection is invisible.
-        NotRecorded = "not_recorded",
-        /// The required storage migration has not been applied.
-        MigrationPending = "migration_pending",
-        /// Storage, transport, permissions, a timeout, or a lock prevented the read.
-        Unavailable = "unavailable",
-        /// The record is malformed, oversized, unsupported, or inconsistent.
-        /// Adapters also use this for an embedded connection or revision mismatch.
-        InvalidRecord = "invalid_record",
+/// Why no device grant record can be returned. No raw store error is carried.
+///
+/// `InvalidRecord` keeps the closed `invalid_record` wire spelling and adds a
+/// short local detail for logs and tests. The detail never crosses the wire.
+#[derive(Clone, Copy, Debug, PartialOrd, Ord)]
+pub enum DeviceGrantReadError {
+    /// No record exists for this connection, or the connection is invisible.
+    NotRecorded,
+    /// The required storage migration has not been applied.
+    MigrationPending,
+    /// Storage, transport, permissions, a timeout, or a lock prevented the read.
+    Unavailable,
+    /// The record is malformed, oversized, unsupported, or inconsistent.
+    /// Adapters also use this for an embedded connection or revision mismatch.
+    InvalidRecord { detail: &'static str },
+}
+
+impl DeviceGrantReadError {
+    const INVALID_DEFAULT: Self = Self::InvalidRecord {
+        detail: "invalid record",
+    };
+
+    fn invalid(detail: &'static str) -> Self {
+        Self::InvalidRecord { detail }
+    }
+
+    /// The local refusal detail, when the record itself was invalid.
+    pub fn detail(self) -> Option<&'static str> {
+        match self {
+            Self::InvalidRecord { detail } => Some(detail),
+            _ => None,
+        }
+    }
+}
+
+impl PartialEq for DeviceGrantReadError {
+    fn eq(&self, other: &Self) -> bool {
+        self.wire() == other.wire()
+    }
+}
+
+impl Eq for DeviceGrantReadError {}
+
+impl WireEnum for DeviceGrantReadError {
+    const ALL: &'static [Self] = &[
+        Self::NotRecorded,
+        Self::MigrationPending,
+        Self::Unavailable,
+        Self::INVALID_DEFAULT,
+    ];
+
+    fn wire(self) -> &'static str {
+        match self {
+            Self::NotRecorded => "not_recorded",
+            Self::MigrationPending => "migration_pending",
+            Self::Unavailable => "unavailable",
+            Self::InvalidRecord { .. } => "invalid_record",
+        }
+    }
+}
+
+impl std::fmt::Display for DeviceGrantReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidRecord { detail } => write!(f, "invalid_record: {detail}"),
+            _ => f.write_str(self.wire()),
+        }
     }
 }
 
 impl std::error::Error for DeviceGrantReadError {}
+
+impl Serialize for DeviceGrantReadError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.wire())
+    }
+}
+
+impl<'de> Deserialize<'de> for DeviceGrantReadError {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::from_wire(&text).ok_or_else(|| serde::de::Error::custom("unknown device grant error"))
+    }
+}
 
 /// A canonical lowercase UUID used in a connection reference, exactly 36 bytes.
 /// It imposes no UUID version restriction and grants no authority.
@@ -70,7 +138,8 @@ pub struct DeviceConnectionUuid(Token<DEVICE_CONNECTION_UUID_BYTES>);
 impl DeviceConnectionUuid {
     /// Parse lowercase hex groups separated by hyphens at the UUID positions.
     pub fn new(text: &str) -> Result<Self, DeviceGrantReadError> {
-        let value = Token::new(text).map_err(|_| DeviceGrantReadError::InvalidRecord)?;
+        let value =
+            Token::new(text).map_err(|_| DeviceGrantReadError::invalid("connection uuid"))?;
         Self::try_from(value)
     }
 
@@ -93,7 +162,7 @@ impl TryFrom<Token<DEVICE_CONNECTION_UUID_BYTES>> for DeviceConnectionUuid {
         {
             Ok(Self(value))
         } else {
-            Err(DeviceGrantReadError::InvalidRecord)
+            Err(DeviceGrantReadError::invalid("connection uuid"))
         }
     }
 }
@@ -164,14 +233,15 @@ impl DeviceGrantRecord {
         withheld: Vec<WithheldDeviceGrant>,
     ) -> Result<Self, DeviceGrantReadError> {
         if revision == 0 || revision > i64::MAX as u64 {
-            return Err(DeviceGrantReadError::InvalidRecord);
+            return Err(DeviceGrantReadError::invalid("revision"));
         }
-        let grants = BoundedVec::new(grants).map_err(|_| DeviceGrantReadError::InvalidRecord)?;
-        let withheld =
-            BoundedVec::new(withheld).map_err(|_| DeviceGrantReadError::InvalidRecord)?;
+        let grants =
+            BoundedVec::new(grants).map_err(|_| DeviceGrantReadError::invalid("grants bound"))?;
+        let withheld = BoundedVec::new(withheld)
+            .map_err(|_| DeviceGrantReadError::invalid("withheld bound"))?;
         for (index, grant) in grants.iter().enumerate() {
             if grants[..index].contains(grant) {
-                return Err(DeviceGrantReadError::InvalidRecord);
+                return Err(DeviceGrantReadError::invalid("duplicate grant"));
             }
         }
         for (index, entry) in withheld.iter().enumerate() {
@@ -180,7 +250,7 @@ impl DeviceGrantRecord {
                     .iter()
                     .any(|prior| prior.grant == entry.grant)
             {
-                return Err(DeviceGrantReadError::InvalidRecord);
+                return Err(DeviceGrantReadError::invalid("duplicate grant"));
             }
         }
         let record = Self {
@@ -189,9 +259,10 @@ impl DeviceGrantRecord {
             grants,
             withheld,
         };
-        let bytes = serde_json::to_vec(&record).map_err(|_| DeviceGrantReadError::InvalidRecord)?;
+        let bytes =
+            serde_json::to_vec(&record).map_err(|_| DeviceGrantReadError::invalid("encoding"))?;
         if bytes.len() > DEVICE_GRANT_RECORD_MAX_BYTES {
-            return Err(DeviceGrantReadError::InvalidRecord);
+            return Err(DeviceGrantReadError::invalid("record byte bound"));
         }
         Ok(record)
     }
@@ -234,7 +305,7 @@ impl TryFrom<DeviceGrantRecordWire> for DeviceGrantRecord {
 
     fn try_from(wire: DeviceGrantRecordWire) -> Result<Self, Self::Error> {
         if wire.schema.as_str() != DEVICE_GRANT_RECORD_SCHEMA {
-            return Err(DeviceGrantReadError::InvalidRecord);
+            return Err(DeviceGrantReadError::invalid("schema"));
         }
         Self::new(
             wire.connection,
@@ -262,7 +333,7 @@ impl From<DeviceGrantRecord> for DeviceGrantRecordWire {
 /// Unknown ids, reasons, members, and duplicate members refuse the whole record.
 pub fn decode(bytes: &[u8]) -> Result<DeviceGrantRecord, DeviceGrantReadError> {
     if bytes.len() > DEVICE_GRANT_RECORD_MAX_BYTES {
-        return Err(DeviceGrantReadError::InvalidRecord);
+        return Err(DeviceGrantReadError::invalid("input byte bound"));
     }
-    serde_json::from_slice(bytes).map_err(|_| DeviceGrantReadError::InvalidRecord)
+    serde_json::from_slice(bytes).map_err(|_| DeviceGrantReadError::invalid("parse or validation"))
 }

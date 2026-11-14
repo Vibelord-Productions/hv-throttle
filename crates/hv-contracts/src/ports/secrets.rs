@@ -445,11 +445,10 @@ pub enum KekSourceKind {
     /// A systemd credential (`LoadCredential=` or `LoadCredentialEncrypted=`),
     /// read by the composing root from `$CREDENTIALS_DIRECTORY`.
     Credential,
-    /// A named environment variable for the RC and development composition.
-    /// A variable in a server's environment is inherited by every child unless
-    /// removed. The team server takes its KEK from a systemd credential.
-    /// BEY-8023 implements this fence: credential-only on the team server and
-    /// removal of the variable before anything is spawned.
+    /// A named environment variable for RC and development composition only.
+    /// The composing root reads the variable once, stores the redacted key,
+    /// and removes the variable before anything is spawned. The v1 team server
+    /// refuses the integrations table during setup.
     Environment,
 }
 
