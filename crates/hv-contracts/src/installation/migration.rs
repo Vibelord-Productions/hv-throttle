@@ -64,7 +64,6 @@
 //! - /1: published shape (A38, hypervibe PR 123), with `owner_epoch` additive.
 //! - BEY-8166: `restore` (`MigrationOp::Restore`, `OpKind::Restore`), `StepResult::check_restore`, and `StoreStatus.content_digest`, additive; integration AR-3 12 Nov 2026.
 //! - H1 v2: `StoreStatus.owner_epoch` is `OwnerEpoch::NEVER_HELD` (0) for a store that exists but that no writer has taken; absent still means the owner could not read its record; integration ruling 12 Nov 2026.
-//! - VIBE-3092 I9: `MigrationRefused.session`, the session whose live writer holds a busy session journal, additive; a dead writer's uncheckpointed log is recovered by the owner, never a busy store; Rocket!, 14 Nov 2026 (J13 provisional through integration).
 //!
 //! Sources: the gate-3 contract proposal and the owners' declarations
 //! (hv-service, Throttle, Lanes, Rocket!), pinned by integration's decision.
@@ -78,7 +77,6 @@ use crate::ident::{
     BoundError, BoundedVec, Digest, Id, LIST_MAX, Label, Name, Opaque, OperationId,
     PROMPT_OPTIONS_MAX, ShortText,
 };
-use crate::ports::identity::NativeSessionId;
 use crate::ports::store::{StoreCreation, StoreId};
 
 macro_rules! migration_contract_version {
@@ -1190,16 +1188,6 @@ pub struct MigrationRefused {
     pub op: OpKind,
     pub reason: RefusalReason,
     pub detail: ShortText,
-    /// The session whose live writer holds the store, when the refusal is
-    /// a busy session journal (`open_writer`); absent otherwise, and never
-    /// parsed out of `detail`. Additive to /1 (VIBE-3092 I9). A present
-    /// null is refused.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::ident::present"
-    )]
-    pub session: Option<NativeSessionId>,
 }
 
 impl MigrationRefused {
