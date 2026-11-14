@@ -606,7 +606,7 @@ impl std::fmt::Debug for NativeServices {
 }
 
 /// The one writer seam for personal native-route usage facts.
-pub trait PersonalUsageSink: Send + Sync + 'static {
+pub trait PersonalUsageSink: std::fmt::Debug + Send + Sync + 'static {
     /// Persist one completed native call without changing its outcome.
     fn record(
         &self,
@@ -1986,6 +1986,10 @@ fn report_settled(
 /// `Attempt`, the terminal), which an identical repeat is answered with; the
 /// content lines are not kept. A stream dropped before its end leaves the
 /// operation's effect unknown.
+// Eight parameters: the personal usage sink (S10) joined the route context,
+// custody, claim and limits the dispatch already passes through; a struct
+// would only rename the seam.
+#[allow(clippy::too_many_arguments)]
 pub fn stream_response(
     upstream: Response,
     request: InferenceRequest,
