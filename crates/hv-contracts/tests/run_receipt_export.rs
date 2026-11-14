@@ -140,6 +140,7 @@ fn checked_in_export_matches_the_generated_schema() {
     );
 }
 
+// req: INT-FR-20
 #[test]
 fn golden_receipts_match_their_builders() {
     let files: BTreeMap<String, String> = goldens()
@@ -161,6 +162,7 @@ fn golden_receipts_match_their_builders() {
 
 /// Every checked-in golden decodes to the receipt its builder gives,
 /// re-encodes to its own bytes and validates against the checked-in export.
+// req: INT-FR-20
 #[test]
 fn golden_receipts_decode_round_trip_and_validate() {
     let schema = schema::document();
