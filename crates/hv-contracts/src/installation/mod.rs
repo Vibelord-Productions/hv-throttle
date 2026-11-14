@@ -561,6 +561,10 @@ pub struct StateOwner {
         deserialize_with = "crate::ident::present"
     )]
     pub owner_epoch_schema: Option<u64>,
+    /// The state directory under the managed machine root. Rocket!'s local
+    /// stores use `rocket`, even when the owner id is `hv-agent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_dir: Option<String>,
     /// The deployment profiles whose installs hold this store
     /// (`hypervibe.release-set/1` revision 2, BEY-8427). Absence means every
     /// profile, the meaning every earlier row keeps. When present it is a
