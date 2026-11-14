@@ -64,7 +64,7 @@ const FIXTURE_TOKENS: u64 = 1_200 + 340 + 48_000 + 2_100;
 
 /// An attempt that no usage fact names shows an inference line whose cost
 /// is unknown: no amount, no `micros` on the wire, and no sum.
-// req: EXP-FR-56
+// req: EXP-FR-56, INT-FR-21
 #[test]
 fn an_attempt_without_usage_shows_an_unknown_inference_cost() {
     let receipt = assembled(run(vec![attempt(1, &[])]), Vec::new(), Vec::new());
@@ -209,7 +209,7 @@ fn a_settled_zero_is_a_reported_zero() {
 /// usage facts and one job, the sums hold only the lines of their state,
 /// a sum with no line behind it is `null`, and a total is complete exactly
 /// when no line is unknown.
-// req: EXP-FR-52, EXP-FR-56
+// req: EXP-FR-52, EXP-FR-56, INT-FR-21
 #[test]
 fn the_totals_never_turn_unknown_into_zero() {
     let fact_costs = [
@@ -1037,6 +1037,7 @@ fn not_checked_is_not_a_pass() {
 /// The bounds refuse instead of truncating: an over-long attempt id, one
 /// line too many, a total outside the microdollar range and an over-size
 /// document.
+// req: INT-FR-63
 #[test]
 fn the_bounds_refuse() {
     let longest = "a".repeat(ID_MAX_BYTES);
