@@ -18,7 +18,7 @@ pub const ROLE_MAX_BYTES: usize = 64;
 /// The maximum refusal-word length in bytes.
 pub const REFUSAL_WORD_MAX_BYTES: usize = 64;
 
-/// The class of a refusal, which tells Reactor whether to retry or repair.
+// The class of a refusal, which tells Reactor whether to retry or repair.
 wire_enum! {
     pub enum RefusalClass {
         /// The owner is unavailable and the caller may retry.
@@ -28,7 +28,7 @@ wire_enum! {
     }
 }
 
-/// A refusal of the engine-token exchange.
+// A refusal of the engine-token exchange.
 wire_enum! {
     pub enum EngineTokenRefusal {
         /// The daemon has no seeded credential.
@@ -122,5 +122,10 @@ pub fn build_hello(role: &str) -> Result<String, HelloError> {
 
 /// Return the stable wire spelling of a refusal.
 pub const fn refusal_word(refusal: EngineTokenRefusal) -> &'static str {
-    refusal.wire()
+    match refusal {
+        EngineTokenRefusal::CredentialAbsent => "credential_absent",
+        EngineTokenRefusal::LeaseUnavailable => "lease_unavailable",
+        EngineTokenRefusal::HolderNotAdmitted => "holder_not_admitted",
+        EngineTokenRefusal::NativePeerNotAdmitted => "native_peer_not_admitted",
+    }
 }

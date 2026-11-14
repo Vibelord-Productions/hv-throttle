@@ -2,7 +2,7 @@
 //! 8 November 20:20 UTC, "all credentials and inference is handled by
 //! throttle, never rocket or lanes"; one-bus design, section 2).
 //!
-//! The composition root binds the socket (`hv_sys::local_socket::bind`: the
+//! The composition root binds the socket through the OS-primitive leaf (the
 //! `0700` directory and the `0600` socket) and decides who it admits
 //! ([`NativeAdmission`], from the connection's peer credentials). [`serve`]
 //! asks that decision for every accepted connection **before reading any
@@ -30,10 +30,9 @@ use tokio_util::sync::CancellationToken;
 pub use tokio_util::sync::CancellationToken as ShutdownToken;
 
 use super::{
-    accepts_v1, presents_credential, refusal_body, refusal_response, CredentialLease,
-    CredentialRouteRefusal, NativeConnection, NativePrincipal, NativeRefusal, NativeServices,
-    CATALOG_PATH, CREDENTIAL_LEASE_PATH as PARENT_CREDENTIAL_LEASE_PATH,
-    ENGINE_TOKEN_PATH as PARENT_ENGINE_TOKEN_PATH, MEDIA_TYPE, NATIVE_ROUTE_PATH,
+    accepts_v1, presents_credential, refusal_body, refusal_response, CredentialRouteRefusal,
+    NativeConnection, NativePrincipal, NativeRefusal, NativeServices, CATALOG_PATH,
+    CREDENTIAL_LEASE_PATH as PARENT_CREDENTIAL_LEASE_PATH, MEDIA_TYPE, NATIVE_ROUTE_PATH,
 };
 
 /// The bounded owner-socket usage read and its journal sibling.
@@ -42,9 +41,6 @@ pub const USAGE_JOURNAL_PATH: &str = "/hv.inference/1/usage/journal";
 
 /// The GraphLake lease route on the owner socket.
 pub const CREDENTIAL_LEASE_PATH: &str = PARENT_CREDENTIAL_LEASE_PATH;
-
-/// The plain descriptor exchange route on the owner socket.
-pub const ENGINE_TOKEN_PATH: &str = PARENT_ENGINE_TOKEN_PATH;
 
 /// Who the socket admits. The composition root implements it from the
 /// connection's peer credentials; it decides before any byte is read.
@@ -359,7 +355,6 @@ async fn gate(request: Request, next: Next) -> Response {
         && path != USAGE_PATH
         && path != USAGE_JOURNAL_PATH
         && path != CREDENTIAL_LEASE_PATH
-        && path != ENGINE_TOKEN_PATH
     {
         return refusal_response(
             NativeRefusal::UnknownPath,
@@ -421,79 +416,6 @@ async fn refuse_peer(mut stream: tokio::net::UnixStream, detail: String) {
     let _ = stream.shutdown().await;
 }
 
-const ENGINE_TOKEN_HELLO: &[u8] = b"HV-INFERENCE-ENGINE-TOKEN/1 ";
-
-async fn is_engine_token_exchange(stream: &tokio::net::UnixStream) -> bool {
-    use tokio::io::AsyncReadExt as _;
-
-    let mut marker = [0u8; 64];
-    match stream.peek(&mut marker).await {
-        Ok(size) if size >= ENGINE_TOKEN_HELLO.len() => {
-            marker[..ENGINE_TOKEN_HELLO.len()] == *ENGINE_TOKEN_HELLO
-        }
-        _ => false,
-    }
-}
-
-async fn serve_engine_token_exchange(
-    mut stream: tokio::net::UnixStream,
-    principal: NativePrincipal,
-    services: Arc<NativeServices>,
-) {
-    use tokio::io::AsyncReadExt as _;
-
-    let mut line = vec![0u8; 256];
-    let mut used = 0usize;
-    loop {
-        if used == line.len() {
-            let _ = stream.shutdown().await;
-            return;
-        }
-        let Ok(read) = stream.read(&mut line[used..used + 1]).await else {
-            let _ = stream.shutdown().await;
-            return;
-        };
-        if read == 0 {
-            let _ = stream.shutdown().await;
-            return;
-        }
-        used += read;
-        if line[used - 1] == b'\n' {
-            break;
-        }
-    }
-    let Ok(message) = std::str::from_utf8(&line[..used]) else {
-        let _ = hv_sys::fd_pass::send_data(stream.as_fd(), b"ERR native_peer_not_admitted\n");
-        return;
-    };
-    let Some(role) = message
-        .strip_prefix(std::str::from_utf8(ENGINE_TOKEN_HELLO).unwrap_or_default())
-        .and_then(|role| role.strip_suffix('\n'))
-    else {
-        let _ = hv_sys::fd_pass::send_data(stream.as_fd(), b"ERR native_peer_not_admitted\n");
-        return;
-    };
-    let Some(route) = services.credentials.as_ref() else {
-        let _ = hv_sys::fd_pass::send_data(stream.as_fd(), b"ERR credential_absent\n");
-        return;
-    };
-    let fds = match route.engine_token_fds(&principal, role) {
-        Ok(fds) => fds,
-        Err(refusal) => {
-            let mut answer = String::from("ERR ");
-            answer.push_str(refusal.word());
-            answer.push('\n');
-            let _ = hv_sys::fd_pass::send_data(stream.as_fd(), answer.as_bytes());
-            return;
-        }
-    };
-    if hv_sys::fd_pass::send_data(stream.as_fd(), b"OK\n").is_err() {
-        return;
-    }
-    let _ = hv_sys::fd_pass::send_fd(stream.as_fd(), fds[0].as_fd(), b"a");
-    let _ = hv_sys::fd_pass::send_fd(stream.as_fd(), fds[1].as_fd(), b"b");
-}
-
 /// Serve `app`'s native route on `listener` until `shutdown`.
 pub async fn serve(
     listener: tokio::net::UnixListener,
@@ -539,14 +461,6 @@ pub async fn serve(
                         continue;
                     }
                 };
-                if is_engine_token_exchange(&stream).await {
-                    tokio::spawn(serve_engine_token_exchange(
-                        stream,
-                        principal,
-                        services.clone(),
-                    ));
-                    continue;
-                }
                 let account = stream.as_fd().try_clone_to_owned().ok()
                     .and_then(|peer| admission.account_connect(peer));
                 let app = gated.clone().layer(axum::Extension(NativeConnection {

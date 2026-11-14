@@ -776,7 +776,7 @@ pub struct NativeConnection {
 }
 
 /// What a composition root hands the daemon to serve the route: the bound
-/// socket (`hv_sys::local_socket::bind`), its admission, and the store root
+/// socket, its admission, and the store root
 /// that holds reasoning custody.
 pub struct NativeInferenceMount {
     /// The bound, listening socket.
@@ -790,7 +790,7 @@ pub struct NativeInferenceMount {
     /// The optional GraphLake credential custody mounted by hv-inferenced.
     pub credentials: Option<Arc<dyn CredentialRoute>>,
     /// What the binder holds for the socket's lifetime (the root passes
-    /// `hv_sys::local_socket`'s path lock); the serve task keeps it until
+    /// local-socket path lock); the serve task keeps it until
     /// the socket stops serving.
     pub path_lock: Option<Box<dyn std::any::Any + Send + Sync>>,
 }

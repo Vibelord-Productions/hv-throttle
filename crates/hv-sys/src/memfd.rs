@@ -10,6 +10,98 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 
+fn create_memfd(name: &str) -> io::Result<OwnedFd> {
+    let name = CString::new(name)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "memfd name contains NUL"))?;
+    let create = |flags: libc::c_uint| {
+        cvt_retry(|| {
+            // SAFETY: name is a live NUL-terminated string. The syscall reads
+            // it and returns a fresh descriptor or -1.
+            unsafe { libc::syscall(libc::SYS_memfd_create, name.as_ptr(), flags) as libc::c_int }
+        })
+    };
+    let base = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
+    let raw = match create(base | libc::MFD_NOEXEC_SEAL) {
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => create(base)?,
+        other => other?,
+    };
+    // SAFETY: memfd_create returned a fresh descriptor with no other owner.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+/// Create a writable, sealable memfd for a rotating descriptor slot.
+///
+/// The caller chooses the seal set. The descriptor starts with `FD_CLOEXEC`.
+pub fn writable(name: &str) -> io::Result<OwnedFd> {
+    create_memfd(name)
+}
+
+/// Write all bytes at `offset` without changing the descriptor's file offset.
+pub fn pwrite_all(fd: BorrowedFd<'_>, bytes: &[u8], offset: u64) -> io::Result<()> {
+    let mut written = 0usize;
+    while written < bytes.len() {
+        let position = offset
+            .checked_add(u64::try_from(written).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "memfd write offset overflow")
+            })?)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "memfd write offset overflow")
+            })?;
+        // SAFETY: fd is live and the remaining slice is readable for this call.
+        let result = unsafe {
+            libc::pwrite(
+                fd.as_raw_fd(),
+                bytes[written..].as_ptr().cast(),
+                bytes.len() - written,
+                libc::off_t::try_from(position).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "memfd write offset overflow")
+                })?,
+            )
+        };
+        if result < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        let count = usize::try_from(result)
+            .map_err(|_| io::Error::other("memfd write returned an invalid length"))?;
+        if count == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "memfd write made no progress",
+            ));
+        }
+        written += count;
+    }
+    Ok(())
+}
+
+/// Set the slot length through the `ftruncate` syscall wrapper.
+pub fn truncate(fd: BorrowedFd<'_>, length: u64) -> io::Result<()> {
+    let length = libc::off_t::try_from(length)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "memfd length overflow"))?;
+    // SAFETY: fd is live and ftruncate takes no user pointer.
+    let result = unsafe { libc::ftruncate(fd.as_raw_fd(), length) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Add a supplied seal bitmask to the descriptor.
+pub fn add_seals(fd: BorrowedFd<'_>, seals: i32) -> io::Result<()> {
+    // SAFETY: fd is live and F_ADD_SEALS reads only the integer bitmask.
+    let result = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, seals) };
+    if result >= 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// The four seals required for an immutable bundle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Seals {
@@ -36,25 +128,7 @@ impl Seals {
 /// The name is diagnostic only; a name containing NUL is refused.
 /// The caller chooses the bundle format and verifies its digest.
 pub fn sealed(name: &str, bytes: &[u8]) -> io::Result<OwnedFd> {
-    let name = CString::new(name)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "memfd name contains NUL"))?;
-    // A bundle never executes: ask for MFD_NOEXEC_SEAL, which kernels from
-    // 6.3 require when `vm.memfd_noexec` is 2. Older kernels refuse the
-    // unknown flag with EINVAL; only then retry without it.
-    let create = |flags: libc::c_uint| {
-        cvt_retry(|| {
-            // SAFETY: name is a live NUL-terminated string. The syscall takes
-            // that pointer and flags and returns a new descriptor or -1.
-            unsafe { libc::syscall(libc::SYS_memfd_create, name.as_ptr(), flags) as libc::c_int }
-        })
-    };
-    let base = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
-    let raw = match create(base | libc::MFD_NOEXEC_SEAL) {
-        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => create(base)?,
-        other => other?,
-    };
-    // SAFETY: memfd_create returned a fresh descriptor with no other owner.
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let fd = create_memfd(name)?;
     let mut file = File::from(fd);
     file.write_all(bytes)?;
     cvt_retry(|| {
@@ -143,6 +217,22 @@ mod tests {
         assert_eq!(
             sealed("bad\0name", b"bundle").unwrap_err().kind(),
             io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn writable_slot_supports_rotation_with_only_seal_seal() {
+        let fd = writable("rotation-slot").unwrap();
+        pwrite_all(fd.as_fd(), b"first", 0).unwrap();
+        add_seals(fd.as_fd(), libc::F_SEAL_SEAL).unwrap();
+        pwrite_all(fd.as_fd(), b"second", 0).unwrap();
+        truncate(fd.as_fd(), 0).unwrap();
+        assert!(std::fs::read(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GET_SEALS) },
+            libc::F_SEAL_SEAL
         );
     }
 }
