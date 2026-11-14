@@ -72,7 +72,7 @@ fn checkpoint_coverage_is_required_and_turn_pause_is_nonterminal() {
     turn.state = TurnState::Paused;
     assert_eq!(serde_json::to_value(&turn).unwrap()["state"], "paused");
     assert!(turn.outcome.is_none());
-    let message = Message::Notification(Notification::new(Event {
+    let message = Message::notification(Notification::new(Event {
         cursor: Some(common::cursor(1)),
         generation: Generation(1),
         thread: common::thread_id(),
@@ -114,7 +114,7 @@ fn replay_uses_the_shared_inference_type_without_losing_substitute_evidence() {
         serde_json::from_value::<ReplayEntry>(value.clone()).unwrap(),
         entry
     );
-    let message = Message::Notification(Notification::new(Event {
+    let message = Message::notification(Notification::new(Event {
         cursor: Some(common::cursor(2)),
         generation: Generation(1),
         thread: common::thread_id(),

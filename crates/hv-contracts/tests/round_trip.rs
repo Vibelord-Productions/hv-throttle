@@ -247,7 +247,7 @@ fn kind_wrappers_refuse_other_kinds() {
         let notification = decode_notification(&bytes, BODY_MAX);
         match &message {
             Message::Request(expected) => {
-                assert_eq!(request.as_ref(), Ok(expected), "{name}");
+                assert_eq!(request.as_ref(), Ok(expected.as_ref()), "{name}");
                 assert_eq!(
                     response,
                     Err(DecodeError::WrongKind {

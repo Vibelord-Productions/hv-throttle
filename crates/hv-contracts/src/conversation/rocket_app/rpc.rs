@@ -247,9 +247,8 @@ impl Notification {
 
 /// Any `rocket.app/1` message.
 ///
-/// A message is built once and moved into the codec, so the size difference
-/// between the event-carrying notification and the other frames is not
-/// worth an allocation per event.
+/// The event-carrying notification is boxed so the enum stays small; serde
+/// sees through the box, so the wire form is unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     /// A request.
@@ -259,10 +258,15 @@ pub enum Message {
     /// An error response.
     Error(ErrorResponse),
     /// A notification.
-    Notification(Notification),
+    Notification(Box<Notification>),
 }
 
 impl Message {
+    /// A notification frame.
+    pub fn notification(notification: Notification) -> Self {
+        Message::Notification(Box::new(notification))
+    }
+
     /// The frame kind: `request`, `response`, `error` or `notification`.
     pub fn kind(&self) -> &'static str {
         match self {
