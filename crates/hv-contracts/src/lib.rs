@@ -141,5 +141,5 @@ pub mod schema;
 pub mod settings;
 pub mod tools;
 pub mod usage;
-pub mod wire;
 pub mod web_module;
+pub mod wire;
