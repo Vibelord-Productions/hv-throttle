@@ -76,7 +76,7 @@ use super::work::{
     WorkProposeRequest, WorkRecordDispositionReply, WorkRecordDispositionRequest,
     WorkRecordInferenceReply, WorkRecordInferenceRequest, WorkReply, WorkScopeRequest,
     WorkStatusReply, WorkStatusRequest, WorkSubmitReply, WorkSubmitRequest, WorkVerdictReply,
-    WorkVerdictRequest,
+    WorkVerdictRequest, WorkspaceEnrollAnswer, WorkspaceEnrollReply, WorkspaceEnrollRequest,
 };
 use super::workflow::{
     PlanBody, PlanStage, StageState, WorkflowRunState, WorkflowRunView, WorkflowSource,
@@ -1282,6 +1282,7 @@ fn params_schema(method: MethodName) -> Option<Value> {
         MethodName::WorkRecordDisposition => WorkRecordDispositionRequest::schema(),
         MethodName::WorkRecordInference => WorkRecordInferenceRequest::schema(),
         MethodName::WorkBeginRunAttempt => WorkBeginRunAttemptRequest::schema(),
+        MethodName::WorkspaceEnroll => WorkspaceEnrollRequest::schema(),
         MethodName::SkillsList | MethodName::McpStatus | MethodName::HooksList => {
             ThreadScopeParams::schema()
         }
@@ -1339,6 +1340,7 @@ fn result_schema(method: MethodName) -> Option<Value> {
         MethodName::WorkRecordDisposition => WorkRecordDispositionReply::schema(),
         MethodName::WorkRecordInference => WorkRecordInferenceReply::schema(),
         MethodName::WorkBeginRunAttempt => WorkBeginRunAttemptReply::schema(),
+        MethodName::WorkspaceEnroll => WorkspaceEnrollReply::schema(),
         MethodName::SkillsList => SkillsListResult::schema(),
         MethodName::McpStatus => McpStatusResult::schema(),
         MethodName::HooksList => HooksListResult::schema(),
@@ -2291,6 +2293,7 @@ work_opaque_schema!(
     WorkRecordDispositionRequest,
     WorkRecordInferenceRequest,
     WorkBeginRunAttemptRequest,
+    WorkspaceEnrollRequest,
     Proposed,
     CommissionAdmission,
     AttemptId,
@@ -2301,6 +2304,15 @@ work_opaque_schema!(
     Disposition,
     crate::ports::work::WorkError,
 );
+
+impl WireSchema for WorkspaceEnrollAnswer {
+    fn schema() -> Value {
+        object(vec![
+            required::<bool>("created"),
+            required::<Id>("workspace_id"),
+        ])
+    }
+}
 
 impl<T: WireSchema> WireSchema for WorkReply<T> {
     fn schema() -> Value {

@@ -158,6 +158,8 @@ wire_enum! {
         WorkRecordInference = "work/record_inference",
         /// Begin the next commission run attempt.
         WorkBeginRunAttempt = "work/begin_run_attempt",
+        /// Enroll a workspace record through the holder's workspace store.
+        WorkspaceEnroll = "workspace/enroll",
         /// List skills (client; capability `extensions/*`).
         SkillsList = "skills/list",
         /// Read MCP server states (client; capability `extensions/*`).
@@ -233,6 +235,7 @@ impl MethodName {
             | MethodName::WorkRecordDisposition
             | MethodName::WorkRecordInference
             | MethodName::WorkBeginRunAttempt => Some(CAPABILITY_WORK),
+            MethodName::WorkspaceEnroll => Some(CAPABILITY_WORK),
             MethodName::AgentSpawn
             | MethodName::AgentSend
             | MethodName::AgentWait
@@ -275,6 +278,7 @@ impl MethodName {
                 | MethodName::WorkRecordDisposition
                 | MethodName::WorkRecordInference
                 | MethodName::WorkBeginRunAttempt
+                | MethodName::WorkspaceEnroll
                 | MethodName::AgentSpawn
                 | MethodName::AgentSend
                 | MethodName::AgentInterrupt
@@ -437,6 +441,9 @@ pub enum Params {
     /// `work/begin_run_attempt`.
     #[serde(rename = "work/begin_run_attempt")]
     WorkBeginRunAttempt(super::work::WorkBeginRunAttemptRequest),
+    /// `workspace/enroll`.
+    #[serde(rename = "workspace/enroll")]
+    WorkspaceEnroll(super::work::WorkspaceEnrollRequest),
     /// `skills/list`.
     #[serde(rename = "skills/list")]
     SkillsList(ThreadScopeParams),
@@ -482,6 +489,7 @@ impl Params {
                 | Self::WorkRecordDisposition(_)
                 | Self::WorkRecordInference(_)
                 | Self::WorkBeginRunAttempt(_)
+                | Self::WorkspaceEnroll(_)
         )
     }
 
@@ -532,6 +540,7 @@ impl Params {
             Params::WorkRecordDisposition(_) => MethodName::WorkRecordDisposition,
             Params::WorkRecordInference(_) => MethodName::WorkRecordInference,
             Params::WorkBeginRunAttempt(_) => MethodName::WorkBeginRunAttempt,
+            Params::WorkspaceEnroll(_) => MethodName::WorkspaceEnroll,
             Params::SkillsList(_) => MethodName::SkillsList,
             Params::McpStatus(_) => MethodName::McpStatus,
             Params::HooksList(_) => MethodName::HooksList,
@@ -712,6 +721,9 @@ pub enum ResultBody {
     /// `work/begin_run_attempt`.
     #[serde(rename = "work/begin_run_attempt")]
     WorkBeginRunAttempt(super::work::WorkBeginRunAttemptReply),
+    /// `workspace/enroll`.
+    #[serde(rename = "workspace/enroll")]
+    WorkspaceEnroll(super::work::WorkspaceEnrollReply),
     /// `skills/list`.
     #[serde(rename = "skills/list")]
     SkillsList(SkillsListResult),
@@ -789,6 +801,7 @@ impl ResultBody {
             ResultBody::WorkRecordDisposition(_) => MethodName::WorkRecordDisposition,
             ResultBody::WorkRecordInference(_) => MethodName::WorkRecordInference,
             ResultBody::WorkBeginRunAttempt(_) => MethodName::WorkBeginRunAttempt,
+            ResultBody::WorkspaceEnroll(_) => MethodName::WorkspaceEnroll,
             ResultBody::SkillsList(_) => MethodName::SkillsList,
             ResultBody::McpStatus(_) => MethodName::McpStatus,
             ResultBody::HooksList(_) => MethodName::HooksList,
