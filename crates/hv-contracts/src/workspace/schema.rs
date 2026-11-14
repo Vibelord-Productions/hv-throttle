@@ -39,23 +39,24 @@ impl WireSchema for EnrollmentSchema {
 
 impl WireSchema for HeadState {
     fn schema() -> Value {
-        json!({
-            "oneOf": [
-                object(vec![
-                    required_schema("state", const_value("branch")),
-                    required::<Label>("branch"),
-                    required::<GitObjectId>("commit"),
-                ]),
-                object(vec![
-                    required_schema("state", const_value("detached")),
-                    required::<GitObjectId>("commit"),
-                ]),
-                object(vec![
-                    required_schema("state", const_value("unborn")),
-                    required::<Label>("branch"),
-                ]),
-            ]
-        })
+        let variants = vec![
+            object(vec![
+                required_schema("state", const_value("branch")),
+                required::<Label>("branch"),
+                required::<GitObjectId>("commit"),
+            ]),
+            object(vec![
+                required_schema("state", const_value("detached")),
+                required::<GitObjectId>("commit"),
+            ]),
+            object(vec![
+                required_schema("state", const_value("unborn")),
+                required::<Label>("branch"),
+            ]),
+        ];
+        let mut schema = Map::new();
+        schema.insert("oneOf".to_owned(), Value::Array(variants));
+        Value::Object(schema)
     }
 }
 
