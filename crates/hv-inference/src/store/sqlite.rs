@@ -17,6 +17,7 @@ use hv_contracts::ident::{Id, Name, OperationId};
 use hv_contracts::model::RequestClass;
 use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::inference::Usage;
+use hv_contracts::ports::store::OwnerEpoch;
 use hv_contracts::run_receipt::{
     CapacityBasis, Settlement, UsageRecord, Valuation, RUN_RECEIPT_LINES_MAX,
 };
@@ -216,6 +217,42 @@ impl SqliteStore {
     /// The highest applied version; 0 for an absent store.
     pub fn writer_schema(&self) -> Result<u64, StoreError> {
         Ok(migrations::writer_schema(&self.journal()?))
+    }
+
+    /// Read the store's current owner epoch without changing it.
+    pub fn owner_epoch(&self) -> Result<OwnerEpoch, StoreError> {
+        read_owner_epoch(&self.conn)
+    }
+
+    /// Take the store as a writer and return the new fencing epoch.
+    pub fn take_writer_epoch(&mut self) -> Result<OwnerEpoch, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_err)?;
+        let current: i64 = tx
+            .query_row(
+                "SELECT epoch FROM hv_inference_owner_epochs WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(map_err)?;
+        let current = u64::try_from(current)
+            .map_err(|_| StoreError::Backend("the owner epoch is negative".to_owned()))?;
+        let next = OwnerEpoch(current).successor();
+        let changed = tx
+            .execute(
+                "UPDATE hv_inference_owner_epochs SET epoch = ?1 WHERE singleton = 1",
+                [version_i64(next.0)],
+            )
+            .map_err(map_err)?;
+        if changed != 1 {
+            return Err(StoreError::Backend(
+                "the owner-epoch record did not move".to_owned(),
+            ));
+        }
+        tx.commit().map_err(map_err)?;
+        Ok(next)
     }
 
     /// Migrate to this build's [`WRITER_SCHEMA`]; the versions applied.
@@ -1201,6 +1238,24 @@ fn read_journal(conn: &Connection) -> Result<Vec<JournalRow>, StoreError> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(map_err)?;
     Ok(rows)
+}
+
+fn read_owner_epoch(conn: &Connection) -> Result<OwnerEpoch, StoreError> {
+    let epoch: i64 = conn
+        .query_row(
+            "SELECT epoch FROM hv_inference_owner_epochs WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(map_err)?;
+    let epoch = u64::try_from(epoch)
+        .map_err(|_| StoreError::Backend("the owner epoch is negative".to_owned()))?;
+    if epoch < OwnerEpoch::FIRST.0 {
+        return Err(StoreError::Backend(
+            "the stored owner epoch is 0".to_owned(),
+        ));
+    }
+    Ok(OwnerEpoch(epoch))
 }
 
 fn namespace_tables(conn: &Connection) -> Result<Vec<String>, StoreError> {
