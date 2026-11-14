@@ -522,21 +522,6 @@ pub async fn serve(
                         continue;
                     }
                 };
-                if is_engine_token_exchange(&stream).await {
-                    let principal = match admission.admit(stream.as_raw_fd()) {
-                        Ok(principal) => principal,
-                        Err(detail) => {
-                            tokio::spawn(refuse_peer(stream, detail));
-                            continue;
-                        }
-                    };
-                    tokio::spawn(serve_engine_token_exchange(
-                        stream,
-                        principal,
-                        services.clone(),
-                    ));
-                    continue;
-                }
                 let principal = match admission.admit(stream.as_raw_fd()) {
                     Ok(principal) => principal,
                     Err(detail) => {
@@ -545,6 +530,14 @@ pub async fn serve(
                         continue;
                     }
                 };
+                if is_engine_token_exchange(&stream).await {
+                    tokio::spawn(serve_engine_token_exchange(
+                        stream,
+                        principal,
+                        services.clone(),
+                    ));
+                    continue;
+                }
                 let account = stream.as_fd().try_clone_to_owned().ok()
                     .and_then(|peer| admission.account_connect(peer));
                 let app = gated.clone().layer(axum::Extension(NativeConnection {
