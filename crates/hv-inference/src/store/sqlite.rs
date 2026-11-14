@@ -87,6 +87,16 @@ const READ_FACT_SEQ: &str =
 const ADVANCE_FACT_SEQ: &str =
     "UPDATE hv_inference_fact_seq_cursors SET next_seq = ?2 WHERE scope_key = ?1";
 
+const FACTS_FOR_OPERATIONS_SQL: &str = "SELECT fact_seq, operation_id, request_id, request_class,
+                    coalesce(served_model, model), input_tokens, output_tokens,
+                    cache_read_tokens, cache_write_tokens, settled_cost_micros,
+                    list_cost_micros, basis, settlement_coverage,
+                    catalog_revision, capacity_class, team_id
+               FROM hv_inference_usage_facts
+              WHERE scope_key = ?1
+                AND operation_id IN (SELECT value FROM json_each(?2))
+              ORDER BY fact_seq";
+
 const DELETE_REQUEST_CLASS_DAY: &str =
     "DELETE FROM hv_inference_request_class_daily WHERE organization_id = ?1 AND bucket_date = ?2";
 
@@ -398,16 +408,10 @@ impl SqliteStore {
                 .collect::<Vec<_>>(),
         )
         .map_err(|error| StoreError::InvalidInput(error.to_string()))?;
-        let sql = "SELECT fact_seq, operation_id, request_id, request_class,
-                    coalesce(served_model, model), input_tokens, output_tokens,
-                    cache_read_tokens, cache_write_tokens, settled_cost_micros,
-                    list_cost_micros, basis, settlement_coverage,
-                    catalog_revision, capacity_class, team_id
-               FROM hv_inference_usage_facts
-              WHERE scope_key = ?1
-                AND operation_id IN (SELECT value FROM json_each(?2))
-              ORDER BY fact_seq";
-        let mut statement = self.conn.prepare(sql).map_err(map_err)?;
+        let mut statement = self
+            .conn
+            .prepare(FACTS_FOR_OPERATIONS_SQL)
+            .map_err(map_err)?;
         let rows = statement
             .query_map(rusqlite::params![scope, operations_json], read_usage_record)
             .map_err(map_err)?
@@ -1809,6 +1813,69 @@ mod tests {
             org_read.len(),
             1,
             "OBSERVED {org_read:?}; EXPECTED the organization's one fact only"
+        );
+    }
+
+    #[test]
+    fn facts_for_operations_uses_the_operation_index() {
+        let mut store = migrated();
+        let operation =
+            |n: u32| OperationId::new(&format!("0192a4c2-7d3e-7a10-8b2c-{n:012x}")).unwrap();
+        let fact = |n: u32| {
+            let mut fact = FactRow::new_local(
+                &format!("00000000-0000-4000-8000-{n:012x}"),
+                i64::from(n),
+                "11111111-1111-4111-8111-111111111111",
+                "request",
+                "edge",
+                &format!("local-{n}"),
+            );
+            fact.catalog_revision = Some("0123456789abc".to_owned());
+            fact.operation_id = Some(operation(n).to_string());
+            fact
+        };
+        store
+            .insert_facts(&[fact(1), fact(2), fact(3)])
+            .expect("local facts");
+        let operations = [operation(3), operation(1), operation(9)];
+        let operations_json = serde_json::to_string(
+            &operations
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+        )
+        .expect("operation ids");
+        let explain = format!("EXPLAIN QUERY PLAN {FACTS_FOR_OPERATIONS_SQL}");
+        let mut statement = store.conn.prepare(&explain).expect("explain");
+        let details: Vec<String> = statement
+            .query_map(params!["local", operations_json], |row| row.get(3))
+            .expect("plan")
+            .collect::<Result<_, _>>()
+            .expect("plan rows");
+        assert!(
+            details
+                .iter()
+                .any(|detail| detail.contains("USING INDEX facts_scope_operation_key")),
+            "OBSERVED {details:?}; EXPECTED the operation index facts_scope_operation_key"
+        );
+
+        let read = store
+            .facts_for_operations("local", &operations)
+            .expect("facts");
+        let operations_read: Vec<String> = read
+            .iter()
+            .map(|record| {
+                record
+                    .operation_id
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(
+            operations_read,
+            vec![operation(1).to_string(), operation(3).to_string()],
+            "OBSERVED {operations_read:?}; EXPECTED only the named operations, in fact order"
         );
     }
 }
