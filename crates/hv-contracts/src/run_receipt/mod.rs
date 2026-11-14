@@ -692,10 +692,22 @@ impl CostLine {
         }
     }
 
-    /// The key lines are ordered by: inference lines by operation id,
-    /// request id and `fact_seq`, then build jobs, verification jobs and jobs
-    /// of no stated purpose, each by job.
-    fn order_key(&self) -> (u8, Option<&str>, Option<&str>, Option<i64>, Option<u64>) {
+    /// The key lines are ordered by. Rule 6, run-receipt/1 revision 2 (the coordinator's call-order ruling, 14 Nov 2026): inference lines
+    /// in call order. A line with a usage fact sorts by its `fact_seq`. The lines without one (a sent request
+    /// whose fact has not arrived) follow by the journal row's send time: a fact line carries no send time
+    /// (`sent_at_us` is null there), so there is no common clock to interleave them. The operation and
+    /// request ids break ties. Jobs follow by purpose, then job id. Plain and JSON print lines in this order.
+    fn order_key(
+        &self,
+    ) -> (
+        u8,
+        bool,
+        Option<u64>,
+        bool,
+        Option<i64>,
+        Option<&str>,
+        Option<&str>,
+    ) {
         match self {
             CostLine::Inference {
                 operation_id,
@@ -705,10 +717,12 @@ impl CostLine {
                 ..
             } => (
                 0,
+                fact_seq.is_none(),
+                *fact_seq,
+                sent_at_us.is_none(),
+                *sent_at_us,
                 operation_id.as_ref().map(OperationId::as_str),
                 request_id.as_ref().map(Id::as_str),
-                *sent_at_us,
-                *fact_seq,
             ),
             CostLine::Job { job, purpose, .. } => {
                 let rank = match purpose {
@@ -716,7 +730,7 @@ impl CostLine {
                     Some(JobPurpose::Verification) => 2,
                     None => 3,
                 };
-                (rank, Some(job.as_str()), None, None, None)
+                (rank, false, None, false, None, Some(job.as_str()), None)
             }
         }
     }

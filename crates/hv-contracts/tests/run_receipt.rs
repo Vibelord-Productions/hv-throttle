@@ -795,6 +795,57 @@ fn the_attempt_state_follows_the_work_status() {
     }
 }
 
+// ------------------------------------------------------------ call order
+
+/// Rule 6, run-receipt/1 revision 2 (the coordinator's call-order ruling, 14
+/// Nov 2026): inference lines follow `fact_seq` whatever their operation ids
+/// say, and the lines without a fact follow by the journal row's send time.
+/// testing's S18 sighting (ahead ff90284f6: fact 2 printed before fact 1,
+/// because the second call drew the smaller operation id) is this case.
+// req: EXP-FR-56, INT-FR-21
+#[test]
+fn inference_lines_follow_call_order_whatever_the_operation_ids() {
+    // Call 2 ran first (fact 1) and call 1 second (fact 2): their operation
+    // ids sort opposite to the call order. Calls 3 and 4 are sent with no
+    // fact yet, 4's journal row listed first.
+    let records = run(vec![calls(attempt(1, &[]), [1, 2, 3, 4])]);
+    let receipt = assemble(
+        records,
+        read(vec![fact(2, 1, Some(20), None), fact(1, 2, Some(10), None)]),
+        vec![
+            sent(4, None, SentOutcome::InFlight),
+            sent(3, None, SentOutcome::InFlight),
+        ],
+        Vec::new(),
+    )
+    .expect("the records assemble");
+    let order: Vec<(Option<u64>, Option<i64>)> = receipt.attempts[0]
+        .lines
+        .iter()
+        .map(|line| match line {
+            CostLine::Inference {
+                fact_seq,
+                sent_at_us,
+                ..
+            } => (*fact_seq, *sent_at_us),
+            CostLine::Job { .. } => (None, None),
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (Some(1), None),
+            (Some(2), None),
+            (None, Some(3)),
+            (None, Some(4))
+        ],
+        "OBSERVED lines (fact_seq, sent_at_us) {order:?}; EXPECTED call order: facts by fact_seq, then sent requests by send time (rule 6, run-receipt/1 r2)"
+    );
+    // The receipt's own check accepts the order it was built in.
+    let bytes = encode(&receipt).expect("encode");
+    decode(&bytes).expect("the call-ordered receipt decodes and checks");
+}
+
 // ------------------------------------------------------------ determinism
 
 /// The same records in any order give the same receipt and the same bytes.
