@@ -9,15 +9,15 @@ mod contract_values;
 use contract_values::{forbidden_keys, keys_of, list, set, variant_name};
 use hv_contracts::ident::{Content, Id, Name, OperationId};
 use hv_contracts::model::{ModelRef, RequestClass, WireEnum};
+use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::inference::{
     AttemptFact, AttemptOwner, Attribution, CacheDecisionReceipt, CacheIntent, CacheIntentError,
-    CacheScope, CacheWriteBucket, CapacityClass, CatalogRevision, ControlsReceipt, InferenceError,
-    InferenceEvent, InferenceOutcome, InferenceRequest, NativeCounters, PromptMessage, PromptRole,
-    Provenance, RequestControls, RetentionCeiling, ReuseHorizon, ServedRoute, Settlement,
-    SettlementStatus, StabilityClass, Substitution, ToolInputSchema, ToolSpec, Usage, RunBudget,
-    RunUnpriced, RunBudgetState, CapacityCause, CapacityScope,
+    CacheScope, CacheWriteBucket, CapacityCause, CapacityClass, CapacityScope, CatalogRevision,
+    ControlsReceipt, InferenceError, InferenceEvent, InferenceOutcome, InferenceRequest,
+    NativeCounters, PromptMessage, PromptRole, Provenance, RequestControls, RetentionCeiling,
+    ReuseHorizon, RunBudget, RunBudgetState, RunUnpriced, ServedRoute, Settlement,
+    SettlementStatus, StabilityClass, Substitution, ToolInputSchema, ToolSpec, Usage,
 };
-use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::work::CommissionId;
 use serde_json::{Value, json};
 
@@ -158,10 +158,9 @@ fn run_budget_round_trips_and_defaults_unpriced_to_allow() {
     let decoded: InferenceRequest = serde_json::from_value(encoded).expect("decode");
     assert_eq!(decoded, request);
 
-    let absent: InferenceRequest = serde_json::from_value(
-        serde_json::to_value(full_request()).expect("encode"),
-    )
-    .expect("decode old request");
+    let absent: InferenceRequest =
+        serde_json::from_value(serde_json::to_value(full_request()).expect("encode"))
+            .expect("decode old request");
     assert_eq!(absent.run_budget, None);
 
     let mut unknown = serde_json::to_value(&request).expect("encode");
@@ -172,7 +171,10 @@ fn run_budget_round_trips_and_defaults_unpriced_to_allow() {
 
 #[test]
 fn commission_budget_capacity_words_and_state_round_trip() {
-    assert_eq!(CapacityCause::CommissionBudget.to_string(), "commission_budget");
+    assert_eq!(
+        CapacityCause::CommissionBudget.to_string(),
+        "commission_budget"
+    );
     let error = InferenceError::Capacity {
         cause: CapacityCause::CommissionBudget,
         scope: CapacityScope::Person,

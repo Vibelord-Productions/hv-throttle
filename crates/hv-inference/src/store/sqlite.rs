@@ -1390,6 +1390,66 @@ mod tests {
     }
 
     #[test]
+    fn commission_ledger_sums_settled_and_counts_unpriced_within_scope() {
+        let mut store = migrated();
+        let deployment = "11111111-1111-4111-8111-111111111111";
+        let commission = "commission-run-1";
+        let mut settled = FactRow::new_local(
+            "00000000-0000-4000-8000-000000000021",
+            1,
+            deployment,
+            "request",
+            "test",
+            "event-21",
+        );
+        settled.commission_id = Some(commission.to_owned());
+        settled.settled_cost_micros = Some(40);
+        let mut unpriced = FactRow::new_local(
+            "00000000-0000-4000-8000-000000000022",
+            2,
+            deployment,
+            "request",
+            "test",
+            "event-22",
+        );
+        unpriced.commission_id = Some(commission.to_owned());
+        let mut other_scope = FactRow::new(
+            "00000000-0000-4000-8000-000000000023",
+            3,
+            deployment,
+            ORG,
+            "request",
+            "test",
+            "event-23",
+        );
+        other_scope.commission_id = Some(commission.to_owned());
+        other_scope.settled_cost_micros = Some(900);
+        store.insert_fact(&settled).expect("settled");
+        store.insert_fact(&unpriced).expect("unpriced");
+        store.insert_fact(&other_scope).expect("other scope");
+        assert_eq!(
+            store
+                .commission_ledger("local", commission)
+                .expect("ledger"),
+            RunLedger {
+                settled_micros: 40,
+                unpriced_calls: 1,
+                unchecked_calls: 0,
+                facts: 2,
+            }
+        );
+        assert_eq!(
+            store.commission_ledger(ORG, commission).expect("ledger"),
+            RunLedger {
+                settled_micros: 900,
+                unpriced_calls: 0,
+                unchecked_calls: 0,
+                facts: 1,
+            }
+        );
+    }
+
+    #[test]
     fn an_absent_store_migrates_to_the_writer_schema_and_journals_each_pair() {
         let mut store = SqliteStore::open_in_memory().expect("open");
         assert_eq!(store.writer_schema().expect("schema"), 0);
