@@ -754,6 +754,12 @@ pub const INDEX_ADDITIONS: &[(&str, &str, &[&str], u64)] = &[
         &["organization_id", "operation_id", "request_id"],
         9,
     ),
+    (
+        "usage_facts",
+        "facts_scope_operation_key",
+        &["scope_key", "operation_id"],
+        14,
+    ),
 ];
 
 /// CHECKs retired by later pairs: table, name and removal version. The
