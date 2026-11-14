@@ -1,0 +1,23 @@
+{
+  "schema": "hypervibe.workspace-enrollment/1",
+  "workspace_id": "ws-8ab0535f0a6fa9846c3446722e910f95",
+  "installation_id": "inst-0001",
+  "operation_id": "0193a2b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b",
+  "receipt_id": "wsr-0193a2b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b",
+  "root": "/home/person/repo",
+  "head": {
+    "state": "branch",
+    "branch": "main",
+    "commit": "0123456789abcdef0123456789abcdef01234567"
+  },
+  "dirty": {
+    "count": 2,
+    "digest": "sha256:954b5280f71aee14dc04af830609f9f2a91845b616d049f92827f5b68f544949"
+  },
+  "agents_md": {
+    "kind": "file",
+    "digest": "sha256:9916a94320dbb76e84c14eeeeaed32bc5b5a1779e11a0076dba8860992a3d4ea"
+  },
+  "recipe": null,
+  "observed_unix_ms": 1763164800000
+}
