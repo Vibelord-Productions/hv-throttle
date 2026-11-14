@@ -35,15 +35,22 @@
 //! The lines are sorted by the path's unescaped bytes. The digest is
 //! `sha256:` and the lowercase hex SHA-256 of `hypervibe.dirty-inputs/1\n`
 //! followed by the lines. A clean checkout has count 0 and the digest of the
-//! header alone. The bounds on the count and on one file's size are
-//! registered settings that the observer enforces
-//! ([`EnrollmentRefusal::TooManyDirtyInputs`],
-//! [`EnrollmentRefusal::DirtyInputTooLarge`]).
+//! header alone. The observer enforces two registered settings:
+//! `workspace.enroll.max_dirty_inputs`, the count (proposed default 10000;
+//! [`EnrollmentRefusal::TooManyDirtyInputs`]), and
+//! `workspace.enroll.max_dirty_input_bytes`, one file's size (proposed
+//! default 67108864, 64 MiB; [`EnrollmentRefusal::DirtyInputTooLarge`]).
+//! Their rows join the client settings registry that `hyper` reads,
+//! `apps/hv-agent/settings/client.settings.json`, when the observer lands;
+//! until then no build enforces them.
 //!
 //! **The workspace id rule, `hypervibe.workspace-id/1`.** `ws-` and the first
 //! 32 lowercase hex digits of the SHA-256 of `hypervibe.workspace-id/1\n`,
 //! the installation id (empty when there is none), `\n`, and the root's
-//! bytes.
+//! bytes. The installation id is in the preimage, so an enrollment made
+//! before `hyper setup` and one made after it name different workspaces:
+//! adding the same checkout again answers the same workspace within one
+//! installation, or within none.
 //!
 //! This module defines the document and the two rules. It reads no
 //! checkout: the observer is `hv-node-runtime`'s checkout owner, and the
