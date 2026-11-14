@@ -854,6 +854,7 @@ async fn the_person_s_cap_is_503_capacity_with_its_retry_after_never_429() {
             scope,
             retry_after_ms,
             detail,
+            ..
         } => {
             assert_eq!(cause, CapacityCause::Concurrency);
             assert_eq!(scope, CapacityScope::Person);

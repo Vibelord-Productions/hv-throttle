@@ -28,7 +28,7 @@ use rusqlite::{
 
 use super::catalogue::{named_checks_in_sql, Catalogue, ColumnShape, TableShape};
 use super::client::{RequestClose, RequestJournalRow, SignAuditRow};
-use super::fact::{validate_uuids, FactDimensions, FactRow, Value};
+use super::fact::{validate_uuids, FactDimensions, FactRow, RunLedger, Value};
 use super::migrations::{self, Dialect, JournalRow, WRITER_SCHEMA};
 use super::request::{request_column_names, AdmissionRow, IntrospectionVerdictRow, RequestRow};
 use super::rollup::{
@@ -464,6 +464,45 @@ impl SqliteStore {
             )));
         }
         Ok(rows)
+    }
+
+    /// Fold facts for one commission in one counting scope. Missing settled
+    /// values remain explicit unknowns and never become zero-cost calls.
+    pub fn commission_ledger(
+        &self,
+        scope: &str,
+        commission_id: &str,
+    ) -> Result<RunLedger, StoreError> {
+        let scope = valid_scope(scope)?;
+        self.conn
+            .query_row(
+                "SELECT coalesce(sum(settled_cost_micros), 0),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND coalesce(basis, '') <> 'subscription' THEN 1 ELSE 0 END),
+                        sum(CASE WHEN settled_cost_micros IS NULL
+                                  AND basis = 'subscription' THEN 1 ELSE 0 END),
+                        count(*)
+                   FROM hv_inference_usage_facts
+                  WHERE scope_key = ?1 AND commission_id = ?2",
+                params![scope, commission_id],
+                |row| {
+                    Ok(RunLedger {
+                        settled_micros: row.get::<_, i64>(0)?.try_into().unwrap_or_default(),
+                        unpriced_calls: row
+                            .get::<_, Option<i64>>(1)?
+                            .unwrap_or_default()
+                            .try_into()
+                            .unwrap_or_default(),
+                        unchecked_calls: row
+                            .get::<_, Option<i64>>(2)?
+                            .unwrap_or_default()
+                            .try_into()
+                            .unwrap_or_default(),
+                        facts: row.get::<_, i64>(3)?.try_into().unwrap_or_default(),
+                    })
+                },
+            )
+            .map_err(map_err)
     }
 
     /// Fold one organization's UTC day into `hv_inference_request_class_daily`
@@ -1449,6 +1488,69 @@ mod tests {
         let mut store = SqliteStore::open_in_memory().expect("open");
         store.migrate().expect("migrate");
         store
+    }
+
+    #[test]
+    fn commission_ledger_sums_settled_and_counts_unpriced_within_scope() {
+        let mut store = migrated();
+        let deployment = "11111111-1111-4111-8111-111111111111";
+        let commission = "commission-run-1";
+        let mut settled = FactRow::new_local(
+            "00000000-0000-4000-8000-000000000021",
+            1,
+            deployment,
+            "request",
+            "test",
+            "event-21",
+        );
+        settled.commission_id = Some(commission.to_owned());
+        settled.catalog_revision = Some("0123456789abc".to_owned());
+        settled.settled_cost_micros = Some(40);
+        let mut unpriced = FactRow::new_local(
+            "00000000-0000-4000-8000-000000000022",
+            2,
+            deployment,
+            "request",
+            "test",
+            "event-22",
+        );
+        unpriced.commission_id = Some(commission.to_owned());
+        unpriced.catalog_revision = Some("0123456789abc".to_owned());
+        let mut other_scope = FactRow::new(
+            "00000000-0000-4000-8000-000000000023",
+            3,
+            deployment,
+            ORG,
+            "request",
+            "test",
+            "event-23",
+        );
+        other_scope.commission_id = Some(commission.to_owned());
+        other_scope.catalog_revision = Some("0123456789abc".to_owned());
+        other_scope.settled_cost_micros = Some(900);
+        store.insert_fact(&settled).expect("settled");
+        store.insert_fact(&unpriced).expect("unpriced");
+        store.insert_fact(&other_scope).expect("other scope");
+        assert_eq!(
+            store
+                .commission_ledger("local", commission)
+                .expect("ledger"),
+            RunLedger {
+                settled_micros: 40,
+                unpriced_calls: 1,
+                unchecked_calls: 0,
+                facts: 2,
+            }
+        );
+        assert_eq!(
+            store.commission_ledger(ORG, commission).expect("ledger"),
+            RunLedger {
+                settled_micros: 900,
+                unpriced_calls: 0,
+                unchecked_calls: 0,
+                facts: 1,
+            }
+        );
     }
 
     #[test]
