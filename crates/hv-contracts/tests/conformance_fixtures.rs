@@ -714,9 +714,10 @@ fn commission_terms() -> CommissionTerms {
             BoundedVec::new(vec![short("scripts/check.sh"), short("--fast")]).expect("argv"),
             Some(17),
         ),
-        deadline: hv_contracts::ports::work::CommissionDeadline::minutes(
-            std::num::NonZeroU32::new(2880).expect("minutes"),
-        ),
+        deadline: hv_contracts::ports::work::CommissionDeadline {
+            minutes: std::num::NonZeroU32::new(2880).expect("minutes"),
+        },
+        deadline_at_unix_ms: None,
     }
 }
 

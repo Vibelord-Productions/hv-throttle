@@ -15,7 +15,7 @@
 //! the old card stays as it was, marked superseded by the new one.
 //!
 //! The terms mirror the registry's commission document (`objective`,
-//! `recipe {profile, argv, pin}`, `deadline {minutes[, at_unix_ms]}`) plus
+//! `recipe {profile, argv, pin}`, `deadline {minutes}`, `deadline_at_unix_ms`) plus
 //! `source {repository, base, dirty}` from the workspace. The budget and the
 //! receiver are sealed at commit and never cross this protocol:
 //! `rocket.app/1` carries no economics word and no principal outside the
@@ -26,8 +26,8 @@
 //! then: the objective; the source as `‹repository› @ ‹base›` with S14's
 //! `clean`/`dirty`/`workspace not checked` word from `dirty`; the recipe
 //! ending in its pin; the budget, receiver and verifier Lanes composes; and
-//! the deadline, whose instant `at_unix_ms` is fixed at commit (the draft
-//! carries minutes only).
+//! the deadline, whose instant `deadline_at_unix_ms` is fixed at commit (the
+//! draft carries `null`).
 
 use serde::{Deserialize, Serialize};
 
@@ -101,6 +101,11 @@ pub struct CommissionTerms {
     pub recipe: CommissionRecipe,
     /// The deadline, positive minutes.
     pub deadline: CommissionDeadline,
+    /// The deadline's instant, Unix milliseconds, fixed at commit (the
+    /// commit time plus the minutes): `null` on a draft, present on the
+    /// commissioned card (EXP-FR-40: `‹Day DD Mon HH:MM UTC› · in ‹age›`).
+    #[serde(deserialize_with = "crate::ident::nullable")]
+    pub deadline_at_unix_ms: Option<u64>,
 }
 
 /// What the card is: a draft, commissioned under its id, or superseded by a

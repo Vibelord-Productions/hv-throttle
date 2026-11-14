@@ -128,6 +128,15 @@ pub struct TaskSpec {
         deserialize_with = "crate::ident::present"
     )]
     pub recipe_pin: Option<RecipePin>,
+    /// The deadline's instant, Unix milliseconds, fixed at commit (EXP-FR-40,
+    /// S15 r8): the commit time plus `deadline.minutes`. Absent on a spec
+    /// sealed without a deadline, and absent is its one spelling.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ident::present"
+    )]
+    pub deadline_at_unix_ms: Option<u64>,
 }
 
 /// The pin of a commission's recipe (EXP-FR-40): the sealed digest of the
@@ -152,9 +161,13 @@ impl RecipePin {
     /// in sorted order, no whitespace), so the same recipe always digests
     /// the same, whichever path composed it.
     pub fn of(profile: &Name, argv: &[ShortText], settings_revision: Option<u64>) -> RecipePin {
-        let argv = argv.iter().map(ShortText::as_str).collect::<Vec<_>>();
-        let canonical = serde_json::json!({ "argv": argv, "profile": profile.as_str() });
-        let bytes = serde_json::to_vec(&canonical).expect("a recipe serializes");
+        /// The digested document: its members in sorted order, compact.
+        #[derive(Serialize)]
+        struct Canonical<'a> {
+            argv: &'a [ShortText],
+            profile: &'a Name,
+        }
+        let bytes = serde_json::to_vec(&Canonical { argv, profile }).expect("a recipe serializes");
         let digest = Digest::new(&crate::installation::sha256_digest(&bytes))
             .expect("a sha256 digest is a digest");
         RecipePin {
@@ -197,35 +210,21 @@ impl CommissionBudget {
 pub struct CommissionDeadline {
     /// Whole minutes, positive.
     pub minutes: NonZeroU32,
-    /// The deadline's instant, Unix milliseconds, fixed at commit (EXP-FR-40,
-    /// S15 r8): the commit time plus the minutes. A draft carries none (the
-    /// draft's spelling is `{minutes}`); the sealed commission and its
-    /// commissioned card carry it, and absent is its one spelling.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::ident::present"
-    )]
-    pub at_unix_ms: Option<u64>,
 }
 
 impl CommissionDeadline {
-    /// A draft deadline of `minutes`, its instant not yet fixed.
+    /// A deadline of `minutes`.
     pub fn minutes(minutes: NonZeroU32) -> CommissionDeadline {
-        CommissionDeadline {
-            minutes,
-            at_unix_ms: None,
-        }
+        CommissionDeadline { minutes }
     }
 
-    /// The deadline sealed at `now`: the same minutes, the instant fixed at
-    /// `now` plus the minutes (saturating at the end of time).
-    pub fn sealed_at(self, now_unix_ms: u64) -> CommissionDeadline {
+    /// The deadline's instant when it is fixed at `now_unix_ms`: `now` plus
+    /// the minutes (saturating at the end of time). Sealed at commit as
+    /// `TaskSpec::deadline_at_unix_ms` and the card's `deadline_at_unix_ms`
+    /// (EXP-FR-40).
+    pub fn instant_at(self, now_unix_ms: u64) -> u64 {
         let span = u64::from(self.minutes.get()).saturating_mul(60_000);
-        CommissionDeadline {
-            minutes: self.minutes,
-            at_unix_ms: Some(now_unix_ms.saturating_add(span)),
-        }
+        now_unix_ms.saturating_add(span)
     }
 }
 

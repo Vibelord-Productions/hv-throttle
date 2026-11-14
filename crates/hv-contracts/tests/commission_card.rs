@@ -20,7 +20,7 @@ use hv_contracts::ports::work::{CommissionDeadline, RecipePin};
 use hv_contracts::workspace::DirtyInputs;
 
 /// A draft card's terms, as the engine composes them from `/hypercode`.
-const TERMS: &str = r#"{"objective":"Fix the anchor parser so select:: keeps nested anchors, with a regression test.","source":{"repository":null,"base":"3f574290aa1b2c3d4e5f60718293a4b5c6d7e8f9","dirty":null},"recipe":{"profile":"rust-node","argv":["scripts/check.sh","--fast"],"pin":{"digest":"sha256:f833673e2c3ac8cc8c20393fde437cc631d3059a22843162feb8a63f644c5ad6","settings_revision":17}},"deadline":{"minutes":2880}}"#;
+const TERMS: &str = r#"{"objective":"Fix the anchor parser so select:: keeps nested anchors, with a regression test.","source":{"repository":null,"base":"3f574290aa1b2c3d4e5f60718293a4b5c6d7e8f9","dirty":null},"recipe":{"profile":"rust-node","argv":["scripts/check.sh","--fast"],"pin":{"digest":"sha256:f833673e2c3ac8cc8c20393fde437cc631d3059a22843162feb8a63f644c5ad6","settings_revision":17}},"deadline":{"minutes":2880},"deadline_at_unix_ms":null}"#;
 
 /// The recipe's pin: the SHA-256 of `{"argv":["scripts/check.sh","--fast"],"profile":"rust-node"}`
 /// (compact, sorted keys), read at settings revision 17.
@@ -207,36 +207,35 @@ fn the_source_carries_s14s_dirty_inputs_or_null_for_a_workspace_not_checked() {
 #[test]
 fn a_draft_deadline_carries_minutes_and_a_sealed_one_its_instant() {
     // req: EXP-FR-40
-    let draft = CommissionDeadline::minutes(std::num::NonZeroU32::new(2880).unwrap());
+    let deadline = CommissionDeadline::minutes(std::num::NonZeroU32::new(2880).unwrap());
     assert_eq!(
-        serde_json::to_string(&draft).unwrap(),
+        serde_json::to_string(&deadline).unwrap(),
         r#"{"minutes":2880}"#,
-        "the draft's spelling is unchanged"
+        "the deadline's own spelling is unchanged"
     );
-    let sealed = draft.sealed_at(1_763_128_800_000);
-    assert_eq!(sealed.minutes.get(), 2880);
     assert_eq!(
-        sealed.at_unix_ms,
-        Some(1_763_128_800_000 + 2880 * 60_000),
+        deadline.instant_at(1_763_128_800_000),
+        1_763_128_800_000 + 2880 * 60_000,
         "the instant is the commit time plus the minutes"
     );
-    let bytes = serde_json::to_string(&sealed).unwrap();
-    assert_eq!(bytes, r#"{"minutes":2880,"at_unix_ms":1763301600000}"#);
-    let back: CommissionDeadline = serde_json::from_str(&bytes).unwrap();
-    assert_eq!(back, sealed);
-    // Absent is the one spelling of an unfixed instant: a null is refused.
-    assert!(
-        serde_json::from_str::<CommissionDeadline>(r#"{"minutes":2880,"at_unix_ms":null}"#)
-            .is_err()
+    let draft: CommissionTerms = serde_json::from_str(TERMS).unwrap();
+    assert_eq!(
+        draft.deadline_at_unix_ms, None,
+        "a draft carries no instant"
     );
-    // A commissioned card carries the sealed deadline in its terms.
+    // The member is required: absent reads as a refusal, null is the draft.
+    let absent = TERMS.replace(r#","deadline_at_unix_ms":null"#, "");
+    assert_ne!(absent, TERMS);
+    assert!(serde_json::from_str::<CommissionTerms>(&absent).is_err());
+    // A commissioned card carries the sealed instant in its terms.
     let committed = card_json(r#"{"kind":"commissioned","body":{"commission":"c-7f3a2"}}"#)
         .replace(
-            r#""deadline":{"minutes":2880}"#,
-            r#""deadline":{"minutes":2880,"at_unix_ms":1763301600000}"#,
+            r#""deadline_at_unix_ms":null"#,
+            r#""deadline_at_unix_ms":1763301600000"#,
         );
     let card: CommissionCard = serde_json::from_str(&committed).expect("a commissioned card");
-    assert_eq!(card.commission.deadline.at_unix_ms, Some(1_763_301_600_000));
+    assert_eq!(card.commission.deadline_at_unix_ms, Some(1_763_301_600_000));
+    assert_eq!(card.commission.deadline.minutes.get(), 2880);
     assert_eq!(serde_json::to_string(&card).unwrap(), committed);
 }
 
