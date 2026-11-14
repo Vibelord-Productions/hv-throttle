@@ -1474,8 +1474,13 @@ mod tests {
 
     #[test]
     fn read_only_owner_epoch_observation_does_not_move_the_record() {
-        let dir = tempfile::tempdir().expect("scratch directory");
-        let path = dir.path().join("inference.sqlite");
+        let dir = std::env::temp_dir().join(format!(
+            "hv-inference-owner-epoch-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch directory");
+        let path = dir.join("inference.sqlite");
         let mut writer = SqliteStore::open(&path).expect("open writer");
         writer.migrate().expect("migrate");
         assert_eq!(
@@ -1494,6 +1499,8 @@ mod tests {
             reopened.owner_epoch().expect("read owner epoch"),
             OwnerEpoch(2)
         );
+        drop(reopened);
+        std::fs::remove_dir_all(dir).expect("remove scratch directory");
     }
 
     #[test]
