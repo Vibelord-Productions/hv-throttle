@@ -345,8 +345,11 @@ pub struct JournalEvidence {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReceiptCoverage {
-    /// Usage attribution state.
-    pub usage: AttributionCoverage,
+    /// Usage ATTRIBUTION coverage: whether every fact the owner returned could be attributed to the
+    /// run (`complete`) or some could not (`partial`). It says nothing about whether those facts carry
+    /// token counts or prices; `totals.complete` says that (run-receipt/1 r3, VIBE-3097: renamed from
+    /// `usage`, which read as "the usage is complete").
+    pub attribution: AttributionCoverage,
     /// Operations hidden by owner scope.
     pub hidden_operations: u64,
     /// Journal owner state.
@@ -1646,7 +1649,7 @@ impl RunReceipt {
         }
         check_lines(&self.orphans, None, self.facts_through.seq, &mut seen)?;
         let mut expected_totals = CostTotals::of(self.lines())?;
-        if !matches!(self.coverage.usage, AttributionCoverage::Complete)
+        if !matches!(self.coverage.attribution, AttributionCoverage::Complete)
             || matches!(self.coverage.journal, JournalState::Unavailable)
         {
             expected_totals.complete = false;

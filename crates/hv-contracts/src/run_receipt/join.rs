@@ -714,7 +714,7 @@ pub fn assemble(
             seq: facts_through,
         },
         coverage: super::ReceiptCoverage {
-            usage: if partial_attribution {
+            attribution: if partial_attribution {
                 super::AttributionCoverage::Partial
             } else {
                 super::AttributionCoverage::Complete

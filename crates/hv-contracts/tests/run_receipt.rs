@@ -846,6 +846,57 @@ fn inference_lines_follow_call_order_whatever_the_operation_ids() {
     decode(&bytes).expect("the call-ordered receipt decodes and checks");
 }
 
+/// VIBE-3097: `coverage.attribution` is attribution coverage, never
+/// completeness. A fact the owner attributed to the run but that carries no
+/// token counts and no price gives attribution `complete`, while the totals
+/// read incomplete and the line is unknown with a reason, never an amount
+/// (the smoke run at job 58c4865f read `usage: complete` with every count
+/// null).
+// req: EXP-FR-56, INT-FR-21
+#[test]
+fn attribution_coverage_never_reads_as_complete_usage() {
+    let mut bare = fact(1, 1, None, None);
+    bare.tokens = Usage {
+        input_tokens: None,
+        output_tokens: None,
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+        reasoning_tokens: None,
+    };
+    let receipt = assembled(
+        run(vec![calls(attempt(1, &[]), [1])]),
+        vec![bare],
+        Vec::new(),
+    );
+    assert_eq!(
+        receipt.coverage.attribution,
+        AttributionCoverage::Complete,
+        "OBSERVED attribution {:?}; EXPECTED complete: the one fact is attributed to the run",
+        receipt.coverage.attribution
+    );
+    assert!(
+        !receipt.totals.complete,
+        "OBSERVED totals.complete true with no token count and no price; EXPECTED false"
+    );
+    let line = &receipt.attempts[0].lines[0];
+    assert!(
+        matches!(line.cost(), LineCost::Unknown { .. }),
+        "OBSERVED line cost {:?}; EXPECTED unknown with a reason, never an amount",
+        line.cost()
+    );
+    let wire = to_value(&receipt);
+    assert_eq!(wire["coverage"]["attribution"], json!("complete"));
+    assert!(
+        wire["coverage"].get("usage").is_none(),
+        "the r2 member `usage` is gone (renamed in r3)"
+    );
+    assert!(
+        wire["attempts"][0]["lines"][0]["cost"]
+            .get("micros")
+            .is_none()
+    );
+}
+
 // ------------------------------------------------------------ determinism
 
 /// The same records in any order give the same receipt and the same bytes.
@@ -2552,7 +2603,7 @@ fn orphan_fact_without_operation_stays_an_orphan_line() {
             ..
         }
     ));
-    assert_eq!(receipt.coverage.usage, AttributionCoverage::Partial);
+    assert_eq!(receipt.coverage.attribution, AttributionCoverage::Partial);
     assert!(!receipt.totals.complete);
 }
 
@@ -2740,7 +2791,7 @@ fn r5_refresh_tracks_each_owner_cut() {
 #[test]
 fn partial_coverage_is_never_complete() {
     let mut receipt = assembled(run(vec![attempt(1, &[])]), Vec::new(), Vec::new());
-    receipt.coverage.usage = AttributionCoverage::Partial;
+    receipt.coverage.attribution = AttributionCoverage::Partial;
     receipt.totals.complete = false;
     receipt.check().unwrap();
     assert!(!receipt.totals.complete);
