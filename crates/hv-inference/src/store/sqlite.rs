@@ -388,30 +388,28 @@ impl SqliteStore {
         if operations.is_empty() {
             return Ok(Vec::new());
         }
-        let placeholders = (0..operations.len())
-            .map(|index| format!("?{}", index + 2))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT fact_seq, operation_id, request_id, request_class,
+        // Static SQL: the operation ids travel as one JSON array parameter
+        // and `json_each` unnests them, so no SQL text is assembled from the
+        // ask (decision L25.6 (b)); the bound above keeps the array small.
+        let operations_json = serde_json::to_string(
+            &operations
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|error| StoreError::InvalidInput(error.to_string()))?;
+        let sql = "SELECT fact_seq, operation_id, request_id, request_class,
                     coalesce(served_model, model), input_tokens, output_tokens,
                     cache_read_tokens, cache_write_tokens, settled_cost_micros,
                     list_cost_micros, basis, settlement_coverage,
                     catalog_revision, capacity_class, team_id
                FROM hv_inference_usage_facts
-              WHERE scope_key = ?1 AND operation_id IN ({placeholders})
-              ORDER BY fact_seq"
-        );
-        let mut values = Vec::with_capacity(operations.len() + 1);
-        values.push(SqlValue::Text(scope.to_owned()));
-        values.extend(
-            operations
-                .iter()
-                .map(|operation| SqlValue::Text(operation.to_string())),
-        );
-        let mut statement = self.conn.prepare(&sql).map_err(map_err)?;
+              WHERE scope_key = ?1
+                AND operation_id IN (SELECT value FROM json_each(?2))
+              ORDER BY fact_seq";
+        let mut statement = self.conn.prepare(sql).map_err(map_err)?;
         let rows = statement
-            .query_map(params_from_iter(values), read_usage_record)
+            .query_map(rusqlite::params![scope, operations_json], read_usage_record)
             .map_err(map_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(map_err)?;
@@ -1730,6 +1728,88 @@ mod tests {
             .map(|(_, seq)| seq)
             .collect();
         assert_eq!(seqs, vec![1, 2]);
+    }
+
+    #[test]
+    fn facts_for_operations_reads_only_the_named_operations_in_fact_order() {
+        let mut store = migrated();
+        let operation =
+            |n: u32| OperationId::new(&format!("0192a4c2-7d3e-7a10-8b2c-{n:012x}")).unwrap();
+        let fact = |n: u32| {
+            let mut fact = FactRow::new_local(
+                &format!("00000000-0000-4000-8000-{n:012x}"),
+                i64::from(n),
+                "11111111-1111-4111-8111-111111111111",
+                "request",
+                "edge",
+                &format!("local-{n}"),
+            );
+            fact.catalog_revision = Some("0123456789abc".to_owned());
+            fact.operation_id = Some(operation(n).to_string());
+            fact
+        };
+        store
+            .insert_facts(&[fact(1), fact(2), fact(3)])
+            .expect("local facts");
+        let read = store
+            .facts_for_operations("local", &[operation(3), operation(1), operation(9)])
+            .expect("facts");
+        let operations: Vec<String> = read
+            .iter()
+            .map(|record| {
+                record
+                    .operation_id
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(
+            operations,
+            vec![operation(1).to_string(), operation(3).to_string()],
+            "OBSERVED {operations:?}; EXPECTED only the named operations, in fact order"
+        );
+        assert!(store
+            .facts_for_operations("local", &[])
+            .expect("empty")
+            .is_empty());
+        assert!(store
+            .facts_for_operations("local", &[operation(9)])
+            .expect("absent")
+            .is_empty());
+        // A fact with the same operation id in another scope stays unread:
+        // the scope comes from admission, and the read never crosses it.
+        let mut org = FactRow::new(
+            "00000000-0000-4000-8000-000000000011",
+            1,
+            "11111111-1111-4111-8111-111111111111",
+            ORG,
+            "request",
+            "edge",
+            "org-1",
+        );
+        org.catalog_revision = Some("0123456789abc".to_owned());
+        org.operation_id = Some(operation(1).to_string());
+        store.insert_fact(&org).expect("org fact");
+        let local_again: Vec<u64> = store
+            .facts_for_operations("local", &[operation(1)])
+            .expect("local read")
+            .iter()
+            .map(|record| record.fact_seq)
+            .collect();
+        assert_eq!(
+            local_again,
+            vec![1],
+            "OBSERVED {local_again:?}; EXPECTED the local scope's one fact only, never the organization's"
+        );
+        let org_read = store
+            .facts_for_operations(ORG, &[operation(1), operation(2)])
+            .expect("org read");
+        assert_eq!(
+            org_read.len(),
+            1,
+            "OBSERVED {org_read:?}; EXPECTED the organization's one fact only"
+        );
     }
 }
 

@@ -89,9 +89,12 @@ fn usage_journal_sibling_round_trips_as_its_own_document() {
 
 #[test]
 fn usage_documents_refuse_unknown_members() {
-    let json = fixture("usage.read.json").replace(
-        r#"\"facts_scope\":\"local\""#,
-        r#"\"facts_scope\":\"local\",\"extra\":true"#,
+    // `mutate` asserts the pattern occurs exactly once, so the planted
+    // member can never silently miss the fixture again.
+    let json = mutate(
+        &fixture("usage.read.json"),
+        r#""facts_scope":"local""#,
+        r#""facts_scope":"local","extra":true"#,
     );
     let error = serde_json::from_str::<UsageRead>(&json).expect_err("unknown member");
     assert!(
