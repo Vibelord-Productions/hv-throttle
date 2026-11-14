@@ -417,6 +417,8 @@ async fn refuse_peer(mut stream: tokio::net::UnixStream, detail: String) {
 const ENGINE_TOKEN_HELLO: &[u8] = b"HV-INFERENCE-ENGINE-TOKEN/1 ";
 
 async fn is_engine_token_exchange(stream: &tokio::net::UnixStream) -> bool {
+    use tokio::io::AsyncReadExt as _;
+
     let mut marker = [0u8; 64];
     match stream.peek(&mut marker).await {
         Ok(size) if size >= ENGINE_TOKEN_HELLO.len() => {
