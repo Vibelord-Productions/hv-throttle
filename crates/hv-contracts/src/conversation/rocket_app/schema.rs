@@ -69,17 +69,17 @@ use super::result::{
 use super::rpc::{ErrorData, ErrorResponse, JsonRpcTag, Notification, Request, Response, RpcError};
 use super::telemetry::{ClassUsage, Coverage, TokenUsage, UsageReport, UsageView};
 use super::thread::{Lineage, Thread, Turn};
-use super::workflow::{
-    PlanBody, PlanStage, StageState, WorkflowRunState, WorkflowRunView, WorkflowSource,
-    WorkflowStageBody,
-};
 use super::work::{
     AttemptSpecRequest, WorkAdmitReply, WorkAdmitRequest, WorkBeginRunAttemptReply,
     WorkBeginRunAttemptRequest, WorkCommissionReply, WorkCommissionRequest, WorkControlReply,
     WorkControlRequest, WorkLookupReply, WorkLookupRequest, WorkProposeReply, WorkProposeRequest,
     WorkRecordDispositionReply, WorkRecordDispositionRequest, WorkRecordInferenceReply,
-    WorkRecordInferenceRequest, WorkStatusReply, WorkStatusRequest, WorkSubmitReply,
-    WorkSubmitRequest, WorkVerdictReply, WorkVerdictRequest, WorkReply, WorkScopeRequest,
+    WorkRecordInferenceRequest, WorkReply, WorkScopeRequest, WorkStatusReply, WorkStatusRequest,
+    WorkSubmitReply, WorkSubmitRequest, WorkVerdictReply, WorkVerdictRequest,
+};
+use super::workflow::{
+    PlanBody, PlanStage, StageState, WorkflowRunState, WorkflowRunView, WorkflowSource,
+    WorkflowStageBody,
 };
 use crate::eval::{Outcome, RejectCategory, RejectReason};
 use crate::ident::{
@@ -87,8 +87,8 @@ use crate::ident::{
     PAGE_MAX_ITEMS, PROMPT_OPTIONS_MAX, Revision, ShortText, TABLE_COLUMNS_MAX,
 };
 use crate::identity::{PrincipalKind, PrincipalRef};
-use crate::ports::identity::NativeSessionId;
 use crate::model::{ModelRef, ReasoningForm, RequestClass, WireEnum};
+use crate::ports::identity::NativeSessionId;
 
 use crate::ports::checkout::GitObjectId;
 use crate::ports::inference::{ArtefactKind, ReplaySubstitute};
@@ -2305,16 +2305,24 @@ work_opaque_schema!(
 
 impl<T: WireSchema> WireSchema for WorkReply<T> {
     fn schema() -> Value {
-        tagged("kind", "body", vec![("ok", T::schema()), ("error", work_value())])
+        tagged(
+            "kind",
+            "body",
+            vec![("ok", T::schema()), ("error", work_value())],
+        )
     }
 }
 
 impl WireSchema for () {
-    fn schema() -> Value { object(Vec::new()) }
+    fn schema() -> Value {
+        object(Vec::new())
+    }
 }
 
 impl<T: WireSchema> WireSchema for Option<T> {
-    fn schema() -> Value { nullable::<T>() }
+    fn schema() -> Value {
+        nullable::<T>()
+    }
 }
 
 // `rocket exec`.
