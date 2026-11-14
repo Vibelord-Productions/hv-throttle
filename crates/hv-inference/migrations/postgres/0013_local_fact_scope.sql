@@ -1,5 +1,5 @@
--- PROVISIONAL 0013: local fact scope for personal stores. Integrate renumbers
--- this pair at composition. PostgreSQL keeps local facts in the same table;
+-- 0013: local fact scope for personal stores. PostgreSQL keeps local facts in
+-- the same table;
 -- the local profile uses SQLite, while the nullable shape keeps both adapters
 -- and the wire projection aligned.
 

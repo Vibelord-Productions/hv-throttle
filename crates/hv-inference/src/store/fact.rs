@@ -115,7 +115,7 @@ pub struct FactRow {
     pub basis: Option<String>,
     pub turn_key: Option<String>,
     pub commission: Option<String>,
-    /// The commission id that keys the per-run inference ledger (0014).
+    /// The commission id that keys the per-run inference ledger (0016).
     pub commission_id: Option<String>,
     pub request_id: Option<String>,
     pub operation_id: Option<String>,

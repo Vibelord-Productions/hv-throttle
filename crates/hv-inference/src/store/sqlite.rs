@@ -17,6 +17,7 @@ use hv_contracts::ident::{Id, Name, OperationId};
 use hv_contracts::model::RequestClass;
 use hv_contracts::money::MicroDollars;
 use hv_contracts::ports::inference::Usage;
+use hv_contracts::ports::store::OwnerEpoch;
 use hv_contracts::run_receipt::{
     CapacityBasis, Settlement, UsageRecord, Valuation, RUN_RECEIPT_LINES_MAX,
 };
@@ -86,6 +87,18 @@ const READ_FACT_SEQ: &str =
 /// Move the cursor past the value just assigned.
 const ADVANCE_FACT_SEQ: &str =
     "UPDATE hv_inference_fact_seq_cursors SET next_seq = ?2 WHERE scope_key = ?1";
+
+// The numeric no-op on `fact_seq` keeps result order while preventing SQLite
+// from choosing the scope/order index and filtering operation ids row by row.
+const FACTS_FOR_OPERATIONS_SQL: &str = "SELECT fact_seq, operation_id, request_id, request_class,
+                    coalesce(served_model, model), input_tokens, output_tokens,
+                    cache_read_tokens, cache_write_tokens, settled_cost_micros,
+                    list_cost_micros, basis, settlement_coverage,
+                    catalog_revision, capacity_class, team_id
+               FROM hv_inference_usage_facts
+              WHERE scope_key = ?1
+                AND operation_id IN (SELECT value FROM json_each(?2))
+              ORDER BY fact_seq + 0";
 
 const DELETE_REQUEST_CLASS_DAY: &str =
     "DELETE FROM hv_inference_request_class_daily WHERE organization_id = ?1 AND bucket_date = ?2";
@@ -204,6 +217,42 @@ impl SqliteStore {
     /// The highest applied version; 0 for an absent store.
     pub fn writer_schema(&self) -> Result<u64, StoreError> {
         Ok(migrations::writer_schema(&self.journal()?))
+    }
+
+    /// Read the store's current owner epoch without changing it.
+    pub fn owner_epoch(&self) -> Result<OwnerEpoch, StoreError> {
+        read_owner_epoch(&self.conn)
+    }
+
+    /// Take the store as a writer and return the new fencing epoch.
+    pub fn take_writer_epoch(&mut self) -> Result<OwnerEpoch, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_err)?;
+        let current: i64 = tx
+            .query_row(
+                "SELECT epoch FROM hv_inference_owner_epochs WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(map_err)?;
+        let current = u64::try_from(current)
+            .map_err(|_| StoreError::Backend("the owner epoch is negative".to_owned()))?;
+        let next = OwnerEpoch(current).successor();
+        let changed = tx
+            .execute(
+                "UPDATE hv_inference_owner_epochs SET epoch = ?1 WHERE singleton = 1",
+                [version_i64(next.0)],
+            )
+            .map_err(map_err)?;
+        if changed != 1 {
+            return Err(StoreError::Backend(
+                "the owner-epoch record did not move".to_owned(),
+            ));
+        }
+        tx.commit().map_err(map_err)?;
+        Ok(next)
     }
 
     /// Migrate to this build's [`WRITER_SCHEMA`]; the versions applied.
@@ -398,16 +447,10 @@ impl SqliteStore {
                 .collect::<Vec<_>>(),
         )
         .map_err(|error| StoreError::InvalidInput(error.to_string()))?;
-        let sql = "SELECT fact_seq, operation_id, request_id, request_class,
-                    coalesce(served_model, model), input_tokens, output_tokens,
-                    cache_read_tokens, cache_write_tokens, settled_cost_micros,
-                    list_cost_micros, basis, settlement_coverage,
-                    catalog_revision, capacity_class, team_id
-               FROM hv_inference_usage_facts
-              WHERE scope_key = ?1
-                AND operation_id IN (SELECT value FROM json_each(?2))
-              ORDER BY fact_seq";
-        let mut statement = self.conn.prepare(sql).map_err(map_err)?;
+        let mut statement = self
+            .conn
+            .prepare(FACTS_FOR_OPERATIONS_SQL)
+            .map_err(map_err)?;
         let rows = statement
             .query_map(rusqlite::params![scope, operations_json], read_usage_record)
             .map_err(map_err)?
@@ -1236,6 +1279,24 @@ fn read_journal(conn: &Connection) -> Result<Vec<JournalRow>, StoreError> {
     Ok(rows)
 }
 
+fn read_owner_epoch(conn: &Connection) -> Result<OwnerEpoch, StoreError> {
+    let epoch: i64 = conn
+        .query_row(
+            "SELECT epoch FROM hv_inference_owner_epochs WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(map_err)?;
+    let epoch = u64::try_from(epoch)
+        .map_err(|_| StoreError::Backend("the owner epoch is negative".to_owned()))?;
+    if epoch < OwnerEpoch::FIRST.0 {
+        return Err(StoreError::Backend(
+            "the stored owner epoch is 0".to_owned(),
+        ));
+    }
+    Ok(OwnerEpoch(epoch))
+}
+
 fn namespace_tables(conn: &Connection) -> Result<Vec<String>, StoreError> {
     let mut statement = conn
         .prepare(
@@ -1419,6 +1480,7 @@ mod tests {
     use crate::store::catalogue::expected;
     use crate::store::migrations::MIGRATIONS;
     use crate::store::vocab::is_client_class;
+    use hv_contracts::ports::store::OwnerEpoch;
 
     const ORG: &str = "22222222-2222-4222-8222-222222222222";
 
@@ -1489,6 +1551,58 @@ mod tests {
                 facts: 1,
             }
         );
+    }
+
+    #[test]
+    fn owner_epoch_take_moves_on_each_writer_open() {
+        let mut store = migrated();
+        assert_eq!(
+            store.owner_epoch().expect("read owner epoch"),
+            OwnerEpoch::FIRST
+        );
+        assert_eq!(
+            store.take_writer_epoch().expect("take first writer epoch"),
+            OwnerEpoch(2)
+        );
+        assert_eq!(
+            store.take_writer_epoch().expect("take second writer epoch"),
+            OwnerEpoch(3)
+        );
+        assert_eq!(
+            store.owner_epoch().expect("read owner epoch"),
+            OwnerEpoch(3)
+        );
+    }
+
+    #[test]
+    fn read_only_owner_epoch_observation_does_not_move_the_record() {
+        let dir = std::env::temp_dir().join(format!(
+            "hv-inference-owner-epoch-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch directory");
+        let path = dir.join("inference.sqlite");
+        let mut writer = SqliteStore::open(&path).expect("open writer");
+        writer.migrate().expect("migrate");
+        assert_eq!(
+            writer.take_writer_epoch().expect("take epoch"),
+            OwnerEpoch(2)
+        );
+        drop(writer);
+
+        assert_eq!(
+            super::peek::owner_epoch(&path, crate::store::registration::INFERENCE_SQLITE)
+                .expect("read owner epoch"),
+            OwnerEpoch(2)
+        );
+        let reopened = SqliteStore::open(&path).expect("reopen writer");
+        assert_eq!(
+            reopened.owner_epoch().expect("read owner epoch"),
+            OwnerEpoch(2)
+        );
+        drop(reopened);
+        std::fs::remove_dir_all(dir).expect("remove scratch directory");
     }
 
     #[test]
@@ -1911,6 +2025,69 @@ mod tests {
             org_read.len(),
             1,
             "OBSERVED {org_read:?}; EXPECTED the organization's one fact only"
+        );
+    }
+
+    #[test]
+    fn facts_for_operations_uses_the_operation_index() {
+        let mut store = migrated();
+        let operation =
+            |n: u32| OperationId::new(&format!("0192a4c2-7d3e-7a10-8b2c-{n:012x}")).unwrap();
+        let fact = |n: u32| {
+            let mut fact = FactRow::new_local(
+                &format!("00000000-0000-4000-8000-{n:012x}"),
+                i64::from(n),
+                "11111111-1111-4111-8111-111111111111",
+                "request",
+                "edge",
+                &format!("local-{n}"),
+            );
+            fact.catalog_revision = Some("0123456789abc".to_owned());
+            fact.operation_id = Some(operation(n).to_string());
+            fact
+        };
+        store
+            .insert_facts(&[fact(1), fact(2), fact(3)])
+            .expect("local facts");
+        let operations = [operation(3), operation(1), operation(9)];
+        let operations_json = serde_json::to_string(
+            &operations
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+        )
+        .expect("operation ids");
+        let explain = format!("EXPLAIN QUERY PLAN {FACTS_FOR_OPERATIONS_SQL}");
+        let mut statement = store.conn.prepare(&explain).expect("explain");
+        let details: Vec<String> = statement
+            .query_map(params!["local", operations_json], |row| row.get(3))
+            .expect("plan")
+            .collect::<Result<_, _>>()
+            .expect("plan rows");
+        assert!(
+            details
+                .iter()
+                .any(|detail| detail.contains("USING INDEX facts_scope_operation_key")),
+            "OBSERVED {details:?}; EXPECTED the operation index facts_scope_operation_key"
+        );
+
+        let read = store
+            .facts_for_operations("local", &operations)
+            .expect("facts");
+        let operations_read: Vec<String> = read
+            .iter()
+            .map(|record| {
+                record
+                    .operation_id
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(
+            operations_read,
+            vec![operation(1).to_string(), operation(3).to_string()],
+            "OBSERVED {operations_read:?}; EXPECTED only the named operations, in fact order"
         );
     }
 }

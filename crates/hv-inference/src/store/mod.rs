@@ -53,6 +53,8 @@
 //! - 0008: replace the provider CHECK with `catalog_revision`, a fixed-width
 //!   digest or the `pre-catalog` sentinel on pre-migration rows. The runtime
 //!   fact writer owns catalogue admission; this store checks the stored form.
+//! - 0015: the singleton `owner_epochs` record starts at epoch 1. A writer
+//!   take moves it to the next epoch; immutable readers leave it unchanged.
 //!
 //! The logical schema both dialects must produce is pinned once, in
 //! [`catalogue`]; [`parity`](self) (the test module) migrates both stores,

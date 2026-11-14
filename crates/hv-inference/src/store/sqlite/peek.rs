@@ -13,6 +13,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use hv_contracts::ports::store::OwnerEpoch;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::store::registration::{StoreRegistration, CLIENT_JOURNAL, INFERENCE_SQLITE};
@@ -51,6 +52,47 @@ pub fn writer_schema(path: &Path, store: StoreRegistration) -> Result<u64, Schem
     let schema = read_schema(path, store);
     idle_sidecars(path)?;
     schema.ok_or(SchemaUnknown::Unobserved)
+}
+
+/// Read the SQLite store's owner epoch without creating sidecars or moving it.
+pub fn owner_epoch(path: &Path, store: StoreRegistration) -> Result<OwnerEpoch, SchemaUnknown> {
+    if store != INFERENCE_SQLITE {
+        return Err(SchemaUnknown::Unobserved);
+    }
+    idle_sidecars(path)?;
+    let before = fs::symlink_metadata(path).map_err(|_| SchemaUnknown::Unobserved)?;
+    if !before.is_file() {
+        return Err(SchemaUnknown::Unobserved);
+    }
+    let absolute = fs::canonicalize(path).map_err(|_| SchemaUnknown::Unobserved)?;
+    let mut uri = String::from("file:");
+    for byte in absolute.as_os_str().as_encoded_bytes() {
+        use std::fmt::Write as _;
+        write!(uri, "%{byte:02X}").map_err(|_| SchemaUnknown::Unobserved)?;
+    }
+    uri.push_str("?mode=ro&immutable=1");
+    let conn = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|_| SchemaUnknown::Unobserved)?;
+    let epoch: i64 = conn
+        .query_row(
+            "SELECT epoch FROM hv_inference_owner_epochs WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| SchemaUnknown::Unobserved)?;
+    let epoch = u64::try_from(epoch).map_err(|_| SchemaUnknown::Unobserved)?;
+    if epoch < OwnerEpoch::FIRST.0 {
+        return Err(SchemaUnknown::Unobserved);
+    }
+    let after = fs::symlink_metadata(path).map_err(|_| SchemaUnknown::Unobserved)?;
+    if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
+        return Err(SchemaUnknown::Unobserved);
+    }
+    idle_sidecars(path)?;
+    Ok(OwnerEpoch(epoch))
 }
 
 fn read_schema(path: &Path, store: StoreRegistration) -> Option<u64> {
