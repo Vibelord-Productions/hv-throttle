@@ -6,7 +6,8 @@ use hv_contracts::installation::{
     ActivationReceipt, Artifact, Bootstrap, Change, ChangeKind, Closure, ContractError,
     DoctorReport, DoctorState, Document, ExternalArtifact, InstallationPolicy, KeyPurpose,
     LocalInstallation, NodeBootstrap, Publication, ReadinessResult, ReleaseSet, ReleaseSigning,
-    SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED, UNSIGNED,
+    SETTINGS_LAYER_SCHEMA, SettingsLayer, SetupOutcome, SetupResult, TrustPolicy, UNRESOLVED,
+    UNSIGNED, check_settings_layer, sha256_digest,
 };
 use serde::de::DeserializeOwned;
 
@@ -508,6 +509,182 @@ fn the_internal_example_is_not_a_release_until_its_build_fills_it() {
     assert!(built.publication.is_none());
 }
 
+/// `StateOwner.deployment_profiles` (`hypervibe.release-set/1` revision 2,
+/// BEY-8427). Absence means every profile and is omitted on the wire. A list
+/// is non-empty, distinct, and names only the set's own profiles. A present
+/// null is refused.
+#[test]
+fn a_state_owner_may_name_the_deployment_profiles_that_hold_its_store() {
+    let (_, set) = internal_release_set();
+    let row = set
+        .state_owners
+        .iter()
+        .position(|owner| owner.store == "inference-postgres")
+        .expect("the example declares inference-postgres");
+    // The example scopes the team-only store to the team profiles.
+    assert_eq!(
+        set.state_owners[row].deployment_profiles.as_deref(),
+        Some(&["team-server".to_owned(), "hosted-server".to_owned()][..])
+    );
+    assert!(!set.state_owners[row].applies_to("integrated-local"));
+
+    let mut every = set.clone();
+    every.state_owners[row].deployment_profiles = None;
+    every.check_unsigned().expect("an unscoped row");
+    assert!(every.state_owners[row].applies_to("integrated-local"));
+    let wire = serde_json::to_value(&every.state_owners[row]).expect("serialize");
+    assert!(
+        wire.get("deployment_profiles").is_none(),
+        "absence is omitted: {wire}"
+    );
+
+    let mut scoped = set.clone();
+    scoped.state_owners[row].deployment_profiles =
+        Some(vec!["team-server".into(), "hosted-server".into()]);
+    scoped.check_unsigned().expect("a scoped row");
+    assert!(scoped.state_owners[row].applies_to("team-server"));
+    assert!(!scoped.state_owners[row].applies_to("integrated-local"));
+    let wire = serde_json::to_value(&scoped.state_owners[row]).expect("serialize");
+    assert_eq!(
+        wire["deployment_profiles"],
+        serde_json::json!(["team-server", "hosted-server"])
+    );
+    let back: hv_contracts::installation::StateOwner =
+        serde_json::from_value(wire.clone()).expect("round trip");
+    assert_eq!(back, scoped.state_owners[row]);
+
+    let mut empty = set.clone();
+    empty.state_owners[row].deployment_profiles = Some(Vec::new());
+    assert!(invalid(empty.check_unsigned()).contains("deployment_profiles is empty"));
+
+    let mut unknown = set.clone();
+    unknown.state_owners[row].deployment_profiles = Some(vec!["team-servers".into()]);
+    assert!(
+        invalid(unknown.check_unsigned())
+            .contains("\"team-servers\" is not one of the set's deployment_profiles")
+    );
+
+    let mut twice = set.clone();
+    twice.state_owners[row].deployment_profiles =
+        Some(vec!["team-server".into(), "team-server".into()]);
+    assert!(invalid(twice.check_unsigned()).contains("appears twice"));
+
+    let mut null = wire;
+    null["deployment_profiles"] = serde_json::Value::Null;
+    assert!(
+        serde_json::from_value::<hv_contracts::installation::StateOwner>(null).is_err(),
+        "a present null is refused"
+    );
+}
+
+/// `ReleaseSet.settings_layers` (`hypervibe.release-set/1` revision 3, S6):
+/// at most one shipped product layer per offered profile, at
+/// `settings/<profile>.layer.json`, pinned by digest; omitted when empty.
+/// [`check_settings_layer`] checks a layer's bytes: the digest and the
+/// `hypervibe.settings-layer/1` envelope (scope product, the profile as
+/// subject, keys in the setting-key grammar, no other field).
+#[test]
+fn a_release_set_ships_at_most_one_product_settings_layer_per_profile() {
+    // The example manifest ships Just me's layer, as the release job writes it.
+    let (_, example) = internal_release_set();
+    assert_eq!(
+        example
+            .settings_layers
+            .iter()
+            .map(|layer| (layer.deployment_profile.as_str(), layer.file.as_str()))
+            .collect::<Vec<_>>(),
+        [("integrated-local", "settings/integrated-local.layer.json")]
+    );
+    example.check_unsigned().expect("the example's layer entry");
+    let mut set = example;
+    set.settings_layers.clear();
+    assert!(
+        serde_json::to_value(&set)
+            .expect("serialize")
+            .get("settings_layers")
+            .is_none(),
+        "an empty list is omitted"
+    );
+    let document = serde_json::json!({
+        "schema": SETTINGS_LAYER_SCHEMA,
+        "scope": "product",
+        "subject": "integrated-local",
+        "revision": 1,
+        "values": {"policy.rules": []}
+    });
+    let bytes = serde_json::to_vec(&document).expect("bytes");
+    let layer = SettingsLayer {
+        deployment_profile: "integrated-local".into(),
+        file: SettingsLayer::file_for("integrated-local"),
+        digest: sha256_digest(&bytes),
+    };
+    assert_eq!(layer.file, "settings/integrated-local.layer.json");
+    let mut shipped = set.clone();
+    shipped.settings_layers.push(layer.clone());
+    shipped.check_unsigned().expect("a shipped layer");
+
+    let mut unknown = shipped.clone();
+    unknown.settings_layers[0].deployment_profile = "team-servers".into();
+    unknown.settings_layers[0].file = SettingsLayer::file_for("team-servers");
+    assert!(
+        invalid(unknown.check_unsigned()).contains("is not one of the set's deployment_profiles")
+    );
+    let mut misnamed = shipped.clone();
+    misnamed.settings_layers[0].file = "settings/../integrated-local.layer.json".into();
+    assert!(
+        invalid(misnamed.check_unsigned())
+            .contains("is not \"settings/integrated-local.layer.json\"")
+    );
+    let mut twice = shipped.clone();
+    twice.settings_layers.push(layer.clone());
+    assert!(invalid(twice.check_unsigned()).contains("appears twice"));
+    let mut undigested = shipped.clone();
+    undigested.settings_layers[0].digest = "sha256:ABC".into();
+    assert!(invalid(undigested.check_unsigned()).contains("64 lowercase hex"));
+
+    let checked = check_settings_layer(&layer, &bytes).expect("the shipped layer");
+    assert_eq!(checked.subject, "integrated-local");
+    assert!(
+        check_settings_layer(&layer, b"{}")
+            .expect_err("other bytes")
+            .contains("is not the pinned")
+    );
+    for (field, value, expected) in [
+        (
+            "schema",
+            serde_json::json!("hypervibe.settings-layer/2"),
+            "is not \"hypervibe.settings-layer/1\"",
+        ),
+        ("scope", serde_json::json!("account"), "is not \"product\""),
+        (
+            "subject",
+            serde_json::json!("team-server"),
+            "is not the profile",
+        ),
+        (
+            "values",
+            serde_json::json!({"Policy Rules": []}),
+            "is not a setting key",
+        ),
+        ("extra", serde_json::json!(1), "unknown field"),
+        (
+            "revision",
+            serde_json::json!(0),
+            "revision 0 is not a revision",
+        ),
+    ] {
+        let mut changed = document.clone();
+        changed[field] = value;
+        let bytes = serde_json::to_vec(&changed).expect("bytes");
+        let pinned = SettingsLayer {
+            digest: sha256_digest(&bytes),
+            ..layer.clone()
+        };
+        let refusal = check_settings_layer(&pinned, &bytes).expect_err(field);
+        assert!(refusal.contains(expected), "{field}: {refusal}");
+    }
+}
+
 #[test]
 fn an_unsigned_release_set_says_so_everywhere_and_carries_no_signature() {
     let (text, set) = internal_release_set();
@@ -952,6 +1129,7 @@ fn every_a32_exit_has_exactly_one_ending() {
     assert_eq!(seen.len(), 7);
 }
 
+// req: EXP-FR-34
 #[test]
 fn a_refusal_after_any_change_is_never_3_or_5() {
     for kind in [

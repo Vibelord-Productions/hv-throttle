@@ -148,6 +148,7 @@ exports_files(
         "src/tools/schema.rs",
         "src/tools/secret.rs",
         "src/usage.rs",
+        "src/web_module.rs",
     ],
 )
 

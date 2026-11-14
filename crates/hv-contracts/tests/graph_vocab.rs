@@ -21,6 +21,96 @@ fn assert_unique<E: WireEnum>(what: &str) {
     assert_eq!(unique.len(), all.len(), "{what} spellings are unique");
 }
 
+/// The EdgeKind wire form captured from the commit before the train carrying
+/// #829. Keep this list independent from the current enum declaration.
+const PRIOR_EDGE_WIRE_FORM: &[&str] = &[
+    "commissioned_by",
+    "commissioned_as",
+    "revises",
+    "attempts",
+    "part_of",
+    "invokes",
+    "executed_by",
+    "made_call",
+    "produced_by",
+    "verifies",
+    "decides",
+    "decided_by",
+    "disposition_for",
+    "granted_by",
+    "granted_to",
+    "member",
+    "of_team",
+    "owned_by",
+    "bound_to",
+    "revoked_by",
+    "for_operation",
+    "attributed_to",
+    "called_in",
+    "charged_to",
+    "attempt_of",
+    "usage_of",
+    "observed_on",
+    "reserves_for",
+    "in_session",
+    "referenced_in",
+    "reasoning_from",
+    "sealed_in",
+    "injects",
+    "injected_into",
+    "governed_by",
+    "reported_for",
+    "raised_by",
+    "in_workspace",
+    "hosted_by",
+    "runs_session",
+    "runs_job",
+    "admitted_for",
+    "ran_on",
+    "built_by",
+    "evaluates",
+    "ran_as",
+    "from_run",
+    "realized_on",
+    "seals",
+    "runs_rebuild",
+    "maintenance_as",
+    "hold_for_request",
+    "hold_for_attempt",
+];
+
+#[test]
+fn edge_wire_shape_keeps_the_prior_form_from_before_829() {
+    // Additive, not equal (integration's AR-3 review of #1050): later
+    // revisions may add edge kinds (#1040 adds 11 under J13 graph-fact
+    // revision 1), but every prior word must keep its exact spelling. A
+    // dropped or respelled prior word is missing here, and that fails.
+    let observed = wires::<EdgeKind>();
+    let missing: Vec<&str> = PRIOR_EDGE_WIRE_FORM
+        .iter()
+        .copied()
+        .filter(|word| !observed.contains(word))
+        .collect();
+    let added: Vec<&str> = observed
+        .iter()
+        .copied()
+        .filter(|word| !PRIOR_EDGE_WIRE_FORM.contains(word))
+        .collect();
+    println!(
+        "graph vocabulary edge wire shape: prior={} observed={} missing={missing:?} added={added:?}",
+        PRIOR_EDGE_WIRE_FORM.len(),
+        observed.len()
+    );
+    assert!(
+        !PRIOR_EDGE_WIRE_FORM.is_empty(),
+        "the prior form lists the edge words to keep"
+    );
+    assert!(
+        missing.is_empty(),
+        "every prior edge word keeps its exact spelling; missing or respelled: {missing:?}"
+    );
+}
+
 #[test]
 fn the_table_lists_every_kind_once_in_enum_order() {
     assert_eq!(FACT_KINDS.len(), FactKind::ALL.len());
