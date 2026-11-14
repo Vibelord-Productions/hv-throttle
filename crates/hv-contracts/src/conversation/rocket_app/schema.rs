@@ -574,6 +574,16 @@ impl WireSchema for CommissionSource {
         object(vec![
             required_nullable::<Name>("repository"),
             required_nullable::<crate::ports::checkout::GitObjectId>("base"),
+            required_nullable::<crate::workspace::DirtyInputs>("dirty"),
+        ])
+    }
+}
+
+impl WireSchema for crate::ports::work::RecipePin {
+    fn schema() -> Value {
+        object(vec![
+            required::<crate::ident::Digest>("digest"),
+            required_nullable::<u64>("settings_revision"),
         ])
     }
 }
@@ -583,6 +593,7 @@ impl WireSchema for CommissionRecipe {
         object(vec![
             required::<Name>("profile"),
             required::<BoundedVec<ShortText, LIST_MAX>>("argv"),
+            required::<crate::ports::work::RecipePin>("pin"),
         ])
     }
 }
@@ -594,6 +605,8 @@ impl WireSchema for CommissionTerms {
             required::<CommissionSource>("source"),
             required::<CommissionRecipe>("recipe"),
             required::<crate::ports::work::CommissionDeadline>("deadline"),
+            // Fixed at commit; null on a draft (S15 r8, EXP-FR-40).
+            required_nullable::<u64>("deadline_at_unix_ms"),
         ])
     }
 }
