@@ -211,7 +211,8 @@
         "question",
         "permission",
         "input",
-        "result"
+        "result",
+        "commission"
       ],
       "type": "string"
     },
