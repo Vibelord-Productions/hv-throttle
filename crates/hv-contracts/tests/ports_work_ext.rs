@@ -2903,6 +2903,74 @@ fn commission_view_preserves_sealed_values_and_refuses_unknown_wire_members() {
     assert!(work.ran.is_empty());
 }
 
+/// The commission's sealed terms beside its acceptance contract (HV-02;
+/// registry 0.16's commission document `budget {inference_micro_usd}` and
+/// `deadline {minutes}`; fork H, option (a)): both optional, absent being
+/// their one spelling, positive whole numbers, and separate from the
+/// receiver's `decision_timeout_ms`. A spec written before them keeps its
+/// bytes, so its digest does not move.
+#[test]
+fn task_spec_budget_and_deadline_are_optional_sealed_terms() {
+    use hv_contracts::ports::work::{CommissionState, TaskSpec};
+
+    let text = include_str!("fixtures/ports/work/commission/with_budget_and_deadline.json");
+    let spec: TaskSpec = serde_json::from_str(text).expect("the terms decode");
+    assert_eq!(serde_json::to_string(&spec).unwrap(), text.trim_end());
+    let value = serde_json::to_value(&spec).unwrap();
+    assert_eq!(value["budget"]["inference_micro_usd"], json!(2_500_000));
+    assert_eq!(value["deadline"]["minutes"], json!(90));
+    assert_eq!(
+        value["acceptance"]["decision_timeout_ms"],
+        json!(600_000),
+        "the deadline is not the receiver's decision timeout"
+    );
+    // The sealed view carries them unchanged.
+    let view = CommissionView {
+        spec: spec.clone(),
+        state: CommissionState::Admitted,
+    };
+    let round = serde_json::from_value::<CommissionView>(serde_json::to_value(&view).unwrap())
+        .unwrap();
+    assert_eq!(round, view);
+
+    // A spec without them keeps its exact bytes.
+    let old = include_str!("fixtures/ports/work/commission/without_plan.json");
+    let spec: TaskSpec = serde_json::from_str(old).unwrap();
+    assert_eq!(serde_json::to_string(&spec).unwrap(), old.trim_end());
+    let value = serde_json::to_value(&spec).unwrap();
+    assert!(value.get("budget").is_none() && value.get("deadline").is_none());
+
+    // Absent is the one spelling; zero, a negative, a string, a missing or
+    // an unknown member is refused.
+    let base: serde_json::Value = serde_json::from_str(text).unwrap();
+    for (member, refused) in [
+        ("budget", serde_json::Value::Null),
+        ("deadline", serde_json::Value::Null),
+        ("budget", json!({ "inference_micro_usd": 0 })),
+        ("budget", json!({ "inference_micro_usd": -1 })),
+        ("budget", json!({ "inference_micro_usd": "2500000" })),
+        ("budget", json!({})),
+        ("budget", json!({ "inference_micro_usd": 1, "tokens": 1 })),
+        ("deadline", json!({ "minutes": 0 })),
+        ("deadline", json!({ "minutes": -5 })),
+        ("deadline", json!({ "minutes": 1.5 })),
+        ("deadline", json!({})),
+        ("deadline", json!({ "minutes": 90, "seconds": 0 })),
+    ] {
+        let mut invalid = base.clone();
+        invalid[member] = refused.clone();
+        assert!(
+            serde_json::from_value::<TaskSpec>(invalid).is_err(),
+            "{member}: {refused} must be refused"
+        );
+    }
+    // A minute or a micro-dollar is enough.
+    let mut least = base;
+    least["budget"]["inference_micro_usd"] = json!(1);
+    least["deadline"]["minutes"] = json!(1);
+    assert!(serde_json::from_value::<TaskSpec>(least).is_ok());
+}
+
 #[test]
 fn commission_admission_wire_goldens_and_refusals() {
     use hv_contracts::ident::ID_MAX_BYTES;
