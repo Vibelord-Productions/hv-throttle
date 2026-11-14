@@ -745,15 +745,35 @@ fn store_hits_with_imports(
     }
     words
         .iter()
-        .filter(|word| {
+        .enumerate()
+        .filter(|(at, word)| {
             let lower = word.to_ascii_lowercase();
             lower.contains("sqlite")
                 || lower.contains("postgres")
                 || **word == "store"
-                || (store_types.contains(**word) && !local.contains(**word))
+                || (store_types.contains(**word)
+                    && !local.contains(**word)
+                    && !reached_through_foreign_path(&words, *at))
         })
-        .map(|word| (*word).to_owned())
+        .map(|(_, word)| (*word).to_owned())
         .collect()
+}
+
+/// Whether the identifier at `at` is the tail of a qualified path whose root
+/// is another crate (`serde_json::Value`), so it cannot name a store type.
+/// Paths rooted at `crate`, `super`, `self` or `store` keep failing, and a
+/// bare identifier is never a foreign path.
+fn reached_through_foreign_path(words: &[&str], at: usize) -> bool {
+    let mut root = at;
+    while root >= 3 && words[root - 1] == ":" && words[root - 2] == ":" {
+        let head = words[root - 3];
+        let ident = head.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if !ident {
+            break;
+        }
+        root -= 3;
+    }
+    root != at && !matches!(words[root], "crate" | "super" | "self" | "store")
 }
 
 #[test]
@@ -915,6 +935,41 @@ fn static_detectors_reject_store_calls_and_real_time_waits() {
         &store_types
     )
     .is_empty());
+    // A store type's short name reached through another crate's path is that
+    // crate's type, not the store's (HV-TRR-51's tap reads `serde_json::Value`).
+    let value_types = BTreeSet::from(["Value".to_owned(), "SqliteStore".to_owned()]);
+    assert!(store_hits(
+        "fn scan(bytes: &[u8]) -> Option<u64> { \
+         serde_json::from_slice::<serde_json::Value>(bytes).ok()?.as_u64() }",
+        &value_types
+    )
+    .is_empty());
+    assert!(store_hits(
+        "fn map() -> Map<String, serde_json::Value> { Map::new() }",
+        &value_types
+    )
+    .is_empty());
+    // Sabotage legs: the same short name through a crate-rooted path, a
+    // store-rooted path, or bare, still fails.
+    assert_eq!(
+        store_hits("fn data() -> crate::store::Value { todo!() }", &value_types),
+        BTreeSet::from(["Value".to_owned(), "store".to_owned()])
+    );
+    assert_eq!(
+        store_hits("fn data() -> super::Value { todo!() }", &value_types),
+        BTreeSet::from(["Value".to_owned()])
+    );
+    assert_eq!(
+        store_hits("fn data(v: Value) {}", &value_types),
+        BTreeSet::from(["Value".to_owned()])
+    );
+    assert_eq!(
+        store_hits(
+            "fn data() { serde_json::Value::Null; SqliteStore::open(); }",
+            &value_types
+        ),
+        BTreeSet::from(["SqliteStore".to_owned()])
+    );
     let declarations = BTreeMap::from([(
         "crate::pure".to_owned(),
         BTreeSet::from(["Refusal".to_owned()]),

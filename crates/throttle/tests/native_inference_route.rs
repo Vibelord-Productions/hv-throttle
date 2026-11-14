@@ -791,6 +791,7 @@ fn block_ref_of(events: &[InferenceEvent]) -> Option<Id> {
 // Tests
 // ---------------------------------------------------------------------------
 
+// req: THR-FR-01, THR-FR-02, THR-FR-11
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_thinking_block_round_trips_by_reference_byte_identical() {
     let daemon = start_daemon().await;
@@ -1023,6 +1024,7 @@ async fn disabling_the_digest_check_reproduces_the_corrupt_forwarded_body() {
     );
 }
 
+// req: THR-FR-04, THR-FR-11
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_open_turn_refuses_and_a_closed_turn_forwards_without() {
     let daemon = start_daemon().await;
@@ -1156,6 +1158,7 @@ async fn a_request_without_a_custody_session_gets_no_block_reference() {
     assert_eq!(reply.status, 422);
 }
 
+// req: THR-FR-01, THR-FR-22
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_catalogue_is_served_and_a_stale_revision_is_refused() {
     let daemon = start_daemon().await;
@@ -1200,6 +1203,7 @@ async fn the_catalogue_is_served_and_a_stale_revision_is_refused() {
     );
 }
 
+// req: THR-FR-11, THR-FR-22
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn strips_reach_the_receipt_and_refusals_come_before_dispatch() {
     let daemon = start_daemon().await;
@@ -1358,6 +1362,7 @@ async fn the_request_frame_bound_is_the_ports_and_is_judged_before_dispatch() {
 /// without one takes any object; schema text that is not a JSON object is
 /// refused `400 native_request_invalid`, naming the tool, before any
 /// upstream byte.
+// req: THR-FR-108
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tool_schemas_reach_the_provider_verbatim_and_malformed_ones_never_dispatch() {
     use hv_contracts::ports::inference::ToolSpec;
@@ -2985,6 +2990,7 @@ fn each_attempt_record_carries_its_request_record_s_keys() {
     );
 }
 
+// req: THR-FR-120
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_identical_repeat_after_completion_is_re_served_with_zero_upstream_calls() {
     use throttle::inference_outcome::RouteReason;
@@ -3142,6 +3148,7 @@ async fn settled_redelivery(
     (daemon, call, original, events)
 }
 
+// req: THR-FR-120
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_settled_repeat_opens_with_redelivered_then_the_recorded_metadata_lines() {
     for body_text in ["list files", FAIL_MID_STREAM, CUT_MID_STREAM] {
@@ -3200,6 +3207,7 @@ async fn a_settled_repeat_opens_with_redelivered_then_the_recorded_metadata_line
     }
 }
 
+// req: THR-FR-120
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_first_serve_never_emits_redelivered() {
     for body_text in ["list files", FAIL_MID_STREAM, CUT_MID_STREAM] {
@@ -3215,6 +3223,7 @@ async fn a_first_serve_never_emits_redelivered() {
     }
 }
 
+// req: THR-FR-120
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_content_line_follows_redelivered() {
     for body_text in ["list files", FAIL_MID_STREAM, CUT_MID_STREAM] {
@@ -3245,6 +3254,7 @@ fn redelivery_usage_problems(before: usize, facts: &[UsageFact]) -> Vec<&'static
     }
 }
 
+// req: THR-FR-120
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_redelivery_writes_no_second_usage_fact() {
     use throttle::inference_outcome::RouteReason;
@@ -3313,6 +3323,7 @@ async fn sabotage_recording_usage_on_a_redelivery_turns_the_test_red() {
     );
 }
 
+// req: THR-FR-120
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn operation_conflict_and_operation_in_custody_carry_their_typed_rows_and_request_ids() {
     let daemon = start_daemon().await;
@@ -3353,6 +3364,7 @@ async fn native_request_invalid_carries_the_typed_request_invalid_row() {
     assert_eq!(daemon.upstream.len(), 0);
 }
 
+// req: THR-FR-120
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_identical_repeat_while_the_original_runs_is_refused_with_no_second_dispatch() {
     use throttle::inference_outcome::RouteReason;
@@ -3420,6 +3432,7 @@ async fn an_identical_repeat_while_the_original_runs_is_refused_with_no_second_d
     assert_eq!(daemon.upstream.len(), calls + 2);
 }
 
+// req: THR-FR-120
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn with_the_memory_entry_gone_terminal_retry_accepts_only_the_original_digest() {
     let daemon = start_daemon_keeping(0).await;
@@ -3474,6 +3487,7 @@ fn committed_request_rows(path: &Path) -> Vec<throttle::state::RequestLog> {
     encoded.map_or_else(Vec::new, |bytes| serde_json::from_slice(&bytes).unwrap())
 }
 
+// req: THR-FR-120
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_request_row_commits_before_dispatch_on_the_local_socket_path() {
     let daemon = start_daemon_with_store(|_| {}, true).await;
