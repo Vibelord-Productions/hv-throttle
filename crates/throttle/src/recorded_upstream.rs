@@ -80,12 +80,18 @@ impl RecordedUpstream {
                 let key = key_for_task.clone();
                 async move {
                     // The key first: an unkeyed request learns nothing and
-                    // consumes nothing (VIBE-3092 K10).
-                    let presented = request
-                        .headers()
+                    // consumes nothing (VIBE-3092 K10). The native forwarder
+                    // presents an API-key credential as `Authorization:
+                    // Bearer`; a plain client may send `x-api-key`.
+                    let headers = request.headers();
+                    let bearer = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.strip_prefix("Bearer "));
+                    let api_key = headers
                         .get("x-api-key")
                         .and_then(|value| value.to_str().ok());
-                    if presented != Some(key.as_str()) {
+                    if bearer != Some(key.as_str()) && api_key != Some(key.as_str()) {
                         return Response::builder()
                             .status(StatusCode::UNAUTHORIZED)
                             .header("content-type", "application/json")
@@ -360,6 +366,28 @@ mod tests {
             "recording_exhausted"
         );
         assert!(server.consumed());
+    }
+
+    /// The daemon's own forwarder presents the credential as a bearer token
+    /// (prepare_native strips `x-api-key`): the bearer form is the key.
+    #[tokio::test]
+    async fn the_bearer_form_of_the_replay_key_is_accepted() {
+        let bytes = include_bytes!("../tests/golden/in_anthropic_stream.sse").to_vec();
+        let server = RecordedUpstream::start(bytes.clone()).await.unwrap();
+        let client = reqwest::Client::new();
+        let served = client
+            .post(format!("{}/v1/messages", server.url()))
+            .bearer_auth(server.key())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            served.status(),
+            reqwest::StatusCode::OK,
+            "OBSERVED {} for the bearer form of the replay key; EXPECTED the recorded answer (the forwarder's form)",
+            served.status()
+        );
+        assert_eq!(served.bytes().await.unwrap().as_ref(), bytes.as_slice());
     }
 
     /// VIBE-3092 K10: the replay listener is a loopback TCP socket any local
