@@ -1777,6 +1777,39 @@ mod tests {
             .facts_for_operations("local", &[operation(9)])
             .expect("absent")
             .is_empty());
+        // A fact with the same operation id in another scope stays unread:
+        // the scope comes from admission, and the read never crosses it.
+        let mut org = FactRow::new(
+            "00000000-0000-4000-8000-000000000011",
+            1,
+            "11111111-1111-4111-8111-111111111111",
+            ORG,
+            "request",
+            "edge",
+            "org-1",
+        );
+        org.catalog_revision = Some("0123456789abc".to_owned());
+        org.operation_id = Some(operation(1).to_string());
+        store.insert_fact(&org).expect("org fact");
+        let local_again: Vec<u64> = store
+            .facts_for_operations("local", &[operation(1)])
+            .expect("local read")
+            .iter()
+            .map(|record| record.fact_seq)
+            .collect();
+        assert_eq!(
+            local_again,
+            vec![1],
+            "OBSERVED {local_again:?}; EXPECTED the local scope's one fact only, never the organization's"
+        );
+        let org_read = store
+            .facts_for_operations(ORG, &[operation(1), operation(2)])
+            .expect("org read");
+        assert_eq!(
+            org_read.len(),
+            1,
+            "OBSERVED {org_read:?}; EXPECTED the organization's one fact only"
+        );
     }
 }
 
