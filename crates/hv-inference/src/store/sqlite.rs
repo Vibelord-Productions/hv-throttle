@@ -1452,7 +1452,7 @@ mod tests {
     }
 
     #[test]
-    fn owner_epoch_starts_at_first_and_advances_for_each_writer_take() {
+    fn writer_epoch_take_moves_on_each_writer_open() {
         let mut store = migrated();
         assert_eq!(
             store.owner_epoch().expect("read owner epoch"),
