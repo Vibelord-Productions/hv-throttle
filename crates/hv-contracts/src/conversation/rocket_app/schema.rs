@@ -159,6 +159,21 @@ pub fn schema_by_name(name: &str) -> Option<Value> {
         .map(|(_, schema)| schema)
 }
 
+/// The `rocket.app/1` method names: every method the export binds except
+/// the Work port methods, which are bound on the session socket but belong
+/// to the hv-node Work contract and export with it (coordinator's P3
+/// ruling, 14 November 2026). `work/result` stays.
+impl WireSchema for MethodName {
+    fn schema() -> Value {
+        let names: Vec<Value> = MethodName::ALL
+            .iter()
+            .filter(|method| !method.is_work_port_method())
+            .map(|method| Value::from(method.wire()))
+            .collect();
+        json!({ "type": "string", "enum": names })
+    }
+}
+
 impl WireSchema for JsonRpcTag {
     fn schema() -> Value {
         json!({ "const": JSONRPC })
@@ -219,7 +234,6 @@ wire_enum_schemas!(
     super::outcome::Delivery,
     super::outcome::Effects,
     super::request::WithdrawalReason,
-    MethodName,
     McpCallOutcome,
     AttemptOwner,
     BodyKind,
