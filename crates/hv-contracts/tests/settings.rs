@@ -29,7 +29,7 @@ const LANES_FIXTURE: &str = include_str!("fixtures/lanes.settings.json");
 /// The Lanes settings registry manifest the projection is generated from.
 const LANES_MANIFEST: &str = include_str!("../../../docs/contracts/lanes2/manifests/settings.json");
 /// The number of Lanes keys in revision 2 of the registry.
-const LANES_KEYS: usize = 102;
+const LANES_KEYS: usize = 104;
 /// The presentation keys: the Lanes shared preference set.
 const PRESENTATION: &str = "lanes.presentation.";
 
@@ -870,7 +870,17 @@ fn the_lanes_registry_loads_whole() {
         .filter(|d| d.scopes.iter().any(|s| s.as_str() == "machine"))
         .map(|d| d.key.as_str())
         .collect();
-    assert_eq!(machine.len(), 45, "{machine:?}");
+    assert_eq!(machine.len(), 47, "{machine:?}");
+    // BEY-8178: the composed host's hook-ingress deadlines are registered machine keys.
+    for key in [
+        "lanes.host.hook_commit_deadline_ms",
+        "lanes.host.hook_read_deadline_ms",
+    ] {
+        assert!(
+            machine.contains(&key),
+            "{key} is a machine key: {machine:?}"
+        );
+    }
     assert!(
         machine.iter().all(|k| k.starts_with("lanes.host.")),
         "only host keys are machine keys: {machine:?}"
@@ -2561,4 +2571,80 @@ fn text_may_declare_a_minimum_length() {
         serde_json::to_value(plain).expect("serialize"),
         json!({ "kind": "text", "max_chars": 4 })
     );
+}
+
+#[test]
+fn descriptor_run_only_prefixes_apply_to_any_key() {
+    let mut descriptor = base();
+    descriptor.key = SettingKey::parse("example.adapter").expect("synthetic key");
+    descriptor.unit = Unit::None;
+    descriptor.value_type = ValueType::Text {
+        max_chars: 64,
+        min_chars: None,
+        format: None,
+    };
+    descriptor.default = json!("throttle");
+    descriptor.scopes = vec![Scope::Account, Scope::Run];
+    descriptor.chain = Chain::Run;
+    descriptor.run_only_prefixes = Some(vec!["recorded:".to_owned()]);
+    let registry = registry_of(vec![descriptor]).expect("synthetic descriptor registry");
+    let encoded =
+        serde_json::to_string(&registry.to_document()).expect("serialize synthetic registry");
+    assert_eq!(
+        Registry::from_json(&encoded).expect("reload synthetic registry"),
+        registry,
+        "OBSERVED encoded run-only descriptor differs; EXPECTED round-trip equality"
+    );
+    let stored = registry.check("example.adapter", Scope::Account, &json!("recorded:/x"));
+    assert!(
+        stored
+            .as_ref()
+            .is_err_and(|error| error.to_string().contains("only allowed at run scope")),
+        "OBSERVED account result={stored:?}; EXPECTED recorded adapter refusal"
+    );
+    let run = registry.check("example.adapter", Scope::Run, &json!("recorded:/x"));
+    assert!(
+        run.is_ok(),
+        "OBSERVED run result={run:?}; EXPECTED admission"
+    );
+}
+
+/// `hypervibe.settings-registry/1` r1's house form for `run_only_prefixes`:
+/// a present `null`, an empty list (omit the member instead), and a repeated
+/// or empty prefix are each refused when a registry document loads.
+#[test]
+fn run_only_prefixes_refuse_null_empty_repeated_and_blank() {
+    let mut descriptor = base();
+    descriptor.key = SettingKey::parse("example.adapter").expect("synthetic key");
+    descriptor.unit = Unit::None;
+    descriptor.value_type = ValueType::Text {
+        max_chars: 64,
+        min_chars: None,
+        format: None,
+    };
+    descriptor.default = json!("throttle");
+    descriptor.scopes = vec![Scope::Account, Scope::Run];
+    descriptor.chain = Chain::Run;
+    descriptor.run_only_prefixes = Some(vec!["recorded:".to_owned()]);
+    let registry = registry_of(vec![descriptor]).expect("synthetic descriptor registry");
+    let document = serde_json::to_value(registry.to_document()).expect("serialize");
+    let with = |prefixes: serde_json::Value| {
+        let mut changed = document.clone();
+        let settings = changed["settings"].as_array_mut().expect("settings list");
+        settings[0]["run_only_prefixes"] = prefixes;
+        Registry::from_json(&changed.to_string())
+    };
+    assert!(with(json!(["recorded:"])).is_ok(), "the valid form loads");
+    for (case, prefixes) in [
+        ("null", json!(null)),
+        ("empty list", json!([])),
+        ("repeated prefix", json!(["recorded:", "recorded:"])),
+        ("empty prefix", json!([""])),
+    ] {
+        let loaded = with(prefixes);
+        assert!(
+            loaded.is_err(),
+            "OBSERVED {case} loaded as {loaded:?}; EXPECTED the registry refused"
+        );
+    }
 }

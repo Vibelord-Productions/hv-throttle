@@ -76,6 +76,8 @@
                 "code_not_accepted",
                 "no_code",
                 "oauth_not_allowed_for_organization",
+                "recording_invalid",
+                "recording_exhausted",
                 "reasoning_route_unavailable",
                 "reasoning_block_unavailable",
                 "control_unsupported_by_model",

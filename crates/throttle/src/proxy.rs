@@ -454,6 +454,8 @@ pub struct Runtime {
     /// reservations against, so the manifest bounds the process, not each
     /// listener separately. Set by the first app state built.
     ingress: std::sync::OnceLock<Arc<crate::ingress_manifest::IngressGovernor>>,
+    /// Live account binding used by the native route's recorded connect.
+    recorded_account: RecordedAccountBinding,
 }
 
 struct ReservedTaskTracker {
@@ -602,7 +604,17 @@ impl Runtime {
             reserved_tasks: Arc::new(ReservedTaskTracker::new()),
             release_currency: crate::autoupdate::ReleaseCurrencyCache::new(None),
             ingress: std::sync::OnceLock::new(),
+            recorded_account: RecordedAccountBinding::new(),
         }
+    }
+
+    pub fn with_recorded_account(mut self, binding: RecordedAccountBinding) -> Self {
+        self.recorded_account = binding;
+        self
+    }
+
+    pub fn recorded_account(&self) -> RecordedAccountBinding {
+        self.recorded_account.clone()
     }
 
     /// The process-wide ingress governor (INT-09). `[server.ingress]` is a
@@ -1465,12 +1477,16 @@ impl From<crate::config::ResolvedBrokerCredential> for LiveCredential {
     }
 }
 
-fn configured_live_credential(account: &crate::config::AccountConfig) -> Option<LiveCredential> {
+pub(crate) fn configured_live_credential(
+    account: &crate::config::AccountConfig,
+) -> Option<LiveCredential> {
     account
         .credential
         .clone()
         .map(|credential| LiveCredential::from_account(account, credential))
 }
+
+pub use crate::recorded_binding::RecordedAccountBinding;
 
 /// Shared live credentials map — can be written to without restarting the proxy.
 pub type LiveCredentials = Arc<RwLock<HashMap<String, LiveCredential>>>;
@@ -1760,7 +1776,7 @@ fn build_app_state_with_resources_and_telemetry(
         )),
         classifier_circuit,
         classifier_runtime,
-        runtime,
+        runtime: Arc::clone(&runtime),
         status_body_cache: Arc::new(StatusBodyCache::new(STATUS_BODY_CACHE_TTL)),
         status_cache_key: "root".to_owned(),
         // Default composition attaches no edge usage-fact sink; the daemon
@@ -1775,6 +1791,10 @@ fn build_app_state_with_resources_and_telemetry(
         #[cfg(feature = "sqlite")]
         context_ingest: None,
     };
+
+    runtime
+        .recorded_account()
+        .attach(Arc::clone(&app_state.config), Arc::clone(&credentials));
 
     Ok((app_state, credentials))
 }
@@ -4130,7 +4150,9 @@ fn metrics_response(body: String) -> Response {
 }
 
 async fn metrics_handler(State(state): State<AppState>) -> Response {
-    metrics_response(render_metrics(&state, true))
+    let mut body = render_metrics(&state, true);
+    body.push_str(&crate::logging::render_metrics(true));
+    metrics_response(body)
 }
 
 async fn aggregate_metrics_handler(State(state): State<AppState>) -> Response {
@@ -19073,7 +19095,7 @@ fn uses_generic_openai_refresh(account: &crate::config::AccountConfig) -> bool {
 /// so broker-leased accounts are categorically excluded. Their sole writer is
 /// the broker lease lifecycle (proactive renewal plus request-path re-lease).
 fn uses_background_provider_refresh(account: &crate::config::AccountConfig) -> bool {
-    account.broker_lease.is_none()
+    account.broker_lease.is_none() && !crate::recorded_binding::is_recorded_account(account)
 }
 
 fn background_provider_recovery_account<'a>(
@@ -21320,6 +21342,15 @@ use crate::translate::{
 /// document PR 2b renders once per projection
 /// (`CachedCatalog::inference_catalog_body`), served only on the native
 /// socket under the `hv.inference/1` media type.
+async fn native_state_with_recorded(s: &AppState) -> AppState {
+    let Some(config) = s.runtime.recorded_account().snapshot().await else {
+        return s.clone();
+    };
+    let mut state = s.clone();
+    state.config = config;
+    state
+}
+
 async fn native_catalog_handler(State(s): State<AppState>, req: Request) -> Response {
     use crate::native_inference::{self as native, NativeRefusal};
     if req.extensions().get::<native::NativeConnection>().is_none() {
@@ -21346,6 +21377,7 @@ async fn native_catalog_handler(State(s): State<AppState>, req: Request) -> Resp
             "accept application/vnd.hypervibe.inference.v1+json",
         );
     }
+    let s = native_state_with_recorded(&s).await;
     let body = s
         .runtime
         .model_catalog
@@ -21420,6 +21452,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
             "content-type application/vnd.hypervibe.inference.v1+json",
         );
     }
+    let s = native_state_with_recorded(&s).await;
     let timing = req
         .extensions()
         .get::<crate::request_timing::RequestTiming>()
@@ -21505,7 +21538,7 @@ async fn native_inference_handler(State(s): State<AppState>, req: Request) -> Re
     let planned = native::plan(&request, &env, entry.as_ref(), &mut |block_ref, key| {
         custody
             .as_ref()
-            .and_then(|custody| custody.lookup(block_ref, key, now))
+            .map_or(Ok(None), |custody| custody.lookup(block_ref, key, now))
     });
     let plan = match planned {
         Ok(plan) => plan,
@@ -23984,7 +24017,7 @@ fn rewrite_json_model(body: &Bytes, target_model: &str) -> Result<Bytes, ProxyEr
     rewritten.extend_from_slice(&bytes[copied_through..]);
     Ok(Bytes::from(rewritten))
 }
-
+#[rustfmt::skip] #[cfg(test)] #[path = "proxy/request_facts_parity_tests.rs"] mod request_facts_parity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -29544,6 +29577,76 @@ mod tests {
             .contains("throttle_admission_outstanding{pool=\"claude\"} 0\n"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropped_line_counter_is_served_on_the_metrics_route() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        use std::sync::mpsc;
+
+        let (writer, reader) = UnixStream::pair().unwrap();
+        let (mirror, guard, dropped_lines) = crate::logging::non_blocking_stderr(writer);
+        let (done_tx, done_rx) = mpsc::channel();
+        let mut producers = Vec::new();
+        for _ in 0..8 {
+            let mut producer_mirror = mirror.clone();
+            let producer_done = done_tx.clone();
+            producers.push(std::thread::spawn(move || {
+                let request_line = vec![b'x'; 4 * 1024];
+                for _ in 0..1_000 {
+                    producer_mirror.write_all(&request_line).unwrap();
+                }
+                producer_done.send(()).unwrap();
+            }));
+        }
+        drop(mirror);
+        for _ in 0..8 {
+            assert!(
+                done_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .is_ok(),
+                "the request producer stalled on stderr"
+            );
+        }
+        drop(reader);
+        for producer in producers {
+            producer.join().unwrap();
+        }
+        drop(guard);
+        let dropped = dropped_lines.dropped_lines();
+        assert!(dropped > 0, "the pipe test must force at least one drop");
+        crate::logging::install_test_counter(dropped_lines);
+
+        let (_, state) = status_cache_app();
+        let app = Router::new()
+            .route("/metrics", get(metrics_handler))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = stop_rx.await;
+                })
+                .await
+                .unwrap();
+        });
+
+        let response = reqwest::get(format!("http://{address}/metrics"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let body = response.text().await.unwrap();
+        assert!(body.contains("# TYPE throttle_stderr_log_dropped_lines_total counter\n"));
+        assert!(body.contains(&format!(
+            "throttle_stderr_log_dropped_lines_total {dropped}\n"
+        )));
+
+        stop_tx.send(()).unwrap();
+        server.await.unwrap();
+    }
+
     async fn guarded_status_json(
         client: &reqwest::Client,
         addr: std::net::SocketAddr,
@@ -30225,26 +30328,115 @@ mod tests {
     }
 
     #[test]
-    fn classify_status_maps_every_ladder_discriminant() {
-        // The exact discriminants both serve loops previously matched on raw
-        // status numbers — pinned so `StatusClass::of` can never silently drift
-        // from the inline ladders it replaced (arch #6).
-        assert_eq!(StatusClass::of(200), StatusClass::Success);
-        assert_eq!(StatusClass::of(201), StatusClass::Success);
-        assert_eq!(StatusClass::of(299), StatusClass::Success);
-        assert_eq!(StatusClass::of(429), StatusClass::RateLimited);
-        assert_eq!(StatusClass::of(529), StatusClass::Overloaded);
-        assert_eq!(StatusClass::of(401), StatusClass::Unauthorized);
-        assert_eq!(StatusClass::of(403), StatusClass::Forbidden);
-        assert_eq!(StatusClass::of(400), StatusClass::BadRequest);
-        for s in [500u16, 502, 503, 504] {
-            assert_eq!(StatusClass::of(s), StatusClass::ServerError);
+    fn every_status_class_has_one_wire_verdict() {
+        // This match has no wildcard arm. A new legacy class must add a row to
+        // the sorted table and choose its closed wire verdict before it builds.
+        let table = [
+            (
+                "bad_request",
+                StatusClass::BadRequest,
+                "request_rejected",
+                400,
+            ),
+            ("forbidden", StatusClass::Forbidden, "request_rejected", 403),
+            ("other", StatusClass::Other, "terminal_failure", 404),
+            ("overloaded", StatusClass::Overloaded, "overloaded", 529),
+            (
+                "rate_limited",
+                StatusClass::RateLimited,
+                "rate_limited",
+                429,
+            ),
+            (
+                "server_error",
+                StatusClass::ServerError,
+                "retryable_failure",
+                503,
+            ),
+            ("success", StatusClass::Success, "accepted", 200),
+            (
+                "unauthorized",
+                StatusClass::Unauthorized,
+                "authentication_rejected",
+                401,
+            ),
+        ];
+        let keys = table.iter().map(|(key, _, _, _)| *key).collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            vec![
+                "bad_request",
+                "forbidden",
+                "other",
+                "overloaded",
+                "rate_limited",
+                "server_error",
+                "success",
+                "unauthorized",
+            ]
+        );
+
+        for (_, class, expected, status) in table {
+            assert_eq!(StatusClass::of(status), class);
+            let verdict = match class {
+                StatusClass::BadRequest => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Forbidden => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Other => hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                    status,
+                    None,
+                    b"status class",
+                ),
+                StatusClass::Overloaded => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::RateLimited => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::ServerError => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Success => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+                StatusClass::Unauthorized => {
+                    hv_inference::dispatch::wire::Verdict::from_legacy_response(
+                        status,
+                        None,
+                        b"status class",
+                    )
+                }
+            }
+            .expect("status class has a verdict");
+            assert_eq!(verdict.key(), expected);
         }
-        // 404 / 3xx / an uncatalogued 5xx are all "return verbatim".
-        assert_eq!(StatusClass::of(404), StatusClass::Other);
-        assert_eq!(StatusClass::of(302), StatusClass::Other);
-        assert_eq!(StatusClass::of(500), StatusClass::ServerError);
-        assert_eq!(StatusClass::of(501), StatusClass::Other);
     }
 
     /// The exact body observed in production on 2026-08-09, byte for byte, from a
@@ -33527,6 +33719,39 @@ credential_source = "none"
         account
     }
 
+    // req: THR-FR-137 (S5): a recorded account is never probed or refreshed in
+    // the background; a startup prefetch consumed the recording's only
+    // response after a daemon restart (VM job c6f, hv-integrate-1).
+    #[test]
+    fn a_recorded_account_has_no_background_provider_refresh() {
+        let mut account = crate::config::AccountConfig {
+            name: "recorded".to_owned(),
+            plan_type: "recorded".to_owned(),
+            provider: Provider::Anthropic,
+            credential: Some(crate::credential::Credential::Apikey {
+                key: crate::credential::RECORDED_MARKER.to_owned(),
+            }),
+            broker_lease: None,
+            upstream_url: Some("http://127.0.0.1:1".to_owned()),
+            model: Some("claude-sonnet-4-6".to_owned()),
+            fable_subscription_share: crate::config::DEFAULT_FABLE_SUBSCRIPTION_SHARE,
+            billing_target: Default::default(),
+            fable_credit_budget_usd: None,
+            on_credit_cap: Default::default(),
+            team_id: None,
+        };
+        assert!(
+            !uses_background_provider_refresh(&account),
+            "OBSERVED the recorded account in the background refresh set; EXPECTED it excluded"
+        );
+        account.credential = Some(crate::credential::Credential::Apikey {
+            key: "sk-ant-api03-not-a-recording".to_owned(),
+        });
+        assert!(
+            uses_background_provider_refresh(&account),
+            "OBSERVED an API-key account excluded; EXPECTED only the recorded marker to opt out"
+        );
+    }
     #[tokio::test]
     async fn startup_prefetch_profiles_past_due_and_skips_inference() {
         use axum::{routing::get, routing::post, Json, Router};

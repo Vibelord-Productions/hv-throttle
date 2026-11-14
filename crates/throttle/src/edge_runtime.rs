@@ -343,6 +343,25 @@ pub struct EdgeBoot {
     /// mount's reasoning custody. `None` everywhere but a team server's
     /// `hv-inferenced` with `inference.remote.enabled = true`.
     pub native_inference_remote: Option<crate::native_inference::remote::RemoteInferenceMount>,
+    /// Shared account binding used by a live recorded connect.
+    pub recorded_account: Option<crate::proxy::RecordedAccountBinding>,
+    /// Whether this boot opens its TCP listeners (each pool's proxy port and
+    /// the control plane). The shipped daemon binds them; a composition root
+    /// that serves only on its unix sockets (hv-inferenced's personal
+    /// profile, VIBE-3029 C6) opens none.
+    pub tcp_listeners: TcpListeners,
+}
+
+/// The TCP listeners a boot opens (VIBE-3029 C6, coordinator ruling 13 Nov).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TcpListeners {
+    /// Each pool's proxy port and the control plane, as configured.
+    Bind,
+    /// None: the daemon serves on the unix sockets its composition root
+    /// mounted (the native route and its connect socket). Every pool's app is
+    /// still built, because the native route answers from the Claude app; the
+    /// configured ports stay declared values and nothing listens on them.
+    UnixSocketsOnly,
 }
 
 impl EdgeBoot {
@@ -393,6 +412,8 @@ impl EdgeBoot {
             // The shipped daemon mounts no native socket.
             native_inference: None,
             native_inference_remote: None,
+            recorded_account: None,
+            tcp_listeners: TcpListeners::Bind,
         })
     }
 }
@@ -438,6 +459,8 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
         on_engine_attached,
         native_inference,
         native_inference_remote,
+        recorded_account,
+        tcp_listeners,
     } = boot;
     // Taken by the Claude listener below when the route is on; dropped (the
     // socket closed) otherwise.
@@ -568,13 +591,21 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
         None
     };
 
-    tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
-        accounts = all_accounts.len(),
-        data_listeners = ?crate::cli::startup_data_listeners(&config, host),
-        control_port,
-        "throttle proxy started"
-    );
+    match tcp_listeners {
+        TcpListeners::Bind => tracing::info!(
+            version = env!("CARGO_PKG_VERSION"),
+            accounts = all_accounts.len(),
+            data_listeners = ?crate::cli::startup_data_listeners(&config, host),
+            control_port,
+            "throttle proxy started"
+        ),
+        // VIBE-3029 C6: no port is named, because none is open.
+        TcpListeners::UnixSocketsOnly => tracing::info!(
+            version = env!("CARGO_PKG_VERSION"),
+            accounts = all_accounts.len(),
+            "throttle proxy started: unix sockets only, no TCP listener"
+        ),
+    }
 
     // Lane bus (Lanes W15 L2b): the operator's role authority — the fleet
     // admin's trace and each board's designated coordinator — from the
@@ -840,7 +871,8 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
     let release_status_file = crate::autoupdate::RUN_STATUS_FILE_NAME;
     let release_status = (*identity == throttle_base::product::PRODUCTION_IDENTITY)
         .then(|| paths.data_dir().join(release_status_file));
-    let runtime = crate::proxy::Runtime::new();
+    let runtime =
+        crate::proxy::Runtime::new().with_recorded_account(recorded_account.unwrap_or_default());
     let runtime = std::sync::Arc::new(runtime.with_release_status(release_status));
     // Inventory evidence is product-local metadata, never an ambient classic
     // path or a credential/actuator store. Restore precedes app publication;
@@ -1361,13 +1393,18 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                 }
             }
             // The per-pool proxy socket: adopted from the supervisor's inherited
-            // set when LISTEN_FDS is present, bound fresh otherwise.
-            let listener =
-                crate::supervisor::listener_for(&provider_str, &format!("{host}:{port}"))
-                    .await
-                    .with_context(|| {
-                        format!("cannot bind {host}:{port} for {provider_str} proxy")
-                    })?;
+            // set when LISTEN_FDS is present, bound fresh otherwise. A unix-only
+            // boot opens none; the pool's app still serves the native route.
+            let listener = match tcp_listeners {
+                TcpListeners::Bind => Some(
+                    crate::supervisor::listener_for(&provider_str, &format!("{host}:{port}"))
+                        .await
+                        .with_context(|| {
+                            format!("cannot bind {host}:{port} for {provider_str} proxy")
+                        })?,
+                ),
+                TcpListeners::UnixSocketsOnly => None,
+            };
 
             let cfg_arc = std::sync::Arc::new(provider_config);
             // Lanes 2.0 INT-09: this provider listener's accepted-connection
@@ -1397,66 +1434,82 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
             let lifecycle = request_lifecycle
                 .clone()
                 .with_connection_limit(max_connections, connection_retry_after);
+            if let Some(listener) = listener {
+                handles.push(tokio::spawn(async move {
+                    if !crate::cli::await_serve_activation_or_shutdown(&mut activation, &sd)
+                        .await
+                    {
+                        return Ok(());
+                    }
+                    crate::request_lifecycle::serve(listener, app, lifecycle).await
+                }));
+            } else {
+                tracing::info!(pool = %provider_str, "no TCP proxy listener: unix sockets only");
+            }
+        }
+
+        // A unix-only boot (VIBE-3029 C6) opens no control plane: nothing in the
+        // personal profile dials it, and its port stays a declared value.
+        // The control plane's configuration: management endpoints with
+        // visibility into ALL accounts, from the same typed composition root
+        // as the provider views; the serve host arg is the sole runtime
+        // override. Built on every boot (the heartbeat below reads it); only
+        // the listener is a TCP choice.
+        let mut control_config = config_builder.control_config();
+        control_config.server.host = host.to_owned();
+        if tcp_listeners == TcpListeners::Bind {
+            // Spawn the control plane.
+            // N1 fail-closed: never open a shared (non-loopback) control port without a
+            // resolvable auth token. Loopback always boots; a shared bind auto-uses the
+            // managed-local token (auto-provisioned), so an already-`share`d daemon still
+            // starts. Only an unresolvable token on a shared host aborts start.
+            if !crate::cli::control_bind_is_safe(
+                host,
+                control_config.server.remote_key.is_some(),
+                managed_local_tokens.for_pool("claude").is_some(),
+            ) {
+                bail!(
+                    "refusing to open control plane on shared bind {host}:{control_port} with no \
+                 resolvable auth token — set THROTTLE_REMOTE_KEY (or run `throttle share`), \
+                 or bind host = \"127.0.0.1\""
+                );
+            }
+            let control_app = if reserved_capacity_enabled {
+                crate::proxy::create_control_app_with_tokens_and_reserved_capacity(
+                    control_config.clone(),
+                    state.scoped("claude"),
+                    &runtime,
+                    &managed_local_tokens,
+                    Some(reserved_capacity.clone()),
+                )
+            } else {
+                crate::proxy::create_control_app_with_tokens(
+                    control_config.clone(),
+                    state.scoped("claude"),
+                    &runtime,
+                    &managed_local_tokens,
+                )
+            }?;
+            // Lanes 2.0 D1: this boot's RuntimeBinding, threaded into exactly the
+            // control app this boot built.
+            let control_app = crate::lane_bus::identity::bind_control_app(control_app, runtime_binding);
+            let control_listener =
+                crate::supervisor::listener_for("control", &format!("{host}:{control_port}"))
+                    .await
+                    .with_context(|| format!("cannot bind {host}:{control_port} for control plane"))?;
+            let sd = shutdown.clone();
+            let mut activation = serve_activation_rx.clone();
+            let lifecycle = request_lifecycle.clone();
             handles.push(tokio::spawn(async move {
                 if !crate::cli::await_serve_activation_or_shutdown(&mut activation, &sd).await {
                     return Ok(());
                 }
-                crate::request_lifecycle::serve(listener, app, lifecycle).await
+                crate::request_lifecycle::serve(control_listener, control_app, lifecycle).await
             }));
-        }
-
-        // Spawn the control plane — management endpoints with visibility into ALL
-        // accounts. Same typed composition root as the provider views; the serve host
-        // arg is the sole runtime override.
-        let mut control_config = config_builder.control_config();
-        control_config.server.host = host.to_owned();
-        // N1 fail-closed: never open a shared (non-loopback) control port without a
-        // resolvable auth token. Loopback always boots; a shared bind auto-uses the
-        // managed-local token (auto-provisioned), so an already-`share`d daemon still
-        // starts. Only an unresolvable token on a shared host aborts start.
-        if !crate::cli::control_bind_is_safe(
-            host,
-            control_config.server.remote_key.is_some(),
-            managed_local_tokens.for_pool("claude").is_some(),
-        ) {
-            bail!(
-                "refusing to open control plane on shared bind {host}:{control_port} with no \
-             resolvable auth token — set THROTTLE_REMOTE_KEY (or run `throttle share`), \
-             or bind host = \"127.0.0.1\""
-            );
-        }
-        let control_app = if reserved_capacity_enabled {
-            crate::proxy::create_control_app_with_tokens_and_reserved_capacity(
-                control_config.clone(),
-                state.scoped("claude"),
-                &runtime,
-                &managed_local_tokens,
-                Some(reserved_capacity.clone()),
-            )
         } else {
-            crate::proxy::create_control_app_with_tokens(
-                control_config.clone(),
-                state.scoped("claude"),
-                &runtime,
-                &managed_local_tokens,
-            )
-        }?;
-        // Lanes 2.0 D1: this boot's RuntimeBinding, threaded into exactly the
-        // control app this boot built.
-        let control_app = crate::lane_bus::identity::bind_control_app(control_app, runtime_binding);
-        let control_listener =
-            crate::supervisor::listener_for("control", &format!("{host}:{control_port}"))
-                .await
-                .with_context(|| format!("cannot bind {host}:{control_port} for control plane"))?;
-        let sd = shutdown.clone();
-        let mut activation = serve_activation_rx.clone();
-        let lifecycle = request_lifecycle.clone();
-        handles.push(tokio::spawn(async move {
-            if !crate::cli::await_serve_activation_or_shutdown(&mut activation, &sd).await {
-                return Ok(());
-            }
-            crate::request_lifecycle::serve(control_listener, control_app, lifecycle).await
-        }));
+            drop(runtime_binding);
+            tracing::info!("no TCP control plane: unix sockets only");
+        }
 
         // The pidfile is written only AFTER every mandatory listener bind above
         // has succeeded (DEF-563). A start attempt that loses a bind race to a

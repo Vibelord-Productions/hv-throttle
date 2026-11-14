@@ -444,6 +444,7 @@ pub fn install_id_path() -> PathBuf {
 }
 
 const INSTALL_ID_BYTES: usize = 36;
+const INSTALL_ID_LOCK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The process-local install-identity locks, ONE PER IDENTITY PATH.
 ///
@@ -621,10 +622,14 @@ impl Drop for InstallIdMutationGuard<'_> {
 }
 
 impl<'a> InstallIdMutationGuard<'a> {
+    #[cfg(test)]
     fn acquire(path: &Path) -> Result<Self> {
-        // A local token helper has a 5s client deadline. Never wait without a
-        // bound on another initializer; leave publication/recovery untouched.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        Self::acquire_until(path, std::time::Instant::now() + INSTALL_ID_LOCK_DEADLINE)
+    }
+
+    // A local token helper has a 5s client deadline. Never wait without a
+    // bound on another initializer; leave publication/recovery untouched.
+    fn acquire_until(path: &Path, deadline: std::time::Instant) -> Result<Self> {
         let mutex = install_id_process_lock(path);
         let process = loop {
             match mutex.try_lock() {
@@ -1876,7 +1881,19 @@ fn recover_install_id_publication(path: &Path) -> Result<Option<String>> {
 }
 
 fn get_or_create_install_id_at(path: &Path) -> Result<String> {
-    let _guard = InstallIdMutationGuard::acquire(path)?;
+    get_or_create_install_id_at_until(path, std::time::Instant::now() + INSTALL_ID_LOCK_DEADLINE)
+}
+
+#[cfg(test)]
+fn get_or_create_install_id_at_with_deadline(
+    path: &Path,
+    timeout: std::time::Duration,
+) -> Result<String> {
+    get_or_create_install_id_at_until(path, std::time::Instant::now() + timeout)
+}
+
+fn get_or_create_install_id_at_until(path: &Path, deadline: std::time::Instant) -> Result<String> {
+    let _guard = InstallIdMutationGuard::acquire_until(path, deadline)?;
     if let Some(id) = recover_install_id_publication(path)? {
         return Ok(id);
     }
@@ -1946,6 +1963,26 @@ fn local_client_token_from_install_id(id: &str, pool: &str) -> String {
 fn local_client_token_at(path: &Path, pool: &str) -> Result<String> {
     let id = get_or_create_install_id_at(path)?;
     Ok(local_client_token_from_install_id(&id, pool))
+}
+
+#[cfg(test)]
+fn local_client_token_at_with_deadline(
+    path: &Path,
+    pool: &str,
+    timeout: std::time::Duration,
+) -> Result<String> {
+    local_client_token_at_with_deadline_for(&PRODUCTION_IDENTITY, path, pool, timeout)
+}
+
+#[cfg(test)]
+fn local_client_token_at_with_deadline_for(
+    identity: &'static ProductIdentity,
+    path: &Path,
+    pool: &str,
+    timeout: std::time::Duration,
+) -> Result<String> {
+    let id = get_or_create_install_id_at_with_deadline(path, timeout)?;
+    Ok(local_client_token_from_install_id_for(identity, &id, pool))
 }
 
 /// Read the canonical install identity at `path` WITHOUT any mutation: no
@@ -4296,18 +4333,84 @@ mod tests {
             let barrier = std::sync::Arc::clone(&barrier);
             threads.push(std::thread::spawn(move || {
                 barrier.wait();
-                local_client_token_at(&path, "claude").expect("concurrent token")
+                let started = std::time::Instant::now();
+                let result = local_client_token_at_with_deadline(
+                    &path,
+                    "claude",
+                    std::time::Duration::from_secs(10),
+                )
+                .map_err(|error| format!("{error:#}"));
+                (result, started.elapsed())
             }));
         }
         barrier.wait();
-        let tokens: Vec<_> = threads
+        let outcomes: Vec<_> = threads
             .into_iter()
             .map(|thread| thread.join().expect("install-id creator thread"))
             .collect();
-        assert!(tokens.iter().all(|token| token == &tokens[0]));
+        let waits = outcomes
+            .iter()
+            .enumerate()
+            .map(|(index, (_, elapsed))| format!("waiter {index}: {} ms", elapsed.as_millis()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!("install_id concurrent first creation waiter waits: {waits}");
+        let failures = outcomes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (result, _))| {
+                result
+                    .as_ref()
+                    .err()
+                    .map(|error| format!("waiter {index}: {error}"))
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            failures.is_empty(),
+            "install identity convergence assertion failed: {failures:?}; waiter waits: {waits}"
+        );
+        let tokens: Vec<_> = outcomes
+            .into_iter()
+            .map(|(result, _)| result.expect("convergence assertion checked above"))
+            .collect();
+        assert!(
+            tokens.iter().all(|token| token == &tokens[0]),
+            "install identity convergence assertion failed: tokens diverged; waiter waits: {waits}"
+        );
         let persisted = std::fs::read(&*path).expect("persisted install identity");
         decode_install_id(&persisted).expect("one canonical persisted identity");
         assert!(install_id_temp_residue(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn install_id_lock_refuses_after_production_deadline() {
+        let dir = install_id_test_dir("production-deadline");
+        let path = dir.join("install_id");
+        let held = InstallIdMutationGuard::acquire(&path).expect("holder acquires lock");
+        let started = std::time::Instant::now();
+        let error = match InstallIdMutationGuard::acquire(&path) {
+            Ok(_) => panic!("second waiter must hit the production deadline"),
+            Err(error) => error,
+        };
+        let elapsed = started.elapsed();
+        println!(
+            "install_id production lock refusal elapsed: {} ms",
+            elapsed.as_millis()
+        );
+        assert!(
+            elapsed >= INSTALL_ID_LOCK_DEADLINE,
+            "production refusal returned before the two-second deadline: {elapsed:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(3),
+            "production refusal exceeded the three-second test bound: {elapsed:?}"
+        );
+        assert_eq!(
+            format!("{error:#}"),
+            "install-identity lock busy; retry shortly"
+        );
+        drop(held);
         let _ = std::fs::remove_dir_all(dir);
     }
 
