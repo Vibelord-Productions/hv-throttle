@@ -17,7 +17,7 @@ use hv_contracts::conversation::rocket_app::{
 };
 
 /// A draft card's terms, as the engine composes them from `/hypercode`.
-const TERMS: &str = r#"{"objective":"Fix the anchor parser so select:: keeps nested anchors, with a regression test.","source":{"repository":null,"base":"3f574290aa1b2c3d4e5f60718293a4b5c6d7e8f9"},"recipe":{"profile":"rust-node","argv":["scripts/check.sh","--fast"]},"budget":{"inference_micro_usd":4000000},"deadline":{"minutes":2880},"receiver":{"kind":"person","id":"usr-host","realm":"local"}}"#;
+const TERMS: &str = r#"{"objective":"Fix the anchor parser so select:: keeps nested anchors, with a regression test.","source":{"repository":null,"base":"3f574290aa1b2c3d4e5f60718293a4b5c6d7e8f9"},"recipe":{"profile":"rust-node","argv":["scripts/check.sh","--fast"]},"budget":{"inference_micro_usd":4000000},"deadline":{"minutes":2880},"receiver":{"kind":"person","id":"usr-host","org":"local"}}"#;
 
 fn card_json(state: &str) -> String {
     format!(
@@ -79,8 +79,7 @@ fn the_commission_item_kind_and_request_payload_are_spelled_commission() {
         serde_json::from_str(&payload).expect("a work/commission payload");
     assert!(matches!(request, ServerRequestPayload::Commission(_)));
     assert_eq!(serde_json::to_string(&request).unwrap(), payload);
-    let options: Vec<String> = request
-        .options()
+    let options: Vec<String> = CommissionDecision::options()
         .into_iter()
         .map(|option| option.id.to_string())
         .collect();

@@ -573,6 +573,11 @@ pub enum AnswerBody {
     Result(super::result::ResultAnswer),
     /// Commit or revise a commission card (S15).
     Commission(super::commission::CommissionAnswer),
+    /// C-23's `edit ‹words›` on an approval: deny the pending effect and
+    /// steer the agent with the instruction, as one answer. The option the
+    /// person picked is [`super::item::ApprovalDecision::Edit`]; the words
+    /// ride here.
+    Edit { instruction: ShortText },
 }
 
 /// One answered elicitation field.
