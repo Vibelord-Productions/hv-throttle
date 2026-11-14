@@ -19,6 +19,7 @@ use crate::ports::work::{
 use crate::tools::effect::ExecutionContext;
 use crate::tools::footprint::RequestFootprint;
 use crate::tools::secret::SecretRef;
+use crate::workspace::WorkspaceEnrollment;
 
 /// The authenticated session portion of a Work request. Principal is
 /// deliberately absent: the holder takes it from the Unix peer credential.
@@ -180,6 +181,19 @@ request!(WorkBeginRunAttemptRequest {
     commission: CommissionId,
     operation: OperationId,
 });
+request!(WorkspaceEnrollRequest {
+    enrollment: WorkspaceEnrollment,
+});
+
+/// The result of an idempotent workspace enrollment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceEnrollAnswer {
+    /// Whether the record created a workspace or replayed an existing one.
+    pub created: bool,
+    /// The enrolled workspace id.
+    pub workspace_id: Id,
+}
 
 /// The answer envelope for every Work method. A refusal is carried as the
 /// exact `WorkError`; transport faults are mapped to `Unavailable`.
@@ -222,6 +236,7 @@ pub type WorkVerdictReply = WorkReply<Option<CandidateVerdict>>;
 pub type WorkRecordDispositionReply = WorkReply<Disposition>;
 pub type WorkRecordInferenceReply = WorkReply<()>;
 pub type WorkBeginRunAttemptReply = WorkReply<()>;
+pub type WorkspaceEnrollReply = WorkReply<WorkspaceEnrollAnswer>;
 
 /// The wire-level request family. This is useful to the holder before it
 /// dispatches to the method-specific JSON-RPC variant.
@@ -250,6 +265,8 @@ pub enum WorkRequest {
     RecordInference(WorkRecordInferenceRequest),
     #[serde(rename = "work/begin_run_attempt")]
     BeginRunAttempt(WorkBeginRunAttemptRequest),
+    #[serde(rename = "workspace/enroll")]
+    WorkspaceEnroll(WorkspaceEnrollRequest),
 }
 
 /// A small helper used by the holder to enforce that a scope belongs to the
@@ -296,6 +313,55 @@ mod tests {
     fn principal_member_is_refused_by_name() {
         let bytes = br#"{"jsonrpc":"2.0","id":7,"method":"work/lookup","params":{"method":"work/lookup","body":{"scope":{"session":"rk_01JC3X9V8Q7M5N4P2R1T0W6YZA","principal":"local:1000"},"operation":"00000000-0000-7001-8000-000000000001"}}}"#;
         let error = app::codec::decode(bytes, 64 * 1024).expect_err("principal must be refused");
+        assert!(
+            matches!(error, app::codec::DecodeError::UnknownField { field, .. } if field == "principal")
+        );
+    }
+
+    #[test]
+    fn workspace_enroll_round_trips_and_refuses_principal() {
+        let enrollment: WorkspaceEnrollment = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/workspace/enrollment.json"
+        ))
+        .expect("workspace enrollment fixture");
+        let request = Message::Request(Request::new(
+            8,
+            app::Params::WorkspaceEnroll(WorkspaceEnrollRequest { enrollment }),
+        ));
+        let bytes = app::codec::encode(&request, 64 * 1024).expect("encode");
+        assert_eq!(
+            app::codec::decode(&bytes, 64 * 1024).expect("decode"),
+            request
+        );
+
+        let answer = Message::Response(app::Response::new(
+            8,
+            app::ResultBody::WorkspaceEnroll(WorkspaceEnrollReply::Ok {
+                value: WorkspaceEnrollAnswer {
+                    created: true,
+                    workspace_id: Id::new("ws-0123456789abcdef0123456789abcdef")
+                        .expect("workspace id"),
+                },
+            }),
+        ));
+        let answer_bytes = app::codec::encode(&answer, 64 * 1024).expect("answer encode");
+        assert_eq!(
+            app::codec::decode(&answer_bytes, 64 * 1024).expect("answer decode"),
+            answer
+        );
+
+        let mut principal = bytes.clone();
+        let needle = b"\"enrollment\":{";
+        let at = principal
+            .windows(needle.len())
+            .position(|window| window == needle)
+            .expect("enrollment body");
+        let insert = at + needle.len();
+        principal.splice(
+            insert..insert,
+            br#""principal":"local:1000","#.iter().copied(),
+        );
+        let error = app::codec::decode(&principal, 64 * 1024).expect_err("principal refused");
         assert!(
             matches!(error, app::codec::DecodeError::UnknownField { field, .. } if field == "principal")
         );
