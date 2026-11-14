@@ -168,7 +168,7 @@ mod tests {
                 .map(|m| format!("{}@{}", registration.store, m.version))
                 .collect();
             assert_eq!(steps, expected);
-            assert_eq!(registration.writer_schema(), 12);
+            assert_eq!(registration.writer_schema(), 13);
             assert_eq!(registration.step_kind(1), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(6), Some(StepKind::Expand));
             assert_eq!(registration.step_kind(7), Some(StepKind::Expand));
