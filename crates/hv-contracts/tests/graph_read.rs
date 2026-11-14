@@ -524,7 +524,7 @@ fn each_product_has_one_spelling() {
     for parameters in [
         json!({"product": "graph.query"}),
         json!({"product": "explain_cost", "scope": {"by": "operation", "operation_id": OPERATION}}),
-        json!({"product": "graph.explain_cost", "scope": {"by": "operation", "operation_id": OPERATION}}),
+        json!({"product": "graph.cost.explain", "scope": {"by": "operation", "operation_id": OPERATION}}),
         json!({"sql": "select 1"}),
         json!({"product": "graph.cost.explain", "scope": {"by": "run_attempt", "run_attempt": "run-1"}}),
     ] {
