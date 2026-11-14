@@ -154,26 +154,31 @@ pub struct UsageRecord {
     pub holder: Option<Id>,
 }
 
+/// Shared usage-cost mapping used by the receipt join and Throttle producers.
+pub fn line_cost(record: &UsageRecord) -> LineCost {
+    match (record.settled_micros, record.list_micros) {
+        (Some(micros), _) => LineCost::Settled { micros },
+        (None, Some(micros)) if record.valuation != Some(super::Valuation::AllocatedFee) => {
+            LineCost::Estimated {
+                micros,
+                basis: EstimateBasis::ListPrice,
+            }
+        }
+        _ => LineCost::Unknown {
+            reason: if record.settlement == Some(super::Settlement::Pending) {
+                UnknownReason::PendingSettlement
+            } else {
+                UnknownReason::NotPriced
+            },
+        },
+    }
+}
+
 impl UsageRecord {
     /// The line cost: the settlement when there is one, else the list-price
     /// estimate, else unknown (`not_priced`).
     pub fn cost(&self) -> LineCost {
-        match (self.settled_micros, self.list_micros) {
-            (Some(micros), _) => LineCost::Settled { micros },
-            (None, Some(micros)) if self.valuation != Some(super::Valuation::AllocatedFee) => {
-                LineCost::Estimated {
-                    micros,
-                    basis: EstimateBasis::ListPrice,
-                }
-            }
-            _ => LineCost::Unknown {
-                reason: if self.settlement == Some(super::Settlement::Pending) {
-                    UnknownReason::PendingSettlement
-                } else {
-                    UnknownReason::NotPriced
-                },
-            },
-        }
+        line_cost(self)
     }
 }
 

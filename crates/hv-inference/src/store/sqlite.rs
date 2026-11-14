@@ -13,6 +13,13 @@
 
 use std::path::Path;
 
+use hv_contracts::ident::{Id, Name, OperationId};
+use hv_contracts::model::RequestClass;
+use hv_contracts::money::MicroDollars;
+use hv_contracts::ports::inference::Usage;
+use hv_contracts::run_receipt::{
+    CapacityBasis, Settlement, UsageRecord, Valuation, RUN_RECEIPT_LINES_MAX,
+};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{
     ffi, params, params_from_iter, Connection, OpenFlags, OptionalExtension, TransactionBehavior,
@@ -66,17 +73,19 @@ INSERT INTO hv_inference_request_class_daily (
 );
 
 /// Seed an organization's cursor at 1 before its first fact (0004).
-const SEED_FACT_SEQ: &str = "INSERT INTO hv_inference_fact_seq_cursors (organization_id, next_seq)
-     VALUES (?1, 1) ON CONFLICT (organization_id) DO NOTHING";
+pub const LOCAL_SCOPE: &str = "local";
+
+const SEED_FACT_SEQ: &str = "INSERT INTO hv_inference_fact_seq_cursors (scope_key, next_seq)
+     VALUES (?1, 1) ON CONFLICT (scope_key) DO NOTHING";
 
 /// The organization's next `fact_seq`. The single-writer IMMEDIATE
 /// transaction stands in for PostgreSQL's `FOR UPDATE` on the cursor row.
 const READ_FACT_SEQ: &str =
-    "SELECT next_seq FROM hv_inference_fact_seq_cursors WHERE organization_id = ?1";
+    "SELECT next_seq FROM hv_inference_fact_seq_cursors WHERE scope_key = ?1";
 
 /// Move the cursor past the value just assigned.
 const ADVANCE_FACT_SEQ: &str =
-    "UPDATE hv_inference_fact_seq_cursors SET next_seq = ?2 WHERE organization_id = ?1";
+    "UPDATE hv_inference_fact_seq_cursors SET next_seq = ?2 WHERE scope_key = ?1";
 
 const DELETE_REQUEST_CLASS_DAY: &str =
     "DELETE FROM hv_inference_request_class_daily WHERE organization_id = ?1 AND bucket_date = ?2";
@@ -329,20 +338,20 @@ impl SqliteStore {
         after: i64,
         limit: usize,
     ) -> Result<Vec<(String, i64)>, StoreError> {
-        require_uuid("organization", organization_id)?;
+        let scope = valid_scope(organization_id)?;
         let limit = i64::try_from(limit)
             .map_err(|_| StoreError::InvalidInput(format!("limit {limit} is out of range")))?;
         let mut statement = self
             .conn
             .prepare(
                 "SELECT id, fact_seq FROM hv_inference_usage_facts
-                  WHERE organization_id = ?1 AND fact_seq > ?2
+                  WHERE scope_key = ?1 AND fact_seq > ?2
                   ORDER BY fact_seq
                   LIMIT ?3",
             )
             .map_err(map_err)?;
         let rows = statement
-            .query_map(params![organization_id, after, limit], |row| {
+            .query_map(params![scope, after, limit], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })
             .map_err(map_err)?
@@ -354,11 +363,66 @@ impl SqliteStore {
     /// The organization's cursor: the next `fact_seq` it assigns, or `None`
     /// before its first fact.
     pub fn fact_seq_cursor(&self, organization_id: &str) -> Result<Option<i64>, StoreError> {
-        require_uuid("organization", organization_id)?;
+        let scope = valid_scope(organization_id)?;
         self.conn
-            .query_row(READ_FACT_SEQ, [organization_id], |row| row.get(0))
+            .query_row(READ_FACT_SEQ, [scope], |row| row.get(0))
             .optional()
             .map_err(map_err)
+    }
+
+    /// Read the usage facts for a bounded set of operation ids in one counting
+    /// scope. The scope comes from admission, never from a query member.
+    pub fn facts_for_operations(
+        &self,
+        scope: &str,
+        operations: &[OperationId],
+    ) -> Result<Vec<UsageRecord>, StoreError> {
+        let scope = valid_scope(scope)?;
+        if operations.len() > RUN_RECEIPT_LINES_MAX {
+            return Err(StoreError::InvalidInput(format!(
+                "{} operation ids exceed the run receipt bound {}",
+                operations.len(),
+                RUN_RECEIPT_LINES_MAX
+            )));
+        }
+        if operations.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = (0..operations.len())
+            .map(|index| format!("?{}", index + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT fact_seq, operation_id, request_id, request_class,
+                    coalesce(served_model, model), input_tokens, output_tokens,
+                    cache_read_tokens, cache_write_tokens, settled_cost_micros,
+                    list_cost_micros, basis, settlement_coverage,
+                    catalog_revision, capacity_class, team_id
+               FROM hv_inference_usage_facts
+              WHERE scope_key = ?1 AND operation_id IN ({placeholders})
+              ORDER BY fact_seq"
+        );
+        let mut values = Vec::with_capacity(operations.len() + 1);
+        values.push(SqlValue::Text(scope.to_owned()));
+        values.extend(
+            operations
+                .iter()
+                .map(|operation| SqlValue::Text(operation.to_string())),
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(map_err)?;
+        let rows = statement
+            .query_map(params_from_iter(values), read_usage_record)
+            .map_err(map_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_err)?;
+        if rows.len() > RUN_RECEIPT_LINES_MAX {
+            return Err(StoreError::InvalidInput(format!(
+                "{} usage facts exceed the run receipt bound {}",
+                rows.len(),
+                RUN_RECEIPT_LINES_MAX
+            )));
+        }
+        Ok(rows)
     }
 
     /// Fold one organization's UTC day into `hv_inference_request_class_daily`
@@ -1010,16 +1074,13 @@ fn insert_facts_in(tx: &rusqlite::Transaction<'_>, facts: &[FactRow]) -> Result<
         .map_err(map_err)?;
     for fact in facts {
         let columns = fact.columns();
-        tx.execute(SEED_FACT_SEQ, [&fact.organization_id])
-            .map_err(map_err)?;
+        let scope = fact.organization_id.as_deref().unwrap_or(LOCAL_SCOPE);
+        tx.execute(SEED_FACT_SEQ, [scope]).map_err(map_err)?;
         let fact_seq: i64 = tx
-            .query_row(READ_FACT_SEQ, [&fact.organization_id], |row| row.get(0))
+            .query_row(READ_FACT_SEQ, [scope], |row| row.get(0))
             .map_err(map_err)?;
-        tx.execute(
-            ADVANCE_FACT_SEQ,
-            params![fact.organization_id, fact_seq + 1],
-        )
-        .map_err(map_err)?;
+        tx.execute(ADVANCE_FACT_SEQ, params![scope, fact_seq + 1])
+            .map_err(map_err)?;
         let sql = fact_insert_sql(&columns)?;
         let mut values: Vec<SqlValue> =
             columns.iter().map(|(_, value)| sql_value(*value)).collect();
@@ -1030,6 +1091,77 @@ fn insert_facts_in(tx: &rusqlite::Transaction<'_>, facts: &[FactRow]) -> Result<
             .map_err(map_err)?;
     }
     Ok(())
+}
+
+fn valid_scope(scope: &str) -> Result<&str, StoreError> {
+    if scope == LOCAL_SCOPE {
+        return Ok(scope);
+    }
+    require_uuid("organization", scope)?;
+    Ok(scope)
+}
+
+fn micro(value: Option<i64>) -> Option<MicroDollars> {
+    value
+        .and_then(|value| u64::try_from(value).ok())
+        .map(MicroDollars)
+}
+
+fn usage(value: Option<i64>) -> Option<u64> {
+    value.and_then(|value| u64::try_from(value).ok())
+}
+
+fn read_usage_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<UsageRecord> {
+    let operation_id: Option<String> = row.get(1)?;
+    let request_id: Option<String> = row.get(2)?;
+    let request_class: Option<String> = row.get(3)?;
+    let model: Option<String> = row.get(4)?;
+    let basis: Option<String> = row.get(11)?;
+    let settlement_coverage: Option<String> = row.get(12)?;
+    let catalog_revision: Option<String> = row.get(13)?;
+    let capacity_class: Option<String> = row.get(14)?;
+    let holder: Option<String> = row.get(15)?;
+    Ok(UsageRecord {
+        fact_seq: row.get::<_, i64>(0)?.try_into().unwrap_or_default(),
+        operation_id: operation_id
+            .as_deref()
+            .and_then(|value| OperationId::new(value).ok()),
+        request_id: request_id.as_deref().and_then(|value| Id::new(value).ok()),
+        request_class: request_class.as_deref().and_then(|value| {
+            serde_json::from_value::<RequestClass>(serde_json::Value::String(value.to_owned())).ok()
+        }),
+        model: model.as_deref().and_then(|value| Name::new(value).ok()),
+        tokens: Usage {
+            input_tokens: usage(row.get(5)?),
+            output_tokens: usage(row.get(6)?),
+            cache_read_tokens: usage(row.get(7)?),
+            cache_write_tokens: usage(row.get(8)?),
+            reasoning_tokens: None,
+        },
+        settled_micros: micro(row.get(9)?),
+        list_micros: micro(row.get(10)?),
+        valuation: Some(match basis.as_deref() {
+            Some("overflow_list_price") => Valuation::ListPrice,
+            Some("subscription") => Valuation::AllocatedFee,
+            _ => Valuation::Unknown,
+        }),
+        settlement: Some(match settlement_coverage.as_deref() {
+            Some("known") => Settlement::Known,
+            Some("pending") => Settlement::Pending,
+            _ => Settlement::Unknown,
+        }),
+        catalog_revision: catalog_revision
+            .as_deref()
+            .and_then(|value| Name::new(value).ok()),
+        capacity_basis: capacity_class.as_deref().and_then(|value| match value {
+            "subscription" => Some(CapacityBasis::Subscription),
+            "api_key" => Some(CapacityBasis::ApiKey),
+            "overflow" => Some(CapacityBasis::Overflow),
+            "reserved" => Some(CapacityBasis::Reserved),
+            _ => None,
+        }),
+        holder: holder.as_deref().and_then(|value| Id::new(value).ok()),
+    })
 }
 
 fn version_i64(version: u64) -> i64 {
@@ -1367,8 +1499,8 @@ mod tests {
         assert_eq!(
             raw("00000000-0000-4000-8000-000000000002", Some(1)),
             Err(StoreError::Refused(Refusal::Unique(vec![
-                "organization_id".to_owned(),
-                "fact_seq".to_owned()
+                "scope_key".to_owned(),
+                "fact_seq".to_owned(),
             ])))
         );
         assert_eq!(
@@ -1547,6 +1679,57 @@ mod tests {
             .map(|(_, seq)| seq)
             .collect();
         assert_eq!(seqs, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_personal_cursor_uses_the_reserved_local_scope() {
+        let mut store = migrated();
+        assert_eq!(store.fact_seq_cursor("local").expect("local cursor"), None);
+        let local = |n: u32| {
+            let mut fact = FactRow::new_local(
+                &format!("00000000-0000-4000-8000-{n:012x}"),
+                i64::from(n),
+                "11111111-1111-4111-8111-111111111111",
+                "request",
+                "edge",
+                &format!("local-{n}"),
+            );
+            fact.catalog_revision = Some("0123456789abc".to_owned());
+            fact
+        };
+        store
+            .insert_facts(&[local(1), local(2)])
+            .expect("local facts");
+        assert_eq!(
+            store.fact_seq_cursor("local").expect("local cursor"),
+            Some(3)
+        );
+        let mut org = FactRow::new(
+            "00000000-0000-4000-8000-000000000003",
+            3,
+            "11111111-1111-4111-8111-111111111111",
+            ORG,
+            "request",
+            "edge",
+            "org-3",
+        );
+        org.catalog_revision = Some("0123456789abc".to_owned());
+        store.insert_fact(&org).expect("org fact");
+        assert_eq!(store.fact_seq_cursor(ORG).expect("org cursor"), Some(2));
+        let mut refused = local(4);
+        refused.lane = Some("invalid".to_owned());
+        assert!(store.insert_facts(&[local(3), refused]).is_err());
+        assert_eq!(
+            store.fact_seq_cursor("local").expect("local cursor"),
+            Some(3)
+        );
+        let seqs: Vec<i64> = store
+            .fact_seqs_after("local", 0, 10)
+            .expect("local facts")
+            .into_iter()
+            .map(|(_, seq)| seq)
+            .collect();
+        assert_eq!(seqs, vec![1, 2]);
     }
 }
 

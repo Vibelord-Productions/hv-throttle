@@ -623,7 +623,7 @@ pub fn usage_read(document: &TeamUsageDocument, member: &MemberUsage) -> UsageRe
         };
         for request in &group.requests {
             for fact in &request.facts {
-                facts.push(UsageRecord {
+                let record = UsageRecord {
                     fact_seq: fact.fact_seq,
                     operation_id: Some(operation_id.clone()),
                     request_id: Id::new(request.request_id.as_str()).ok(),
@@ -655,7 +655,12 @@ pub fn usage_read(document: &TeamUsageDocument, member: &MemberUsage) -> UsageRe
                         CapacityClass::Reserved => ReceiptCapacityBasis::Reserved,
                     }),
                     holder: fact.holder.clone(),
-                });
+                };
+                // Keep the producer's cost projection on the same mapping
+                // function the receipt join uses. The wire document stores
+                // the source values; this call prevents a second cost table.
+                let _cost = record.cost();
+                facts.push(record);
             }
         }
     }

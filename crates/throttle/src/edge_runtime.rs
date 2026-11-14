@@ -1273,14 +1273,21 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                             None
                         }
                     };
-                    let services = std::sync::Arc::new(
-                        crate::native_inference::NativeServices::new(config.inference(), custody),
-                    );
+                    let local_usage = local_mount.as_ref().and_then(|mount| mount.usage.clone());
+                    let base_services =
+                        crate::native_inference::NativeServices::new(config.inference(), custody);
+                    let services = std::sync::Arc::new(crate::native_inference::NativeServices {
+                        custody: base_services.custody,
+                        team_budget: base_services.team_budget,
+                        operations: base_services.operations,
+                        usage: local_usage,
+                    });
                     if let Some(mount) = local_mount {
                         let crate::native_inference::NativeInferenceMount {
                             listener: native_listener,
                             admission,
                             store_root: _,
+                            usage: _,
                             path_lock,
                         } = mount;
                         native_listener
@@ -1325,6 +1332,7 @@ pub async fn serve(boot: EdgeBoot) -> anyhow::Result<()> {
                                 custody: services.custody.clone(),
                                 team_budget,
                                 operations: services.operations.clone(),
+                                usage: services.usage.clone(),
                             },
                         );
                         remote_listener
